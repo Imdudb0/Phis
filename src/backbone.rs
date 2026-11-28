@@ -22,7 +22,7 @@ use crate::refutation::{RefutationConfig, evaluate_phi_sharp};
 /// Dimension fixe des traits relationnels d'entrée par nœud (aucun ID brut d'octet).
 pub const NODE_FEAT_DIM: usize = 14;
 /// Dimension du résumé scalaire du résidu R_t injecté dans le contexte global `g`.
-pub const GLOBAL_RES_DIM: usize = 5;
+pub const GLOBAL_RES_DIM: usize = 8;
 /// Nombre de types d'arêtes dans le graphe tripartite.
 pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 12;
 /// Catégories d'arêtes pour les têtes bilinéaires `CONNECT` et `DEL_EDGE` :
@@ -915,13 +915,21 @@ fn build_tripartite_graph(
     }
 
     let s = &residual.summary;
+    let has_orphan = (1..n_hyp).any(|v| {
+        matches!(state.nodes()[v], NodeKind::Conc(_) | NodeKind::Var)
+            && state.membership(v).is_none()
+    });
+    let denom_edges = obs.edge_count().max(1) as f64;
+    let s = &residual.summary;
     let global_res = vec![
         norm_scaled,
+        f64::from(u8::from(residual.is_zero())),
         (s.missing_nodes as f64) / denom_obs,
         (s.excess_nodes as f64) / denom_obs,
         (s.conflict_nodes as f64) / denom_obs,
-        ((s.missing_edges + s.excess_edges + s.conflict_edges) as f64)
-            / ((obs.edge_count().max(1)) as f64),
+        (s.missing_edges as f64) / denom_edges,
+        ((s.excess_edges + s.conflict_edges) as f64) / denom_edges,
+        f64::from(u8::from(has_orphan)),
     ];
 
     TripartiteGraph {
@@ -1882,9 +1890,9 @@ fn canonical_backward_equivalence_indices(
     indices
 }
 
-pub const DEFAULT_SUBTB_REWARD_BETA: f64 = 2.0;
-pub const DEFAULT_SUBTB_HUBER_DELTA: f64 = 25.0;
-pub const DEFAULT_SUBTB_SOFT_FLOOR: f64 = -40.0;
+pub const DEFAULT_SUBTB_REWARD_BETA: f64 = 1.5;
+pub const DEFAULT_SUBTB_HUBER_DELTA: f64 = 12.0;
+pub const DEFAULT_SUBTB_SOFT_FLOOR: f64 = -30.0;
 
 /// Compression strictement monotone sous `soft_floor` : garde une pente négative
 /// sur les mauvais états (pas de plateau plat) tout en bornant les explosions (-594).
@@ -1994,52 +2002,57 @@ pub fn subtb_loss_with_options(
             log_pb.push(tape.log_sum_exp(b_nodes));
         }
     }
-    
-    // 2. Sub-Trajectory Balance ancré sur le terminal :
-    //    - Tous les suffixes (i -> m) ancrés sur target_log_r (poids total ~75%, zéro decay 0.9^36)
-    //    - Toutes les transitions locales 1-pas (i -> i+1) pour la cohérence de flux (poids ~25%)
+
+        // 2. Hybride Trajectory Balance (normalisé par sqrt(m)) + Detailed Balance (1-pas) :
+    //    - 1 terme TB (0 -> m) : poids strictement égal sur tous les pas t = 0..m (aucun biais 36x sur STOP)
+    //    - m termes DB (t -> t+1) : calibration locale de chaque log F(H_t) et de la frontière STOP
     let target_log_r = scaled_target_log_reward(traj.log_phi_sharp, reward_beta, soft_floor);
-    let local_w = 0.35 * subtb_lambda.clamp(0.0, 1.0);
-    let mut weight_sum = 0.0;
-    let mut weighted_terms: Vec<(f64, TapeNode)> = Vec::with_capacity(2 * m);
+    let tb_scale = 1.0 / (m as f64).sqrt();
 
-    // 2a. Paires ancrées au puits terminal (i, m) pour i = 0..m (dont Trajectory Balance i = 0).
-    for i in 0..m {
-        let mut terms: Vec<(f64, TapeNode)> = Vec::with_capacity(2 * (m - i) + 1);
-        terms.push((1.0, log_f[i]));
-        for &lp in &log_pf[i..m] {
-            terms.push((1.0, lp));
-        }
-        for &lp in &log_pb[i..(m - 1)] {
-            terms.push((-1.0, lp));
-        }
-        let delta = tape.linear_comb(-target_log_r, terms);
-        let err = if huber_delta > 0.0 {
-            tape.huber(delta, huber_delta)
-        } else {
-            tape.square(delta)
-        };
-        weight_sum += 1.0;
-        weighted_terms.push((1.0, err));
+    // 2a. Terme global Trajectory Balance (0 -> m) normalisé par sqrt(m).
+    let mut tb_terms: Vec<(f64, TapeNode)> = Vec::with_capacity(2 * m);
+    tb_terms.push((tb_scale, log_f[0]));
+    for &lp in &log_pf[0..m] {
+        tb_terms.push((tb_scale, lp));
     }
+    for &lp in &log_pb[0..(m - 1)] {
+        tb_terms.push((-tb_scale, lp));
+    }
+    let tb_delta = tape.linear_comb(-target_log_r * tb_scale, tb_terms);
+    let tb_err = if huber_delta > 0.0 {
+        tape.huber(tb_delta, huber_delta)
+    } else {
+        tape.square(tb_delta)
+    };
 
-    // 2b. Paires locales Detailed Balance (i, i + 1) pour i = 0..(m - 1).
-    if local_w > 0.0 {
-        for i in 0..(m - 1) {
-            let terms = vec![
-                (1.0, log_f[i]),
-                (1.0, log_pf[i]),
-                (-1.0, log_f[i + 1]),
-                (-1.0, log_pb[i]),
-            ];
-            let delta = tape.linear_comb(0.0, terms);
+    // 2b. Termes locaux Detailed Balance (t -> t + 1) pour t = 0..m (incluant t = m - 1 -> STOP).
+    let db_total_w = subtb_lambda.clamp(0.0, 1.0);
+    let db_each_w = db_total_w / (m as f64);
+    let mut weighted_terms: Vec<(f64, TapeNode)> = Vec::with_capacity(m + 1);
+    let mut weight_sum = 1.0;
+    weighted_terms.push((1.0, tb_err));
+
+    if db_each_w > 0.0 {
+        for t in 0..m {
+            let delta = if t + 1 < m {
+                let terms = vec![
+                    (1.0, log_f[t]),
+                    (1.0, log_pf[t]),
+                    (-1.0, log_f[t + 1]),
+                    (-1.0, log_pb[t]),
+                ];
+                tape.linear_comb(0.0, terms)
+            } else {
+                let terms = vec![(1.0, log_f[t]), (1.0, log_pf[t])];
+                tape.linear_comb(-target_log_r, terms)
+            };
             let err = if huber_delta > 0.0 {
                 tape.huber(delta, huber_delta)
             } else {
                 tape.square(delta)
             };
-            weight_sum += local_w;
-            weighted_terms.push((local_w, err));
+            weight_sum += db_each_w;
+            weighted_terms.push((db_each_w, err));
         }
     }
 
@@ -2367,7 +2380,7 @@ impl AdamOptimizer {
             beta1: 0.9,
             beta2: 0.999,
             eps: 1e-8,
-            weight_decay: 1e-4,
+            weight_decay: 1e-3,
             max_grad_norm: 5.0,
             step: 0,
             m: vec![0.0; param_count],
@@ -2442,12 +2455,12 @@ pub struct SubTbTrainConfig {
 impl Default for SubTbTrainConfig {
     fn default() -> Self {
         Self {
-            learning_rate: 3e-3,
+            learning_rate: 1.5e-3,
             subtb_lambda: 0.9,
             reward_beta: DEFAULT_SUBTB_REWARD_BETA,
             huber_delta: DEFAULT_SUBTB_HUBER_DELTA,
             soft_floor_log_phi: DEFAULT_SUBTB_SOFT_FLOOR,
-            flow_lr_mult: 5.0,
+            flow_lr_mult: 2.5,
             max_trajectory_steps: 36,
             sample_temperature: 1.0,
             epsilon_uniform: 0.05,
