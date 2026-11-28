@@ -2584,11 +2584,6 @@ pub struct TrainStepMetrics {
     pub elite_has_rule: bool,
     pub grad_norm: f64,
     pub trajectories_used: usize,
-    pub on_policy_stop_hits: usize,
-    pub on_policy_zero_res_hits: usize,
-    pub on_policy_rule_hits: usize,
-    pub elite_best_log_phi: f64,
-    pub elite_has_rule: bool,
 }
 
 /// Orchestrateur d'entraînement SubTB (on-policy + replay off-policy + Back-and-Forth).
