@@ -1,15 +1,3 @@
-//! Phisharp V1 — Synthétiseur universel de tâches PTGRS (entraînement & validation).
-//!
-//! À déclarer dans `src/lib.rs` :
-//!   pub mod hypothesis_graph;
-//!   pub mod projector;
-//!   pub mod refutation;
-//!   pub mod memory_controller;
-//!   pub mod ptgrs_synth;
-//!
-//! Puis exécuter :
-//!   cargo test
-
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,22 +71,16 @@ impl SplitMix64 {
 // 2. Types publics (isolation stricte TrainingSample vs EvalSample)
 // ============================================================================
 
-/// Familles structurelles couvertes par le synthétiseur PTGRS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RuleArchetype {
-    /// Expansion déterministe d'un motif concret répété.
+    /// Niveau 0 pur : micro-règle atteignable en 7 à 13 pas (ou 16 pas auto-spécifiés).
+    MicroRule,
     ConcreteExpansion,
-    /// Duplication abstraite d'un motif arbitraire via VAR + SAME_AS.
     AbstractDuplication,
-    /// Permutation de deux variables distinctes (X, Y) via deux classes SAME_AS.
     AbstractSwap,
-    /// Encadrement d'une variable abstraite par un gabarit concret.
     AbstractBracketing,
-    /// Réécriture non-linéaire multi-relations (embranchement / DAG).
     MultiRelTransform,
-    /// Chaîne causale à 2 règles séquentielles (la règle 1 déclenche la règle 2).
     ChainedRules,
-    /// Synthèse aléatoire ouverte (germe DAG + règles aléatoires filtrées).
     FreeRandom,
 }
 
@@ -157,6 +139,34 @@ impl Default for SynthConfig {
             headroom_rules: 2,
             headroom_edges: 10,
             refutation_cfg: RefutationConfig::default(),
+        }
+    }
+}
+
+impl SynthConfig {
+    /// Preset d'expérience pure (niveau 0 micro-règles, zéro heuristique) :
+    /// alphabet minimal + bornes serrées pour mesurer la découverte autonome d'une 1ère règle.
+    pub fn micro_rule_experiment() -> Self {
+        Self {
+            alphabet_pool: b"abm".to_vec(),
+            num_struct_rels: 1,
+            min_effect_nodes: 1,
+            max_effect_nodes: 4,
+            min_rewrite_steps: 1,
+            difficulty: 0,
+            require_self_specified: false,
+            require_all_rules_necessary: true,
+            require_beats_verbatim: false,
+            max_attempts_per_sample: 160,
+            headroom_nodes: 1,
+            headroom_rules: 0,
+            headroom_edges: 2,
+            refutation_cfg: {
+                let mut rc = RefutationConfig::default();
+                rc.projector_cfg.max_nodes = 24;
+                rc.projector_cfg.max_steps = 24;
+                rc
+            },
         }
     }
 }
@@ -393,22 +403,20 @@ impl PtgrsSynthesizer {
         }
         None
     }
-
-    fn choose_archetype(&mut self) -> RuleArchetype {
+    
+        fn choose_archetype(&mut self) -> RuleArchetype {
         let allow_multi_rel = self.cfg.num_struct_rels >= 2;
         let allow_chain = self.cfg.alphabet_pool.len() >= 3 && self.cfg.max_effect_nodes >= 5;
 
         let mut pool = Vec::new();
         match self.cfg.difficulty {
             0 => {
-                pool.push(RuleArchetype::ConcreteExpansion);
-                pool.push(RuleArchetype::AbstractDuplication);
+                pool.push(RuleArchetype::MicroRule);
             }
             1 => {
+                pool.push(RuleArchetype::MicroRule);
                 pool.push(RuleArchetype::ConcreteExpansion);
                 pool.push(RuleArchetype::AbstractDuplication);
-                pool.push(RuleArchetype::AbstractSwap);
-                pool.push(RuleArchetype::AbstractBracketing);
             }
             2 => {
                 pool.push(RuleArchetype::ConcreteExpansion);
@@ -423,6 +431,7 @@ impl PtgrsSynthesizer {
                 }
             }
             _ => {
+                pool.push(RuleArchetype::MicroRule);
                 pool.push(RuleArchetype::ConcreteExpansion);
                 pool.push(RuleArchetype::AbstractDuplication);
                 pool.push(RuleArchetype::AbstractSwap);
@@ -453,6 +462,7 @@ impl PtgrsSynthesizer {
 
     fn try_single_sample(&mut self, archetype: RuleArchetype) -> Option<EvalSample> {
         let raw_cause = match archetype {
+            RuleArchetype::MicroRule => self.build_micro_rule(),
             RuleArchetype::ConcreteExpansion => self.build_concrete_expansion(),
             RuleArchetype::AbstractDuplication => self.build_abstract_duplication(),
             RuleArchetype::AbstractSwap => self.build_abstract_swap(),
@@ -571,6 +581,114 @@ impl PtgrsSynthesizer {
             archetype,
             rewrite_steps: outcome.steps_executed,
         })
+    }
+    
+    /// Famille 0 : Micro-règles de découverte autonome.
+    /// - Mode latent (!require_self_specified) :
+    ///     7 pas  : SEED = [m],      RULE: m => a            (|E| = 1)
+    ///    10 pas  : SEED = [m],      RULE: m => a -> b       (|E| = 2)
+    ///    13 pas  : SEED = m -> m,   RULE: m => a -> a / a->b (|E| = 4, bat strictement H = E)
+    /// - Mode 100 % auto-spécifié (require_self_specified) :
+    ///    16+ pas : SEED = a->a->a[->b->a...], RULE: a -> a => b
+    fn build_micro_rule(&mut self) -> Option<HypothesisGraph> {
+        let mut b = GraphBuilder::new(self.internal_graph_cfg());
+
+        if !self.cfg.require_self_specified {
+            let mut modes = Vec::new();
+            if self.cfg.min_effect_nodes <= 1 && !self.cfg.require_beats_verbatim {
+                modes.push(0u8); // 7 pas
+            }
+            if self.cfg.min_effect_nodes <= 2
+                && self.cfg.max_effect_nodes >= 2
+                && !self.cfg.require_beats_verbatim
+            {
+                modes.push(1u8); // 10 pas
+            }
+            if self.cfg.max_effect_nodes >= 4 {
+                modes.push(2u8); // 13 pas (bat H = E)
+            }
+            if modes.is_empty() {
+                return None;
+            }
+            let mode = *self.rng.pick(&modes);
+            let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
+            let (m, s0) = (syms[0], syms[1]);
+            let s1 = if self.cfg.alphabet_pool.len() >= 3 && self.rng.next_bool(1, 2) {
+                let extra: Vec<SymbolId> = self
+                    .cfg
+                    .alphabet_pool
+                    .iter()
+                    .copied()
+                    .filter(|&c| c != m && c != s0)
+                    .collect();
+                *self.rng.pick(&extra)
+            } else {
+                s0
+            };
+
+            match mode {
+                0 => {
+                    // 7 pas : SEED = [m] ; m => s0
+                    let _sm = b.add_seed_conc(m)?;
+                    let rule = b.add_rule()?;
+                    let _lhs = b.add_rule_conc(rule, true, m)?;
+                    let _rhs = b.add_rule_conc(rule, false, s0)?;
+                    return Some(b.finish());
+                }
+                1 => {
+                    // 10 pas : SEED = [m] ; m => s0 -> s1
+                    let _sm = b.add_seed_conc(m)?;
+                    let rule = b.add_rule()?;
+                    let _lhs = b.add_rule_conc(rule, true, m)?;
+                    let r0 = b.add_rule_conc(rule, false, s0)?;
+                    let r1 = b.add_rule_conc(rule, false, s1)?;
+                    b.connect_struct(r0, r1, 0)?;
+                    return Some(b.finish());
+                }
+                _ => {
+                    // 13 pas : SEED = m -> m ; m => s0 -> s1 (|E| = 4, bat H = E)
+                    let sm0 = b.add_seed_conc(m)?;
+                    let sm1 = b.add_seed_conc(m)?;
+                    b.connect_struct(sm0, sm1, 0)?;
+                    let rule = b.add_rule()?;
+                    let _lhs = b.add_rule_conc(rule, true, m)?;
+                    let r0 = b.add_rule_conc(rule, false, s0)?;
+                    let r1 = b.add_rule_conc(rule, false, s1)?;
+                    b.connect_struct(r0, r1, 0)?;
+                    return Some(b.finish());
+                }
+            }
+        }
+
+        // Mode 100 % auto-spécifié : SEED = a -> a -> a [-> b -> a ...] ; RULE: a -> a => b
+        let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
+        let (sym_a, sym_b) = (syms[0], syms[1]);
+        let target_len = self
+            .cfg
+            .min_effect_nodes
+            .max(2)
+            .min(self.cfg.max_effect_nodes);
+        if target_len < 2 {
+            return None;
+        }
+        let pad_len = target_len - 2;
+
+        let mut seed_ids = Vec::with_capacity(3 + pad_len);
+        seed_ids.push(b.add_seed_conc(sym_a)?);
+        seed_ids.push(b.add_seed_conc(sym_a)?);
+        seed_ids.push(b.add_seed_conc(sym_a)?);
+        for p in 0..pad_len {
+            let sym = if p % 2 == 0 { sym_b } else { sym_a };
+            seed_ids.push(b.add_seed_conc(sym)?);
+        }
+        b.connect_chain(&seed_ids, 0)?;
+
+        let rule = b.add_rule()?;
+        let l0 = b.add_rule_conc(rule, true, sym_a)?;
+        let l1 = b.add_rule_conc(rule, true, sym_a)?;
+        b.connect_struct(l0, l1, 0)?;
+        let _r0 = b.add_rule_conc(rule, false, sym_b)?;
+        Some(b.finish())
     }
 
     // ========================================================================
@@ -1114,6 +1232,7 @@ mod tests {
         let mut synth = PtgrsSynthesizer::new(cfg, 0x5048_4953_0001).unwrap();
 
         let all = [
+            RuleArchetype::MicroRule,
             RuleArchetype::ConcreteExpansion,
             RuleArchetype::AbstractDuplication,
             RuleArchetype::AbstractSwap,
@@ -1231,6 +1350,7 @@ mod tests {
                 e.archetype,
                 RuleArchetype::ConcreteExpansion | RuleArchetype::AbstractDuplication
             ));
+            assert_eq!(e.archetype, RuleArchetype::MicroRule);
         }
 
         // Passage dynamique à difficulté 3.
@@ -1288,5 +1408,46 @@ mod tests {
                 > sample.training.effect.alphabet().len()
         );
         assert!(sample.hidden_report.residual.is_zero());
+    }
+    
+    #[test]
+    fn test_micro_rule_experiment_preset_generates_7_to_13_step_causes() {
+        let mut synth =
+            PtgrsSynthesizer::new(SynthConfig::micro_rule_experiment(), 2026).unwrap();
+        let batch = synth.next_eval_batch(18);
+        assert_eq!(batch.len(), 18);
+
+        let mut saw_7_step = false;
+        let mut saw_13_step_beating_verbatim = false;
+        for sample in &batch {
+            assert_eq!(sample.archetype, RuleArchetype::MicroRule);
+            let steps_needed = sample.hidden_cause.potential() - 1;
+            assert!(steps_needed <= 13, "Micro-règle trop profonde : {steps_needed}");
+            assert!(sample.hidden_report.residual.is_zero());
+            assert_eq!(sample.hidden_report.necessary_rule_count(), 1);
+            if steps_needed == 7 {
+                saw_7_step = true;
+            }
+            if steps_needed == 13 {
+                let verb = build_verbatim_copy(
+                    &sample.training.effect,
+                    sample.training.recommended_graph_cfg.clone(),
+                )
+                .unwrap();
+                let rep_v = evaluate_phi_sharp(
+                    &verb,
+                    &sample.training.effect,
+                    synth.config().refutation_cfg,
+                );
+                if sample.hidden_report.log_phi_sharp > rep_v.log_phi_sharp {
+                    saw_13_step_beating_verbatim = true;
+                }
+            }
+        }
+        assert!(saw_7_step, "Le preset doit produire des micro-règles à 7 pas");
+        assert!(
+            saw_13_step_beating_verbatim,
+            "Le preset doit produire des micro-règles à 13 pas battant H = E"
+        );
     }
 }
