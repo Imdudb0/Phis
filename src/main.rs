@@ -375,51 +375,74 @@ fn run_train(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_offline_validation(
     backbone: &mut RelationalBackbone,
+    pure_micro: bool,
+    uniform_pb: bool,
     difficulty: u8,
     eval_samples: usize,
     eval_budget: usize,
+    max_forward_run: usize,
     seed: u64,
 ) -> Result<(), String> {
-    let eval_synth_cfg = SynthConfig {
-        difficulty,
-        min_effect_nodes: 3,
-        max_effect_nodes: 8,
-        ..SynthConfig::default()
+    let eval_synth_cfg = if pure_micro {
+        SynthConfig::micro_rule_experiment()
+    } else {
+        SynthConfig {
+            difficulty,
+            min_effect_nodes: 3,
+            max_effect_nodes: 8,
+            ..SynthConfig::default()
+        }
     };
+    let ref_cfg = eval_synth_cfg.refutation_cfg;
     let mut eval_synth = PtgrsSynthesizer::new(eval_synth_cfg, seed).map_err(|e| e.to_string())?;
     let eval_batch = eval_synth.next_eval_batch(eval_samples);
 
     let ask_cfg = AskConfig {
         budget_steps: eval_budget,
-        max_forward_run: 36,
+        max_forward_run,
         forward_temperature: 0.6,
+        refutation_cfg: ref_cfg,
         ..AskConfig::default()
     };
-
     let controller = AskController::new(ask_cfg);
 
     let mut exact_hits = 0usize;
+    let mut rule_hits = 0usize;
     let mut sum_res_ratio = 0.0;
     let mut sum_phi_gap = 0.0;
 
-    println!("\nValidation hors-ligne ({} tâches PTGRS inédites) :", eval_batch.len());
+    println!(
+        "\nValidation hors-ligne ({} tâches PTGRS inédites) :",
+        eval_batch.len()
+    );
     for (idx, sample) in eval_batch.iter().enumerate() {
         let base_res = evaluate_phi_sharp(
             &HypothesisGraph::new(sample.training.recommended_graph_cfg.clone()),
             &sample.training.effect,
-            RefutationConfig::default(),
+            ref_cfg,
         )
         .residual
         .norm;
 
-        let res = controller.ask(
-            &sample.training.effect,
-            sample.training.recommended_graph_cfg.clone(),
-            backbone,
-            seed.wrapping_add(idx as u64),
-        );
+        let res = if uniform_pb {
+            let mut policy = UniformBackwardPolicy(backbone);
+            controller.ask(
+                &sample.training.effect,
+                sample.training.recommended_graph_cfg.clone(),
+                &mut policy,
+                seed.wrapping_add(idx as u64),
+            )
+        } else {
+            controller.ask(
+                &sample.training.effect,
+                sample.training.recommended_graph_cfg.clone(),
+                backbone,
+                seed.wrapping_add(idx as u64),
+            )
+        };
 
         if let Some(best) = res.modes.first() {
             let ratio = if base_res > 0.0 {
@@ -428,18 +451,23 @@ fn run_offline_validation(
                 0.0
             };
             let phi_gap = sample.hidden_report.log_phi_sharp - best.report.log_phi_sharp;
+            let nec_rules = best.report.necessary_rule_count();
             if best.report.residual.is_zero() {
                 exact_hits += 1;
+            }
+            if nec_rules > 0 {
+                rule_hits += 1;
             }
             sum_res_ratio += ratio;
             sum_phi_gap += phi_gap;
             println!(
-                "  #{:<2} {:<20?} | |E|={:<2} | R_0={:>5.2} -> R*={:>5.2} | log_phi*={:>7.3} (H_true={:>7.3}) | modes={}",
+                "  #{:<2} {:<20?} | |E|={:<2} | R_0={:>5.2} -> R*={:>5.2} | rules={} | log_phi*={:>7.3} (H_true={:>7.3}) | modes={}",
                 idx + 1,
                 sample.archetype,
                 sample.training.effect.node_count(),
                 base_res,
                 best.report.residual.norm,
+                nec_rules,
                 best.report.log_phi_sharp,
                 sample.hidden_report.log_phi_sharp,
                 res.modes.len()
@@ -450,7 +478,8 @@ fn run_offline_validation(
     if !eval_batch.is_empty() {
         let n = eval_batch.len() as f64;
         println!(
-            "  Bilan eval : résidus nuls = {exact_hits}/{} | ratio résiduel moyen = {:.3} | écart moyen log_phi = {:.3}",
+            "  Bilan eval : résidus nuls = {exact_hits}/{} | règles Necessary = {rule_hits}/{} | ratio résiduel moyen = {:.3} | écart moyen log_phi = {:.3}",
+            eval_batch.len(),
             eval_batch.len(),
             sum_res_ratio / n,
             sum_phi_gap / n
