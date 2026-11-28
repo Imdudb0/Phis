@@ -133,7 +133,7 @@ impl Default for TrainCliArgs {
             batch_size: 2,
             hidden_dim: 24,
             num_layers: 2,
-            lr: 3e-3,
+            lr: 1.5e-3,
             max_traj_steps: 36,
             guided_prob: 1.0,
             max_difficulty: 3,
