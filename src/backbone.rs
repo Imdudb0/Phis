@@ -2575,8 +2575,13 @@ pub struct TrainStepMetrics {
     pub mean_terminal_residual: f64,
     /// Résidu moyen des seules trajectoires on-policy générées par le backbone.
     pub on_policy_residual: f64,
+    pub on_policy_stop_hits: usize,
+    pub on_policy_zero_res_hits: usize,
+    pub on_policy_rule_hits: usize,
     /// Meilleur résidu actuellement présent dans le replay buffer élite.
     pub elite_best_residual: f64,
+    pub elite_best_log_phi: f64,
+    pub elite_has_rule: bool,
     pub grad_norm: f64,
     pub trajectories_used: usize,
     pub on_policy_stop_hits: usize,
