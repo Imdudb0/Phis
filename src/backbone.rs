@@ -196,7 +196,7 @@ pub fn sample_policy_trajectory<P: AbductivePolicy>(
     let mut actions = Vec::new();
 
     let step_limit = max_steps.max(2);
-    
+
     let mut stopped_voluntarily = false;
 
     for step in 0..step_limit {
@@ -1084,7 +1084,7 @@ impl ParamLayout {
         let flow_w2 = a.slice(d);
         let flow_b2 = a.slice(1);
         let flow_param_range = (flow_start, a.offset);
-        
+
         let pb_start = a.offset;
         let pf_fam_w = a.mat(4, d);
         let pf_fam_res_w = a.mat(4, GLOBAL_RES_DIM);
@@ -1233,7 +1233,7 @@ impl RelationalBackbone {
             params,
         })
     }
-    
+
     #[inline]
     pub fn pb_param_range(&self) -> (usize, usize) {
         self.layout.pb_param_range
@@ -2018,7 +2018,7 @@ pub fn subtb_loss_with_options(
         );
         let f_nodes: Vec<TapeNode> = eq_f.into_iter().map(|i| f_lps[i]).collect();
         log_pf.push(tape.log_sum_exp(f_nodes));
-        
+
         // Transition arrière t -> t - 1 (pour t >= 1).
         if t >= 1 {
             let b_mask = state.backward_mask();
@@ -2145,7 +2145,7 @@ pub fn sample_on_policy_trajectory(
     let mut actions = Vec::new();
 
     let step_limit = max_steps.max(2);
-    
+
     let mut stopped_voluntarily = false;
 
     for step in 0..step_limit {
@@ -2433,7 +2433,7 @@ impl TrajectoryReplayBuffer {
             .first()
             .map_or(f64::NAN, |t| t.terminal_residual_norm)
     }
-    
+
     pub fn elite_has_necessary_rule(&self) -> bool {
         self.elite.iter().any(|t| t.necessary_rule_count > 0)
     }
@@ -2615,8 +2615,7 @@ impl SubTbTrainer {
     pub fn replay_len(&self) -> usize {
         self.replay.len()
     }
-
-    /// Exécute un pas d'entraînement sur un lot d'échantillons PTGRS (uniquement E, jamais H_true).
+    
     pub fn train_step(
         &mut self,
         backbone: &mut RelationalBackbone,
@@ -2628,6 +2627,10 @@ impl SubTbTrainer {
 
         // 1. Trajectoires on-policy sur les effets E du batch PTGRS.
         let mut on_policy_res_sum = 0.0;
+        let mut on_stop_hits = 0usize;
+        let mut on_zero_hits = 0usize;
+        let mut on_rule_hits = 0usize;
+
         for sample in batch {
             let step_budget = effective_traj_steps(self.cfg.max_trajectory_steps, &sample.effect);
             let s_seed = self.rng.next_u64();
@@ -2641,9 +2644,15 @@ impl SubTbTrainer {
                 self.cfg.epsilon_uniform,
                 s_seed,
             );
-            if traj.stopped_voluntarily { on_stop_hits += 1; }
-            if traj.terminal_residual_norm == 0.0 { on_zero_hits += 1; }
-            if traj.necessary_rule_count > 0 { on_rule_hits += 1; }
+            if traj.stopped_voluntarily {
+                on_stop_hits += 1;
+            }
+            if traj.terminal_residual_norm == 0.0 {
+                on_zero_hits += 1;
+            }
+            if traj.necessary_rule_count > 0 {
+                on_rule_hits += 1;
+            }
             on_policy_res_sum += traj.terminal_residual_norm;
             self.replay.push(traj.clone());
             trajectories.push(traj);
@@ -2702,10 +2711,15 @@ impl SubTbTrainer {
             }
         }
 
-        // 4. Mise à jour SubTB puis remplacement par la vraie métrique on-policy + élite.
+        // 4. Mise à jour SubTB puis remplacement par les métriques on-policy + élite.
         let mut metrics = self.update_on_trajectories(backbone, &trajectories);
         metrics.on_policy_residual = on_policy_res;
+        metrics.on_policy_stop_hits = on_stop_hits;
+        metrics.on_policy_zero_res_hits = on_zero_hits;
+        metrics.on_policy_rule_hits = on_rule_hits;
         metrics.elite_best_residual = self.replay.best_elite_residual();
+        metrics.elite_best_log_phi = self.replay.elite_best_log_phi();
+        metrics.elite_has_rule = self.replay.elite_has_necessary_rule();
         metrics
     }
 
@@ -2723,6 +2737,9 @@ impl SubTbTrainer {
         let mut total_loss = 0.0;
         let mut total_log_phi = 0.0;
         let mut total_res = 0.0;
+        let mut stop_hits = 0usize;
+        let mut zero_hits = 0usize;
+        let mut rule_hits = 0usize;
 
         for traj in trajectories {
             let loss = subtb_loss_with_options(
@@ -2739,6 +2756,15 @@ impl SubTbTrainer {
             total_loss += loss;
             total_log_phi += traj.log_phi_sharp;
             total_res += traj.terminal_residual_norm;
+            if traj.stopped_voluntarily {
+                stop_hits += 1;
+            }
+            if traj.terminal_residual_norm == 0.0 {
+                zero_hits += 1;
+            }
+            if traj.necessary_rule_count > 0 {
+                rule_hits += 1;
+            }
         }
 
         let grad_norm = self.optimizer.step(backbone.params_mut(), &grads);
@@ -2749,7 +2775,12 @@ impl SubTbTrainer {
             mean_log_phi_sharp: total_log_phi * inv_n,
             mean_terminal_residual: mean_res,
             on_policy_residual: mean_res,
+            on_policy_stop_hits: stop_hits,
+            on_policy_zero_res_hits: zero_hits,
+            on_policy_rule_hits: rule_hits,
             elite_best_residual: self.replay.best_elite_residual(),
+            elite_best_log_phi: self.replay.elite_best_log_phi(),
+            elite_has_rule: self.replay.elite_has_necessary_rule(),
             grad_norm,
             trajectories_used: trajectories.len(),
         }
@@ -3040,7 +3071,7 @@ mod tests {
         assert!(!result.modes.is_empty());
         assert!(result.modes[0].report.log_phi_sharp.is_finite());
     }
-    
+
         #[test]
     fn test_uniform_pb_gradients_exact_and_zero_on_pb_weights() {
         let obs = ObservationGraph::from_bytes(b"ab");
