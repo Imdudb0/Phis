@@ -150,13 +150,13 @@ impl SynthConfig {
         Self {
             alphabet_pool: b"abm".to_vec(),
             num_struct_rels: 1,
-            min_effect_nodes: 1,
+            min_effect_nodes: 4,
             max_effect_nodes: 4,
             min_rewrite_steps: 1,
             difficulty: 0,
             require_self_specified: false,
             require_all_rules_necessary: true,
-            require_beats_verbatim: false,
+            require_beats_verbatim: true,
             max_attempts_per_sample: 160,
             headroom_nodes: 1,
             headroom_rules: 0,
@@ -403,7 +403,7 @@ impl PtgrsSynthesizer {
         }
         None
     }
-    
+
         fn choose_archetype(&mut self) -> RuleArchetype {
         let allow_multi_rel = self.cfg.num_struct_rels >= 2;
         let allow_chain = self.cfg.alphabet_pool.len() >= 3 && self.cfg.max_effect_nodes >= 5;
@@ -582,7 +582,7 @@ impl PtgrsSynthesizer {
             rewrite_steps: outcome.steps_executed,
         })
     }
-    
+
     /// Famille 0 : Micro-règles de découverte autonome.
     /// - Mode latent (!require_self_specified) :
     ///     7 pas  : SEED = [m],      RULE: m => a            (|E| = 1)
@@ -1409,7 +1409,7 @@ mod tests {
         );
         assert!(sample.hidden_report.residual.is_zero());
     }
-    
+
     #[test]
     fn test_micro_rule_experiment_preset_generates_7_to_13_step_causes() {
         let mut synth =
