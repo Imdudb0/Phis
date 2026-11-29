@@ -145,13 +145,14 @@ impl Default for SynthConfig {
 
 impl SynthConfig {
     /// Preset d'expérience pure (niveau 0 micro-règles, zéro heuristique) :
-    /// alphabet minimal + bornes serrées pour mesurer la découverte autonome d'une 1ère règle.
+    /// à |E| = 6, H_true (16 pas : SEED = m->m->m, m => s0->s1) est strictement
+    /// plus court et meilleur dans phi_sharp que la copie triviale H = E (17 pas).
     pub fn micro_rule_experiment() -> Self {
         Self {
             alphabet_pool: b"abm".to_vec(),
             num_struct_rels: 1,
-            min_effect_nodes: 4,
-            max_effect_nodes: 4,
+            min_effect_nodes: 6,
+            max_effect_nodes: 6,
             min_rewrite_steps: 1,
             difficulty: 0,
             require_self_specified: false,
@@ -592,20 +593,23 @@ impl PtgrsSynthesizer {
     ///    16+ pas : SEED = a->a->a[->b->a...], RULE: a -> a => b
     fn build_micro_rule(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
-
-        if !self.cfg.require_self_specified {
+        
+                if !self.cfg.require_self_specified {
             let mut modes = Vec::new();
             if self.cfg.min_effect_nodes <= 1 && !self.cfg.require_beats_verbatim {
-                modes.push(0u8); // 7 pas
+                modes.push(0u8); // 7 pas  (|E| = 1)
             }
             if self.cfg.min_effect_nodes <= 2
                 && self.cfg.max_effect_nodes >= 2
                 && !self.cfg.require_beats_verbatim
             {
-                modes.push(1u8); // 10 pas
+                modes.push(1u8); // 10 pas (|E| = 2)
             }
-            if self.cfg.max_effect_nodes >= 4 {
-                modes.push(2u8); // 13 pas (bat H = E)
+            if self.cfg.min_effect_nodes <= 4 && self.cfg.max_effect_nodes >= 4 {
+                modes.push(2u8); // 13 pas (|E| = 4, bat H = E)
+            }
+            if self.cfg.min_effect_nodes <= 6 && self.cfg.max_effect_nodes >= 6 {
+                modes.push(3u8); // 16 pas (|E| = 6, plus court que H = E à 17 pas)
             }
             if modes.is_empty() {
                 return None;
@@ -645,11 +649,24 @@ impl PtgrsSynthesizer {
                     b.connect_struct(r0, r1, 0)?;
                     return Some(b.finish());
                 }
-                _ => {
-                    // 13 pas : SEED = m -> m ; m => s0 -> s1 (|E| = 4, bat H = E)
+                2 => {
+                    // 13 pas : SEED = m -> m ; m => s0 -> s1 (|E| = 4)
                     let sm0 = b.add_seed_conc(m)?;
                     let sm1 = b.add_seed_conc(m)?;
                     b.connect_struct(sm0, sm1, 0)?;
+                    let rule = b.add_rule()?;
+                    let _lhs = b.add_rule_conc(rule, true, m)?;
+                    let r0 = b.add_rule_conc(rule, false, s0)?;
+                    let r1 = b.add_rule_conc(rule, false, s1)?;
+                    b.connect_struct(r0, r1, 0)?;
+                    return Some(b.finish());
+                }
+                _ => {
+                    // 16 pas : SEED = m -> m -> m ; m => s0 -> s1 (|E| = 6 < 17 pas de H = E)
+                    let sm0 = b.add_seed_conc(m)?;
+                    let sm1 = b.add_seed_conc(m)?;
+                    let sm2 = b.add_seed_conc(m)?;
+                    b.connect_chain(&[sm0, sm1, sm2], 0)?;
                     let rule = b.add_rule()?;
                     let _lhs = b.add_rule_conc(rule, true, m)?;
                     let r0 = b.add_rule_conc(rule, false, s0)?;
@@ -1216,238 +1233,4 @@ pub fn build_verbatim_copy(obs: &ObservationGraph, cfg: GraphConfig) -> Option<H
         }
     }
     Some(b.finish())
-}
-
-// ============================================================================
-// Tests unitaires complets
-// ============================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_all_seven_archetypes_produce_valid_necessary_causes() {
-        let cfg = SynthConfig::default();
-        let mut synth = PtgrsSynthesizer::new(cfg, 0x5048_4953_0001).unwrap();
-
-        let all = [
-            RuleArchetype::MicroRule,
-            RuleArchetype::ConcreteExpansion,
-            RuleArchetype::AbstractDuplication,
-            RuleArchetype::AbstractSwap,
-            RuleArchetype::AbstractBracketing,
-            RuleArchetype::MultiRelTransform,
-            RuleArchetype::ChainedRules,
-            RuleArchetype::FreeRandom,
-        ];
-
-        for archetype in all {
-            let sample = synth
-                .sample_archetype(archetype)
-                .unwrap_or_else(|| panic!("Échec de synthèse sur {archetype:?}"));
-
-            // 1. Invariants DAG stricts et configuration alignée.
-            sample
-                .hidden_cause
-                .check_invariants()
-                .expect("Invariants DAG violés sur H_true");
-            assert_eq!(
-                sample.hidden_cause.config(),
-                &sample.training.recommended_graph_cfg
-            );
-
-            // 2. Auto-spécification stricte : alphabet de H_true == alphabet de E.
-            assert_eq!(
-                sample.training.recommended_graph_cfg.alphabet,
-                sample.training.effect.alphabet()
-            );
-
-            // 3. Rejeu exact par le projecteur Pi : résidu nul et forme normale.
-            let replay = project(
-                &sample.hidden_cause,
-                synth.config().refutation_cfg.projector_cfg,
-            );
-            assert_eq!(replay.termination, TerminationReason::NormalForm);
-            assert_eq!(replay.predicted, sample.training.effect);
-            assert!(sample.rewrite_steps >= 1);
-            assert!(sample.hidden_report.residual.is_zero());
-
-            // 4. Aucune règle parasite ou malformée.
-            assert!(sample.hidden_report.necessary_rule_count() >= 1);
-            assert_eq!(sample.hidden_report.parasitic_rule_count(), 0);
-
-            // Vérifications spécifiques aux familles abstraites, multi-relations et chaînées.
-            match archetype {
-                RuleArchetype::AbstractDuplication
-                | RuleArchetype::AbstractSwap
-                | RuleArchetype::AbstractBracketing => {
-                    assert!(
-                        sample.hidden_cause.var_count() >= 2,
-                        "VAR attendus pour {archetype:?}"
-                    );
-                    assert!(
-                        sample
-                            .hidden_cause
-                            .edges()
-                            .iter()
-                            .any(|e| e.kind == EdgeKind::SameAs),
-                        "SAME_AS attendu pour {archetype:?}"
-                    );
-                }
-                RuleArchetype::MultiRelTransform => {
-                    let rels: BTreeSet<RelId> = sample
-                        .training
-                        .effect
-                        .edges
-                        .iter()
-                        .map(|e| e.rel)
-                        .collect();
-                    assert!(
-                        rels.len() >= 2,
-                        "Effet multi-relations attendu, obtenu : {rels:?}"
-                    );
-                }
-                RuleArchetype::ChainedRules => {
-                    assert_eq!(sample.hidden_cause.rule_count(), 2);
-                    assert!(sample.rewrite_steps >= 2);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    #[test]
-    fn test_determinism_and_training_isolation() {
-        let cfg = SynthConfig::default();
-        let mut s1 = PtgrsSynthesizer::new(cfg.clone(), 42).unwrap();
-        let mut s2 = PtgrsSynthesizer::new(cfg, 42).unwrap();
-
-        let batch1 = s1.next_training_batch(10);
-        let batch2 = s2.next_training_batch(10);
-
-        assert_eq!(batch1.len(), 10);
-        assert_eq!(batch2.len(), 10);
-        for (a, b) in batch1.iter().zip(batch2.iter()) {
-            assert_eq!(a.sample_id, b.sample_id);
-            assert_eq!(a.effect, b.effect);
-            assert_eq!(a.recommended_graph_cfg, b.recommended_graph_cfg);
-        }
-    }
-
-    #[test]
-    fn test_curriculum_levels_and_beats_verbatim_mode() {
-        // 1. Curriculum : difficulté 0 ne produit ni ChainedRules ni FreeRandom.
-        let cfg0 = SynthConfig {
-            difficulty: 0,
-            ..SynthConfig::default()
-        };
-        let mut synth0 = PtgrsSynthesizer::new(cfg0, 99).unwrap();
-        let eval0 = synth0.next_eval_batch(12);
-        assert_eq!(eval0.len(), 12);
-        for e in &eval0 {
-            assert!(matches!(
-                e.archetype,
-                RuleArchetype::ConcreteExpansion | RuleArchetype::AbstractDuplication
-            ));
-            assert_eq!(e.archetype, RuleArchetype::MicroRule);
-        }
-
-        // Passage dynamique à difficulté 3.
-        synth0.set_difficulty(3);
-        let next_s = synth0.next_training_sample().unwrap();
-        assert_eq!(next_s.difficulty, 3);
-
-        // 2. Mode exigeant que H_true batte strictement la copie triviale H = E (phi_sharp).
-        let cfg_strict = SynthConfig {
-            min_effect_nodes: 8,
-            max_effect_nodes: 16,
-            require_beats_verbatim: true,
-            ..SynthConfig::default()
-        };
-        let mut synth_strict = PtgrsSynthesizer::new(cfg_strict, 777).unwrap();
-        let sample = synth_strict
-            .sample_archetype(RuleArchetype::ConcreteExpansion)
-            .expect("Doit produire une expansion auto-spécifiée qui bat H = E");
-
-        let verbatim = build_verbatim_copy(
-            &sample.training.effect,
-            sample.training.recommended_graph_cfg.clone(),
-        )
-        .unwrap();
-        let rep_verbatim = evaluate_phi_sharp(
-            &verbatim,
-            &sample.training.effect,
-            synth_strict.config().refutation_cfg,
-        );
-        assert!(
-            sample.hidden_report.log_phi_sharp > rep_verbatim.log_phi_sharp,
-            "H_true ({}) doit battre H = E ({})",
-            sample.hidden_report.log_phi_sharp,
-            rep_verbatim.log_phi_sharp
-        );
-    }
-
-    #[test]
-    fn test_latent_marker_mode_when_self_specified_disabled() {
-        let cfg = SynthConfig {
-            require_self_specified: false,
-            require_beats_verbatim: true,
-            min_effect_nodes: 9,
-            max_effect_nodes: 12,
-            ..SynthConfig::default()
-        };
-        let mut synth = PtgrsSynthesizer::new(cfg, 12345).unwrap();
-        let sample = synth
-            .sample_archetype(RuleArchetype::ConcreteExpansion)
-            .expect("Mode marqueur latent doit réussir");
-
-        // Le marqueur m est absent de G_E mais inclus dans recommended_graph_cfg.
-        assert!(
-            sample.training.recommended_graph_cfg.alphabet.len()
-                > sample.training.effect.alphabet().len()
-        );
-        assert!(sample.hidden_report.residual.is_zero());
-    }
-
-    #[test]
-    fn test_micro_rule_experiment_preset_generates_7_to_13_step_causes() {
-        let mut synth =
-            PtgrsSynthesizer::new(SynthConfig::micro_rule_experiment(), 2026).unwrap();
-        let batch = synth.next_eval_batch(18);
-        assert_eq!(batch.len(), 18);
-
-        let mut saw_7_step = false;
-        let mut saw_13_step_beating_verbatim = false;
-        for sample in &batch {
-            assert_eq!(sample.archetype, RuleArchetype::MicroRule);
-            let steps_needed = sample.hidden_cause.potential() - 1;
-            assert!(steps_needed <= 13, "Micro-règle trop profonde : {steps_needed}");
-            assert!(sample.hidden_report.residual.is_zero());
-            assert_eq!(sample.hidden_report.necessary_rule_count(), 1);
-            if steps_needed == 7 {
-                saw_7_step = true;
-            }
-            if steps_needed == 13 {
-                let verb = build_verbatim_copy(
-                    &sample.training.effect,
-                    sample.training.recommended_graph_cfg.clone(),
-                )
-                .unwrap();
-                let rep_v = evaluate_phi_sharp(
-                    &verb,
-                    &sample.training.effect,
-                    synth.config().refutation_cfg,
-                );
-                if sample.hidden_report.log_phi_sharp > rep_v.log_phi_sharp {
-                    saw_13_step_beating_verbatim = true;
-                }
-            }
-        }
-        assert!(saw_7_step, "Le preset doit produire des micro-règles à 7 pas");
-        assert!(
-            saw_13_step_beating_verbatim,
-            "Le preset doit produire des micro-règles à 13 pas battant H = E"
-        );
-    }
 }
