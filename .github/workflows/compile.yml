@@ -27,7 +27,7 @@ jobs:
 
       - name: Run Phisharp
         run: |
-          cargo run --release -- train --out out/sharp_d0.phis --steps 400 --max-difficulty 0 --eval-samples 6 --eval-budget 240 --log-every 20
+          cargo run --release -- train --resume out/sharp_d0.phis --out out/sharp_d0.phis --steps 1000 --max-difficulty 0 --lr 0.002 --eval-samples 8 --eval-budget 240 --log-every 50
           #cargo run --release -- train --pure-micro --layers 2 --hidden-dim 16 --steps 5000 --lr 2e-3 --log-every 250 --out out/sharp_l2_v3.phis
           #cargo run --release -- inspect --model out/sharp.phis
           #cargo run --release -- ask --model out/sharp_micro.phis --file perceived.eff --uniform-pb --budget 120
