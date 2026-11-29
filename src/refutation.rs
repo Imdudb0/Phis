@@ -140,8 +140,10 @@ pub fn evaluate_phi_sharp(
     let stab_ref = cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score
         - (parasitic_count as f64) * cfg.parasitic_rule_penalty
         - term_penalty;
+    let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
+    let effective_res = residual.norm.min(max_eff_res);
     let log_phi_sharp =
-        -cfg.alpha * residual.norm + cfg.beta * stab_ref - cfg.lambda * structural_complexity;
+        -cfg.alpha * effective_res + cfg.beta * stab_ref - cfg.lambda * structural_complexity;
     let phi_sharp = log_phi_sharp.clamp(-500.0, 500.0).exp();
     RefutationReport {
         outcome,
