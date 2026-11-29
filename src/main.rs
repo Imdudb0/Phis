@@ -272,16 +272,18 @@ fn run_train(args: &[String]) -> Result<(), String> {
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>8.4} | log_phi={:>7.3} | res={:>5.2} (ema={:>5.2}) | |g|={:>6.3} | replay={}",
+                "  pas {:>4}/{} | diff={} | loss={:>7.3} | phi={:>7.2} (best={:>6.2}) | res={:>4.2} (ema={:>4.2}, R0={}/{}) | |g|={:>5.2}",
                 step_num,
                 cli.steps,
                 current_diff,
                 metrics.mean_subtb_loss,
                 metrics.mean_log_phi_sharp,
+                metrics.best_log_phi_sharp,
                 metrics.mean_terminal_residual,
                 cur_ema,
+                metrics.exact_trajectories,
+                metrics.trajectories_used,
                 metrics.grad_norm,
-                trainer.replay_len()
             );
         }
 
