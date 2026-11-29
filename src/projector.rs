@@ -1,8 +1,15 @@
+//! Phisharp V1 — Projecteur Pi (exécuteur PTGRS) et graphe différentiel de résidu R_t.
+//!
+//! Placer dans le même dossier que `hypothesis_graph.rs`, puis compiler et tester :
+//!   rustc --edition 2024 --test projector.rs && ./projector
+
 #![forbid(unsafe_code)]
+
+pub mod hypothesis_graph;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::hypothesis_graph::{Block, EdgeKind, HypothesisGraph, NodeId, NodeKind, RelId, SymbolId};
+use hypothesis_graph::{Block, EdgeKind, HypothesisGraph, NodeId, NodeKind, RelId, SymbolId};
 
 /// Arête dirigée et typée dans un graphe d'observation (G_E ou E_hat).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -1529,7 +1536,7 @@ fn refine_local_search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hypothesis_graph::{AddNodeKind, Edge, ForwardAction, GraphConfig};
+    use hypothesis_graph::{AddNodeKind, Edge, ForwardAction, GraphConfig};
 
     fn apply_seq(mut g: HypothesisGraph, actions: &[ForwardAction]) -> HypothesisGraph {
         for a in actions {
