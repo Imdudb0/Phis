@@ -141,7 +141,7 @@ impl Default for TrainCliArgs {
             guided_prob: 1.0,
             max_difficulty: 3,
             eval_samples: 4,
-            eval_budget: 120,
+            eval_budget: 140,
             log_every: 10,
             seed: 0x5048_4953,
             uniform_pb: true,
@@ -193,7 +193,7 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
                 cli.num_layers = 1;
                 cli.batch_size = 4;
                 cli.steps = 1500;
-                cli.max_traj_steps = 18;
+                cli.max_traj_steps = 22;
                 cli.epsilon = 0.15;
                 cli.lr = 3e-3;
                 cli.log_every = 100;
@@ -329,7 +329,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>6.2} | on_res={:>5.2} | STOP={:>4}/{:<4} | R0={:>4} | RULES={:>3} | elite_phi={:>6.2} (rule={})",
+                "  pas {:>4}/{} | diff={} | loss={:>6.2} | on_res={:>5.2} | STOP={:>4}/{:<4} | R0={:>4} | RULES={:>3} | elite_phi={:>6.2} (rule_phi={:>6.2})",
                 step_num,
                 cli.steps,
                 current_diff,
@@ -340,7 +340,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
                 cum_zeros,
                 cum_rules,
                 metrics.elite_best_log_phi,
-                metrics.elite_has_rule,
+                metrics.rule_elite_best_log_phi
             );
         }
     }
@@ -555,6 +555,7 @@ fn parse_ask_args(args: &[String]) -> Result<AskCliArgs, String> {
             }
             "--temp-f" => cli.temp_f = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--temp-b" => cli.temp_b = parse_val(next_val(args, &mut i, flag)?, flag)?,
+            "--uniform-pb" => cli.uniform_pb = true,
             "--seed" => cli.seed = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--show-trace" => cli.show_trace = true,
             "-h" | "--help" => {
