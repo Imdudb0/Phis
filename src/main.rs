@@ -302,6 +302,14 @@ fn run_train(args: &[String]) -> Result<(), String> {
     );
 
     for step in 0..cli.steps {
+        let progress = (step as f64) / (cli.steps.max(1) as f64);
+        let beta_frac = (progress / 0.5).clamp(0.0, 1.0);
+        trainer.set_reward_beta(0.6 + (train_cfg.reward_beta - 0.6) * beta_frac);
+
+        let eps_floor = cli.epsilon.min(0.02);
+        let eps_frac = ((progress - 0.5) / 0.5).clamp(0.0, 1.0);
+        trainer.set_epsilon_uniform(cli.epsilon + (eps_floor - cli.epsilon) * eps_frac);
+
         let target_diff = ((step * stages) / cli.steps).min(usize::from(cli.max_difficulty)) as u8;
         if target_diff != current_diff {
             current_diff = target_diff;
