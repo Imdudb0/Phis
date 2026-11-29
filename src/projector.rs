@@ -87,13 +87,15 @@ pub struct CompiledPtgrs {
 pub struct ProjectorConfig {
     pub max_steps: usize,
     pub max_nodes: usize,
+    pub max_edges: usize,
     pub stop_on_cycle: bool,
 }
 impl Default for ProjectorConfig {
     fn default() -> Self {
         Self {
-            max_steps: 64,
-            max_nodes: 128,
+            max_steps: 24,
+            max_nodes: 28,
+            max_edges: 48,
             stop_on_cycle: true,
         }
     }
@@ -104,6 +106,7 @@ pub enum TerminationReason {
     CycleDetected,
     MaxStepsReached,
     MaxNodesReached,
+    MaxEdgesReached,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionOutcome {
@@ -342,6 +345,15 @@ impl CompiledPtgrs {
                     }
                     let (next_host, next_origins) =
                         apply_rewrite(&host, &node_origin_from_rule, rule, &mapping, &bindings);
+                    if next_host.edge_count() > cfg.max_edges {
+                        return ProjectionOutcome {
+                            predicted: host,
+                            node_origin_from_rule,
+                            steps_executed: steps,
+                            skipped_rules: self.skipped_rules,
+                            termination: TerminationReason::MaxEdgesReached,
+                        };
+                    }
                     host = next_host;
                     node_origin_from_rule = next_origins;
                     steps += 1;
