@@ -166,9 +166,6 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
                 }
                 cli.max_difficulty = d;
             }
-            "--guide-weight" => {
-                cli.guide_weight = parse_val(next_val(args, &mut i, flag)?, flag)?
-            }
             "--eval-samples" => cli.eval_samples = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--eval-budget" => cli.eval_budget = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--log-every" => cli.log_every = parse_val(next_val(args, &mut i, flag)?, flag)?,
@@ -219,7 +216,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
         );
         (bb, 0)
     };
-    
+
     let stage_horizon = |diff: u8, cap: usize| (22 + 8 * usize::from(diff)).min(cap.max(16));
 
     let synth_cfg = SynthConfig {
