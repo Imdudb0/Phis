@@ -1,10 +1,3 @@
-//! Phisharp V1 — Interface CLI (`train`, `ask`, `inspect`).
-//!
-//! Exemples :
-//!   cargo run --release -- train --out out/sharp.phis --steps 120
-//!   cargo run --release -- ask --model out/sharp.phis --file perceived.eff
-//!   cargo run --release -- inspect --model out/sharp.phis
-
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -123,6 +116,7 @@ struct TrainCliArgs {
     num_layers: usize,
     lr: f64,
     max_traj_steps: usize,
+    guide_weight: f64,
     max_difficulty: u8,
     eval_samples: usize,
     eval_budget: usize,
@@ -135,16 +129,17 @@ impl Default for TrainCliArgs {
         Self {
             out_path: PathBuf::from("out/sharp.phis"),
             resume_path: None,
-            steps: 120,
+            steps: 600,
             batch_size: 2,
             hidden_dim: 24,
-            num_layers: 2,
+            num_layers: 3,
             lr: 3e-3,
-            max_traj_steps: 14,
+            max_traj_steps: 40,
+            guide_weight: 1.2,
             max_difficulty: 3,
-            eval_samples: 4,
-            eval_budget: 60,
-            log_every: 10,
+            eval_samples: 6,
+            eval_budget: 240,
+            log_every: 20,
             seed: 0x5048_4953,
         }
     }
@@ -172,6 +167,9 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
                     return Err("--max-difficulty doit être compris entre 0 et 3".into());
                 }
                 cli.max_difficulty = d;
+            }
+            "--guide-weight" => {
+                cli.guide_weight = parse_val(next_val(args, &mut i, flag)?, flag)?
             }
             "--eval-samples" => cli.eval_samples = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--eval-budget" => cli.eval_budget = parse_val(next_val(args, &mut i, flag)?, flag)?,
@@ -223,66 +221,90 @@ fn run_train(args: &[String]) -> Result<(), String> {
         );
         (bb, 0)
     };
-
+    
     let synth_cfg = SynthConfig {
         difficulty: 0,
         min_effect_nodes: 3,
-        max_effect_nodes: 10,
+        max_effect_nodes: 12,
         ..SynthConfig::default()
     };
     let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
         .map_err(|e| e.to_string())?;
-
     let train_cfg = SubTbTrainConfig {
         learning_rate: cli.lr,
         max_trajectory_steps: cli.max_traj_steps,
+        guide_weight: cli.guide_weight,
         ..SubTbTrainConfig::default()
     };
-    let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 32, 64, cli.seed ^ 0x1234_5678);
-
+    let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 48, 96, cli.seed ^ 0x1234_5678);
     let mut last_loss = 0.0;
     let mut last_log_phi = 0.0;
     let mut current_diff = 0u8;
     let stages = usize::from(cli.max_difficulty) + 1;
+    let min_stage_steps = (cli.steps / (stages * 2)).max(15);
+    let max_stage_steps = (cli.steps / stages).max(20);
+    let mut steps_in_stage = 0usize;
+    let mut ema_res: Option<f64> = None;
+    let anneal_end = ((cli.steps as f64) * 0.75).max(1.0);
 
     println!(
-        "Démarrage training SubTB : {} pas, batch={}, curriculum 0..={}",
-        cli.steps, cli.batch_size, cli.max_difficulty
+        "Démarrage training SubTB : {} pas, batch={}, H_max={}, guide={:.2}->0, curriculum adaptatif 0..={}",
+        cli.steps, cli.batch_size, cli.max_traj_steps, cli.guide_weight, cli.max_difficulty
     );
-
     for step in 0..cli.steps {
-        let target_diff = ((step * stages) / cli.steps).min(usize::from(cli.max_difficulty)) as u8;
-        if target_diff != current_diff {
-            current_diff = target_diff;
-            synth.set_difficulty(current_diff);
-            println!("  [Curriculum] Passage au niveau de difficulté {current_diff}");
-        }
+        let progress = (step as f64 / anneal_end).clamp(0.0, 1.0);
+        let cur_guide = cli.guide_weight * (1.0 - progress);
+        trainer.set_guide_weight(cur_guide);
 
         let batch = synth.next_training_batch(cli.batch_size);
         if batch.is_empty() {
             return Err("Le synthétiseur PTGRS n'a pas pu produire de batch".into());
         }
-
         let metrics = trainer.train_step(&mut backbone, &batch);
         last_loss = metrics.mean_subtb_loss;
         last_log_phi = metrics.mean_log_phi_sharp;
         prev_steps += 1;
+        steps_in_stage += 1;
+
+        let cur_ema = match ema_res {
+            None => metrics.mean_terminal_residual,
+            Some(prev) => 0.85 * prev + 0.15 * metrics.mean_terminal_residual,
+        };
+        ema_res = Some(cur_ema);
 
         let step_num = step + 1;
         if cli.log_every > 0
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>8.4} | log_phi={:>7.3} | res={:>5.2} | |g|={:>6.3} | replay={}",
+                "  pas {:>4}/{} | diff={} | loss={:>8.4} | log_phi={:>7.3} | res={:>5.2} (ema={:>5.2}) | gw={:.2} | |g|={:>6.3} | replay={}",
                 step_num,
                 cli.steps,
                 current_diff,
                 metrics.mean_subtb_loss,
                 metrics.mean_log_phi_sharp,
                 metrics.mean_terminal_residual,
+                cur_ema,
+                cur_guide,
                 metrics.grad_norm,
                 trainer.replay_len()
             );
+        }
+
+        if current_diff < cli.max_difficulty && steps_in_stage >= min_stage_steps {
+            let threshold = 2.0 + 1.0 * f64::from(current_diff);
+            if cur_ema <= threshold || steps_in_stage >= max_stage_steps {
+                let reason = if cur_ema <= threshold {
+                    "seuil résiduel atteint"
+                } else {
+                    "patience maximale"
+                };
+                current_diff += 1;
+                synth.set_difficulty(current_diff);
+                steps_in_stage = 0;
+                ema_res = None;
+                println!("  [Curriculum] Passage au niveau {current_diff} ({reason}, ema={cur_ema:.2})");
+            }
         }
     }
 
@@ -324,15 +346,14 @@ fn run_offline_validation(
     let eval_synth_cfg = SynthConfig {
         difficulty,
         min_effect_nodes: 3,
-        max_effect_nodes: 8,
+        max_effect_nodes: 12,
         ..SynthConfig::default()
     };
     let mut eval_synth = PtgrsSynthesizer::new(eval_synth_cfg, seed).map_err(|e| e.to_string())?;
     let eval_batch = eval_synth.next_eval_batch(eval_samples);
-
     let ask_cfg = AskConfig {
         budget_steps: eval_budget,
-        max_forward_run: 16,
+        max_forward_run: 40,
         forward_temperature: 0.85,
         ..AskConfig::default()
     };
@@ -422,8 +443,8 @@ impl Default for AskCliArgs {
         Self {
             model_path: None,
             file_path: None,
-            budget_steps: 120,
-            max_forward_run: 24,
+            budget_steps: 240,
+            max_forward_run: 40,
             max_modes: 4,
             max_nodes: None,
             max_rules: 3,
