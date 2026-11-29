@@ -105,6 +105,11 @@ impl ConnectPairStats {
                         / self.total_missing_edges;
                     f[1] = (*self.obs_edge_sigs.get(&sig).unwrap_or(&0) as f64)
                         / self.total_obs_edges;
+                    if *self.obs_node_syms.get(&su).unwrap_or(&0) == 0
+                        && *self.obs_node_syms.get(&sv).unwrap_or(&0) == 0
+                    {
+                        f[4] = 1.0;
+                    }
                 }
                 let rev_exists = state
                     .edges()
@@ -815,7 +820,7 @@ fn build_tripartite_graph(
         f[12] = (out_deg[gid] as f64) / ((out_deg[gid] + 1) as f64);
         f[13] = norm_scaled;
     }
-    
+
     let s = &residual.summary;
     let has_orphan = (1..n_hyp).any(|v| {
         matches!(state.nodes()[v], NodeKind::Conc(_) | NodeKind::Var)
@@ -2224,6 +2229,11 @@ impl TrajectoryReplayBuffer {
             Some(&self.rule_elite[idx])
         }
     }
+    pub fn clear(&mut self) {
+        self.elite.clear();
+        self.rule_elite.clear();
+        self.recent.clear();
+    }
 }
 #[derive(Clone, Debug)]
 pub struct AdamOptimizer {
@@ -2428,29 +2438,16 @@ impl SubTbTrainer {
             let sample = &batch[pick];
             let step_budget = effective_traj_steps(self.cfg.max_trajectory_steps, &sample.effect);
             let h_seed = self.rng.next_u64();
-            let hot_traj = if self.rng.next_f64() < 0.5 {
-                sample_rule_primed_trajectory(
-                    backbone,
-                    &sample.effect,
-                    sample.recommended_graph_cfg.clone(),
-                    self.cfg.refutation_cfg,
-                    step_budget,
-                    self.cfg.hot_explore_temperature,
-                    self.cfg.hot_explore_epsilon,
-                    h_seed,
-                )
-            } else {
-                sample_on_policy_trajectory(
-                    backbone,
-                    &sample.effect,
-                    sample.recommended_graph_cfg.clone(),
-                    self.cfg.refutation_cfg,
-                    step_budget,
-                    self.cfg.hot_explore_temperature,
-                    self.cfg.hot_explore_epsilon,
-                    h_seed,
-                )
-            };
+            let hot_traj = sample_rule_primed_trajectory(
+                backbone,
+                &sample.effect,
+                sample.recommended_graph_cfg.clone(),
+                self.cfg.refutation_cfg,
+                step_budget,
+                self.cfg.hot_explore_temperature,
+                self.cfg.hot_explore_epsilon,
+                h_seed,
+            );
             self.replay.push(hot_traj.clone());
             trajectories.push(hot_traj);
         }
@@ -2596,5 +2593,8 @@ impl SubTbTrainer {
 
     pub fn set_epsilon_uniform(&mut self, eps: f64) {
         self.cfg.epsilon_uniform = eps.clamp(0.0, 1.0);
+    }
+    pub fn clear_replay(&mut self) {
+        self.replay.clear();
     }
 }
