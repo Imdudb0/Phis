@@ -40,6 +40,7 @@ pub struct RefutationConfig {
     pub mask_weight: f64,
     pub ablation_weight: f64,
     pub parasitic_rule_penalty: f64,
+    pub dead_element_penalty: f64,
     pub non_normal_penalty: f64,
     pub max_masks: usize,
     pub mask_radius: usize,
@@ -51,13 +52,14 @@ pub struct RefutationConfig {
 impl Default for RefutationConfig {
     fn default() -> Self {
         Self {
-            alpha: 2.5,
-            beta: 3.0,
-            lambda: 0.12,
+            alpha: 3.5,
+            beta: 10.0,
+            lambda: 0.15,
             mask_weight: 0.55,
             ablation_weight: 0.45,
-            parasitic_rule_penalty: 1.2,
-            non_normal_penalty: 1.5,
+            parasitic_rule_penalty: 0.6,
+            dead_element_penalty: 2.0,
+            non_normal_penalty: 1.0,
             max_masks: 8,
             mask_radius: 0,
             ablation_epsilon: 1e-6,
@@ -69,6 +71,29 @@ impl Default for RefutationConfig {
             },
         }
     }
+}
+fn count_refuted_elements(h: &HypothesisGraph, rule_reports: &[RuleAblationReport]) -> usize {
+    let bad_rules: BTreeSet<NodeId> = rule_reports
+        .iter()
+        .filter(|r| r.status != RuleStatus::Necessary)
+        .map(|r| r.rule_node)
+        .collect();
+    let mut bad_nodes: BTreeSet<NodeId> = bad_rules.clone();
+    for v in 1..h.node_count() {
+        if let Some(r) = h.owner_rule(v) {
+            if bad_rules.contains(&r) {
+                bad_nodes.insert(v);
+            }
+        } else if h.total_degree(v) == 0 {
+            bad_nodes.insert(v);
+        }
+    }
+    let bad_edges = h
+        .edges()
+        .iter()
+        .filter(|e| bad_nodes.contains(&e.src) || bad_nodes.contains(&e.dst))
+        .count();
+    bad_nodes.len() + bad_edges
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleStatus {
@@ -140,10 +165,13 @@ pub fn evaluate_phi_sharp(
     let stab_ref = cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score
         - (parasitic_count as f64) * cfg.parasitic_rule_penalty
         - term_penalty;
+    let refuted_elems = count_refuted_elements(h, &rule_reports);
     let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
     let effective_res = residual.norm.min(max_eff_res);
-    let log_phi_sharp =
-        -cfg.alpha * effective_res + cfg.beta * stab_ref - cfg.lambda * structural_complexity;
+    let log_phi_sharp = -cfg.alpha * effective_res
+        + cfg.beta * stab_ref
+        - cfg.lambda * structural_complexity
+        - cfg.dead_element_penalty * (refuted_elems as f64);
     let phi_sharp = log_phi_sharp.clamp(-500.0, 500.0).exp();
     RefutationReport {
         outcome,
