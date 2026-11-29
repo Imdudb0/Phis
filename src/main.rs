@@ -185,21 +185,21 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
           "--learned-pb" => cli.uniform_pb = false,
           "--epsilon" => cli.epsilon = parse_val(next_val(args, &mut i, flag)?, flag)?,
           "--pure-micro" => {
-              cli.pure_micro = true;
-              cli.uniform_pb = true;
-              cli.guided_prob = 0.0;
-              cli.max_difficulty = 0;
-              cli.hidden_dim = 12;
-              cli.num_layers = 1;
-              cli.batch_size = 4;
-              cli.steps = 600;
-              cli.max_traj_steps = 14;
-              cli.epsilon = 0.15;
-              cli.lr = 3e-3;
-              cli.log_every = 50;
-              cli.eval_samples = 6;
-              cli.eval_budget = 80;
-          }
+                cli.pure_micro = true;
+                cli.uniform_pb = true;
+                cli.guided_prob = 0.0;
+                cli.max_difficulty = 0;
+                cli.hidden_dim = 12;
+                cli.num_layers = 1;
+                cli.batch_size = 4;
+                cli.steps = 1500;
+                cli.max_traj_steps = 18;
+                cli.epsilon = 0.15;
+                cli.lr = 3e-3;
+                cli.log_every = 100;
+                cli.eval_samples = 6;
+                cli.eval_budget = 120;
+            }
             "--eval-samples" => cli.eval_samples = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--eval-budget" => cli.eval_budget = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--log-every" => cli.log_every = parse_val(next_val(args, &mut i, flag)?, flag)?,
