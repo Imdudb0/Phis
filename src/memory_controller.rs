@@ -820,7 +820,20 @@ impl AskController {
             if stats.steps_used >= self.cfg.budget_steps {
                 break;
             }
-            let target_back = self.compute_backtrack_depth(eval_residual_norm, &state, hit_dead_end);
+            
+            let obs_scale = (obs.node_count() + obs.edge_count()).max(1) as f64;
+            let rel_residual = eval_residual_norm / obs_scale;
+            let should_restart = !hit_dead_end && rel_residual > 0.85 && state.potential() > self.cfg.max_backtrack_steps;
+            if should_restart {
+                state = HypothesisGraph::new(graph_cfg.clone());
+                trajectory.clear();
+                stats.full_restarts += 1;
+                continue;
+            }
+            let target_back = self
+                .compute_backtrack_depth(eval_residual_norm, &state, hit_dead_end)
+                .min(self.cfg.max_backtrack_steps.max(1));
+
             let mut stepped_back = 0usize;
             while stepped_back < target_back
                 && stats.steps_used < self.cfg.budget_steps
@@ -893,10 +906,7 @@ impl AskController {
             .max_backtrack_steps
             .saturating_sub(self.cfg.min_backtrack_steps) as f64;
         let raw = (self.cfg.min_backtrack_steps as f64 + span * ratio).ceil() as usize;
-        if residual_norm > 2.0 * scale {
-            max_possible
-        } else {
-            raw.clamp(1, max_possible)
-        }
+        
+        raw.clamp(1, max_possible)
     }
 }
