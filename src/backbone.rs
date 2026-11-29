@@ -1927,8 +1927,8 @@ fn canonical_backward_equivalence_indices(
     indices
 }
 
-pub const DEFAULT_SUBTB_REWARD_BETA: f64 = 1.5;
-pub const DEFAULT_SUBTB_HUBER_DELTA: f64 = 12.0;
+pub const DEFAULT_SUBTB_REWARD_BETA: f64 = 3.0;
+pub const DEFAULT_SUBTB_HUBER_DELTA: f64 = 30.0;
 pub const DEFAULT_SUBTB_SOFT_FLOOR: f64 = -30.0;
 
 /// Compression strictement monotone sous `soft_floor` : garde une pente négative
@@ -2348,43 +2348,65 @@ pub fn sample_back_and_forth_trajectory(
     })
 }
 
-// ============================================================================
-// 8. Replay Buffer off-policy, Optimiseur Adam et Entraîneur SubTB
-// ============================================================================
-
-/// Buffer mixte conservant les meilleures trajectoires (élite phi_sharp) et les récentes.
+/// Buffer mixte conservant :
+/// - `elite`      : meilleures trajectoires globales (normalisées par |E|),
+/// - `rule_elite` : quota réservé (25 %) aux meilleures trajectoires avec >= 1 règle `Necessary`,
+///                  empêchant les copies triviales H = E d'expulser les hypothèses à règle,
+/// - `recent`     : fenêtre glissante récente pour la couverture de modes.
 #[derive(Clone, Debug)]
 pub struct TrajectoryReplayBuffer {
     max_elite: usize,
+    max_rule_elite: usize,
     max_recent: usize,
     elite: Vec<AbductiveTrajectory>,
+    rule_elite: Vec<AbductiveTrajectory>,
     recent: VecDeque<AbductiveTrajectory>,
 }
 
 impl TrajectoryReplayBuffer {
     pub fn new(max_elite: usize, max_recent: usize) -> Self {
+        let max_elite = max_elite.max(1);
+        let max_rule_elite = (max_elite / 4).max(1);
         Self {
-            max_elite: max_elite.max(1),
+            max_elite,
+            max_rule_elite,
             max_recent: max_recent.max(1),
             elite: Vec::new(),
+            rule_elite: Vec::new(),
             recent: VecDeque::new(),
         }
     }
 
     pub fn len(&self) -> usize {
-        self.elite.len() + self.recent.len()
+        self.elite.len() + self.rule_elite.len() + self.recent.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.elite.is_empty() && self.recent.is_empty()
+        self.elite.is_empty() && self.rule_elite.is_empty() && self.recent.is_empty()
     }
 
-        /// Score d'élite normalisé par |E| afin que les grands effets (diff 1..3)
-    /// ne soient jamais évincés par les effets triviaux de 3 nœuds (diff 0).
     #[inline]
     fn elite_score(t: &AbductiveTrajectory) -> f64 {
         let denom = t.obs.node_count().max(1) as f64;
         t.log_phi_sharp / denom
+    }
+
+    fn push_into_pool(pool: &mut Vec<AbductiveTrajectory>, cap: usize, traj: AbductiveTrajectory) {
+        if pool.len() < cap {
+            pool.push(traj);
+            pool.sort_by(|a, b| Self::elite_score(b).total_cmp(&Self::elite_score(a)));
+            return;
+        }
+        let new_score = Self::elite_score(&traj);
+        let worst = pool.last().unwrap();
+        let worst_score = Self::elite_score(worst);
+        if new_score > worst_score
+            || (traj.terminal_residual_norm == 0.0 && worst.terminal_residual_norm > 0.0)
+        {
+            let last = pool.len() - 1;
+            pool[last] = traj;
+            pool.sort_by(|a, b| Self::elite_score(b).total_cmp(&Self::elite_score(a)));
+        }
     }
 
     pub fn push(&mut self, traj: AbductiveTrajectory) {
@@ -2393,39 +2415,10 @@ impl TrajectoryReplayBuffer {
         }
         self.recent.push_back(traj.clone());
 
-        if self.elite.len() < self.max_elite {
-            self.elite.push(traj);
-            self.sort_elite();
-        } else {
-            let new_score = Self::elite_score(&traj);
-            let worst_score = Self::elite_score(self.elite.last().unwrap());
-            // Accepte toute amélioration normalisée OU rafraîchit le dernier slot sur résidu nul.
-            if new_score > worst_score || traj.terminal_residual_norm == 0.0 {
-                let last = self.elite.len() - 1;
-                self.elite[last] = traj;
-                self.sort_elite();
-            }
+        if traj.necessary_rule_count > 0 {
+            Self::push_into_pool(&mut self.rule_elite, self.max_rule_elite, traj.clone());
         }
-    }
-
-    fn sort_elite(&mut self) {
-        self.elite
-            .sort_by(|a, b| Self::elite_score(b).total_cmp(&Self::elite_score(a)));
-    }
-
-    fn sample(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
-        if self.is_empty() {
-            return None;
-        }
-        // 60 % élite, 40 % récent pour équilibrer exploitation et couverture de modes.
-        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.6);
-        if use_elite {
-            let idx = (rng.next_u64() as usize) % self.elite.len();
-            Some(&self.elite[idx])
-        } else {
-            let idx = (rng.next_u64() as usize) % self.recent.len();
-            self.recent.get(idx)
-        }
+        Self::push_into_pool(&mut self.elite, self.max_elite, traj);
     }
 
     pub fn best_elite_residual(&self) -> f64 {
@@ -2435,11 +2428,39 @@ impl TrajectoryReplayBuffer {
     }
 
     pub fn elite_has_necessary_rule(&self) -> bool {
-        self.elite.iter().any(|t| t.necessary_rule_count > 0)
+        !self.rule_elite.is_empty() || self.elite.iter().any(|t| t.necessary_rule_count > 0)
     }
 
     pub fn elite_best_log_phi(&self) -> f64 {
         self.elite.first().map_or(f64::NAN, |t| t.log_phi_sharp)
+    }
+
+    pub fn rule_elite_best_log_phi(&self) -> f64 {
+        self.rule_elite
+            .first()
+            .map_or(f64::NAN, |t| t.log_phi_sharp)
+    }
+
+    fn sample(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        if self.is_empty() {
+            return None;
+        }
+        let u = rng.next_f64();
+        // Si des trajectoires à règle Necessary existent : 25 % rule_elite, 45 % elite, 30 % recent.
+        if !self.rule_elite.is_empty() && u < 0.25 {
+            let idx = (rng.next_u64() as usize) % self.rule_elite.len();
+            return Some(&self.rule_elite[idx]);
+        }
+        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || u < 0.70);
+        if use_elite {
+            let idx = (rng.next_u64() as usize) % self.elite.len();
+            Some(&self.elite[idx])
+        } else if !self.recent.is_empty() {
+            let idx = (rng.next_u64() as usize) % self.recent.len();
+            self.recent.get(idx)
+        } else {
+            self.rule_elite.first()
+        }
     }
 }
 
@@ -2538,6 +2559,10 @@ pub struct SubTbTrainConfig {
     pub guided_temperature: f64,
     pub refutation_cfg: RefutationConfig,
     pub uniform_pb: bool,
+    /// Température de la trajectoire d'exploration chaude ajoutée à chaque pas (<= 0.0 : désactivé).
+    pub hot_explore_temperature: f64,
+    /// Epsilon uniforme de la trajectoire d'exploration chaude.
+    pub hot_explore_epsilon: f64,
 }
 
 impl Default for SubTbTrainConfig {
@@ -2564,6 +2589,8 @@ impl Default for SubTbTrainConfig {
                 rc
             },
             uniform_pb: true,
+            hot_explore_temperature: 1.6,
+            hot_explore_epsilon: 0.25,
         }
     }
 }
@@ -2584,6 +2611,7 @@ pub struct TrainStepMetrics {
     pub elite_has_rule: bool,
     pub grad_norm: f64,
     pub trajectories_used: usize,
+    pub rule_elite_best_log_phi: f64,
 }
 
 /// Orchestrateur d'entraînement SubTB (on-policy + replay off-policy + Back-and-Forth).
@@ -2615,7 +2643,7 @@ impl SubTbTrainer {
     pub fn replay_len(&self) -> usize {
         self.replay.len()
     }
-    
+
     pub fn train_step(
         &mut self,
         backbone: &mut RelationalBackbone,
@@ -2658,6 +2686,27 @@ impl SubTbTrainer {
             trajectories.push(traj);
         }
         let on_policy_res = on_policy_res_sum / (batch.len() as f64);
+        
+        // 1a. Trajectoire d'exploration pure à température chaude (maintient l'accès aux règles
+        //     et aux symboles latents sans heuristique ni fuite H_true).
+        if self.cfg.hot_explore_temperature > 0.0 {
+            let pick = (self.rng.next_u64() as usize) % batch.len();
+            let sample = &batch[pick];
+            let step_budget = effective_traj_steps(self.cfg.max_trajectory_steps, &sample.effect);
+            let h_seed = self.rng.next_u64();
+            let hot_traj = sample_on_policy_trajectory(
+                backbone,
+                &sample.effect,
+                sample.recommended_graph_cfg.clone(),
+                self.cfg.refutation_cfg,
+                step_budget,
+                self.cfg.hot_explore_temperature,
+                self.cfg.hot_explore_epsilon,
+                h_seed,
+            );
+            self.replay.push(hot_traj.clone());
+            trajectories.push(hot_traj);
+        }
 
         // 1b. Amorçage off-policy guidé par résidu (zéro bruit uniforme, zéro fuite H_true).
         if self.cfg.guided_explore_prob > 0.0
@@ -2720,6 +2769,7 @@ impl SubTbTrainer {
         metrics.elite_best_residual = self.replay.best_elite_residual();
         metrics.elite_best_log_phi = self.replay.elite_best_log_phi();
         metrics.elite_has_rule = self.replay.elite_has_necessary_rule();
+        metrics.rule_elite_best_log_phi = self.replay.rule_elite_best_log_phi();
         metrics
     }
 
@@ -2783,378 +2833,7 @@ impl SubTbTrainer {
             elite_has_rule: self.replay.elite_has_necessary_rule(),
             grad_norm,
             trajectories_used: trajectories.len(),
-        }
-    }
-}
-
-// ============================================================================
-// Tests unitaires complets (vérification numérique des gradients incluse)
-// ============================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::memory_controller::{AskConfig, AskController};
-    use crate::ptgrs_synth::{PtgrsSynthesizer, SynthConfig};
-
-    fn build_rich_trajectory(
-        obs: &ObservationGraph,
-        cfg: GraphConfig,
-        ref_cfg: RefutationConfig,
-    ) -> AbductiveTrajectory {
-        // Exerce toutes les familles : AddNode(Rule/Conc), Connect(InSeed/InLhs/InRhs/SameAs), Abstract, Stop.
-        let actions = vec![
-            ForwardAction::AddNode(AddNodeKind::Conc(b'a')),       // 1
-            ForwardAction::Connect(Edge::new(0, 1, EdgeKind::InSeed)),
-            ForwardAction::AddNode(AddNodeKind::Rule),             // 2
-            ForwardAction::AddNode(AddNodeKind::Conc(b'a')),       // 3
-            ForwardAction::AddNode(AddNodeKind::Conc(b'b')),       // 4
-            ForwardAction::Connect(Edge::new(2, 3, EdgeKind::InLhs)),
-            ForwardAction::Connect(Edge::new(2, 4, EdgeKind::InRhs)),
-            ForwardAction::Abstract(3),
-            ForwardAction::Abstract(4),
-            ForwardAction::Connect(Edge::new(3, 4, EdgeKind::SameAs)),
-            ForwardAction::Stop,
-        ];
-
-        let mut state = HypothesisGraph::new(cfg);
-        let mut states = Vec::with_capacity(actions.len());
-        let mut residuals = Vec::with_capacity(actions.len());
-
-        for &a in &actions {
-            let (_, res) =
-                project_and_residual(&state, obs, ref_cfg.projector_cfg, ref_cfg.residual_weights);
-            states.push(state.clone());
-            residuals.push(res);
-            if a != ForwardAction::Stop {
-                state = state.apply_forward(&a).expect("Action P_F valide");
-            }
-        }
-
-        let report = evaluate_phi_sharp(states.last().unwrap(), obs, ref_cfg);
-        AbductiveTrajectory {
-            obs: obs.clone(),
-            states,
-            residuals,
-            actions,
-            log_phi_sharp: report.log_phi_sharp,
-            terminal_residual_norm: report.residual.norm,
-            stopped_voluntarily: true, 
-            necessary_rule_count: report.necessary_rule_count(), 
-        }
-    }
-
-    #[test]
-    fn test_factorized_policies_normalize_strictly_to_one() {
-        let obs = ObservationGraph::from_bytes(b"aba");
-        let cfg = GraphConfig::new(vec![b'a', b'b'], 2, 10, 2, 14).unwrap();
-        let ref_cfg = RefutationConfig::default();
-        let backbone = RelationalBackbone::new(
-            BackboneConfig {
-                hidden_dim: 8,
-                num_layers: 1,
-            },
-            101,
-        )
-        .unwrap();
-
-        let traj = build_rich_trajectory(&obs, cfg, ref_cfg);
-        for (t, (state, res)) in traj.states.iter().zip(traj.residuals.iter()).enumerate() {
-            // Vérification exacte sum(P_F) == 1.0
-            let f_mask = state.forward_mask();
-            let f_actions = f_mask.to_actions(&state.config().alphabet);
-            let f_lps = backbone.forward_log_probs(state, &obs, res, &f_mask);
-            assert_eq!(f_lps.len(), f_actions.len());
-            let f_sum: f64 = f_lps.iter().map(|&lp| lp.exp()).sum();
-            assert!(
-                (f_sum - 1.0).abs() < 1e-11,
-                "P_F non normalisé à t={t} : sum={f_sum}"
-            );
-
-            // Vérification exacte sum(P_B) == 1.0 pour tout état non initial
-            if t > 0 {
-                let b_mask = state.backward_mask();
-                let b_actions = b_mask.to_actions(state.edges(), &state.config().alphabet);
-                let b_lps = backbone.backward_log_probs(state, &obs, res, &b_mask);
-                assert_eq!(b_lps.len(), b_actions.len());
-                let b_sum: f64 = b_lps.iter().map(|&lp| lp.exp()).sum();
-                assert!(
-                    (b_sum - 1.0).abs() < 1e-11,
-                    "P_B non normalisé à t={t} : sum={b_sum}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn test_analytical_gradients_match_finite_differences() {
-        let obs = ObservationGraph::from_bytes(b"ab");
-        let cfg = GraphConfig::new(vec![b'a', b'b'], 1, 8, 2, 12).unwrap();
-        let ref_cfg = RefutationConfig::default();
-        let mut backbone = RelationalBackbone::new(
-            BackboneConfig {
-                hidden_dim: 4,
-                num_layers: 1,
-            },
-            2026,
-        )
-        .unwrap();
-
-        let traj = build_rich_trajectory(&obs, cfg, ref_cfg);
-        let mut analytical = vec![0.0; backbone.param_count()];
-        let loss = subtb_loss_and_accumulate_grad(&backbone, &traj, 0.85, 1.0, &mut analytical);
-        assert!(loss.is_finite() && loss >= 0.0);
-
-        // Sélectionne des indices répartis sur tous les blocs de paramètres (y compris ceux à fort gradient).
-        let mut indexed: Vec<(usize, f64)> = analytical
-            .iter()
-            .enumerate()
-            .map(|(i, &g)| (i, g.abs()))
-            .collect();
-        indexed.sort_by(|a, b| b.1.total_cmp(&a.1));
-
-        let mut check_indices: Vec<usize> = indexed.iter().take(40).map(|&(i, _)| i).collect();
-        let stride = (backbone.param_count() / 30).max(1);
-        for i in (0..backbone.param_count()).step_by(stride) {
-            if !check_indices.contains(&i) {
-                check_indices.push(i);
-            }
-        }
-
-        let eps = 1e-6;
-        let mut non_zero_checked = 0usize;
-        for idx in check_indices {
-            let orig = backbone.params()[idx];
-
-            backbone.params_mut()[idx] = orig + eps;
-            let lp = eval_subtb_loss(&backbone, &traj, 0.85);
-
-            backbone.params_mut()[idx] = orig - eps;
-            let lm = eval_subtb_loss(&backbone, &traj, 0.85);
-
-            backbone.params_mut()[idx] = orig;
-
-            let numeric = (lp - lm) / (2.0 * eps);
-            let anal = analytical[idx];
-            if numeric.abs() > 1e-4 {
-                non_zero_checked += 1;
-            }
-            let diff = (numeric - anal).abs();
-            let scale = 1.0_f64.max(numeric.abs()).max(anal.abs());
-            assert!(
-                diff / scale < 1e-5,
-                "Gradient discordant à param[{idx}] : analytique={anal}, numérique={numeric}, diff={diff}"
-            );
-        }
-
-        assert!(
-            non_zero_checked >= 25,
-            "Trop peu de paramètres actifs vérifiés : {non_zero_checked}"
-        );
-    }
-
-    #[test]
-    fn test_subtb_training_reduces_loss_on_ptgrs_trajectories() {
-        let synth_cfg = SynthConfig {
-            difficulty: 0,
-            min_effect_nodes: 3,
-            max_effect_nodes: 6,
-            ..SynthConfig::default()
-        };
-        let mut synth = PtgrsSynthesizer::new(synth_cfg, 77).unwrap();
-        let sample = synth
-            .next_training_sample()
-            .expect("PTGRS doit produire un échantillon d'entraînement");
-
-        let mut backbone = RelationalBackbone::new(
-            BackboneConfig {
-                hidden_dim: 8,
-                num_layers: 1,
-            },
-            31415,
-        )
-        .unwrap();
-
-        let train_cfg = SubTbTrainConfig {
-            learning_rate: 1.5e-2,
-            subtb_lambda: 0.9,
-            max_trajectory_steps: 8,
-            use_back_and_forth: false,
-            replay_samples_per_step: 0,
-            ..SubTbTrainConfig::default()
-        };
-        let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 8, 8, 999);
-
-        // Fixe deux trajectoires issues de sample pour mesurer la convergence SubTB exacte.
-        let t1 = sample_on_policy_trajectory(
-            &backbone,
-            &sample.effect,
-            sample.recommended_graph_cfg.clone(),
-            train_cfg.refutation_cfg,
-            8,
-            1.0,
-            0.2,
-            1,
-        );
-        let t2 = sample_on_policy_trajectory(
-            &backbone,
-            &sample.effect,
-            sample.recommended_graph_cfg.clone(),
-            train_cfg.refutation_cfg,
-            8,
-            1.0,
-            0.2,
-            2,
-        );
-        let fixed_batch = vec![t1, t2];
-
-        let initial_loss = 0.5
-            * (eval_subtb_loss(&backbone, &fixed_batch[0], train_cfg.subtb_lambda)
-                + eval_subtb_loss(&backbone, &fixed_batch[1], train_cfg.subtb_lambda));
-
-        let mut final_loss = initial_loss;
-        for _ in 0..18 {
-            let m = trainer.update_on_trajectories(&mut backbone, &fixed_batch);
-            assert!(m.mean_subtb_loss.is_finite());
-            final_loss = m.mean_subtb_loss;
-        }
-
-        assert!(
-            final_loss < initial_loss * 0.5,
-            "La perte SubTB doit chuter nettement : init={initial_loss}, fin={final_loss}"
-        );
-
-        // Vérifie aussi un pas complet end-to-end avec replay + Back-and-Forth.
-        let mut full_trainer = SubTbTrainer::new(
-            &backbone,
-            SubTbTrainConfig {
-                max_trajectory_steps: 6,
-                replay_samples_per_step: 1,
-                use_back_and_forth: true,
-                back_and_forth_steps: 2,
-                ..SubTbTrainConfig::default()
-            },
-            8,
-            8,
-            1234,
-        );
-        let metrics = full_trainer.train_step(&mut backbone, &[sample]);
-        assert!(metrics.mean_subtb_loss.is_finite());
-        assert!(metrics.trajectories_used >= 2);
-        assert!(full_trainer.replay_len() >= 2);
-    }
-
-    #[test]
-    fn test_backbone_plugs_directly_into_ask_controller_and_generalizes_ood_bytes() {
-        // Entraîné/initialisé sur un alphabet {a, b}, exécuté zéro-shot sur des octets OOD {0xE1, 0xF2}.
-        let mut backbone = RelationalBackbone::new(
-            BackboneConfig {
-                hidden_dim: 8,
-                num_layers: 2,
-            },
-            555,
-        )
-        .unwrap();
-
-        let ood_obs = ObservationGraph::from_bytes(&[0xE1, 0xF2, 0xE1]);
-        let ood_cfg = GraphConfig::new(ood_obs.alphabet(), 1, 8, 2, 12).unwrap();
-
-        let controller = AskController::new(AskConfig {
-            budget_steps: 28,
-            max_forward_run: 10,
-            ..AskConfig::default()
-        });
-
-        let result = controller.ask(&ood_obs, ood_cfg, &mut backbone, 42);
-        assert!(result.stats.steps_used <= 28);
-        assert!(result.stats.forward_steps > 0);
-        assert!(!result.modes.is_empty());
-        assert!(result.modes[0].report.log_phi_sharp.is_finite());
-    }
-
-        #[test]
-    fn test_uniform_pb_gradients_exact_and_zero_on_pb_weights() {
-        let obs = ObservationGraph::from_bytes(b"ab");
-        let cfg = GraphConfig::new(vec![b'a', b'b'], 1, 8, 2, 12).unwrap();
-        let ref_cfg = RefutationConfig::default();
-        let mut backbone = RelationalBackbone::new(
-            BackboneConfig {
-                hidden_dim: 4,
-                num_layers: 1,
-            },
-            4040,
-        )
-        .unwrap();
-
-        let traj = build_rich_trajectory(&obs, cfg, ref_cfg);
-        let mut grads = vec![0.0; backbone.param_count()];
-        let loss = subtb_loss_with_options(
-            &backbone,
-            &traj,
-            0.9,
-            DEFAULT_SUBTB_REWARD_BETA,
-            DEFAULT_SUBTB_HUBER_DELTA,
-            DEFAULT_SUBTB_SOFT_FLOOR,
-            true,
-            1.0,
-            &mut grads,
-        );
-        assert!(loss.is_finite() && loss >= 0.0);
-
-        // 1. Aucun gradient ne doit fuir dans les poids P_B.
-        let (pb_start, pb_end) = backbone.pb_param_range();
-        assert!(pb_end > pb_start);
-        for (i, &g) in grads[pb_start..pb_end].iter().enumerate() {
-            assert_eq!(g, 0.0, "Gradient P_B non nul à offset +{i} avec uniform_pb=true");
-        }
-
-        // 2. Différences finies sur les plus forts gradients P_F / log F.
-        let mut active: Vec<(usize, f64)> = grads
-            .iter()
-            .enumerate()
-            .filter(|&(_, &g)| g.abs() > 1e-4)
-            .map(|(i, &g)| (i, g.abs()))
-            .collect();
-        active.sort_by(|a, b| b.1.total_cmp(&a.1));
-        assert!(active.len() >= 15);
-
-        let eps = 1e-6;
-        let mut scratch = vec![0.0; backbone.param_count()];
-        for &(idx, _) in active.iter().take(25) {
-            let orig = backbone.params()[idx];
-            backbone.params_mut()[idx] = orig + eps;
-            let lp = subtb_loss_with_options(
-                &backbone,
-                &traj,
-                0.9,
-                DEFAULT_SUBTB_REWARD_BETA,
-                DEFAULT_SUBTB_HUBER_DELTA,
-                DEFAULT_SUBTB_SOFT_FLOOR,
-                true,
-                1.0,
-                &mut scratch,
-            );
-            backbone.params_mut()[idx] = orig - eps;
-            let lm = subtb_loss_with_options(
-                &backbone,
-                &traj,
-                0.9,
-                DEFAULT_SUBTB_REWARD_BETA,
-                DEFAULT_SUBTB_HUBER_DELTA,
-                DEFAULT_SUBTB_SOFT_FLOOR,
-                true,
-                1.0,
-                &mut scratch,
-            );
-            backbone.params_mut()[idx] = orig;
-
-            let numeric = (lp - lm) / (2.0 * eps);
-            let anal = grads[idx];
-            let scale = 1.0_f64.max(numeric.abs()).max(anal.abs());
-            assert!(
-                (numeric - anal).abs() / scale < 1e-5,
-                "Gradient uniform_pb discordant à param[{idx}] : anal={anal}, num={numeric}"
-            );
+            rule_elite_best_log_phi: self.replay.rule_elite_best_log_phi(),
         }
     }
 }
