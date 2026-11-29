@@ -4,8 +4,7 @@ use crate::hypothesis_graph::{
     AddNodeKind, BackwardAction, BackwardMask, CanonicalKey, Edge, EdgeKind, ForwardAction,
     ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind, SymbolId,
 };
-use crate::memory_controller::{AbductivePolicy, MaskedForwardView};
-
+use crate::memory_controller::{AbductivePolicy, MaskedForwardView, ResidualGuidedHeuristicPolicy};
 use crate::projector::{
     NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual,
 };
@@ -2171,10 +2170,7 @@ impl SubTbTrainer {
     pub fn replay_len(&self) -> usize {
         self.replay.len()
     }
-    pub fn set_guide_weight(&mut self, weight: f64) {
-        self.cfg.guide_weight = weight.max(0.0);
-    }
-        pub fn set_max_trajectory_steps(&mut self, max_steps: usize) {
+    pub fn set_max_trajectory_steps(&mut self, max_steps: usize) {
         self.cfg.max_trajectory_steps = max_steps.max(4);
     }
 
