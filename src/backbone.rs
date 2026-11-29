@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::hypothesis_graph::{
     AddNodeKind, BackwardAction, BackwardMask, CanonicalKey, Edge, EdgeKind, ForwardAction,
-    ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind, SymbolId,
+    ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind, SymbolId, Block
 };
 use crate::memory_controller::{AbductivePolicy, MaskedForwardView, ResidualGuidedHeuristicPolicy};
 use crate::projector::{
@@ -379,7 +379,15 @@ fn run_local_search_gfn(
         let span = max_back_steps.min(cur_pot).max(1);
         // Alterne ajustements locaux (1..=3) et décrochages plus profonds (1..=span)
         let k_hi = if iter % 2 == 0 { span.min(3) } else { span };
-        let back_k = 1 + ((rng.next_u64() as usize) % k_hi);
+        let back_k = match iter % 3 {
+            0 => 1 + ((rng.next_u64() as usize) % cur_pot.min(3).max(1)),
+            1 => 1 + ((rng.next_u64() as usize) % max_back_steps.min(cur_pot).max(1)),
+            _ => {
+                let lo = (cur_pot / 3).max(1);
+                let hi = cur_pot.max(lo);
+                lo + ((rng.next_u64() as usize) % (hi - lo + 1))
+            }
+        };
 
         let mut best_prop: Option<AbductiveTrajectory> = None;
         for _ in 0..proposals_per_iter.max(1) {
@@ -990,14 +998,41 @@ fn build_tripartite_graph(
         f[12] = (out_deg[obs_offset + u] as f64) / ((out_deg[obs_offset + u] + 1) as f64);
         f[13] = norm_scaled;
     }
+    let mut rule_lhs_cnt = vec![0usize; n_hyp];
+    let mut rule_rhs_cnt = vec![0usize; n_hyp];
+    for &e in state.edges() {
+        match e.kind {
+            EdgeKind::InLhs => rule_lhs_cnt[e.src] += 1,
+            EdgeKind::InRhs => rule_rhs_cnt[e.src] += 1,
+            _ => {}
+        }
+    }
     for (v, &kind) in state.nodes().iter().enumerate() {
         let gid = hyp_offset + v;
         let f = &mut node_feats[gid];
         match kind {
             NodeKind::Seed => f[1] = 1.0,
-            NodeKind::Rule => f[2] = 1.0,
-            NodeKind::Conc(_) => f[3] = 1.0,
-            NodeKind::Var => f[4] = 1.0,
+            NodeKind::Rule => {
+                f[2] = 1.0;
+                let lc = rule_lhs_cnt[v] as f64;
+                let rc = rule_rhs_cnt[v] as f64;
+                f[6] = lc / (lc + 2.0);
+                f[7] = rc / (rc + 2.0);
+                f[8] = f64::from(u8::from(rule_lhs_cnt[v] > 0 && rule_rhs_cnt[v] > 0));
+            }
+            NodeKind::Conc(_) | NodeKind::Var => {
+                if kind == NodeKind::Var {
+                    f[4] = 1.0;
+                } else {
+                    f[3] = 1.0;
+                }
+                match state.membership(v) {
+                    Some(Block::Seed) => f[6] = 1.0,
+                    Some(Block::RuleLhs(_)) => f[7] = 1.0,
+                    Some(Block::RuleRhs(_)) => f[8] = 1.0,
+                    None => {}
+                }
+            }
         }
         let has_mem = state.membership(v).is_some();
         f[9] = f64::from(u8::from(has_mem));
@@ -2108,7 +2143,9 @@ impl AdamOptimizer {
 pub struct TrainStepMetrics {
     pub mean_subtb_loss: f64,
     pub mean_log_phi_sharp: f64,
+    pub best_log_phi_sharp: f64,
     pub mean_terminal_residual: f64,
+    pub exact_trajectories: usize,
     pub grad_norm: f64,
     pub trajectories_used: usize,
 }
@@ -2133,15 +2170,15 @@ impl Default for SubTbTrainConfig {
         Self {
             learning_rate: 3e-3,
             subtb_lambda: 0.9,
-            max_trajectory_steps: 24,
+            max_trajectory_steps: 26,
             sample_temperature: 1.05,
-            epsilon_uniform: 0.025,
+            epsilon_uniform: 0.03,
             replay_samples_per_step: 2,
             use_back_and_forth: true,
-            back_and_forth_steps: 6,
-            ls_iterations: 3,
+            back_and_forth_steps: 8,
+            ls_iterations: 4,
             ls_proposals_per_iter: 2,
-            ls_metropolis_temp: 1.0,
+            ls_metropolis_temp: 1.5,
             refutation_cfg: RefutationConfig::default(),
         }
     }
@@ -2261,6 +2298,8 @@ impl SubTbTrainer {
         let mut total_loss = 0.0;
         let mut total_log_phi = 0.0;
         let mut total_res = 0.0;
+        let mut best_log_phi = 0.0;
+        let mut exact_trajectories = 0;
         let fl_alpha = self.cfg.refutation_cfg.alpha;
         for traj in trajectories {
             let loss = subtb_loss_and_accumulate_grad(
@@ -2274,12 +2313,16 @@ impl SubTbTrainer {
             total_loss += loss;
             total_log_phi += traj.log_phi_sharp;
             total_res += traj.terminal_residual_norm;
+            best_log_phi = best_log_phi.max(traj.log_phi_sharp);
+            if traj.terminal_residual_norm <= 1e-9 { exact_trajectories += 1; }
         }
         let grad_norm = self.optimizer.step(backbone.params_mut(), &grads);
         TrainStepMetrics {
             mean_subtb_loss: total_loss * inv_n,
+            best_log_phi_sharp: best_log_phi,
             mean_log_phi_sharp: total_log_phi * inv_n,
             mean_terminal_residual: total_res * inv_n,
+            exact_trajectories,
             grad_norm,
             trajectories_used: trajectories.len(),
         }
