@@ -579,26 +579,11 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
     fn score_forward(
         &mut self,
         state: &HypothesisGraph,
-        obs: &ObservationGraph,
+        _obs: &ObservationGraph,
         residual: &ResidualGraph,
         masked: &MaskedForwardView,
     ) -> Vec<f64> {
-        use crate::projector::ResidualEdgeKind;
-
         let missing_syms: BTreeSet<u8> = residual.missing_nodes.iter().map(|&(_, s)| s).collect();
-        let mut missing_triples: BTreeSet<(u8, u8, u8)> = BTreeSet::new();
-        for re in &residual.edges {
-            if let Some((u, v)) = re.obs_endpoints {
-                let rel = match re.kind {
-                    ResidualEdgeKind::Missing(r) => Some(r),
-                    ResidualEdgeKind::Conflict { expected_rel, .. } => Some(expected_rel),
-                    ResidualEdgeKind::Matched(_) | ResidualEdgeKind::Excess(_) => None,
-                };
-                if let Some(r) = rel {
-                    missing_triples.insert((obs.nodes[u], obs.nodes[v], r));
-                }
-            }
-        }
         let has_orphan_conc = (1..state.node_count()).any(|v| {
             matches!(state.nodes()[v], NodeKind::Conc(_)) && state.membership(v).is_none()
         });
@@ -610,46 +595,45 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
                     if residual.is_zero() {
                         6.0
                     } else if residual.norm < 2.0 {
-                        1.0
+                        1.5
                     } else {
-                        -2.5
+                        -2.0
                     }
                 }
                 ForwardAction::AddNode(AddNodeKind::Conc(sym)) => {
                     if missing_syms.contains(&sym) && !has_orphan_conc {
-                        3.5
+                        3.0
                     } else if missing_syms.contains(&sym) {
-                        1.0
+                        1.2
                     } else {
-                        -1.0
+                        -0.5
                     }
                 }
                 ForwardAction::AddNode(AddNodeKind::Rule) => {
                     if !residual.is_zero() && state.rule_count() == 0 {
-                        0.8
+                        1.0
                     } else {
-                        -1.2
+                        -0.5
                     }
                 }
                 ForwardAction::Connect(edge) => match edge.kind {
                     EdgeKind::InSeed => {
                         if !residual.missing_nodes.is_empty() {
-                            4.0
+                            3.5
                         } else {
-                            -0.5
+                            0.2
                         }
                     }
-                    EdgeKind::Struct(rel) => match (state.nodes()[edge.src], state.nodes()[edge.dst]) {
-                        (NodeKind::Conc(su), NodeKind::Conc(sv))
-                            if missing_triples.contains(&(su, sv, rel)) =>
-                        {
-                            4.0
+                    EdgeKind::Struct(_) => {
+                        if residual.summary.missing_edges > 0 {
+                            3.2
+                        } else {
+                            0.0
                         }
-                        _ => -1.5,
-                    },
-                    EdgeKind::InLhs | EdgeKind::InRhs | EdgeKind::SameAs => 0.4,
+                    }
+                    EdgeKind::InLhs | EdgeKind::InRhs | EdgeKind::SameAs => 1.0,
                 },
-                ForwardAction::Abstract(_) => 0.2,
+                ForwardAction::Abstract(_) => 0.4,
             })
             .collect()
     }
