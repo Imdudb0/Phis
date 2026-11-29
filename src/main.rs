@@ -217,7 +217,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
         (bb, 0)
     };
 
-    let stage_horizon = |diff: u8, cap: usize| (22 + 8 * usize::from(diff)).min(cap.max(16));
+    let stage_horizon = |diff: u8, cap: usize| (28 + 8 * usize::from(diff)).min(cap.max(16));
 
     let synth_cfg = SynthConfig {
         difficulty: 0,
@@ -352,7 +352,7 @@ fn run_offline_validation(
     let eval_batch = eval_synth.next_eval_batch(eval_samples);
     let ask_cfg = AskConfig {
         budget_steps: eval_budget,
-        max_forward_run: (22 + 8 * usize::from(difficulty)).min(44),
+        max_forward_run: (28 + 8 * usize::from(difficulty)).min(44),
         forward_temperature: 0.85,
         ..AskConfig::default()
     };
