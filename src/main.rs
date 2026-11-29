@@ -116,7 +116,6 @@ struct TrainCliArgs {
     num_layers: usize,
     lr: f64,
     max_traj_steps: usize,
-    guide_weight: f64,
     max_difficulty: u8,
     eval_samples: usize,
     eval_budget: usize,
@@ -134,8 +133,7 @@ impl Default for TrainCliArgs {
             hidden_dim: 24,
             num_layers: 3,
             lr: 3e-3,
-            max_traj_steps: 40,
-            guide_weight: 1.2,
+            max_traj_steps: 44,
             max_difficulty: 3,
             eval_samples: 6,
             eval_budget: 240,
@@ -222,18 +220,20 @@ fn run_train(args: &[String]) -> Result<(), String> {
         (bb, 0)
     };
     
+    let stage_horizon = |diff: u8, cap: usize| (22 + 8 * usize::from(diff)).min(cap.max(16));
+
     let synth_cfg = SynthConfig {
         difficulty: 0,
-        min_effect_nodes: 3,
-        max_effect_nodes: 12,
+        num_struct_rels: if cli.max_difficulty == 0 { 1 } else { 2 },
+        min_effect_nodes: 2,
+        max_effect_nodes: if cli.max_difficulty == 0 { 4 } else { 10 },
         ..SynthConfig::default()
     };
     let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
         .map_err(|e| e.to_string())?;
     let train_cfg = SubTbTrainConfig {
         learning_rate: cli.lr,
-        max_trajectory_steps: cli.max_traj_steps,
-        guide_weight: cli.guide_weight,
+        max_trajectory_steps: stage_horizon(0, cli.max_traj_steps),
         ..SubTbTrainConfig::default()
     };
     let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 48, 96, cli.seed ^ 0x1234_5678);
@@ -241,21 +241,19 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let mut last_log_phi = 0.0;
     let mut current_diff = 0u8;
     let stages = usize::from(cli.max_difficulty) + 1;
-    let min_stage_steps = (cli.steps / (stages * 2)).max(15);
-    let max_stage_steps = (cli.steps / stages).max(20);
+    let min_stage_steps = (cli.steps / (stages * 2)).max(20);
+    let max_stage_steps = (cli.steps / stages).max(30);
     let mut steps_in_stage = 0usize;
     let mut ema_res: Option<f64> = None;
-    let anneal_end = ((cli.steps as f64) * 0.75).max(1.0);
 
     println!(
-        "Démarrage training SubTB : {} pas, batch={}, H_max={}, guide={:.2}->0, curriculum adaptatif 0..={}",
-        cli.steps, cli.batch_size, cli.max_traj_steps, cli.guide_weight, cli.max_difficulty
+        "Démarrage training FL-SubTB + LS-GFN pur : {} pas, batch={}, H_0={}, curriculum 0..={}",
+        cli.steps,
+        cli.batch_size,
+        stage_horizon(0, cli.max_traj_steps),
+        cli.max_difficulty
     );
     for step in 0..cli.steps {
-        let progress = (step as f64 / anneal_end).clamp(0.0, 1.0);
-        let cur_guide = cli.guide_weight * (1.0 - progress);
-        trainer.set_guide_weight(cur_guide);
-
         let batch = synth.next_training_batch(cli.batch_size);
         if batch.is_empty() {
             return Err("Le synthétiseur PTGRS n'a pas pu produire de batch".into());
@@ -277,7 +275,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>8.4} | log_phi={:>7.3} | res={:>5.2} (ema={:>5.2}) | gw={:.2} | |g|={:>6.3} | replay={}",
+                "  pas {:>4}/{} | diff={} | loss={:>8.4} | log_phi={:>7.3} | res={:>5.2} (ema={:>5.2}) | |g|={:>6.3} | replay={}",
                 step_num,
                 cli.steps,
                 current_diff,
@@ -285,14 +283,13 @@ fn run_train(args: &[String]) -> Result<(), String> {
                 metrics.mean_log_phi_sharp,
                 metrics.mean_terminal_residual,
                 cur_ema,
-                cur_guide,
                 metrics.grad_norm,
                 trainer.replay_len()
             );
         }
 
         if current_diff < cli.max_difficulty && steps_in_stage >= min_stage_steps {
-            let threshold = 2.0 + 1.0 * f64::from(current_diff);
+            let threshold = 1.5 + 1.0 * f64::from(current_diff);
             if cur_ema <= threshold || steps_in_stage >= max_stage_steps {
                 let reason = if cur_ema <= threshold {
                     "seuil résiduel atteint"
@@ -301,9 +298,13 @@ fn run_train(args: &[String]) -> Result<(), String> {
                 };
                 current_diff += 1;
                 synth.set_difficulty(current_diff);
+                let next_h = stage_horizon(current_diff, cli.max_traj_steps);
+                trainer.set_max_trajectory_steps(next_h);
                 steps_in_stage = 0;
                 ema_res = None;
-                println!("  [Curriculum] Passage au niveau {current_diff} ({reason}, ema={cur_ema:.2})");
+                println!(
+                    "  [Curriculum] Passage au niveau {current_diff} ({reason}, ema={cur_ema:.2}, H_max={next_h})"
+                );
             }
         }
     }
@@ -345,18 +346,20 @@ fn run_offline_validation(
 ) -> Result<(), String> {
     let eval_synth_cfg = SynthConfig {
         difficulty,
-        min_effect_nodes: 3,
-        max_effect_nodes: 12,
+        num_struct_rels: if difficulty == 0 { 1 } else { 2 },
+        min_effect_nodes: 2,
+        max_effect_nodes: if difficulty == 0 { 4 } else { 10 },
         ..SynthConfig::default()
     };
     let mut eval_synth = PtgrsSynthesizer::new(eval_synth_cfg, seed).map_err(|e| e.to_string())?;
     let eval_batch = eval_synth.next_eval_batch(eval_samples);
     let ask_cfg = AskConfig {
         budget_steps: eval_budget,
-        max_forward_run: 40,
+        max_forward_run: (22 + 8 * usize::from(difficulty)).min(44),
         forward_temperature: 0.85,
         ..AskConfig::default()
     };
+
     let controller = AskController::new(ask_cfg);
 
     let mut exact_hits = 0usize;
