@@ -54,6 +54,8 @@ impl SplitMix64 {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RuleArchetype {
+    PrimitiveRewrite,
+    PrimitiveAbstract,
     ConcreteExpansion,
     AbstractDuplication,
     AbstractSwap,
@@ -84,17 +86,17 @@ impl Default for SynthConfig {
         Self {
             alphabet_pool: b"abcdefgh".to_vec(),
             num_struct_rels: 2,
-            min_effect_nodes: 3,
-            max_effect_nodes: 14,
+            min_effect_nodes: 2,
+            max_effect_nodes: 12,
             min_rewrite_steps: 1,
             difficulty: 3,
             require_self_specified: true,
             require_all_rules_necessary: true,
             require_beats_verbatim: true,
             max_attempts_per_sample: 240,
-            headroom_nodes: 4,
-            headroom_rules: 2,
-            headroom_edges: 10,
+            headroom_nodes: 2,
+            headroom_rules: 1,
+            headroom_edges: 5,
             refutation_cfg: RefutationConfig::default(),
         }
     }
@@ -297,16 +299,19 @@ impl PtgrsSynthesizer {
         let mut pool = Vec::new();
         match self.cfg.difficulty {
             0 => {
+                pool.push(RuleArchetype::PrimitiveRewrite);
+                pool.push(RuleArchetype::PrimitiveRewrite);
                 pool.push(RuleArchetype::ConcreteExpansion);
-                pool.push(RuleArchetype::AbstractDuplication);
             }
             1 => {
+                pool.push(RuleArchetype::PrimitiveRewrite);
+                pool.push(RuleArchetype::PrimitiveAbstract);
+                pool.push(RuleArchetype::PrimitiveAbstract);
                 pool.push(RuleArchetype::ConcreteExpansion);
                 pool.push(RuleArchetype::AbstractDuplication);
-                pool.push(RuleArchetype::AbstractSwap);
-                pool.push(RuleArchetype::AbstractBracketing);
             }
             2 => {
+                pool.push(RuleArchetype::PrimitiveAbstract);
                 pool.push(RuleArchetype::ConcreteExpansion);
                 pool.push(RuleArchetype::AbstractDuplication);
                 pool.push(RuleArchetype::AbstractSwap);
@@ -319,6 +324,7 @@ impl PtgrsSynthesizer {
                 }
             }
             _ => {
+                pool.push(RuleArchetype::PrimitiveAbstract);
                 pool.push(RuleArchetype::ConcreteExpansion);
                 pool.push(RuleArchetype::AbstractDuplication);
                 pool.push(RuleArchetype::AbstractSwap);
@@ -346,6 +352,8 @@ impl PtgrsSynthesizer {
     }
     fn try_single_sample(&mut self, archetype: RuleArchetype) -> Option<EvalSample> {
         let raw_cause = match archetype {
+            RuleArchetype::PrimitiveRewrite => self.build_primitive_rewrite(),
+            RuleArchetype::PrimitiveAbstract => self.build_primitive_abstract(),
             RuleArchetype::ConcreteExpansion => self.build_concrete_expansion(),
             RuleArchetype::AbstractDuplication => self.build_abstract_duplication(),
             RuleArchetype::AbstractSwap => self.build_abstract_swap(),
@@ -450,7 +458,7 @@ impl PtgrsSynthesizer {
             rewrite_steps: outcome.steps_executed,
         })
     }
-        fn build_concrete_expansion(&mut self) -> Option<HypothesisGraph> {
+    fn build_concrete_expansion(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         if !self.cfg.require_self_specified && self.cfg.alphabet_pool.len() >= 4 {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 4)?;
@@ -840,6 +848,80 @@ impl PtgrsSynthesizer {
                 b.connect_struct(rhs_ids[parent], rhs_ids[i], rel)?;
             }
         }
+        Some(b.finish())
+    }
+    fn build_primitive_rewrite(&mut self) -> Option<HypothesisGraph> {
+        let mut b = GraphBuilder::new(self.internal_graph_cfg());
+        let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
+        let (sym_a, sym_b) = (syms[0], syms[1]);
+        let max_len = self.cfg.max_effect_nodes.clamp(2, 4);
+        let min_len = self.cfg.min_effect_nodes.clamp(2, max_len);
+        let target_len = self.rng.range_usize(min_len, max_len);
+
+        let mut seed_ids = Vec::with_capacity(target_len);
+        match target_len {
+            2 => {
+                // a -> a  ==>  a -> b  (17 actions)
+                seed_ids.push(b.add_seed_conc(sym_a)?);
+                seed_ids.push(b.add_seed_conc(sym_a)?);
+            }
+            3 => {
+                // b -> a -> a  ==>  b -> a -> b  (20 actions)
+                seed_ids.push(b.add_seed_conc(sym_b)?);
+                seed_ids.push(b.add_seed_conc(sym_a)?);
+                seed_ids.push(b.add_seed_conc(sym_a)?);
+            }
+            _ => {
+                // a -> a -> a -> a  ==>  a -> b -> a -> b  (23 actions, 2 réécritures)
+                for _ in 0..4 {
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                }
+            }
+        }
+        b.connect_chain(&seed_ids, 0)?;
+
+        let rule = b.add_rule()?;
+        let l0 = b.add_rule_conc(rule, true, sym_a)?;
+        let l1 = b.add_rule_conc(rule, true, sym_a)?;
+        b.connect_struct(l0, l1, 0)?;
+        let r0 = b.add_rule_conc(rule, false, sym_a)?;
+        let r1 = b.add_rule_conc(rule, false, sym_b)?;
+        b.connect_struct(r0, r1, 0)?;
+        Some(b.finish())
+    }
+    fn build_primitive_abstract(&mut self) -> Option<HypothesisGraph> {
+        let mut b = GraphBuilder::new(self.internal_graph_cfg());
+        let sym_a = *self.rng.pick(&self.cfg.alphabet_pool);
+        let payloads: Vec<SymbolId> = self
+            .cfg
+            .alphabet_pool
+            .iter()
+            .copied()
+            .filter(|&s| s != sym_a)
+            .collect();
+        if payloads.is_empty() {
+            return None;
+        }
+        let max_len = self.cfg.max_effect_nodes.clamp(2, 4);
+        let min_len = self.cfg.min_effect_nodes.clamp(2, max_len);
+        let target_len = self.rng.range_usize(min_len, max_len);
+
+        let mut seed_ids = Vec::with_capacity(target_len);
+        seed_ids.push(b.add_seed_conc(sym_a)?);
+        for _ in 1..target_len {
+            let p = *self.rng.pick(&payloads);
+            seed_ids.push(b.add_seed_conc(p)?);
+        }
+        b.connect_chain(&seed_ids, 0)?;
+
+        let rule = b.add_rule()?;
+        let la = b.add_rule_conc(rule, true, sym_a)?;
+        let lx = b.add_rule_var(rule, true)?;
+        b.connect_struct(la, lx, 0)?;
+        let rx = b.add_rule_var(rule, false)?;
+        let ra = b.add_rule_conc(rule, false, sym_a)?;
+        b.connect_struct(rx, ra, 0)?;
+        b.connect_same_as(lx, rx)?;
         Some(b.finish())
     }
 }
