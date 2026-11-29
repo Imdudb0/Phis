@@ -1,3 +1,10 @@
+//! Phisharp V1 — Interface CLI (`train`, `ask`, `inspect`).
+//!
+//! Exemples :
+//!   cargo run --release -- train --out out/sharp.phis --steps 120
+//!   cargo run --release -- ask --model out/sharp.phis --file perceived.eff
+//!   cargo run --release -- inspect --model out/sharp.phis
+
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -8,7 +15,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use phisharp::backbone::{
-    BackboneConfig, RelationalBackbone, SubTbTrainConfig, SubTbTrainer, UniformBackwardPolicy
+    BackboneConfig, RelationalBackbone, SubTbTrainConfig, SubTbTrainer,
 };
 use phisharp::hypothesis_graph::{
     Block, EdgeKind, GraphConfig, HypothesisGraph, NodeId, NodeKind,
@@ -58,10 +65,10 @@ fn print_usage() {
                  --hidden-dim <D>        Dimension cachée D (défaut : 24)\n\
                  --layers <L>            Couches non-réciproques L (défaut : 2)\n\
                  --lr <F>                Taux d'apprentissage AdamW (défaut : 0.003)\n\
-                 --max-traj-steps <N>    Profondeur max de trajectoire SubTB (défaut : 36)\n\
+                 --max-traj-steps <N>    Profondeur max de trajectoire SubTB (défaut : 14)\n\
                  --max-difficulty <0..3> Niveau final du curriculum PTGRS (défaut : 3)\n\
                  --eval-samples <N>      Tâches d'évaluation hors-ligne en fin de run (défaut : 4)\n\
-                 --eval-budget <B>       Budget Back-and-Forth en évaluation (défaut : 120)\n\
+                 --eval-budget <B>       Budget Back-and-Forth en évaluation (défaut : 60)\n\
                  --log-every <N>         Fréquence d'affichage des métriques (défaut : 10)\n\
                  --seed <U64>            Graine déterministe (défaut : 1346914643)\n\
          \n\
@@ -71,7 +78,7 @@ fn print_usage() {
                  --model <PATH>          Modèle binaire `.phis` (ex. out/sharp.phis)\n\
                  --file <PATH>           Fichier d'effet brut en octets (ex. perceived.eff)\n\
                  --budget <B>            Budget fixe de transitions P_F + P_B (défaut : 120)\n\
-                 --max-forward <N>       Longueur max d'une marche avant (défaut : 36)\n\
+                 --max-forward <N>       Longueur max d'une marche avant (défaut : 24)\n\
                  --max-modes <K>         Nombre max de bassins causaux archivés (défaut : 4)\n\
                  --max-nodes <N>         Borne V_max du graphe d'hypothèse (défaut : auto)\n\
                  --max-rules <N>         Borne R_max sur les règles (défaut : 3)\n\
@@ -116,15 +123,11 @@ struct TrainCliArgs {
     num_layers: usize,
     lr: f64,
     max_traj_steps: usize,
-    guided_prob: f64,
     max_difficulty: u8,
     eval_samples: usize,
     eval_budget: usize,
     log_every: usize,
     seed: u64,
-    uniform_pb: bool,
-                pure_micro: bool,
-            epsilon: f64,
 }
 
 impl Default for TrainCliArgs {
@@ -136,17 +139,13 @@ impl Default for TrainCliArgs {
             batch_size: 2,
             hidden_dim: 24,
             num_layers: 2,
-            lr: 1.5e-3,
-            max_traj_steps: 36,
-            guided_prob: 1.0,
+            lr: 3e-3,
+            max_traj_steps: 14,
             max_difficulty: 3,
             eval_samples: 4,
-            eval_budget: 140,
+            eval_budget: 60,
             log_every: 10,
             seed: 0x5048_4953,
-            uniform_pb: true,
-            pure_micro: false,
-            epsilon: 0.05,
         }
     }
 }
@@ -173,32 +172,6 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
                     return Err("--max-difficulty doit être compris entre 0 et 3".into());
                 }
                 cli.max_difficulty = d;
-            }
-            "--guided-prob" => {
-                let p: f64 = parse_val(next_val(args, &mut i, flag)?, flag)?;
-                if !(0.0..=1.0).contains(&p) {
-                    return Err("--guided-prob doit être compris entre 0.0 et 1.0".into());
-                }
-                cli.guided_prob = p;
-            }
-            "--uniform-pb" => cli.uniform_pb = true,
-          "--learned-pb" => cli.uniform_pb = false,
-          "--epsilon" => cli.epsilon = parse_val(next_val(args, &mut i, flag)?, flag)?,
-          "--pure-micro" => {
-                cli.pure_micro = true;
-                cli.uniform_pb = true;
-                cli.guided_prob = 0.0;
-                cli.max_difficulty = 0;
-                cli.hidden_dim = 12;
-                cli.num_layers = 1;
-                cli.batch_size = 4;
-                cli.steps = 1500;
-                cli.max_traj_steps = 22;
-                cli.epsilon = 0.15;
-                cli.lr = 3e-3;
-                cli.log_every = 100;
-                cli.eval_samples = 6;
-                cli.eval_budget = 120;
             }
             "--eval-samples" => cli.eval_samples = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--eval-budget" => cli.eval_budget = parse_val(next_val(args, &mut i, flag)?, flag)?,
@@ -251,31 +224,18 @@ fn run_train(args: &[String]) -> Result<(), String> {
         (bb, 0)
     };
 
-    let synth_cfg = if cli.pure_micro {
-        SynthConfig::micro_rule_experiment()
-    } else {
-        SynthConfig {
-            difficulty: 0,
-            min_effect_nodes: 3,
-            max_effect_nodes: 10,
-            ..SynthConfig::default()
-        }
+    let synth_cfg = SynthConfig {
+        difficulty: 0,
+        min_effect_nodes: 3,
+        max_effect_nodes: 10,
+        ..SynthConfig::default()
     };
-    let ref_cfg = synth_cfg.refutation_cfg;
     let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
         .map_err(|e| e.to_string())?;
 
     let train_cfg = SubTbTrainConfig {
         learning_rate: cli.lr,
-        uniform_pb: cli.uniform_pb,
         max_trajectory_steps: cli.max_traj_steps,
-        epsilon_uniform: cli.epsilon,
-        guided_explore_prob: cli.guided_prob,
-        refutation_cfg: if cli.pure_micro {
-            ref_cfg
-        } else {
-            SubTbTrainConfig::default().refutation_cfg
-        },
         ..SubTbTrainConfig::default()
     };
     let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 32, 64, cli.seed ^ 0x1234_5678);
@@ -285,67 +245,12 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let mut current_diff = 0u8;
     let stages = usize::from(cli.max_difficulty) + 1;
 
-    let mut cum_trajs = 0usize;
-    let mut cum_stops = 0usize;
-    let mut cum_zeros = 0usize;
-    let mut cum_rules = 0usize;
-
     println!(
-        "Démarrage training SubTB : {} pas, batch={}, mode={}, P_B={}, guided={:.2}, eps={:.2}, curriculum 0..={}",
-        cli.steps,
-        cli.batch_size,
-        if cli.pure_micro { "pure-micro" } else { "standard" },
-        if cli.uniform_pb { "uniforme" } else { "appris" },
-        cli.guided_prob,
-        cli.epsilon,
-        cli.max_difficulty
+        "Démarrage training SubTB : {} pas, batch={}, curriculum 0..={}",
+        cli.steps, cli.batch_size, cli.max_difficulty
     );
 
-    let mut micro_stage: u8 = u8::MAX;
     for step in 0..cli.steps {
-        let progress = (step as f64) / (cli.steps.max(1) as f64);
-        if cli.pure_micro {
-            let target_stage: u8 = if progress < 0.20 {
-                0 // |E|=1 : SEED=[m], m => s0
-            } else if progress < 0.40 {
-                1 // |E|=2 : SEED=[m], m => s0->s1
-            } else if progress < 0.65 {
-                2 // |E|=4 : SEED=[m->m], m => s0->s1
-            } else {
-                3 // |E|=6 : SEED=[m->m->m], m => s0->s1
-            };
-            if target_stage != micro_stage {
-                micro_stage = target_stage;
-                let (sz, beats) = match micro_stage {
-                    0 => (1, false),
-                    1 => (2, false),
-                    2 => (4, true),
-                    _ => (6, true),
-                };
-                synth.set_effect_bounds(sz, sz, beats);
-                trainer.clear_replay();
-                println!("  [Micro-Curriculum] Palier {micro_stage} (|E|={sz}, beats_verbatim={beats})");
-            }
-            // Beta modéré sur paliers 0..1 (coexistence H_true/H_verb), puis montée à 3.0 sur 2..3
-            let beta = if progress < 0.40 {
-                0.8 + 0.4 * (progress / 0.40)
-            } else {
-                1.2 + (train_cfg.reward_beta - 1.2) * ((progress - 0.40) / 0.60).clamp(0.0, 1.0)
-            };
-            trainer.set_reward_beta(beta);
-
-            // Décroissance d'epsilon sur le palier final (|E|=6)
-            let eps_floor = cli.epsilon.min(0.02);
-            let eps_frac = ((progress - 0.65) / 0.35).clamp(0.0, 1.0);
-            trainer.set_epsilon_uniform(cli.epsilon + (eps_floor - cli.epsilon) * eps_frac);
-        } else {
-            let beta_frac = (progress / 0.5).clamp(0.0, 1.0);
-            trainer.set_reward_beta(0.6 + (train_cfg.reward_beta - 0.6) * beta_frac);
-            let eps_floor = cli.epsilon.min(0.02);
-            let eps_frac = ((progress - 0.5) / 0.5).clamp(0.0, 1.0);
-            trainer.set_epsilon_uniform(cli.epsilon + (eps_floor - cli.epsilon) * eps_frac);
-        }
-
         let target_diff = ((step * stages) / cli.steps).min(usize::from(cli.max_difficulty)) as u8;
         if target_diff != current_diff {
             current_diff = target_diff;
@@ -363,28 +268,20 @@ fn run_train(args: &[String]) -> Result<(), String> {
         last_log_phi = metrics.mean_log_phi_sharp;
         prev_steps += 1;
 
-        cum_trajs += batch.len();
-        cum_stops += metrics.on_policy_stop_hits;
-        cum_zeros += metrics.on_policy_zero_res_hits;
-        cum_rules += metrics.on_policy_rule_hits;
-
         let step_num = step + 1;
         if cli.log_every > 0
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>6.2} | on_res={:>5.2} | STOP={:>4}/{:<4} | R0={:>4} | RULES={:>3} | elite_phi={:>6.2} (rule_phi={:>6.2})",
+                "  pas {:>4}/{} | diff={} | loss={:>8.4} | log_phi={:>7.3} | res={:>5.2} | |g|={:>6.3} | replay={}",
                 step_num,
                 cli.steps,
                 current_diff,
                 metrics.mean_subtb_loss,
-                metrics.on_policy_residual,
-                cum_stops,
-                cum_trajs,
-                cum_zeros,
-                cum_rules,
-                metrics.elite_best_log_phi,
-                metrics.rule_elite_best_log_phi
+                metrics.mean_log_phi_sharp,
+                metrics.mean_terminal_residual,
+                metrics.grad_norm,
+                trainer.replay_len()
             );
         }
     }
@@ -403,15 +300,13 @@ fn run_train(args: &[String]) -> Result<(), String> {
         start_time.elapsed().as_secs_f64()
     );
 
+    // Validation hors-ligne optionnelle sur EvalSample (cause cachée utilisée uniquement ici).
     if cli.eval_samples > 0 {
         run_offline_validation(
             &mut backbone,
-            cli.pure_micro,
-            cli.uniform_pb,
             cli.max_difficulty,
             cli.eval_samples,
             cli.eval_budget,
-            cli.max_traj_steps,
             cli.seed ^ 0xDEAD_BEEF,
         )?;
     }
@@ -419,74 +314,50 @@ fn run_train(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_offline_validation(
     backbone: &mut RelationalBackbone,
-    pure_micro: bool,
-    uniform_pb: bool,
     difficulty: u8,
     eval_samples: usize,
     eval_budget: usize,
-    max_forward_run: usize,
     seed: u64,
 ) -> Result<(), String> {
-    let eval_synth_cfg = if pure_micro {
-        SynthConfig::micro_rule_experiment()
-    } else {
-        SynthConfig {
-            difficulty,
-            min_effect_nodes: 3,
-            max_effect_nodes: 8,
-            ..SynthConfig::default()
-        }
+    let eval_synth_cfg = SynthConfig {
+        difficulty,
+        min_effect_nodes: 3,
+        max_effect_nodes: 8,
+        ..SynthConfig::default()
     };
-    let ref_cfg = eval_synth_cfg.refutation_cfg;
     let mut eval_synth = PtgrsSynthesizer::new(eval_synth_cfg, seed).map_err(|e| e.to_string())?;
     let eval_batch = eval_synth.next_eval_batch(eval_samples);
 
     let ask_cfg = AskConfig {
         budget_steps: eval_budget,
-        max_forward_run,
-        forward_temperature: 0.6,
-        refutation_cfg: ref_cfg,
+        max_forward_run: 16,
+        forward_temperature: 0.85,
         ..AskConfig::default()
     };
     let controller = AskController::new(ask_cfg);
 
     let mut exact_hits = 0usize;
-    let mut rule_hits = 0usize;
     let mut sum_res_ratio = 0.0;
     let mut sum_phi_gap = 0.0;
 
-    println!(
-        "\nValidation hors-ligne ({} tâches PTGRS inédites) :",
-        eval_batch.len()
-    );
+    println!("\nValidation hors-ligne ({} tâches PTGRS inédites) :", eval_batch.len());
     for (idx, sample) in eval_batch.iter().enumerate() {
         let base_res = evaluate_phi_sharp(
             &HypothesisGraph::new(sample.training.recommended_graph_cfg.clone()),
             &sample.training.effect,
-            ref_cfg,
+            RefutationConfig::default(),
         )
         .residual
         .norm;
 
-        let res = if uniform_pb {
-            let mut policy = UniformBackwardPolicy(backbone);
-            controller.ask(
-                &sample.training.effect,
-                sample.training.recommended_graph_cfg.clone(),
-                &mut policy,
-                seed.wrapping_add(idx as u64),
-            )
-        } else {
-            controller.ask(
-                &sample.training.effect,
-                sample.training.recommended_graph_cfg.clone(),
-                backbone,
-                seed.wrapping_add(idx as u64),
-            )
-        };
+        let res = controller.ask(
+            &sample.training.effect,
+            sample.training.recommended_graph_cfg.clone(),
+            backbone,
+            seed.wrapping_add(idx as u64),
+        );
 
         if let Some(best) = res.modes.first() {
             let ratio = if base_res > 0.0 {
@@ -495,23 +366,18 @@ fn run_offline_validation(
                 0.0
             };
             let phi_gap = sample.hidden_report.log_phi_sharp - best.report.log_phi_sharp;
-            let nec_rules = best.report.necessary_rule_count();
             if best.report.residual.is_zero() {
                 exact_hits += 1;
-            }
-            if nec_rules > 0 {
-                rule_hits += 1;
             }
             sum_res_ratio += ratio;
             sum_phi_gap += phi_gap;
             println!(
-                "  #{:<2} {:<20?} | |E|={:<2} | R_0={:>5.2} -> R*={:>5.2} | rules={} | log_phi*={:>7.3} (H_true={:>7.3}) | modes={}",
+                "  #{:<2} {:<20?} | |E|={:<2} | R_0={:>5.2} -> R*={:>5.2} | log_phi*={:>7.3} (H_true={:>7.3}) | modes={}",
                 idx + 1,
                 sample.archetype,
                 sample.training.effect.node_count(),
                 base_res,
                 best.report.residual.norm,
-                nec_rules,
                 best.report.log_phi_sharp,
                 sample.hidden_report.log_phi_sharp,
                 res.modes.len()
@@ -522,8 +388,7 @@ fn run_offline_validation(
     if !eval_batch.is_empty() {
         let n = eval_batch.len() as f64;
         println!(
-            "  Bilan eval : résidus nuls = {exact_hits}/{} | règles Necessary = {rule_hits}/{} | ratio résiduel moyen = {:.3} | écart moyen log_phi = {:.3}",
-            eval_batch.len(),
+            "  Bilan eval : résidus nuls = {exact_hits}/{} | ratio résiduel moyen = {:.3} | écart moyen log_phi = {:.3}",
             eval_batch.len(),
             sum_res_ratio / n,
             sum_phi_gap / n
@@ -550,7 +415,6 @@ struct AskCliArgs {
     temp_b: f64,
     seed: u64,
     show_trace: bool,
-    uniform_pb: bool,
 }
 
 impl Default for AskCliArgs {
@@ -559,17 +423,16 @@ impl Default for AskCliArgs {
             model_path: None,
             file_path: None,
             budget_steps: 120,
-            max_forward_run: 36,
+            max_forward_run: 24,
             max_modes: 4,
             max_nodes: None,
             max_rules: 3,
             max_edges: None,
             num_struct_rels: 1,
-            temp_f: 0.6,
+            temp_f: 0.85,
             temp_b: 1.0,
             seed: 0x5048_4953,
             show_trace: false,
-            uniform_pb: false,
         }
     }
 }
@@ -599,7 +462,6 @@ fn parse_ask_args(args: &[String]) -> Result<AskCliArgs, String> {
             }
             "--temp-f" => cli.temp_f = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--temp-b" => cli.temp_b = parse_val(next_val(args, &mut i, flag)?, flag)?,
-            "--uniform-pb" => cli.uniform_pb = true,
             "--seed" => cli.seed = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--show-trace" => cli.show_trace = true,
             "-h" | "--help" => {
@@ -657,22 +519,16 @@ fn run_ask(args: &[String]) -> Result<(), String> {
 
     let t0 = Instant::now();
     let controller = AskController::new(ask_cfg);
-    let result = if cli.uniform_pb {
-        let mut policy = UniformBackwardPolicy(&mut loaded.backbone);
-        controller.ask(&obs, graph_cfg, &mut policy, cli.seed)
-    } else {
-        controller.ask(&obs, graph_cfg, &mut loaded.backbone, cli.seed)
-    };
+    let result = controller.ask(&obs, graph_cfg, &mut loaded.backbone, cli.seed);
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     println!("=== Phisharp V1 — Résultat abductif ===");
     println!(
-        "Modèle : {:?} (D={}, L={}, {} pas d'entraînement, P_B={})",
+        "Modèle : {:?} (D={}, L={}, {} pas d'entraînement)",
         model_path,
         loaded.backbone.config().hidden_dim,
         loaded.backbone.config().num_layers,
-        loaded.metadata.trained_steps,
-        if cli.uniform_pb { "uniforme" } else { "appris" }
+        loaded.metadata.trained_steps
     );
     println!(
         "Effet  : {:?} ({} octets, |Sigma_E|={}, aperçu={})",
