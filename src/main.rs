@@ -301,14 +301,50 @@ fn run_train(args: &[String]) -> Result<(), String> {
         cli.max_difficulty
     );
 
+    let mut micro_stage: u8 = u8::MAX;
     for step in 0..cli.steps {
         let progress = (step as f64) / (cli.steps.max(1) as f64);
-        let beta_frac = (progress / 0.5).clamp(0.0, 1.0);
-        trainer.set_reward_beta(0.6 + (train_cfg.reward_beta - 0.6) * beta_frac);
+        if cli.pure_micro {
+            let target_stage: u8 = if progress < 0.20 {
+                0 // |E|=1 : SEED=[m], m => s0
+            } else if progress < 0.40 {
+                1 // |E|=2 : SEED=[m], m => s0->s1
+            } else if progress < 0.65 {
+                2 // |E|=4 : SEED=[m->m], m => s0->s1
+            } else {
+                3 // |E|=6 : SEED=[m->m->m], m => s0->s1
+            };
+            if target_stage != micro_stage {
+                micro_stage = target_stage;
+                let (sz, beats) = match micro_stage {
+                    0 => (1, false),
+                    1 => (2, false),
+                    2 => (4, true),
+                    _ => (6, true),
+                };
+                synth.set_effect_bounds(sz, sz, beats);
+                trainer.clear_replay();
+                println!("  [Micro-Curriculum] Palier {micro_stage} (|E|={sz}, beats_verbatim={beats})");
+            }
+            // Beta modéré sur paliers 0..1 (coexistence H_true/H_verb), puis montée à 3.0 sur 2..3
+            let beta = if progress < 0.40 {
+                0.8 + 0.4 * (progress / 0.40)
+            } else {
+                1.2 + (train_cfg.reward_beta - 1.2) * ((progress - 0.40) / 0.60).clamp(0.0, 1.0)
+            };
+            trainer.set_reward_beta(beta);
 
-        let eps_floor = cli.epsilon.min(0.02);
-        let eps_frac = ((progress - 0.5) / 0.5).clamp(0.0, 1.0);
-        trainer.set_epsilon_uniform(cli.epsilon + (eps_floor - cli.epsilon) * eps_frac);
+            // Décroissance d'epsilon sur le palier final (|E|=6)
+            let eps_floor = cli.epsilon.min(0.02);
+            let eps_frac = ((progress - 0.65) / 0.35).clamp(0.0, 1.0);
+            trainer.set_epsilon_uniform(cli.epsilon + (eps_floor - cli.epsilon) * eps_frac);
+        } else {
+            let beta_frac = (progress / 0.5).clamp(0.0, 1.0);
+            trainer.set_reward_beta(0.6 + (train_cfg.reward_beta - 0.6) * beta_frac);
+            let eps_floor = cli.epsilon.min(0.02);
+            let eps_frac = ((progress - 0.5) / 0.5).clamp(0.0, 1.0);
+            trainer.set_epsilon_uniform(cli.epsilon + (eps_floor - cli.epsilon) * eps_frac);
+        }
 
         let target_diff = ((step * stages) / cli.steps).min(usize::from(cli.max_difficulty)) as u8;
         if target_diff != current_diff {
