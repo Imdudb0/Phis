@@ -2,12 +2,14 @@
 File: ./src/backbone.rs
 ========================================
 #![forbid(unsafe_code)]
-use std::collections::{BTreeMap, VecDeque};
 use crate::hypothesis_graph::{
     AddNodeKind, BackwardAction, BackwardMask, Edge, EdgeKind, ForwardAction, ForwardMask,
     GraphConfig, HypothesisGraph, NodeId, NodeKind, SymbolId,
 };
-use crate::memory_controller::{AbductivePolicy, MaskedForwardView};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use crate::memory_controller::{
+    AbductivePolicy, MaskedForwardView, ResidualGuidedHeuristicPolicy,
+};
 use crate::projector::{
     NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual,
 };
@@ -15,7 +17,7 @@ use crate::ptgrs_synth::TrainingSample;
 use crate::refutation::{RefutationConfig, evaluate_phi_sharp};
 pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
-pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 12;
+pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 16; 
 pub const NUM_CONNECT_CATS: usize = 6;
 #[inline]
 fn connect_category(kind: EdgeKind) -> usize {
@@ -128,6 +130,10 @@ enum TapeOp {
         terms: Vec<(f64, TapeNode)>,
     },
     Square(TapeNode),
+    Huber {
+        x: TapeNode,
+        delta: f64,
+    },
 }
 struct TensorTape {
     values: Vec<Vec<f64>>,
@@ -289,6 +295,16 @@ impl TensorTape {
         let v = self.values[x][0];
         self.push(vec![v * v], TapeOp::Square(x))
     }
+    fn huber(&mut self, x: TapeNode, delta: f64) -> TapeNode {
+        let v = self.values[x][0];
+        let av = v.abs();
+        let out = if av <= delta {
+            0.5 * v * v
+        } else {
+            delta * (av - 0.5 * delta)
+        };
+        self.push(vec![out], TapeOp::Huber { x, delta })
+    }
     fn backward(&self, loss_node: TapeNode, params: &[f64], param_grads: &mut [f64]) {
         debug_assert_eq!(self.values[loss_node].len(), 1);
         debug_assert_eq!(params.len(), param_grads.len());
@@ -424,6 +440,10 @@ impl TensorTape {
                     let vx = self.values[*x][0];
                     grads[*x][0] += 2.0 * vx * gy[0];
                 }
+                TapeOp::Huber { x, delta } => {
+                    let vx = self.values[*x][0];
+                    grads[*x][0] += vx.clamp(-*delta, *delta) * gy[0];
+                }
             }
         }
     }
@@ -527,6 +547,55 @@ fn build_tripartite_graph(
             }
         }
     }
+    let mut sym_obs_r0: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut sym_obs_r1: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for &e in &obs.edges {
+        if let (Some(&su), Some(&sv)) = (
+            sym_to_local.get(&obs.nodes[e.src]),
+            sym_to_local.get(&obs.nodes[e.dst]),
+        ) {
+            if e.rel == 0 {
+                sym_obs_r0.insert((su, sv));
+            } else {
+                sym_obs_r1.insert((su, sv));
+            }
+        }
+    }
+    let mut sym_miss_r0: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut sym_miss_r1: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for re in &residual.edges {
+        if let Some((u, v)) = re.obs_endpoints {
+            let expected_rel = match re.kind {
+                ResidualEdgeKind::Missing(r) => Some(r),
+                ResidualEdgeKind::Conflict { expected_rel, .. } => Some(expected_rel),
+                ResidualEdgeKind::Matched(_) | ResidualEdgeKind::Excess(_) => None,
+            };
+            if let Some(rel) = expected_rel {
+                if let (Some(&su), Some(&sv)) = (
+                    sym_to_local.get(&obs.nodes[u]),
+                    sym_to_local.get(&obs.nodes[v]),
+                ) {
+                    if rel == 0 {
+                        sym_miss_r0.insert((su, sv));
+                    } else {
+                        sym_miss_r1.insert((su, sv));
+                    }
+                }
+            }
+        }
+    }
+    for (su, sv) in sym_obs_r0 {
+        edges.push((sym_offset + su, sym_offset + sv, 12));
+    }
+    for (su, sv) in sym_obs_r1 {
+        edges.push((sym_offset + su, sym_offset + sv, 13));
+    }
+    for (su, sv) in sym_miss_r0 {
+        edges.push((sym_offset + su, sym_offset + sv, 14));
+    }
+    for (su, sv) in sym_miss_r1 {
+        edges.push((sym_offset + su, sym_offset + sv, 15));
+    }
     let mut in_deg = vec![0usize; total_nodes];
     let mut out_deg = vec![0usize; total_nodes];
     for &(u, v, _) in &edges {
@@ -602,7 +671,7 @@ impl Default for BackboneConfig {
     fn default() -> Self {
         Self {
             hidden_dim: 24,
-            num_layers: 2,
+            num_layers: 3,
         }
     }
 }
@@ -813,6 +882,8 @@ impl RelationalBackbone {
         }
         init_vec(&mut params, layout.pb_unabs_node_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pb_unabs_sym_bilin, &mut rng, 0.5);
+        params[layout.pf_fam_b.offset + 3] = -2.2;
+        params[layout.flow_b2.offset] = -8.0;
         Ok(Self {
             cfg,
             layout,
@@ -1417,8 +1488,8 @@ pub fn subtb_loss_and_accumulate_grad(
                 terms.push((-1.0, lp));
             }
             let delta = tape.linear_comb(const_bias, terms);
-            let sq = tape.square(delta);
-            weighted_terms.push((w_ij, sq));
+            let hub = tape.huber(delta, 10.0);
+            weighted_terms.push((w_ij, hub));
         }
     }
     let inv_w = 1.0 / weight_sum.max(1e-12);
@@ -1449,7 +1520,32 @@ pub fn sample_on_policy_trajectory(
     epsilon_uniform: f64,
     rng_seed: u64,
 ) -> AbductiveTrajectory {
+    sample_trajectory_with_guide(
+        backbone,
+        obs,
+        graph_cfg,
+        ref_cfg,
+        max_steps,
+        temperature,
+        epsilon_uniform,
+        0.0,
+        rng_seed,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub fn sample_trajectory_with_guide(
+    backbone: &RelationalBackbone,
+    obs: &ObservationGraph,
+    graph_cfg: GraphConfig,
+    ref_cfg: RefutationConfig,
+    max_steps: usize,
+    temperature: f64,
+    epsilon_uniform: f64,
+    guide_weight: f64,
+    rng_seed: u64,
+) -> AbductiveTrajectory {
     let mut rng = SplitMix64::new(rng_seed);
+    let mut heuristic = ResidualGuidedHeuristicPolicy;
     let mut state = HypothesisGraph::new(graph_cfg);
     let mut states = Vec::new();
     let mut residuals = Vec::new();
@@ -1463,7 +1559,18 @@ pub fn sample_on_policy_trajectory(
         let chosen = if step + 1 == step_limit && mask.allow_stop {
             ForwardAction::Stop
         } else {
-            let lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
+            let mut lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
+            if guide_weight > 1e-6 {
+                let view = MaskedForwardView {
+                    mask: mask.clone(),
+                    legal_actions: legal.clone(),
+                    blocked_count: 0,
+                };
+                let bonus = heuristic.score_forward(&state, obs, &residual, &view);
+                for (lp, b) in lps.iter_mut().zip(bonus.iter()) {
+                    *lp += guide_weight * b;
+                }
+            }
             let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, &mut rng);
             legal[idx]
         };
@@ -1476,7 +1583,11 @@ pub fn sample_on_policy_trajectory(
         state = state
             .apply_forward(&chosen)
             .expect("Action issue de ForwardMask toujours légale");
-        if state.forward_mask().to_actions(&state.config().alphabet).is_empty() {
+        if state
+            .forward_mask()
+            .to_actions(&state.config().alphabet)
+            .is_empty()
+        {
             break;
         }
     }
@@ -1619,16 +1730,26 @@ impl TrajectoryReplayBuffer {
     pub fn is_empty(&self) -> bool {
         self.elite.is_empty() && self.recent.is_empty()
     }
+    fn elite_priority(t: &AbductiveTrajectory) -> f64 {
+        t.log_phi_sharp + 0.5 * (t.obs.node_count() as f64)
+    }
     pub fn push(&mut self, traj: AbductiveTrajectory) {
         if self.recent.len() >= self.max_recent {
             self.recent.pop_front();
         }
         self.recent.push_back(traj.clone());
+        if let Some(existing) = self.elite.iter_mut().find(|e| e.obs == traj.obs) {
+            if traj.log_phi_sharp > existing.log_phi_sharp {
+                *existing = traj;
+                self.sort_elite();
+            }
+            return;
+        }
         if self.elite.len() < self.max_elite {
             self.elite.push(traj);
             self.sort_elite();
         } else if let Some(worst) = self.elite.last() {
-            if traj.log_phi_sharp > worst.log_phi_sharp {
+            if Self::elite_priority(&traj) > Self::elite_priority(worst) {
                 let last = self.elite.len() - 1;
                 self.elite[last] = traj;
                 self.sort_elite();
@@ -1637,7 +1758,7 @@ impl TrajectoryReplayBuffer {
     }
     fn sort_elite(&mut self) {
         self.elite
-            .sort_by(|a, b| b.log_phi_sharp.total_cmp(&a.log_phi_sharp));
+            .sort_by(|a, b| Self::elite_priority(b).total_cmp(&Self::elite_priority(a)));
     }
     fn sample(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
         if self.is_empty() {
@@ -1713,9 +1834,11 @@ pub struct SubTbTrainConfig {
     pub max_trajectory_steps: usize,
     pub sample_temperature: f64,
     pub epsilon_uniform: f64,
+    pub guide_weight: f64,
     pub replay_samples_per_step: usize,
     pub use_back_and_forth: bool,
     pub back_and_forth_steps: usize,
+    pub back_and_forth_candidates: usize,
     pub refutation_cfg: RefutationConfig,
 }
 impl Default for SubTbTrainConfig {
@@ -1723,12 +1846,14 @@ impl Default for SubTbTrainConfig {
         Self {
             learning_rate: 3e-3,
             subtb_lambda: 0.9,
-            max_trajectory_steps: 14,
+            max_trajectory_steps: 40,
             sample_temperature: 1.1,
             epsilon_uniform: 0.1,
+            guide_weight: 1.2,
             replay_samples_per_step: 2,
             use_back_and_forth: true,
-            back_and_forth_steps: 3,
+            back_and_forth_steps: 4,
+            back_and_forth_candidates: 2,
             refutation_cfg: RefutationConfig::default(),
         }
     }
@@ -1765,13 +1890,17 @@ impl SubTbTrainer {
     pub fn replay_len(&self) -> usize {
         self.replay.len()
     }
+    pub fn set_guide_weight(&mut self, weight: f64) {
+        self.cfg.guide_weight = weight.max(0.0);
+    }
     pub fn train_step(
         &mut self,
         backbone: &mut RelationalBackbone,
         batch: &[TrainingSample],
     ) -> TrainStepMetrics {
         assert!(!batch.is_empty(), "Le batch d'entraînement ne peut pas être vide");
-        let mut trajectories = Vec::with_capacity(batch.len() + self.cfg.replay_samples_per_step + 1);
+        let mut trajectories =
+            Vec::with_capacity(2 * batch.len() + self.cfg.replay_samples_per_step + 1);
         for sample in batch {
             let s_seed = self.rng.next_u64();
             let traj = sample_on_policy_trajectory(
@@ -1786,20 +1915,47 @@ impl SubTbTrainer {
             );
             self.replay.push(traj.clone());
             trajectories.push(traj);
+            if self.cfg.guide_weight > 1e-4 {
+                let g_seed = self.rng.next_u64();
+                let guided = sample_trajectory_with_guide(
+                    backbone,
+                    &sample.effect,
+                    sample.recommended_graph_cfg.clone(),
+                    self.cfg.refutation_cfg,
+                    self.cfg.max_trajectory_steps,
+                    self.cfg.sample_temperature,
+                    self.cfg.epsilon_uniform * 0.5,
+                    self.cfg.guide_weight,
+                    g_seed,
+                );
+                self.replay.push(guided.clone());
+                trajectories.push(guided);
+            }
         }
         if self.cfg.use_back_and_forth {
             if let Some(base) = self.replay.sample(&mut self.rng).cloned() {
-                let bf_seed = self.rng.next_u64();
-                if let Some(bf_traj) = sample_back_and_forth_trajectory(
-                    backbone,
-                    &base,
-                    self.cfg.back_and_forth_steps,
-                    self.cfg.max_trajectory_steps,
-                    self.cfg.refutation_cfg,
-                    self.cfg.sample_temperature,
-                    self.cfg.epsilon_uniform,
-                    bf_seed,
-                ) {
+                let mut best_bf: Option<AbductiveTrajectory> = None;
+                for _ in 0..self.cfg.back_and_forth_candidates.max(1) {
+                    let bf_seed = self.rng.next_u64();
+                    if let Some(cand) = sample_back_and_forth_trajectory(
+                        backbone,
+                        &base,
+                        self.cfg.back_and_forth_steps,
+                        self.cfg.max_trajectory_steps,
+                        self.cfg.refutation_cfg,
+                        self.cfg.sample_temperature,
+                        self.cfg.epsilon_uniform,
+                        bf_seed,
+                    ) {
+                        if best_bf
+                            .as_ref()
+                            .is_none_or(|b| cand.log_phi_sharp > b.log_phi_sharp)
+                        {
+                            best_bf = Some(cand);
+                        }
+                    }
+                }
+                if let Some(bf_traj) = best_bf {
                     self.replay.push(bf_traj.clone());
                     trajectories.push(bf_traj);
                 }
@@ -2795,6 +2951,7 @@ struct TrainCliArgs {
     num_layers: usize,
     lr: f64,
     max_traj_steps: usize,
+    guide_weight: f64,
     max_difficulty: u8,
     eval_samples: usize,
     eval_budget: usize,
@@ -2806,16 +2963,17 @@ impl Default for TrainCliArgs {
         Self {
             out_path: PathBuf::from("out/sharp.phis"),
             resume_path: None,
-            steps: 120,
+            steps: 600,
             batch_size: 2,
             hidden_dim: 24,
-            num_layers: 2,
+            num_layers: 3,
             lr: 3e-3,
-            max_traj_steps: 14,
+            max_traj_steps: 40,
+            guide_weight: 1.2,
             max_difficulty: 3,
-            eval_samples: 4,
-            eval_budget: 60,
-            log_every: 10,
+            eval_samples: 6,
+            eval_budget: 240,
+            log_every: 20,
             seed: 0x5048_4953,
         }
     }
@@ -2842,6 +3000,9 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
                     return Err("--max-difficulty doit être compris entre 0 et 3".into());
                 }
                 cli.max_difficulty = d;
+            }
+            "--guide-weight" => {
+                cli.guide_weight = parse_val(next_val(args, &mut i, flag)?, flag)?
             }
             "--eval-samples" => cli.eval_samples = parse_val(next_val(args, &mut i, flag)?, flag)?,
             "--eval-budget" => cli.eval_budget = parse_val(next_val(args, &mut i, flag)?, flag)?,
@@ -2894,7 +3055,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let synth_cfg = SynthConfig {
         difficulty: 0,
         min_effect_nodes: 3,
-        max_effect_nodes: 10,
+        max_effect_nodes: 12,
         ..SynthConfig::default()
     };
     let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
@@ -2902,24 +3063,27 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let train_cfg = SubTbTrainConfig {
         learning_rate: cli.lr,
         max_trajectory_steps: cli.max_traj_steps,
+        guide_weight: cli.guide_weight,
         ..SubTbTrainConfig::default()
     };
-    let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 32, 64, cli.seed ^ 0x1234_5678);
+    let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 48, 96, cli.seed ^ 0x1234_5678);
     let mut last_loss = 0.0;
     let mut last_log_phi = 0.0;
     let mut current_diff = 0u8;
     let stages = usize::from(cli.max_difficulty) + 1;
+    let min_stage_steps = (cli.steps / (stages * 2)).max(15);
+    let max_stage_steps = (cli.steps / stages).max(20);
+    let mut steps_in_stage = 0usize;
+    let mut ema_res: Option<f64> = None;
+    let anneal_end = ((cli.steps as f64) * 0.75).max(1.0);
     println!(
-        "Démarrage training SubTB : {} pas, batch={}, curriculum 0..={}",
-        cli.steps, cli.batch_size, cli.max_difficulty
+        "Démarrage training SubTB : {} pas, batch={}, H_max={}, guide={:.2}->0, curriculum adaptatif 0..={}",
+        cli.steps, cli.batch_size, cli.max_traj_steps, cli.guide_weight, cli.max_difficulty
     );
     for step in 0..cli.steps {
-        let target_diff = ((step * stages) / cli.steps).min(usize::from(cli.max_difficulty)) as u8;
-        if target_diff != current_diff {
-            current_diff = target_diff;
-            synth.set_difficulty(current_diff);
-            println!("  [Curriculum] Passage au niveau de difficulté {current_diff}");
-        }
+        let progress = (step as f64 / anneal_end).clamp(0.0, 1.0);
+        let cur_guide = cli.guide_weight * (1.0 - progress);
+        trainer.set_guide_weight(cur_guide);
         let batch = synth.next_training_batch(cli.batch_size);
         if batch.is_empty() {
             return Err("Le synthétiseur PTGRS n'a pas pu produire de batch".into());
@@ -2928,21 +3092,44 @@ fn run_train(args: &[String]) -> Result<(), String> {
         last_loss = metrics.mean_subtb_loss;
         last_log_phi = metrics.mean_log_phi_sharp;
         prev_steps += 1;
+        steps_in_stage += 1;
+        let cur_ema = match ema_res {
+            None => metrics.mean_terminal_residual,
+            Some(prev) => 0.85 * prev + 0.15 * metrics.mean_terminal_residual,
+        };
+        ema_res = Some(cur_ema);
         let step_num = step + 1;
         if cli.log_every > 0
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>8.4} | log_phi={:>7.3} | res={:>5.2} | |g|={:>6.3} | replay={}",
+                "  pas {:>4}/{} | diff={} | loss={:>8.4} | log_phi={:>7.3} | res={:>5.2} (ema={:>5.2}) | gw={:.2} | |g|={:>6.3} | replay={}",
                 step_num,
                 cli.steps,
                 current_diff,
                 metrics.mean_subtb_loss,
                 metrics.mean_log_phi_sharp,
                 metrics.mean_terminal_residual,
+                cur_ema,
+                cur_guide,
                 metrics.grad_norm,
                 trainer.replay_len()
             );
+        }
+        if current_diff < cli.max_difficulty && steps_in_stage >= min_stage_steps {
+            let threshold = 2.0 + 1.0 * f64::from(current_diff);
+            if cur_ema <= threshold || steps_in_stage >= max_stage_steps {
+                let reason = if cur_ema <= threshold {
+                    "seuil résiduel atteint"
+                } else {
+                    "patience maximale"
+                };
+                current_diff += 1;
+                synth.set_difficulty(current_diff);
+                steps_in_stage = 0;
+                ema_res = None;
+                println!("  [Curriculum] Passage au niveau {current_diff} ({reason}, ema={cur_ema:.2})");
+            }
         }
     }
     let meta = ModelMetadata {
@@ -2979,14 +3166,14 @@ fn run_offline_validation(
     let eval_synth_cfg = SynthConfig {
         difficulty,
         min_effect_nodes: 3,
-        max_effect_nodes: 8,
+        max_effect_nodes: 12,
         ..SynthConfig::default()
     };
     let mut eval_synth = PtgrsSynthesizer::new(eval_synth_cfg, seed).map_err(|e| e.to_string())?;
     let eval_batch = eval_synth.next_eval_batch(eval_samples);
     let ask_cfg = AskConfig {
         budget_steps: eval_budget,
-        max_forward_run: 16,
+        max_forward_run: 40,
         forward_temperature: 0.85,
         ..AskConfig::default()
     };
@@ -3065,8 +3252,8 @@ impl Default for AskCliArgs {
         Self {
             model_path: None,
             file_path: None,
-            budget_steps: 120,
-            max_forward_run: 24,
+            budget_steps: 240,
+            max_forward_run: 40,
             max_modes: 4,
             max_nodes: None,
             max_rules: 3,
@@ -4667,13 +4854,15 @@ pub struct CompiledPtgrs {
 pub struct ProjectorConfig {
     pub max_steps: usize,
     pub max_nodes: usize,
+    pub max_edges: usize,
     pub stop_on_cycle: bool,
 }
 impl Default for ProjectorConfig {
     fn default() -> Self {
         Self {
-            max_steps: 64,
-            max_nodes: 128,
+            max_steps: 24,
+            max_nodes: 28,
+            max_edges: 48,
             stop_on_cycle: true,
         }
     }
@@ -4684,10 +4873,12 @@ pub enum TerminationReason {
     CycleDetected,
     MaxStepsReached,
     MaxNodesReached,
+    MaxEdgesReached,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionOutcome {
     pub predicted: ObservationGraph,
+    pub node_origin_from_rule: Vec<bool>,
     pub steps_executed: usize,
     pub skipped_rules: usize,
     pub termination: TerminationReason,
@@ -4889,9 +5080,11 @@ impl CompiledPtgrs {
     }
     pub fn execute(&self, cfg: ProjectorConfig) -> ProjectionOutcome {
         let mut host = self.seed.clone();
+        let mut node_origin_from_rule = vec![false; host.node_count()];
         if host.node_count() > cfg.max_nodes {
             return ProjectionOutcome {
                 predicted: host,
+                node_origin_from_rule,
                 steps_executed: 0,
                 skipped_rules: self.skipped_rules,
                 termination: TerminationReason::MaxNodesReached,
@@ -4911,17 +5104,31 @@ impl CompiledPtgrs {
                     if projected_size > cfg.max_nodes {
                         return ProjectionOutcome {
                             predicted: host,
+                            node_origin_from_rule,
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::MaxNodesReached,
                         };
                     }
-                    host = apply_rewrite(&host, rule, &mapping, &bindings);
+                    let (next_host, next_origins) =
+                        apply_rewrite(&host, &node_origin_from_rule, rule, &mapping, &bindings);
+                    if next_host.edge_count() > cfg.max_edges {
+                        return ProjectionOutcome {
+                            predicted: host,
+                            node_origin_from_rule,
+                            steps_executed: steps,
+                            skipped_rules: self.skipped_rules,
+                            termination: TerminationReason::MaxEdgesReached,
+                        };
+                    }
+                    host = next_host;
+                    node_origin_from_rule = next_origins;
                     steps += 1;
                     applied = true;
                     if cfg.stop_on_cycle && !visited.insert(host.clone()) {
                         return ProjectionOutcome {
                             predicted: host,
+                            node_origin_from_rule,
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::CycleDetected,
@@ -4933,6 +5140,7 @@ impl CompiledPtgrs {
             if !applied {
                 return ProjectionOutcome {
                     predicted: host,
+                    node_origin_from_rule,
                     steps_executed: steps,
                     skipped_rules: self.skipped_rules,
                     termination: TerminationReason::NormalForm,
@@ -4941,6 +5149,7 @@ impl CompiledPtgrs {
         }
         ProjectionOutcome {
             predicted: host,
+            node_origin_from_rule,
             steps_executed: steps,
             skipped_rules: self.skipped_rules,
             termination: TerminationReason::MaxStepsReached,
@@ -5037,21 +5246,25 @@ fn backtrack_match(
 }
 fn apply_rewrite(
     host: &ObservationGraph,
+    origins: &[bool],
     rule: &CompiledRule,
     mapping: &[NodeId],
     bindings: &BTreeMap<usize, SymbolId>,
-) -> ObservationGraph {
+) -> (ObservationGraph, Vec<bool>) {
     let n = host.node_count();
     let mut host_to_lhs: Vec<Option<usize>> = vec![None; n];
     for (lhs_idx, &h_node) in mapping.iter().enumerate() {
         host_to_lhs[h_node] = Some(lhs_idx);
     }
-    let mut new_nodes: Vec<SymbolId> = Vec::with_capacity(n - mapping.len() + rule.rhs.atoms.len());
+    let cap = n - mapping.len() + rule.rhs.atoms.len();
+    let mut new_nodes: Vec<SymbolId> = Vec::with_capacity(cap);
+    let mut new_origins: Vec<bool> = Vec::with_capacity(cap);
     let mut old_to_new: Vec<Option<NodeId>> = vec![None; n];
     for (h_node, &sym) in host.nodes.iter().enumerate() {
         if host_to_lhs[h_node].is_none() {
             old_to_new[h_node] = Some(new_nodes.len());
             new_nodes.push(sym);
+            new_origins.push(origins[h_node]);
         }
     }
     let rhs_offset = new_nodes.len();
@@ -5061,6 +5274,7 @@ fn apply_rewrite(
             PatternAtom::Var(cid) => bindings[&cid],
         };
         new_nodes.push(sym);
+        new_origins.push(true);
     }
     let mut new_edges: BTreeSet<ObsEdge> = BTreeSet::new();
     for e in &rule.rhs.edges {
@@ -5098,10 +5312,13 @@ fn apply_rewrite(
             }
         }
     }
-    ObservationGraph {
-        nodes: new_nodes,
-        edges: new_edges,
-    }
+    (
+        ObservationGraph {
+            nodes: new_nodes,
+            edges: new_edges,
+        },
+        new_origins,
+    )
 }
 fn resolve_incoming_targets<'a>(
     rule: &'a CompiledRule,
@@ -5976,8 +6193,8 @@ impl Default for SynthConfig {
             difficulty: 3,
             require_self_specified: true,
             require_all_rules_necessary: true,
-            require_beats_verbatim: false,
-            max_attempts_per_sample: 160,
+            require_beats_verbatim: true,
+            max_attempts_per_sample: 240,
             headroom_nodes: 4,
             headroom_rules: 2,
             headroom_edges: 10,
@@ -6336,7 +6553,7 @@ impl PtgrsSynthesizer {
             rewrite_steps: outcome.steps_executed,
         })
     }
-    fn build_concrete_expansion(&mut self) -> Option<HypothesisGraph> {
+        fn build_concrete_expansion(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         if !self.cfg.require_self_specified && self.cfg.alphabet_pool.len() >= 4 {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 4)?;
@@ -6357,47 +6574,17 @@ impl PtgrsSynthesizer {
             b.connect_chain(&[r0, r1, r2], 0)?;
             return Some(b.finish());
         }
-        if self.cfg.alphabet_pool.len() >= 3 {
-            let use_len4 = self.cfg.alphabet_pool.len() >= 4
-                && self.cfg.max_effect_nodes >= 8
-                && (self.cfg.require_beats_verbatim || self.rng.next_bool(1, 2));
-            let syms = self
-                .rng
-                .pick_distinct(&self.cfg.alphabet_pool, if use_len4 { 4 } else { 3 })?;
-            let (sym_a, sym_b, sym_c) = (syms[0], syms[1], syms[2]);
-            let rhs_len = if use_len4 { 4 } else { 3 };
-            let max_k = (self.cfg.max_effect_nodes / rhs_len).clamp(1, 4);
-            let min_k = self
-                .cfg
-                .min_effect_nodes
-                .div_ceil(rhs_len)
-                .max(if self.cfg.require_beats_verbatim { 3 } else { 1 })
-                .min(max_k);
-            let k = self.rng.range_usize(min_k, max_k);
-            let mut seed_ids = Vec::with_capacity(2 * k);
-            for _ in 0..k {
-                seed_ids.push(b.add_seed_conc(sym_a)?);
-                seed_ids.push(b.add_seed_conc(sym_b)?);
-            }
-            b.connect_chain(&seed_ids, 0)?;
-            let rule = b.add_rule()?;
-            let l0 = b.add_rule_conc(rule, true, sym_a)?;
-            let l1 = b.add_rule_conc(rule, true, sym_b)?;
-            b.connect_struct(l0, l1, 0)?;
-            let mut rhs_ids = Vec::with_capacity(rhs_len);
-            rhs_ids.push(b.add_rule_conc(rule, false, sym_c)?);
-            if use_len4 {
-                rhs_ids.push(b.add_rule_conc(rule, false, syms[3])?);
-            }
-            rhs_ids.push(b.add_rule_conc(rule, false, sym_b)?);
-            rhs_ids.push(b.add_rule_conc(rule, false, sym_a)?);
-            b.connect_chain(&rhs_ids, 0)?;
-            Some(b.finish())
-        } else {
+        if self.cfg.alphabet_pool.len() < 3
+            || (self.cfg.difficulty == 0 && self.rng.next_bool(1, 2))
+        {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
             let (sym_a, sym_b) = (syms[0], syms[1]);
             let max_k = ((self.cfg.max_effect_nodes + 1) / 4).clamp(1, 3);
-            let k = self.rng.range_usize(1, max_k);
+            let k = if self.cfg.difficulty == 0 {
+                self.rng.range_usize(1, max_k.min(2))
+            } else {
+                self.rng.range_usize(1, max_k)
+            };
             let mut seed_ids = Vec::new();
             for block in 0..k {
                 if block > 0 {
@@ -6415,8 +6602,39 @@ impl PtgrsSynthesizer {
             let r1 = b.add_rule_conc(rule, false, sym_b)?;
             let r2 = b.add_rule_conc(rule, false, sym_a)?;
             b.connect_chain(&[r0, r1, r2], 0)?;
-            Some(b.finish())
+            return Some(b.finish());
         }
+        let use_len4 = self.cfg.alphabet_pool.len() >= 4
+            && self.cfg.max_effect_nodes >= 8
+            && self.cfg.difficulty >= 1
+            && self.rng.next_bool(1, 2);
+        let syms = self
+            .rng
+            .pick_distinct(&self.cfg.alphabet_pool, if use_len4 { 4 } else { 3 })?;
+        let (sym_a, sym_b, sym_c) = (syms[0], syms[1], syms[2]);
+        let rhs_len = if use_len4 { 4 } else { 3 };
+        let max_k = (self.cfg.max_effect_nodes / rhs_len).clamp(1, 3);
+        let min_k = self.cfg.min_effect_nodes.div_ceil(rhs_len).clamp(1, max_k);
+        let k = self.rng.range_usize(min_k, max_k);
+        let mut seed_ids = Vec::with_capacity(2 * k);
+        for _ in 0..k {
+            seed_ids.push(b.add_seed_conc(sym_a)?);
+            seed_ids.push(b.add_seed_conc(sym_b)?);
+        }
+        b.connect_chain(&seed_ids, 0)?;
+        let rule = b.add_rule()?;
+        let l0 = b.add_rule_conc(rule, true, sym_a)?;
+        let l1 = b.add_rule_conc(rule, true, sym_b)?;
+        b.connect_struct(l0, l1, 0)?;
+        let mut rhs_ids = Vec::with_capacity(rhs_len);
+        rhs_ids.push(b.add_rule_conc(rule, false, sym_c)?);
+        if use_len4 {
+            rhs_ids.push(b.add_rule_conc(rule, false, syms[3])?);
+        }
+        rhs_ids.push(b.add_rule_conc(rule, false, sym_b)?);
+        rhs_ids.push(b.add_rule_conc(rule, false, sym_a)?);
+        b.connect_chain(&rhs_ids, 0)?;
+        Some(b.finish())
     }
     fn build_abstract_duplication(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
@@ -6433,15 +6651,21 @@ impl PtgrsSynthesizer {
             return None;
         }
         let max_k = (self.cfg.max_effect_nodes / 4).clamp(1, 3);
-        let min_k = if self.cfg.require_beats_verbatim {
-            2.min(max_k)
+        let min_k = if max_k >= 2 && self.cfg.difficulty >= 1 {
+            2
         } else {
             1
         };
         let k = self.rng.range_usize(min_k, max_k);
+        let payloads = if k <= payload_candidates.len() {
+            self.rng.pick_distinct(&payload_candidates, k)?
+        } else {
+            (0..k)
+                .map(|_| *self.rng.pick(&payload_candidates))
+                .collect()
+        };
         let mut seed_ids = Vec::with_capacity(3 * k);
-        for _ in 0..k {
-            let payload = *self.rng.pick(&payload_candidates);
+        for payload in payloads {
             seed_ids.push(b.add_seed_conc(sym_a)?);
             seed_ids.push(b.add_seed_conc(sym_b)?);
             seed_ids.push(b.add_seed_conc(payload)?);
@@ -6462,46 +6686,48 @@ impl PtgrsSynthesizer {
         Some(b.finish())
     }
     fn build_abstract_swap(&mut self) -> Option<HypothesisGraph> {
-        if self.cfg.alphabet_pool.len() < 3 || self.cfg.max_effect_nodes < 4 {
+        if self.cfg.alphabet_pool.len() < 3 || self.cfg.max_effect_nodes < 5 {
             return None;
         }
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
-        let trigger = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
-        let (sym_a, sym_b) = (trigger[0], trigger[1]);
+        let sym_a = *self.rng.pick(&self.cfg.alphabet_pool);
         let payload_pool: Vec<SymbolId> = self
             .cfg
             .alphabet_pool
             .iter()
             .copied()
-            .filter(|&s| s != sym_b)
+            .filter(|&s| s != sym_a)
             .collect();
         if payload_pool.len() < 2 {
             return None;
         }
-        let max_k = (self.cfg.max_effect_nodes / 4).clamp(1, 3);
+        let max_k = (self.cfg.max_effect_nodes / 5).clamp(1, 2);
         let k = self.rng.range_usize(1, max_k);
         let mut seed_ids = Vec::with_capacity(4 * k);
         for _ in 0..k {
             let pair = self.rng.pick_distinct(&payload_pool, 2)?;
             seed_ids.push(b.add_seed_conc(sym_a)?);
-            seed_ids.push(b.add_seed_conc(sym_b)?);
+            seed_ids.push(b.add_seed_conc(sym_a)?);
             seed_ids.push(b.add_seed_conc(pair[0])?);
             seed_ids.push(b.add_seed_conc(pair[1])?);
         }
         b.connect_chain(&seed_ids, 0)?;
         let rule = b.add_rule()?;
         let l0 = b.add_rule_conc(rule, true, sym_a)?;
-        let l1 = b.add_rule_conc(rule, true, sym_b)?;
+        let l1 = b.add_rule_conc(rule, true, sym_a)?;
         let lx = b.add_rule_var(rule, true)?;
         let ly = b.add_rule_var(rule, true)?;
         b.connect_chain(&[l0, l1, lx, ly], 0)?;
-        let r0 = b.add_rule_conc(rule, false, sym_b)?;
-        let r1 = b.add_rule_conc(rule, false, sym_a)?;
-        let ry = b.add_rule_var(rule, false)?;
-        let rx = b.add_rule_var(rule, false)?;
-        b.connect_chain(&[r0, r1, ry, rx], 0)?;
-        b.connect_same_as(lx, rx)?;
-        b.connect_same_as(ly, ry)?;
+        let rx1 = b.add_rule_var(rule, false)?;
+        let ry1 = b.add_rule_var(rule, false)?;
+        let ra = b.add_rule_conc(rule, false, sym_a)?;
+        let ry2 = b.add_rule_var(rule, false)?;
+        let rx2 = b.add_rule_var(rule, false)?;
+        b.connect_chain(&[rx1, ry1, ra, ry2, rx2], 0)?;
+        b.connect_same_as(lx, rx1)?;
+        b.connect_same_as(rx1, rx2)?;
+        b.connect_same_as(ly, ry1)?;
+        b.connect_same_as(ry1, ry2)?;
         Some(b.finish())
     }
     fn build_abstract_bracketing(&mut self) -> Option<HypothesisGraph> {
@@ -6519,10 +6745,19 @@ impl PtgrsSynthesizer {
             .filter(|&s| s != sym_b)
             .collect();
         let max_k = (self.cfg.max_effect_nodes / 4).clamp(1, 3);
-        let k = self.rng.range_usize(1, max_k);
+        let min_k = if max_k >= 2 && self.cfg.difficulty >= 1 {
+            2
+        } else {
+            1
+        };
+        let k = self.rng.range_usize(min_k, max_k);
+        let payloads = if k <= payload_pool.len() {
+            self.rng.pick_distinct(&payload_pool, k)?
+        } else {
+            (0..k).map(|_| *self.rng.pick(&payload_pool)).collect()
+        };
         let mut seed_ids = Vec::with_capacity(3 * k);
-        for _ in 0..k {
-            let payload = *self.rng.pick(&payload_pool);
+        for payload in payloads {
             seed_ids.push(b.add_seed_conc(sym_a)?);
             seed_ids.push(b.add_seed_conc(sym_b)?);
             seed_ids.push(b.add_seed_conc(payload)?);
@@ -6795,11 +7030,11 @@ impl Default for ParsimonyWeights {
     fn default() -> Self {
         Self {
             conc_node: 1.0,
-            var_node: 0.7,
-            rule_hub: 0.8,
-            membership_edge: 0.25,
-            struct_edge: 0.4,
-            same_as_edge: 0.2,
+            var_node: 0.45,
+            rule_hub: 0.5,
+            membership_edge: 0.2,
+            struct_edge: 0.35,
+            same_as_edge: 0.15,
             orphan_node: 1.5,
             skipped_rule: 1.5,
         }
@@ -6826,7 +7061,7 @@ impl Default for RefutationConfig {
         Self {
             alpha: 2.5,
             beta: 3.0,
-            lambda: 0.35,
+            lambda: 0.12,
             mask_weight: 0.55,
             ablation_weight: 0.45,
             parasitic_rule_penalty: 1.2,
@@ -6897,7 +7132,7 @@ pub fn evaluate_phi_sharp(
 ) -> RefutationReport {
     let (outcome, residual) =
         project_and_residual(h, obs, cfg.projector_cfg, cfg.residual_weights);
-    let (mask_score, masks_tested) = evaluate_masked_reconstruction(obs, &outcome.predicted, cfg);
+    let (mask_score, masks_tested) = evaluate_masked_reconstruction(obs, &outcome, cfg);
     let (ablation_score, rule_reports) = evaluate_rule_ablations(h, obs, residual.norm, cfg);
     let structural_complexity =
         compute_structural_complexity(h, outcome.skipped_rules, cfg.parsimony);
@@ -6958,13 +7193,18 @@ pub fn compute_structural_complexity(
 }
 fn evaluate_masked_reconstruction(
     obs: &ObservationGraph,
-    pred: &ObservationGraph,
+    outcome: &ProjectionOutcome,
     cfg: RefutationConfig,
 ) -> (f64, usize) {
+    let pred = &outcome.predicted;
+    let from_rule = &outcome.node_origin_from_rule;
     let n_obs = obs.node_count();
     if n_obs == 0 {
         let score = if pred.node_count() == 0 { 1.0 } else { 0.0 };
         return (score, 0);
+    }
+    if outcome.steps_executed == 0 || !from_rule.iter().any(|&b| b) {
+        return (0.0, 0);
     }
     if n_obs == 1 || cfg.max_masks == 0 {
         let res = compute_residual(obs, pred, cfg.residual_weights);
@@ -6992,7 +7232,16 @@ fn evaluate_masked_reconstruction(
         if masked.is_empty() || masked.len() >= n_obs {
             continue;
         }
-        let score = score_single_mask(obs, pred, center, &masked, &obs_out, &obs_in, cfg.residual_weights);
+        let score = score_single_mask(
+            obs,
+            pred,
+            from_rule,
+            center,
+            &masked,
+            &obs_out,
+            &obs_in,
+            cfg.residual_weights,
+        );
         total_score += score;
         tested += 1;
     }
@@ -7000,6 +7249,70 @@ fn evaluate_masked_reconstruction(
         (0.0, 0)
     } else {
         (total_score / (tested as f64), tested)
+    }
+}
+#[allow(clippy::too_many_arguments)]
+fn score_single_mask(
+    obs: &ObservationGraph,
+    pred: &ObservationGraph,
+    from_rule: &[bool],
+    center: NodeId,
+    masked: &BTreeSet<NodeId>,
+    obs_out: &[Vec<(NodeId, RelId)>],
+    obs_in: &[Vec<(NodeId, RelId)>],
+    weights: ResidualWeights,
+) -> f64 {
+    let n_obs = obs.node_count();
+    let n_pred = pred.node_count();
+    let mut pred_out: Vec<Vec<(NodeId, RelId)>> = vec![Vec::new(); n_pred];
+    let mut pred_in: Vec<Vec<(NodeId, RelId)>> = vec![Vec::new(); n_pred];
+    for &e in &pred.edges {
+        pred_out[e.src].push((e.dst, e.rel));
+        pred_in[e.dst].push((e.src, e.rel));
+    }
+    let mut best_map = align_visible_fallback(obs, pred, masked, obs_out, obs_in, weights);
+    let mut best_blind_cost = blind_alignment_cost(obs, pred, masked, &best_map, weights);
+    if (!obs_out[center].is_empty() || !obs_in[center].is_empty()) && best_blind_cost > 0.0 {
+        for cand in 0..n_pred {
+            let map = propagate_blind_from_hole(
+                obs, pred, center, cand, masked, obs_out, obs_in, &pred_out, &pred_in,
+            );
+            let cost = blind_alignment_cost(obs, pred, masked, &map, weights);
+            if cost < best_blind_cost - 1e-12 {
+                best_blind_cost = cost;
+                best_map = map;
+                if best_blind_cost == 0.0 {
+                    break;
+                }
+            }
+        }
+    }
+    let mut total_items = 0usize;
+    let mut correct_items = 0usize;
+    for &w in masked {
+        total_items += 1;
+        if let Some(pw) = best_map[w] {
+            if pred.nodes[pw] == obs.nodes[w] && from_rule.get(pw).copied().unwrap_or(false) {
+                correct_items += 1;
+            }
+        }
+    }
+    for &e in &obs.edges {
+        if masked.contains(&e.src) || masked.contains(&e.dst) {
+            total_items += 1;
+            if let (Some(ps), Some(pd)) = (best_map[e.src], best_map[e.dst]) {
+                let rule_backed = from_rule.get(ps).copied().unwrap_or(false)
+                    || from_rule.get(pd).copied().unwrap_or(false);
+                if rule_backed && pred.edges.contains(&ObsEdge::new(ps, pd, e.rel)) {
+                    correct_items += 1;
+                }
+            }
+        }
+    }
+    if total_items == 0 {
+        1.0
+    } else {
+        (correct_items as f64) / (total_items as f64)
     }
 }
 fn collect_masked_region(
@@ -7031,67 +7344,6 @@ fn collect_masked_region(
         }
     }
     masked
-}
-fn score_single_mask(
-    obs: &ObservationGraph,
-    pred: &ObservationGraph,
-    center: NodeId,
-    masked: &BTreeSet<NodeId>,
-    obs_out: &[Vec<(NodeId, RelId)>],
-    obs_in: &[Vec<(NodeId, RelId)>],
-    weights: ResidualWeights,
-) -> f64 {
-    let n_obs = obs.node_count();
-    let n_pred = pred.node_count();
-    let mut pred_out: Vec<Vec<(NodeId, RelId)>> = vec![Vec::new(); n_pred];
-    let mut pred_in: Vec<Vec<(NodeId, RelId)>> = vec![Vec::new(); n_pred];
-    for &e in &pred.edges {
-        pred_out[e.src].push((e.dst, e.rel));
-        pred_in[e.dst].push((e.src, e.rel));
-    }
-    let mut best_map =
-        align_visible_fallback(obs, pred, masked, obs_out, obs_in, weights);
-    let mut best_blind_cost = blind_alignment_cost(obs, pred, masked, &best_map, weights);
-    if (!obs_out[center].is_empty() || !obs_in[center].is_empty()) && best_blind_cost > 0.0 {
-        for cand in 0..n_pred {
-            let map = propagate_blind_from_hole(
-                obs, pred, center, cand, masked, obs_out, obs_in, &pred_out, &pred_in,
-            );
-            let cost = blind_alignment_cost(obs, pred, masked, &map, weights);
-            if cost < best_blind_cost - 1e-12 {
-                best_blind_cost = cost;
-                best_map = map;
-                if best_blind_cost == 0.0 {
-                    break;
-                }
-            }
-        }
-    }
-    let mut total_items = 0usize;
-    let mut correct_items = 0usize;
-    for &w in masked {
-        total_items += 1;
-        if let Some(pw) = best_map[w] {
-            if pred.nodes[pw] == obs.nodes[w] {
-                correct_items += 1;
-            }
-        }
-    }
-    for &e in &obs.edges {
-        if masked.contains(&e.src) || masked.contains(&e.dst) {
-            total_items += 1;
-            if let (Some(ps), Some(pd)) = (best_map[e.src], best_map[e.dst]) {
-                if pred.edges.contains(&ObsEdge::new(ps, pd, e.rel)) {
-                    correct_items += 1;
-                }
-            }
-        }
-    }
-    if total_items == 0 {
-        1.0
-    } else {
-        (correct_items as f64) / (total_items as f64)
-    }
 }
 fn align_visible_fallback(
     obs: &ObservationGraph,
