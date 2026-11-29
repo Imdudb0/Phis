@@ -29,7 +29,7 @@ jobs:
         run: |
           #cargo run --release -- train --pure-micro --out out/sharp_micro.phis
           #cargo run --release -- inspect --model out/sharp.phis
-          cargo run --release -- ask --model out/sharp.phis --file perceived.eff --budget 180
+          cargo run --release -- ask --model out/sharp_micro.phis --file perceived.eff --uniform-pb --budget 120
         env:
           RUSTFLAGS: "-C target-cpu=native"
 
