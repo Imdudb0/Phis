@@ -275,6 +275,16 @@ impl PtgrsSynthesizer {
     pub fn set_difficulty(&mut self, difficulty: u8) {
         self.cfg.difficulty = difficulty.min(3);
     }
+    pub fn set_effect_bounds(
+        &mut self,
+        min_nodes: usize,
+        max_nodes: usize,
+        require_beats_verbatim: bool,
+    ) {
+        self.cfg.min_effect_nodes = min_nodes.max(1);
+        self.cfg.max_effect_nodes = max_nodes.max(self.cfg.min_effect_nodes);
+        self.cfg.require_beats_verbatim = require_beats_verbatim;
+    }
     pub fn next_training_sample(&mut self) -> Option<TrainingSample> {
         self.next_eval_sample().map(|eval| eval.training)
     }
