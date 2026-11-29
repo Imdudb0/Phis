@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::hypothesis_graph::{
-    AddNodeKind, Edge, EdgeKind, ForwardAction, GraphConfig, HypothesisGraph, NodeId, NodeKind,
-    RelId, SymbolId,
+    Block, Edge, EdgeKind, ForwardAction, GraphConfig, HypothesisGraph, NodeId, NodeKind, RelId,
+    SymbolId,
 };
 use crate::projector::{
     ObservationGraph, TerminationReason, project,
@@ -226,10 +226,7 @@ impl GraphBuilder {
 
     fn add_rule(&mut self) -> Option<NodeId> {
         let id = self.graph.node_count();
-        self.graph = self
-            .graph
-            .apply_forward(&ForwardAction::AddNode(AddNodeKind::Rule))
-            .ok()?;
+        self.graph = self.graph.apply_forward(&ForwardAction::AddRule).ok()?;
         Some(id)
     }
 
@@ -237,26 +234,19 @@ impl GraphBuilder {
         let id = self.graph.node_count();
         self.graph = self
             .graph
-            .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
-            .ok()?
-            .apply_forward(&ForwardAction::Connect(Edge::new(0, id, EdgeKind::InSeed)))
+            .apply_forward(&ForwardAction::AddToSeed(sym))
             .ok()?;
         Some(id)
     }
 
     fn add_rule_conc(&mut self, rule: NodeId, in_lhs: bool, sym: SymbolId) -> Option<NodeId> {
         let id = self.graph.node_count();
-        let kind = if in_lhs {
-            EdgeKind::InLhs
+        let action = if in_lhs {
+            ForwardAction::AddToLhs { rule, symbol: sym }
         } else {
-            EdgeKind::InRhs
+            ForwardAction::AddToRhs { rule, symbol: sym }
         };
-        self.graph = self
-            .graph
-            .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
-            .ok()?
-            .apply_forward(&ForwardAction::Connect(Edge::new(rule, id, kind)))
-            .ok()?;
+        self.graph = self.graph.apply_forward(&action).ok()?;
         Some(id)
     }
 
@@ -300,9 +290,10 @@ impl GraphBuilder {
     }
 
     fn connect_same_as(&mut self, u: NodeId, v: NodeId) -> Option<()> {
+        let (a, b) = if u < v { (u, v) } else { (v, u) };
         self.graph = self
             .graph
-            .apply_forward(&ForwardAction::Connect(Edge::new(u, v, EdgeKind::SameAs)))
+            .apply_forward(&ForwardAction::Connect(Edge::new(a, b, EdgeKind::SameAs)))
             .ok()?;
         Some(())
     }
@@ -593,7 +584,7 @@ impl PtgrsSynthesizer {
     ///    16+ pas : SEED = a->a->a[->b->a...], RULE: a -> a => b
     fn build_micro_rule(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
-        
+
                 if !self.cfg.require_self_specified {
             let mut modes = Vec::new();
             if self.cfg.min_effect_nodes <= 1 && !self.cfg.require_beats_verbatim {
@@ -1179,44 +1170,73 @@ fn collect_concrete_symbols(h: &HypothesisGraph) -> BTreeSet<SymbolId> {
     set
 }
 
-/// Reconstruit exactement un `HypothesisGraph` dans une nouvelle `GraphConfig` cible.
+/// Reconstruit exactement un `HypothesisGraph` dans une nouvelle `GraphConfig` cible
+/// (en respectant l'ordre d'attachement : Rules -> Seed -> Lhs/Rhs -> Struct/SameAs).
 fn rebuild_with_config(h: &HypothesisGraph, target_cfg: GraphConfig) -> Option<HypothesisGraph> {
     let fallback = target_cfg.alphabet[0];
     let mut out = HypothesisGraph::new(target_cfg);
+    let mut old_to_new: Vec<Option<NodeId>> = vec![None; h.node_count()];
+    old_to_new[0] = Some(0);
 
+    // 1. Hubs RULE d'abord pour pouvoir attacher leurs enfants LHS/RHS.
     for v in 1..h.node_count() {
-        match h.nodes()[v] {
-            NodeKind::Rule => {
-                out = out
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Rule))
-                    .ok()?;
-            }
-            NodeKind::Conc(sym) => {
-                out = out
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
-                    .ok()?;
-            }
-            NodeKind::Var => {
-                out = out
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(fallback)))
-                    .ok()?
-                    .apply_forward(&ForwardAction::Abstract(v))
-                    .ok()?;
-            }
-            NodeKind::Seed => return None,
+        if h.nodes()[v] == NodeKind::Rule {
+            let new_id = out.node_count();
+            out = out.apply_forward(&ForwardAction::AddRule).ok()?;
+            old_to_new[v] = Some(new_id);
         }
     }
 
+    // 2. Nœuds attachés (SEED, LHS, RHS) + abstraction éventuelle en VAR.
+    for v in 1..h.node_count() {
+        let kind = h.nodes()[v];
+        if kind == NodeKind::Rule {
+            continue;
+        }
+        let sym = match kind {
+            NodeKind::Conc(s) => s,
+            NodeKind::Var => fallback,
+            NodeKind::Seed | NodeKind::Rule => return None,
+        };
+        let new_id = out.node_count();
+        match h.membership(v)? {
+            Block::Seed => {
+                out = out.apply_forward(&ForwardAction::AddToSeed(sym)).ok()?;
+            }
+            Block::RuleLhs(old_r) => {
+                let rule = old_to_new[old_r]?;
+                out = out
+                    .apply_forward(&ForwardAction::AddToLhs { rule, symbol: sym })
+                    .ok()?;
+            }
+            Block::RuleRhs(old_r) => {
+                let rule = old_to_new[old_r]?;
+                out = out
+                    .apply_forward(&ForwardAction::AddToRhs { rule, symbol: sym })
+                    .ok()?;
+            }
+        }
+        if kind == NodeKind::Var {
+            out = out.apply_forward(&ForwardAction::Abstract(new_id)).ok()?;
+        }
+        old_to_new[v] = Some(new_id);
+    }
+
+    // 3. Arêtes non-appartenance (Struct et SameAs) remappées.
     for &e in h.edges() {
         if e.kind.is_membership() {
-            out = out.apply_forward(&ForwardAction::Connect(e)).ok()?;
+            continue;
         }
-    }
-    for &e in h.edges() {
-        if !e.kind.is_membership() {
-            out = out.apply_forward(&ForwardAction::Connect(e)).ok()?;
+        let mut u = old_to_new[e.src]?;
+        let mut v = old_to_new[e.dst]?;
+        if e.kind == EdgeKind::SameAs && u > v {
+            std::mem::swap(&mut u, &mut v);
         }
+        out = out
+            .apply_forward(&ForwardAction::Connect(Edge::new(u, v, e.kind)))
+            .ok()?;
     }
+
     Some(out)
 }
 
