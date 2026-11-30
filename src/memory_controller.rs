@@ -742,6 +742,7 @@ impl AskController {
         let mut stats = SessionStats::default();
         let mut state = HypothesisGraph::new(graph_cfg.clone());
         let mut trajectory: Vec<TrajectoryStep> = Vec::new();
+        let mut stagnant_cycles = 0usize;
         while stats.steps_used < self.cfg.budget_steps {
             let mut forward_in_cycle = 0usize;
             let mut hit_dead_end = false;
@@ -774,6 +775,10 @@ impl AskController {
                     break;
                 }
             }
+            let prev_best_phi = archive
+                .best()
+                .map_or(f64::NEG_INFINITY, |m| m.report.log_phi_sharp);
+            let mut hit_non_generative_exact = false;
             let eval_residual_norm = if !state.is_initial() {
                 let eval_graph = if state.is_stopped() {
                     state
@@ -790,6 +795,7 @@ impl AskController {
                     self.cfg.refutation_cfg,
                 );
                 let norm = report.residual.norm;
+                hit_non_generative_exact = report.residual.is_zero() && report.mask_score <= 1e-6;
                 stats.parasitic_patterns_learned +=
                     nogoods.record_from_refutation(&eval_graph, &report);
                 if state.is_stopped() {
@@ -807,6 +813,16 @@ impl AskController {
                 }
                 self.cfg.residual_backtrack_scale
             };
+
+            let new_best_phi = archive
+                .best()
+                .map_or(f64::NEG_INFINITY, |m| m.report.log_phi_sharp);
+            if new_best_phi > prev_best_phi + 1e-9 {
+                stagnant_cycles = 0;
+            } else {
+                stagnant_cycles += 1;
+            }
+            
             if let Some(target_modes) = self.cfg.early_stop_after_modes {
                 let perfect_modes = archive
                     .modes()
@@ -820,13 +836,18 @@ impl AskController {
             if stats.steps_used >= self.cfg.budget_steps {
                 break;
             }
-            
+
             let obs_scale = (obs.node_count() + obs.edge_count()).max(1) as f64;
             let rel_residual = eval_residual_norm / obs_scale;
-            let should_restart = !hit_dead_end && rel_residual > 0.85 && state.potential() > self.cfg.max_backtrack_steps;
+            let should_restart = hit_non_generative_exact
+                || stagnant_cycles >= 2
+                || (!hit_dead_end
+                    && rel_residual > 0.85
+                    && state.potential() > self.cfg.max_backtrack_steps);
             if should_restart {
                 state = HypothesisGraph::new(graph_cfg.clone());
                 trajectory.clear();
+                stagnant_cycles = 0;
                 stats.full_restarts += 1;
                 continue;
             }
@@ -906,7 +927,7 @@ impl AskController {
             .max_backtrack_steps
             .saturating_sub(self.cfg.min_backtrack_steps) as f64;
         let raw = (self.cfg.min_backtrack_steps as f64 + span * ratio).ceil() as usize;
-        
+
         raw.clamp(1, max_possible)
     }
 }
