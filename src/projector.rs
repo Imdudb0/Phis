@@ -161,7 +161,34 @@ fn compute_boundary_nodes(n: usize, edges: &[ObsEdge]) -> (Vec<usize>, Vec<usize
     let exits: Vec<usize> = (0..n).filter(|&i| out_deg[i] == min_out).collect();
     (entries, exits)
 }
+fn is_pattern_connected(num_nodes: usize, edges: &[ObsEdge]) -> bool {
+    if num_nodes <= 1 {
+        return true;
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); num_nodes];
+    for e in edges {
+        adj[e.src].push(e.dst);
+        adj[e.dst].push(e.src);
+    }
+    let mut seen = vec![false; num_nodes];
+    let mut stack = vec![0usize];
+    seen[0] = true;
+    let mut visited = 1usize;
+    while let Some(u) = stack.pop() {
+        for &v in &adj[u] {
+            if !seen[v] {
+                seen[v] = true;
+                visited += 1;
+                stack.push(v);
+            }
+        }
+    }
+    visited == num_nodes
+}
 impl CompiledPtgrs {
+    pub fn has_compiled_rule(&self, rule_id: NodeId) -> bool {
+        self.rules.iter().any(|r| r.rule_node == rule_id)
+    }
     pub fn compile(h: &HypothesisGraph) -> Self {
         let n = h.node_count();
         let memberships: Vec<Option<Block>> = (0..n).map(|v| h.membership(v)).collect();
@@ -258,7 +285,7 @@ impl CompiledPtgrs {
                     NodeKind::Seed | NodeKind::Rule => {}
                 }
             }
-            if has_unbound_var {
+            if has_unbound_var || rhs_var_positions.len() < root_to_class.len() {
                 skipped_rules += 1;
                 continue;
             }
@@ -276,6 +303,12 @@ impl CompiledPtgrs {
             }
             lhs_edges.sort_unstable();
             rhs_edges.sort_unstable();
+            if !is_pattern_connected(lhs_atoms.len(), &lhs_edges)
+                || !is_pattern_connected(rhs_atoms.len(), &rhs_edges)
+            {
+                skipped_rules += 1;
+                continue;
+            }
             let (lhs_entries, lhs_exits) = compute_boundary_nodes(lhs_atoms.len(), &lhs_edges);
             let (rhs_entries, rhs_exits) = compute_boundary_nodes(rhs_atoms.len(), &rhs_edges);
             rules.push(CompiledRule {
