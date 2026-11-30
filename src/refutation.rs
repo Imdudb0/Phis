@@ -4,8 +4,8 @@ use crate::hypothesis_graph::{
     AddNodeKind, Block, Edge, EdgeKind, ForwardAction, HypothesisGraph, NodeId, NodeKind, RelId,
 };
 use crate::projector::{
-    ObsEdge, ObservationGraph, ProjectionOutcome, ProjectorConfig, ResidualGraph, ResidualWeights,
-    TerminationReason, compute_residual, project_and_residual,
+    CompiledPtgrs, ObsEdge, ObservationGraph, ProjectionOutcome, ProjectorConfig, ResidualGraph,
+    ResidualWeights, TerminationReason, compute_residual, project_and_residual,
 };
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParsimonyWeights {
@@ -165,9 +165,18 @@ pub fn evaluate_phi_sharp(
     } else {
         cfg.non_normal_penalty
     };
+    let seed_nodes = (1..h.node_count())
+        .filter(|&v| h.membership(v) == Some(Block::Seed))
+        .count();
+    let seed_bloat = seed_nodes.saturating_sub(obs.node_count()) as f64;
+    let bloat_gate = if seed_nodes > obs.node_count() {
+        0.0
+    } else {
+        1.0
+    };
     let positive_stab = cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score;
     let fidelity_gate = 1.0 / (1.0 + residual.norm);
-    let stab_ref = fidelity_gate * positive_stab
+    let stab_ref = bloat_gate * fidelity_gate * positive_stab
         - (parasitic_count as f64) * cfg.parasitic_rule_penalty
         - term_penalty;
     let refuted_elems = count_refuted_elements(h, &rule_reports);
@@ -182,7 +191,8 @@ pub fn evaluate_phi_sharp(
         + cfg.beta * stab_ref
         - cfg.lambda * structural_complexity
         - cfg.dead_element_penalty * (refuted_elems as f64)
-        - non_gen_pen;
+        - non_gen_pen
+        - 1.5 * seed_bloat;
     let phi_sharp = log_phi_sharp.clamp(-500.0, 500.0).exp();
     RefutationReport {
         outcome,
@@ -665,8 +675,9 @@ fn evaluate_rule_ablations(
     }
     let mut reports = Vec::with_capacity(rule_nodes.len());
     let mut necessity_sum = 0.0;
+    let compiled = CompiledPtgrs::compile(h);
     for rule_id in rule_nodes {
-        if !is_rule_executable(h, rule_id) {
+        if !compiled.has_compiled_rule(rule_id) {
             reports.push(RuleAblationReport {
                 rule_node: rule_id,
                 status: RuleStatus::MalformedOrSkipped,
@@ -699,57 +710,6 @@ fn evaluate_rule_ablations(
     }
     let ablation_score = necessity_sum / (reports.len() as f64);
     (ablation_score, reports)
-}
-fn is_rule_executable(h: &HypothesisGraph, rule_id: NodeId) -> bool {
-    let mut lhs_vars = BTreeSet::new();
-    let mut rhs_vars = Vec::new();
-    let mut has_lhs = false;
-    let mut has_rhs = false;
-    for v in 1..h.node_count() {
-        match h.membership(v) {
-            Some(Block::RuleLhs(r)) if r == rule_id => {
-                has_lhs = true;
-                if h.nodes()[v] == NodeKind::Var {
-                    lhs_vars.insert(v);
-                }
-            }
-            Some(Block::RuleRhs(r)) if r == rule_id => {
-                has_rhs = true;
-                if h.nodes()[v] == NodeKind::Var {
-                    rhs_vars.push(v);
-                }
-            }
-            _ => {}
-        }
-    }
-    if !has_lhs || !has_rhs {
-        return false;
-    }
-    if rhs_vars.is_empty() {
-        return true;
-    }
-    let mut same_adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for &e in h.edges() {
-        if e.kind == EdgeKind::SameAs
-            && h.owner_rule(e.src) == Some(rule_id)
-            && h.owner_rule(e.dst) == Some(rule_id)
-        {
-            same_adj.entry(e.src).or_default().push(e.dst);
-            same_adj.entry(e.dst).or_default().push(e.src);
-        }
-    }
-    let mut bound = lhs_vars.clone();
-    let mut queue: VecDeque<NodeId> = lhs_vars.into_iter().collect();
-    while let Some(u) = queue.pop_front() {
-        if let Some(neighbors) = same_adj.get(&u) {
-            for &v in neighbors {
-                if bound.insert(v) {
-                    queue.push_back(v);
-                }
-            }
-        }
-    }
-    rhs_vars.iter().all(|v| bound.contains(v))
 }
 fn build_ablated_hypothesis(h: &HypothesisGraph, drop_rule: NodeId) -> HypothesisGraph {
     let cfg = h.config().clone();
