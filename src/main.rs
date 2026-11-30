@@ -217,7 +217,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
         (bb, 0)
     };
 
-    let stage_horizon = |diff: u8, cap: usize| (28 + 8 * usize::from(diff)).min(cap.max(16));
+    let stage_horizon = |diff: u8, cap: usize| (18 + 6 * usize::from(diff)).min(cap.max(14));
 
     let synth_cfg = SynthConfig {
         difficulty: 0,
