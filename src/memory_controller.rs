@@ -849,6 +849,16 @@ impl AskController {
                 stats.full_restarts += 1;
                 continue;
             }
+            if stagnant_cycles == 1 {
+                if let Some(best_causal) = archive
+                    .modes()
+                    .iter()
+                    .find(|m| !(m.report.residual.is_zero() && m.report.mask_score <= 1e-6))
+                {
+                    state = best_causal.graph.clone();
+                    trajectory = best_causal.trajectory.clone();
+                }
+            }
             let target_back = self
                 .compute_backtrack_depth(eval_residual_norm, &state, hit_dead_end)
                 .min(self.cfg.max_backtrack_steps.max(1));
