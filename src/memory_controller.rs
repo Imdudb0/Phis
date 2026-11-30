@@ -305,12 +305,11 @@ impl NogoodRegistry {
             blocked_count += 1;
         }
         mask.family_mask = [
-            mask.allow_add_rule || mask.allow_add_conc.iter().any(|&b| b),
+            mask.allow_add_rule || !mask.add_conc.is_empty(),
             !mask.connect_edges.is_empty(),
             mask.abstract_nodes.iter().any(|&b| b),
             mask.allow_stop,
         ];
-        mask.family_mask[0] = mask.allow_add_rule || !mask.add_conc.is_empty();
         let legal_actions = mask.to_actions(alphabet);
         MaskedForwardView {
             mask,
