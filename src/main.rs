@@ -250,7 +250,12 @@ fn run_train(args: &[String]) -> Result<(), String> {
         stage_horizon(0, cli.max_traj_steps),
         cli.max_difficulty
     );
+    
     for step in 0..cli.steps {
+        let t_frac = (step as f64) / (cli.steps.max(1) as f64);
+        let cos_lr = cli.lr * (0.2 + 0.8 * 0.5 * (1.0 + (std::f64::consts::PI * t_frac).cos()));
+        trainer.set_learning_rate(cos_lr);
+
         let batch = synth.next_training_batch(cli.batch_size);
         if batch.is_empty() {
             return Err("Le synthétiseur PTGRS n'a pas pu produire de batch".into());
