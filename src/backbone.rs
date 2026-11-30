@@ -14,6 +14,7 @@ pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
 pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 16; // 12 -> 16 (pont relationnel sym->sym)
 pub const NUM_CONNECT_CATS: usize = 6;
+pub const PAIR_FEAT_DIM: usize = 10;
 #[inline]
 fn connect_category(kind: EdgeKind) -> usize {
     match kind {
@@ -1135,6 +1136,8 @@ struct ParamLayout {
     pf_conn_type_w: ParamMat,
     pf_conn_type_b: ParamSlice,
     pf_conn_bilin: [ParamMat; NUM_CONNECT_CATS],
+    pf_conn_pair_w: [ParamSlice; NUM_CONNECT_CATS],
+    pb_del_edge_pair_w: [ParamSlice; NUM_CONNECT_CATS],
     pf_abs_w: ParamSlice,
     pf_abs_b: ParamSlice,
     pb_fam_w: ParamMat,
@@ -1207,6 +1210,8 @@ impl ParamLayout {
         let pf_conn_type_w = a.mat(NUM_CONNECT_CATS, d);
         let pf_conn_type_b = a.slice(NUM_CONNECT_CATS);
         let pf_conn_bilin = std::array::from_fn(|_| a.mat(d, d));
+        let pf_conn_pair_w = std::array::from_fn(|_| a.slice(PAIR_FEAT_DIM));
+        let pb_del_edge_pair_w = std::array::from_fn(|_| a.slice(PAIR_FEAT_DIM));
         let pf_abs_w = a.slice(d);
         let pf_abs_b = a.slice(1);
         let pb_fam_w = a.mat(4, d);
@@ -1237,6 +1242,8 @@ impl ParamLayout {
             pf_conn_type_w,
             pf_conn_type_b,
             pf_conn_bilin,
+            pf_conn_pair_w,
+            pb_del_edge_pair_w,
             pf_abs_w,
             pf_abs_b,
             pb_fam_w,
@@ -1251,10 +1258,110 @@ impl ParamLayout {
         }
     }
 }
+struct PairRelationContext {
+    obs_rel_counts: BTreeMap<(SymbolId, SymbolId, u8), usize>,
+    missing_rel_set: BTreeSet<(SymbolId, SymbolId, u8)>,
+    max_obs_edge_count: f64,
+    struct_out_deg: Vec<usize>,
+    struct_in_deg: Vec<usize>,
+}
+
+impl PairRelationContext {
+    fn build(state: &HypothesisGraph, obs: &ObservationGraph, residual: &ResidualGraph) -> Self {
+        let mut obs_rel_counts: BTreeMap<(SymbolId, SymbolId, u8), usize> = BTreeMap::new();
+        let mut max_cnt = 1usize;
+        for &e in &obs.edges {
+            let key = (obs.nodes[e.src], obs.nodes[e.dst], e.rel);
+            let c = obs_rel_counts.entry(key).or_insert(0);
+            *c += 1;
+            if *c > max_cnt {
+                max_cnt = *c;
+            }
+        }
+        let mut missing_rel_set: BTreeSet<(SymbolId, SymbolId, u8)> = BTreeSet::new();
+        for re in &residual.edges {
+            if let Some((u, v)) = re.obs_endpoints {
+                let rel = match re.kind {
+                    ResidualEdgeKind::Missing(r) => Some(r),
+                    ResidualEdgeKind::Conflict { expected_rel, .. } => Some(expected_rel),
+                    ResidualEdgeKind::Matched(_) | ResidualEdgeKind::Excess(_) => None,
+                };
+                if let Some(r) = rel {
+                    missing_rel_set.insert((obs.nodes[u], obs.nodes[v], r));
+                }
+            }
+        }
+        let n = state.node_count();
+        let mut struct_out_deg = vec![0usize; n];
+        let mut struct_in_deg = vec![0usize; n];
+        for &e in state.edges() {
+            if matches!(e.kind, EdgeKind::Struct(_)) {
+                struct_out_deg[e.src] += 1;
+                struct_in_deg[e.dst] += 1;
+            }
+        }
+        Self {
+            obs_rel_counts,
+            missing_rel_set,
+            max_obs_edge_count: max_cnt as f64,
+            struct_out_deg,
+            struct_in_deg,
+        }
+    }
+
+    fn edge_pair_features(&self, state: &HypothesisGraph, edge: Edge) -> Vec<f64> {
+        let mut f = vec![0.0; PAIR_FEAT_DIM];
+        let ku = state.nodes()[edge.src];
+        let kv = state.nodes()[edge.dst];
+        if let (NodeKind::Conc(su), NodeKind::Conc(sv)) = (ku, kv) {
+            if su == sv {
+                f[3] = 1.0;
+            }
+            if let EdgeKind::Struct(rel) = edge.kind {
+                let fwd = self.obs_rel_counts.get(&(su, sv, rel)).copied().unwrap_or(0) as f64;
+                let rev = self.obs_rel_counts.get(&(sv, su, rel)).copied().unwrap_or(0) as f64;
+                f[0] = (fwd / self.max_obs_edge_count).min(1.0);
+                f[1] = f64::from(u8::from(self.missing_rel_set.contains(&(su, sv, rel))));
+                f[2] = (rev / self.max_obs_edge_count).min(1.0);
+            }
+        }
+        match edge.kind {
+            EdgeKind::Struct(rel) => {
+                let rev_exists = state
+                    .edges()
+                    .contains(&Edge::new(edge.dst, edge.src, EdgeKind::Struct(rel)));
+                f[4] = f64::from(u8::from(rev_exists));
+                let od = self.struct_out_deg[edge.src] as f64;
+                let id = self.struct_in_deg[edge.dst] as f64;
+                f[5] = od / (od + 1.0);
+                f[6] = id / (id + 1.0);
+                match state.membership(edge.src) {
+                    Some(Block::Seed) => f[7] = 1.0,
+                    Some(Block::RuleLhs(_)) => f[8] = 1.0,
+                    Some(Block::RuleRhs(_)) => f[9] = 1.0,
+                    None => {}
+                }
+            }
+            EdgeKind::SameAs => {
+                let cross = matches!(
+                    (state.membership(edge.src), state.membership(edge.dst)),
+                    (Some(Block::RuleLhs(_)), Some(Block::RuleRhs(_)))
+                        | (Some(Block::RuleRhs(_)), Some(Block::RuleLhs(_)))
+                );
+                f[9] = f64::from(u8::from(cross));
+                f[8] = f64::from(u8::from(!cross));
+            }
+            EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => {}
+        }
+        f
+    }
+}
+
 struct EncodedState {
     hyp_nodes: Vec<TapeNode>,
     sym_nodes: Vec<TapeNode>,
     global_ctx: TapeNode,
+    pair_ctx: PairRelationContext,
 }
 #[derive(Clone, Debug)]
 pub struct RelationalBackbone {
@@ -1314,6 +1421,12 @@ impl RelationalBackbone {
         }
         init_vec(&mut params, layout.pb_unabs_node_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pb_unabs_sym_bilin, &mut rng, 0.5);
+        for &s in &layout.pf_conn_pair_w {
+            init_vec(&mut params, s, &mut rng, 0.5);
+        }
+        for &s in &layout.pb_del_edge_pair_w {
+            init_vec(&mut params, s, &mut rng, 0.5);
+        }
         params[layout.pf_fam_b.offset + 3] = -2.2;
         params[layout.flow_b2.offset] = 0.0;
         Ok(Self {
@@ -1407,6 +1520,7 @@ impl RelationalBackbone {
             hyp_nodes: h[tri.hyp_range.0..tri.hyp_range.1].to_vec(),
             sym_nodes: h[tri.sym_range.0..tri.sym_range.1].to_vec(),
             global_ctx,
+            pair_ctx: PairRelationContext::build(state, obs, residual),
         }
     }
     fn log_flow_on_tape(&self, tape: &mut TensorTape, enc: &EncodedState) -> TapeNode {
@@ -1426,8 +1540,9 @@ impl RelationalBackbone {
         tape: &mut TensorTape,
         enc: &EncodedState,
         mask: &ForwardMask,
-        alphabet: &[SymbolId],
+        state: &HypothesisGraph,
     ) -> Vec<TapeNode> {
+        let alphabet = &state.config().alphabet;
         let active_fams: Vec<usize> = (0..4).filter(|&i| mask.family_mask[i]).collect();
         if active_fams.is_empty() {
             return Vec::new();
@@ -1559,15 +1674,19 @@ impl RelationalBackbone {
             for (cat_pos, &cat) in active_cats.iter().enumerate() {
                 let lp_cat = tape.index(cat_lps, cat_pos);
                 let lp_prefix = tape.add(lp_fam1, lp_cat);
+                let w_pair = tape.param(&self.params, self.layout.pf_conn_pair_w[cat]);
                 let pair_scores: Vec<TapeNode> = by_cat[cat]
                     .iter()
                     .map(|&(_, edge)| {
-                        tape.bilinear(
+                        let bil = tape.bilinear(
                             &self.params,
                             self.layout.pf_conn_bilin[cat],
                             enc.hyp_nodes[edge.src],
                             enc.hyp_nodes[edge.dst],
-                        )
+                        );
+                        let pf = tape.const_vec(enc.pair_ctx.edge_pair_features(state, edge));
+                        let pair_term = tape.dot(w_pair, pf);
+                        tape.add(bil, pair_term)
                     })
                     .collect();
                 let pair_vec = tape.concat(pair_scores);
@@ -1663,8 +1782,12 @@ impl RelationalBackbone {
                         enc.hyp_nodes[edge.src],
                         enc.hyp_nodes[edge.dst],
                     );
+                    let w_pair = tape.param(&self.params, self.layout.pb_del_edge_pair_w[cat]);
+                    let pf = tape.const_vec(enc.pair_ctx.edge_pair_features(state, edge));
+                    let pair_term = tape.dot(w_pair, pf);
+                    let bil_pair = tape.add(bil, pair_term);
                     let b_cat = tape.index(b_all, cat);
-                    scores.push(tape.add(bil, b_cat));
+                    scores.push(tape.add(bil_pair, b_cat));
                 }
             }
             let vec_s = tape.concat(scores);
@@ -1736,7 +1859,7 @@ impl RelationalBackbone {
     ) -> Vec<f64> {
         let mut tape = TensorTape::new();
         let enc = self.encode_on_tape(&mut tape, state, obs, residual);
-        let lps = self.forward_log_probs_on_tape(&mut tape, &enc, mask, &state.config().alphabet);
+        let lps = self.forward_log_probs_on_tape(&mut tape, &enc, mask, state);
         lps.into_iter().map(|n| tape.scalar(n)).collect()
     }
     pub fn backward_log_probs(
@@ -1970,7 +2093,7 @@ pub fn subtb_loss_and_accumulate_grad(
         log_f_tilde.push(backbone.log_flow_on_tape(&mut tape, &enc));
         let f_mask = state.forward_mask();
         let f_actions = f_mask.to_actions(&state.config().alphabet);
-        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, &f_mask, &state.config().alphabet);
+        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, &f_mask, state);
         debug_assert_eq!(f_actions.len(), f_lps.len());
         let chosen_f = &traj.actions[t];
         let eq_f = if t + 1 < m {
@@ -2231,7 +2354,7 @@ impl AdamOptimizer {
             beta2: 0.999,
             eps: 1e-8,
             weight_decay: 1e-4,
-            max_grad_norm: 5.0,
+            max_grad_norm: 3.0,
             step: 0,
             m: vec![0.0; param_count],
             v: vec![0.0; param_count],
@@ -2335,7 +2458,9 @@ impl SubTbTrainer {
     pub fn set_max_trajectory_steps(&mut self, max_steps: usize) {
         self.cfg.max_trajectory_steps = max_steps.max(4);
     }
-
+    pub fn set_learning_rate(&mut self, lr: f64) {
+        self.optimizer.lr = lr.max(1e-6);
+    }
     pub fn train_step(
         &mut self,
         backbone: &mut RelationalBackbone,
