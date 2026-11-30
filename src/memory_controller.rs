@@ -146,19 +146,24 @@ pub fn extract_rule_pattern_key(h: &HypothesisGraph, rule_id: NodeId) -> Option<
     let mut map: BTreeMap<NodeId, NodeId> = BTreeMap::new();
     map.insert(rule_id, 1);
     for v in 1..h.node_count() {
-        if h.owner_rule(v) != Some(rule_id) {
-            continue;
-        }
+        let block = match h.membership(v) {
+            Some(Block::RuleLhs(r)) if r == rule_id => Block::RuleLhs(1),
+            Some(Block::RuleRhs(r)) if r == rule_id => Block::RuleRhs(1),
+            _ => continue,
+        };
         let new_id = mini.node_count();
         match h.nodes()[v] {
-            NodeKind::Conc(sym) => {
+            NodeKind::Conc(symbol) => {
                 mini = mini
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
+                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
                     .ok()?;
             }
             NodeKind::Var => {
                 mini = mini
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(fallback_sym)))
+                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn {
+                        block,
+                        symbol: fallback_sym,
+                    }))
                     .ok()?
                     .apply_forward(&ForwardAction::Abstract(new_id))
                     .ok()?;
@@ -166,15 +171,6 @@ pub fn extract_rule_pattern_key(h: &HypothesisGraph, rule_id: NodeId) -> Option<
             NodeKind::Seed | NodeKind::Rule => {}
         }
         map.insert(v, new_id);
-    }
-    for &e in h.edges() {
-        if e.kind.is_membership() {
-            if let (Some(&ns), Some(&nd)) = (map.get(&e.src), map.get(&e.dst)) {
-                mini = mini
-                    .apply_forward(&ForwardAction::Connect(Edge::new(ns, nd, e.kind)))
-                    .ok()?;
-            }
-        }
     }
     for &e in h.edges() {
         if !e.kind.is_membership() {
@@ -277,14 +273,18 @@ impl NogoodRegistry {
             mask.allow_add_rule = false;
             blocked_count += 1;
         }
-        for (i, allowed) in mask.allow_add_conc.iter_mut().enumerate() {
-            if *allowed
-                && self.is_action_blocked(state, &ForwardAction::AddNode(AddNodeKind::Conc(alphabet[i])))
-            {
-                *allowed = false;
+        let mut kept_add_conc = Vec::with_capacity(mask.add_conc.len());
+        for &(block, symbol) in &mask.add_conc {
+            if self.is_action_blocked(
+                state,
+                &ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }),
+            ) {
                 blocked_count += 1;
+            } else {
+                kept_add_conc.push((block, symbol));
             }
         }
+        mask.add_conc = kept_add_conc;
         let mut kept_edges = Vec::with_capacity(mask.connect_edges.len());
         for &edge in &mask.connect_edges {
             if self.is_action_blocked(state, &ForwardAction::Connect(edge)) {
@@ -310,6 +310,7 @@ impl NogoodRegistry {
             mask.abstract_nodes.iter().any(|&b| b),
             mask.allow_stop,
         ];
+        mask.family_mask[0] = mask.allow_add_rule || !mask.add_conc.is_empty();
         let legal_actions = mask.to_actions(alphabet);
         MaskedForwardView {
             mask,
@@ -584,9 +585,6 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
         masked: &MaskedForwardView,
     ) -> Vec<f64> {
         let missing_syms: BTreeSet<u8> = residual.missing_nodes.iter().map(|&(_, s)| s).collect();
-        let has_orphan_conc = (1..state.node_count()).any(|v| {
-            matches!(state.nodes()[v], NodeKind::Conc(_)) && state.membership(v).is_none()
-        });
         masked
             .legal_actions
             .iter()
@@ -600,15 +598,22 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
                         -2.0
                     }
                 }
-                ForwardAction::AddNode(AddNodeKind::Conc(sym)) => {
-                    if missing_syms.contains(&sym) && !has_orphan_conc {
-                        3.0
-                    } else if missing_syms.contains(&sym) {
-                        1.2
-                    } else {
-                        -0.5
+                ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }) => match block {
+                    Block::Seed => {
+                        if missing_syms.contains(&symbol) {
+                            3.5
+                        } else {
+                            -0.5
+                        }
                     }
-                }
+                    Block::RuleLhs(_) | Block::RuleRhs(_) => {
+                        if missing_syms.contains(&symbol) {
+                            1.2
+                        } else {
+                            0.2
+                        }
+                    }
+                },
                 ForwardAction::AddNode(AddNodeKind::Rule) => {
                     if !residual.is_zero() && state.rule_count() == 0 {
                         1.0
@@ -617,13 +622,6 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
                     }
                 }
                 ForwardAction::Connect(edge) => match edge.kind {
-                    EdgeKind::InSeed => {
-                        if !residual.missing_nodes.is_empty() {
-                            3.5
-                        } else {
-                            0.2
-                        }
-                    }
                     EdgeKind::Struct(_) => {
                         if residual.summary.missing_edges > 0 {
                             3.2
@@ -631,7 +629,8 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
                             0.0
                         }
                     }
-                    EdgeKind::InLhs | EdgeKind::InRhs | EdgeKind::SameAs => 1.0,
+                    EdgeKind::SameAs => 1.0,
+                    EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => 0.0,
                 },
                 ForwardAction::Abstract(_) => 0.4,
             })
@@ -822,7 +821,7 @@ impl AskController {
             } else {
                 stagnant_cycles += 1;
             }
-            
+
             if let Some(target_modes) = self.cfg.early_stop_after_modes {
                 let perfect_modes = archive
                     .modes()
