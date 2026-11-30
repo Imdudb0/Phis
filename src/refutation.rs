@@ -768,7 +768,9 @@ fn build_ablated_hypothesis(h: &HypothesisGraph, drop_rule: NodeId) -> Hypothesi
             .expect("Ajout RULE valide lors de l'ablation");
         old_to_new[v] = Some(new_id);
     }
-    // Passe 2 : nœuds CONC / VAR directement dans leur bloc
+    // Passe 2 : tous les nœuds en tant que CONC dans leur bloc
+    let mut lhs_vars_to_abs = Vec::new();
+    let mut rhs_vars_to_abs = Vec::new();
     for v in 1..h.node_count() {
         if v == drop_rule || h.owner_rule(v) == Some(drop_rule) || h.nodes()[v] == NodeKind::Rule {
             continue;
@@ -780,27 +782,30 @@ fn build_ablated_hypothesis(h: &HypothesisGraph, drop_rule: NodeId) -> Hypothesi
             None => continue,
         };
         let new_id = ablated.node_count();
-        match h.nodes()[v] {
-            NodeKind::Conc(symbol) => {
-                ablated = ablated
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
-                    .expect("Ajout CONC valide lors de l'ablation");
-            }
+        let symbol = match h.nodes()[v] {
+            NodeKind::Conc(s) => s,
             NodeKind::Var => {
-                ablated = ablated
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn {
-                        block,
-                        symbol: fallback_sym,
-                    }))
-                    .expect("Ajout CONC temporaire valide")
-                    .apply_forward(&ForwardAction::Abstract(new_id))
-                    .expect("Abstraction VAR valide lors de l'ablation");
+                match block {
+                    Block::RuleLhs(_) => lhs_vars_to_abs.push(new_id),
+                    Block::RuleRhs(_) => rhs_vars_to_abs.push(new_id),
+                    Block::Seed => {}
+                }
+                fallback_sym
             }
-            NodeKind::Seed | NodeKind::Rule => {}
-        }
+            NodeKind::Seed | NodeKind::Rule => continue,
+        };
+        ablated = ablated
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
+            .expect("Ajout CONC valide lors de l'ablation");
         old_to_new[v] = Some(new_id);
     }
-    // Passe 3 : arêtes internes Struct / SameAs
+    // Passe 3 : abstraction LHS puis RHS (respecte l'invariant rhs_vars > 0 => lhs_vars > 0)
+    for id in lhs_vars_to_abs.into_iter().chain(rhs_vars_to_abs) {
+        ablated = ablated
+            .apply_forward(&ForwardAction::Abstract(id))
+            .expect("Abstraction VAR valide lors de l'ablation");
+    }
+    // Passe 4 : arêtes internes Struct / SameAs
     for &e in h.edges() {
         if !e.kind.is_membership() {
             if let (Some(ns), Some(nd)) = (old_to_new[e.src], old_to_new[e.dst]) {
