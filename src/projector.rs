@@ -944,14 +944,14 @@ fn align_graphs(
     if best_cost == 0.0 {
         return best_map;
     }
-    if n_obs <= 9 && n_pred <= 9 {
+    if n_obs <= 6 && n_pred <= 6 {
         let mut ctx = ExactAlignCtx {
             obs: &i_obs,
             pred: &i_pred,
             w,
             best_cost,
             best_map: best_map.clone(),
-            budget_left: 60_000,
+            budget_left: 12_000,
         };
         let mut current = vec![None; n_obs];
         let mut pred_used = vec![false; n_pred];
