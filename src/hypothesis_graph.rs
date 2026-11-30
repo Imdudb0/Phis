@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub type NodeId = usize;
@@ -361,7 +361,7 @@ impl HypothesisGraph {
         self.backward_mask()
             .to_actions(&self.edges, &self.config.alphabet)
     }
-    
+
         pub fn internal_edge_count(&self) -> usize {
         self.edges.iter().filter(|e| !e.kind.is_membership()).count()
     }
@@ -679,17 +679,6 @@ impl HypothesisGraph {
         if self.nodes[0] != NodeKind::Seed {
             return Err("Le nœud 0 doit toujours être SEED".into());
         }
-        for (v, &k) in self.nodes.iter().enumerate() {
-            match k {
-                NodeKind::Conc(_) | NodeKind::Var if membership_counts[v] != 1 => {
-                    return Err(format!("Nœud {v} a {} arêtes d'appartenance (attendu 1)", membership_counts[v]));
-                }
-                NodeKind::Seed | NodeKind::Rule if membership_counts[v] != 0 => {
-                    return Err(format!("Nœud hub {v} ne peut pas porter d'arête d'appartenance"));
-                }
-                _ => {}
-            }
-        }
         for (i, &k) in self.nodes.iter().enumerate().skip(1) {
             if k == NodeKind::Seed {
                 return Err(format!("Nœud SEED dupliqué à l'indice {i}"));
@@ -723,7 +712,17 @@ impl HypothesisGraph {
         if let Some((v, &cnt)) = membership_counts.iter().enumerate().find(|(_, c)| **c > 1) {
             return Err(format!("Nœud {v} possède {cnt} arêtes d'appartenance"));
         }
-
+        for (v, &k) in self.nodes.iter().enumerate() {
+            match k {
+                NodeKind::Conc(_) | NodeKind::Var if membership_counts[v] != 1 => {
+                    return Err(format!("Nœud {v} a {} arêtes d'appartenance (attendu 1)", membership_counts[v]));
+                }
+                NodeKind::Seed | NodeKind::Rule if membership_counts[v] != 0 => {
+                    return Err(format!("Nœud hub {v} ne peut pas porter d'arête d'appartenance"));
+                }
+                _ => {}
+            }
+        }
         // Validation du typage de chaque arête.
         for &edge in &self.edges {
             match edge.kind {
