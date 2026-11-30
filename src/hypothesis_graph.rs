@@ -392,7 +392,7 @@ impl HypothesisGraph {
                     && self.config.has_symbol(symbol)
             }
             ForwardAction::Connect(edge) => self.is_legal_connect(edge),
-            ForwardAction::Abstract(node) => {
+            self.can_abstract_node(node) => {
                 node < self.nodes.len()
                     && matches!(self.nodes[node], NodeKind::Conc(_))
                     && matches!(
@@ -462,7 +462,7 @@ impl HypothesisGraph {
             BackwardAction::DelEdge(edge) => {
                 !edge.kind.is_membership() && self.edges.contains(&edge)
             }
-            BackwardAction::UnAbstract { node, symbol } => {
+            self.can_un_abstract_node(node) && self.config.has_symbol(symbol) => {
                 node < self.nodes.len()
                     && self.nodes[node] == NodeKind::Var
                     && self.same_as_degree(node) == 0
@@ -546,12 +546,7 @@ impl HypothesisGraph {
             }
         }
 
-        let abstract_nodes: Vec<bool> = (0..n)
-            .map(|v| {
-                matches!(self.nodes[v], NodeKind::Conc(_))
-                    && matches!(self.membership(v), Some(Block::RuleLhs(_) | Block::RuleRhs(_)))
-            })
-            .collect();
+        let abstract_nodes: Vec<bool> = (0..n).map(|v| self.can_abstract_node(v)).collect();
         let allow_stop = !self.is_initial();
         let family_mask = [
             allow_add_rule || !add_conc.is_empty(),
@@ -594,9 +589,7 @@ impl HypothesisGraph {
             .iter()
             .map(|e| !e.kind.is_membership())
             .collect();
-        let un_abstract_nodes: Vec<bool> = (0..n)
-            .map(|v| self.nodes[v] == NodeKind::Var && self.same_as_degree(v) == 0)
-            .collect();
+        let un_abstract_nodes: Vec<bool> = (0..n).map(|v| self.can_un_abstract_node(v)).collect();
         let family_mask = [
             del_nodes.iter().any(|&b| b),
             del_edges.iter().any(|&b| b),
@@ -929,6 +922,41 @@ impl HypothesisGraph {
                 }
             }
             self.canonical_search(next_colors, out_adj, in_adj, best);
+        }
+    }
+    pub fn rule_side_var_count(&self, rule_id: NodeId, in_lhs: bool) -> usize {
+        let target = if in_lhs {
+            Block::RuleLhs(rule_id)
+        } else {
+            Block::RuleRhs(rule_id)
+        };
+        (1..self.nodes.len())
+            .filter(|&v| self.nodes[v] == NodeKind::Var && self.membership(v) == Some(target))
+            .count()
+    }
+    fn can_abstract_node(&self, node: NodeId) -> bool {
+        if node >= self.nodes.len() || !matches!(self.nodes[node], NodeKind::Conc(_)) {
+            return false;
+        }
+        match self.membership(node) {
+            Some(Block::RuleLhs(_)) => true,
+            Some(Block::RuleRhs(r)) => self.rule_side_var_count(r, true) > 0,
+            Some(Block::Seed) | None => false,
+        }
+    }
+    fn can_un_abstract_node(&self, node: NodeId) -> bool {
+        if node >= self.nodes.len()
+            || self.nodes[node] != NodeKind::Var
+            || self.same_as_degree(node) != 0
+        {
+            return false;
+        }
+        match self.membership(node) {
+            Some(Block::RuleLhs(r)) => {
+                self.rule_side_var_count(r, true) > 1 || self.rule_side_var_count(r, false) == 0
+            }
+            Some(Block::RuleRhs(_)) => true,
+            Some(Block::Seed) | None => false,
         }
     }
 }
