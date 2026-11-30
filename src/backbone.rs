@@ -1133,6 +1133,7 @@ struct ParamLayout {
     pf_add_conc_sym_w: ParamSlice,
     pf_add_conc_ctx_w: ParamSlice,
     pf_add_conc_b: ParamSlice,
+    pf_add_slot_w: [ParamSlice; 3],
     pf_conn_type_w: ParamMat,
     pf_conn_type_b: ParamSlice,
     pf_conn_bilin: [ParamMat; NUM_CONNECT_CATS],
@@ -1207,6 +1208,7 @@ impl ParamLayout {
         let pf_add_conc_sym_w = a.slice(d);
         let pf_add_conc_ctx_w = a.slice(d);
         let pf_add_conc_b = a.slice(1);
+        let pf_add_slot_w = std::array::from_fn(|_| a.slice(d));
         let pf_conn_type_w = a.mat(NUM_CONNECT_CATS, d);
         let pf_conn_type_b = a.slice(NUM_CONNECT_CATS);
         let pf_conn_bilin = std::array::from_fn(|_| a.mat(d, d));
@@ -1239,6 +1241,7 @@ impl ParamLayout {
             pf_add_conc_sym_w,
             pf_add_conc_ctx_w,
             pf_add_conc_b,
+            pf_add_slot_w,
             pf_conn_type_w,
             pf_conn_type_b,
             pf_conn_bilin,
@@ -1427,7 +1430,11 @@ impl RelationalBackbone {
         for &s in &layout.pb_del_edge_pair_w {
             init_vec(&mut params, s, &mut rng, 0.5);
         }
+        for &s in &layout.pf_add_slot_w {
+            init_vec(&mut params, s, &mut rng, 0.5);
+        }
         params[layout.pf_fam_b.offset + 3] = -2.2;
+        params[layout.pf_fam_b.offset + 2] = -1.5; 
         params[layout.flow_b2.offset] = 0.0;
         Ok(Self {
             cfg,
@@ -1585,15 +1592,15 @@ impl RelationalBackbone {
                 self.layout.pf_conn_type_b,
                 enc.global_ctx,
             );
-            let w_ctx = tape.param(&self.params, self.layout.pf_add_conc_ctx_w);
             for &block in &active_blocks {
                 let (hub_id, cat) = match block {
                     Block::Seed => (0usize, 0usize),
                     Block::RuleLhs(r) => (r, 1usize),
                     Block::RuleRhs(r) => (r, 2usize),
                 };
+                let w_slot = tape.param(&self.params, self.layout.pf_add_slot_w[cat]);
                 let cat_bias = tape.index(cat_all, cat);
-                let hub_score = tape.dot(w_ctx, enc.hyp_nodes[hub_id]);
+                let hub_score = tape.dot(w_slot, enc.hyp_nodes[hub_id]);
                 let sum = tape.add(hub_score, cat_bias);
                 slot_scores.push(tape.add_bias(&self.params, sum, self.layout.pf_add_conc_b));
             }
@@ -2322,10 +2329,10 @@ impl TrajectoryReplayBuffer {
         if self.is_empty() {
             return None;
         }
-        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.5);
+        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.6);
         if use_elite {
             let lps: Vec<f64> = self.elite.iter().map(|t| t.log_phi_sharp).collect();
-            let idx = sample_from_log_probs(&lps, 5.0, 0.1, rng);
+            let idx = sample_from_log_probs(&lps, 2.0, 0.05, rng);
             Some(&self.elite[idx])
         }
         else {
