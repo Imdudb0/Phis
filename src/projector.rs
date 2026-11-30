@@ -202,7 +202,7 @@ impl CompiledPtgrs {
                     _ => {}
                 }
             }
-            if lhs_ids.is_empty() {
+            if lhs_ids.is_empty() || rhs_ids.is_empty() {
                 skipped_rules += 1;
                 continue;
             }
