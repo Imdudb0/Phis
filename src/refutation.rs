@@ -193,11 +193,58 @@ pub fn compute_structural_complexity(
     skipped_rules: usize,
     w: ParsimonyWeights,
 ) -> f64 {
+    // Un VAR n'est une vraie abstraction que si sa classe SameAs traverse LHS <-> RHS.
+    let mut projected_vars: BTreeSet<NodeId> = BTreeSet::new();
+    let mut same_adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for &edge in h.edges() {
+        if edge.kind == EdgeKind::SameAs {
+            same_adj.entry(edge.src).or_default().push(edge.dst);
+            same_adj.entry(edge.dst).or_default().push(edge.src);
+        }
+    }
+    let mut visited_var = vec![false; h.node_count()];
+    for v in 1..h.node_count() {
+        if h.nodes()[v] != NodeKind::Var || visited_var[v] {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut queue = VecDeque::new();
+        let mut in_lhs = false;
+        let mut in_rhs = false;
+        visited_var[v] = true;
+        queue.push_back(v);
+        while let Some(u) = queue.pop_front() {
+            comp.push(u);
+            match h.membership(u) {
+                Some(Block::RuleLhs(_)) => in_lhs = true,
+                Some(Block::RuleRhs(_)) => in_rhs = true,
+                _ => {}
+            }
+            if let Some(nbs) = same_adj.get(&u) {
+                for &nb in nbs {
+                    if !visited_var[nb] {
+                        visited_var[nb] = true;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+        }
+        if in_lhs && in_rhs {
+            projected_vars.extend(comp);
+        }
+    }
+
     let mut complexity = 0.0;
     for (v, &kind) in h.nodes().iter().enumerate().skip(1) {
         complexity += match kind {
             NodeKind::Conc(_) => w.conc_node,
-            NodeKind::Var => w.var_node,
+            NodeKind::Var => {
+                if projected_vars.contains(&v) {
+                    w.var_node
+                } else {
+                    4.0
+                }
+            }
             NodeKind::Rule => w.rule_hub,
             NodeKind::Seed => 0.0,
         };
