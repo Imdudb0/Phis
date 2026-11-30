@@ -52,14 +52,14 @@ pub struct RefutationConfig {
 impl Default for RefutationConfig {
     fn default() -> Self {
         Self {
-            alpha: 3.5,
+            alpha: 2.0,
             beta: 10.0,
             lambda: 0.15,
             mask_weight: 0.55,
             ablation_weight: 0.45,
-            parasitic_rule_penalty: 0.6,
-            dead_element_penalty: 2.0,
-            non_normal_penalty: 1.0,
+            parasitic_rule_penalty: 0.15, // beta * 0.15 = -1.5 par règle parasite (au lieu de -6.0)
+            dead_element_penalty: 0.5,    // détruit les spaghettis sans terrifier les règles naissantes
+            non_normal_penalty: 0.3,      // beta * 0.3 = -3.0 (au lieu de -10.0)
             max_masks: 8,
             mask_radius: 0,
             ablation_epsilon: 1e-6,
@@ -646,6 +646,7 @@ fn is_rule_executable(h: &HypothesisGraph, rule_id: NodeId) -> bool {
     let mut lhs_vars = BTreeSet::new();
     let mut rhs_vars = Vec::new();
     let mut has_lhs = false;
+    let mut has_rhs = false;
     for v in 1..h.node_count() {
         match h.membership(v) {
             Some(Block::RuleLhs(r)) if r == rule_id => {
@@ -655,6 +656,7 @@ fn is_rule_executable(h: &HypothesisGraph, rule_id: NodeId) -> bool {
                 }
             }
             Some(Block::RuleRhs(r)) if r == rule_id => {
+                has_rhs = true;
                 if h.nodes()[v] == NodeKind::Var {
                     rhs_vars.push(v);
                 }
@@ -662,7 +664,7 @@ fn is_rule_executable(h: &HypothesisGraph, rule_id: NodeId) -> bool {
             _ => {}
         }
     }
-    if !has_lhs {
+    if !has_lhs || !has_rhs {
         return false;
     }
     if rhs_vars.is_empty() {
