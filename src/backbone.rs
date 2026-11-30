@@ -1036,7 +1036,13 @@ fn build_tripartite_graph(
         let gid = hyp_offset + v;
         let f = &mut node_feats[gid];
         match kind {
-            NodeKind::Seed => f[1] = 1.0,
+            NodeKind::Seed => {
+                f[1] = 1.0;
+                f[6] = f64::from(u8::from(residual.summary.exec_steps > 0));
+                f[7] = (residual.summary.rule_generated_nodes as f64)
+                    / (residual.summary.predicted_nodes.max(1) as f64);
+                f[8] = f64::from(u8::from(residual.summary.exec_warning));
+            }
             NodeKind::Rule => {
                 f[2] = 1.0;
                 let lc = rule_lhs_cnt[v] as f64;
@@ -2320,7 +2326,6 @@ impl TrajectoryReplayBuffer {
             }
         }
     }
-
     fn sort_elite(&mut self) {
         self.elite
             .sort_by(|a, b| Self::elite_priority(b).total_cmp(&Self::elite_priority(a)));
@@ -2329,13 +2334,12 @@ impl TrajectoryReplayBuffer {
         if self.is_empty() {
             return None;
         }
-        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.6);
+        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.5);
         if use_elite {
             let lps: Vec<f64> = self.elite.iter().map(|t| t.log_phi_sharp).collect();
-            let idx = sample_from_log_probs(&lps, 2.0, 0.05, rng);
+            let idx = sample_from_log_probs(&lps, 8.0, 0.35, rng);
             Some(&self.elite[idx])
-        }
-        else {
+        } else {
             let idx = (rng.next_u64() as usize) % self.recent.len();
             self.recent.get(idx)
         }
@@ -2535,10 +2539,16 @@ impl SubTbTrainer {
                 }
             }
         }
-
+        let mut replay_seen: Vec<ObservationGraph> = Vec::new();
         for _ in 0..self.cfg.replay_samples_per_step {
-            if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
-                trajectories.push(t);
+            for _attempt in 0..4 {
+                if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
+                    if !replay_seen.contains(&t.obs) {
+                        replay_seen.push(t.obs.clone());
+                        trajectories.push(t);
+                        break;
+                    }
+                }
             }
         }
         self.update_on_trajectories(backbone, &trajectories)
