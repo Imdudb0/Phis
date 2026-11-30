@@ -392,14 +392,7 @@ impl HypothesisGraph {
                     && self.config.has_symbol(symbol)
             }
             ForwardAction::Connect(edge) => self.is_legal_connect(edge),
-            self.can_abstract_node(node) => {
-                node < self.nodes.len()
-                    && matches!(self.nodes[node], NodeKind::Conc(_))
-                    && matches!(
-                        self.membership(node),
-                        Some(Block::RuleLhs(_) | Block::RuleRhs(_))
-                    )
-            }
+            ForwardAction::Abstract(node) => self.can_abstract_node(node),
             ForwardAction::Stop => !self.is_initial(),
         }
     }
@@ -462,11 +455,8 @@ impl HypothesisGraph {
             BackwardAction::DelEdge(edge) => {
                 !edge.kind.is_membership() && self.edges.contains(&edge)
             }
-            self.can_un_abstract_node(node) && self.config.has_symbol(symbol) => {
-                node < self.nodes.len()
-                    && self.nodes[node] == NodeKind::Var
-                    && self.same_as_degree(node) == 0
-                    && self.config.has_symbol(symbol)
+            BackwardAction::UnAbstract { node, symbol } => {
+                self.can_un_abstract_node(node) && self.config.has_symbol(symbol)
             }
         }
     }
