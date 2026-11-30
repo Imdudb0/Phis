@@ -109,9 +109,6 @@ pub fn sample_on_policy_trajectory(
         terminal_residual_norm: report.residual.norm,
     }
 }
-
-/// Retrouve en temps quasi-constant l'action P_F menant de `state` au graphe canonique `target_key`
-/// en exploitant l'invariant de potentiel strict S(H_t).
 fn fast_find_forward_to_key(
     state: &HypothesisGraph,
     target_key: &CanonicalKey,
@@ -129,17 +126,36 @@ fn fast_find_forward_to_key(
         for &k in &target_key.nodes {
             let c = cur_counts.entry(k).or_insert(0);
             if *c == 0 {
-                let fa = match k {
-                    NodeKind::Rule => ForwardAction::AddNode(AddNodeKind::Rule),
-                    NodeKind::Conc(sym) => ForwardAction::AddNode(AddNodeKind::Conc(sym)),
-                    NodeKind::Seed | NodeKind::Var => break,
-                };
-                if state
-                    .apply_forward(&fa)
-                    .is_ok_and(|next| &next.canonical_key() == target_key)
-                {
-                    return Some(fa);
+                match k {
+                    NodeKind::Rule => {
+                        let fa = ForwardAction::AddNode(AddNodeKind::Rule);
+                        if state
+                            .apply_forward(&fa)
+                            .is_ok_and(|next| &next.canonical_key() == target_key)
+                        {
+                            return Some(fa);
+                        }
+                    }
+                    NodeKind::Conc(sym) => {
+                        let mask = state.forward_mask();
+                        for (block, s) in mask.add_conc {
+                            if s == sym {
+                                let fa = ForwardAction::AddNode(AddNodeKind::ConcIn {
+                                    block,
+                                    symbol: s,
+                                });
+                                if state
+                                    .apply_forward(&fa)
+                                    .is_ok_and(|next| &next.canonical_key() == target_key)
+                                {
+                                    return Some(fa);
+                                }
+                            }
+                        }
+                    }
+                    NodeKind::Seed | NodeKind::Var => {}
                 }
+                break;
             } else {
                 *c -= 1;
             }
@@ -244,9 +260,17 @@ fn sample_back_and_forth_with_rng(
     let mut keys_rev = vec![pivot.canonical_key()];
     let mut cur = pivot;
     while !cur.is_initial() {
-        let legal_b = cur.legal_backward_actions();
-        let chosen_b = legal_b[(rng.next_u64() as usize) % legal_b.len()];
-        cur = cur.apply_backward(&chosen_b).ok()?;
+        let (_, res) = project_and_residual(
+            &cur,
+            &base.obs,
+            ref_cfg.projector_cfg,
+            ref_cfg.residual_weights,
+        );
+        let b_mask = cur.backward_mask();
+        let legal_b = b_mask.to_actions(cur.edges(), &cfg.alphabet);
+        let lps = backbone.backward_log_probs(&cur, &base.obs, &res, &b_mask);
+        let idx = sample_from_log_probs(&lps, 1.0, 0.05, rng);
+        cur = cur.apply_backward(&legal_b[idx]).ok()?;
         keys_rev.push(cur.canonical_key());
     }
     keys_rev.reverse();
@@ -1402,6 +1426,7 @@ impl RelationalBackbone {
         tape: &mut TensorTape,
         enc: &EncodedState,
         mask: &ForwardMask,
+        alphabet: &[SymbolId],
     ) -> Vec<TapeNode> {
         let active_fams: Vec<usize> = (0..4).filter(|&i| mask.family_mask[i]).collect();
         if active_fams.is_empty() {
@@ -1425,28 +1450,88 @@ impl RelationalBackbone {
         }
         let mut action_log_probs = Vec::new();
         if let Some(lp_fam0) = fam_lp[0] {
-            let mut add_scores = Vec::new();
+            let mut by_block: BTreeMap<Block, Vec<(usize, SymbolId)>> = BTreeMap::new();
+            for (orig_idx, &(block, sym)) in mask.add_conc.iter().enumerate() {
+                by_block.entry(block).or_default().push((orig_idx, sym));
+            }
+            let active_blocks: Vec<Block> = by_block.keys().copied().collect();
+
+            // Niveau 1 : choix du bloc cible (NewRule / Seed / RuleLhs / RuleRhs)
+            let mut slot_scores: Vec<TapeNode> =
+                Vec::with_capacity(usize::from(mask.allow_add_rule) + active_blocks.len());
             if mask.allow_add_rule {
                 let w = tape.param(&self.params, self.layout.pf_add_rule_w);
                 let dot = tape.dot(w, enc.global_ctx);
-                add_scores.push(tape.add_bias(&self.params, dot, self.layout.pf_add_rule_b));
+                slot_scores.push(tape.add_bias(&self.params, dot, self.layout.pf_add_rule_b));
+            }
+            let cat_all = tape.linear(
+                &self.params,
+                self.layout.pf_conn_type_w,
+                self.layout.pf_conn_type_b,
+                enc.global_ctx,
+            );
+            let w_ctx = tape.param(&self.params, self.layout.pf_add_conc_ctx_w);
+            for &block in &active_blocks {
+                let (hub_id, cat) = match block {
+                    Block::Seed => (0usize, 0usize),
+                    Block::RuleLhs(r) => (r, 1usize),
+                    Block::RuleRhs(r) => (r, 2usize),
+                };
+                let cat_bias = tape.index(cat_all, cat);
+                let hub_score = tape.dot(w_ctx, enc.hyp_nodes[hub_id]);
+                let sum = tape.add(hub_score, cat_bias);
+                slot_scores.push(tape.add_bias(&self.params, sum, self.layout.pf_add_conc_b));
+            }
+            let slot_vec = tape.concat(slot_scores);
+            let slot_lps = tape.log_softmax(slot_vec);
+
+            let mut slot_cursor = 0usize;
+            if mask.allow_add_rule {
+                let lp_rule = tape.index(slot_lps, slot_cursor);
+                action_log_probs.push(tape.add(lp_fam0, lp_rule));
+                slot_cursor += 1;
+            }
+
+            // Niveau 2 : choix du symbole conditionné par le hub du bloc
+            let mut sym_to_idx: BTreeMap<SymbolId, usize> = BTreeMap::new();
+            for (i, &s) in alphabet.iter().enumerate() {
+                sym_to_idx.insert(s, i);
             }
             let w_sym = tape.param(&self.params, self.layout.pf_add_conc_sym_w);
-            let w_ctx = tape.param(&self.params, self.layout.pf_add_conc_ctx_w);
-            let ctx_term = tape.dot(w_ctx, enc.global_ctx);
-            for (sym_idx, &allowed) in mask.allow_add_conc.iter().enumerate() {
-                if allowed {
-                    let sym_term = tape.dot(w_sym, enc.sym_nodes[sym_idx]);
-                    let sum = tape.add(sym_term, ctx_term);
-                    add_scores.push(tape.add_bias(&self.params, sum, self.layout.pf_add_conc_b));
+            let mut scattered: Vec<Option<TapeNode>> = vec![None; mask.add_conc.len()];
+            for &block in &active_blocks {
+                let lp_slot = tape.index(slot_lps, slot_cursor);
+                slot_cursor += 1;
+                let lp_prefix = tape.add(lp_fam0, lp_slot);
+                let (hub_id, cat) = match block {
+                    Block::Seed => (0usize, 0usize),
+                    Block::RuleLhs(r) => (r, 1usize),
+                    Block::RuleRhs(r) => (r, 2usize),
+                };
+                let entries = &by_block[&block];
+                let sym_scores: Vec<TapeNode> = entries
+                    .iter()
+                    .map(|&(_, sym)| {
+                        let s_idx = sym_to_idx[&sym];
+                        let bil = tape.bilinear(
+                            &self.params,
+                            self.layout.pf_conn_bilin[cat],
+                            enc.hyp_nodes[hub_id],
+                            enc.sym_nodes[s_idx],
+                        );
+                        let lin = tape.dot(w_sym, enc.sym_nodes[s_idx]);
+                        tape.add(bil, lin)
+                    })
+                    .collect();
+                let sym_vec = tape.concat(sym_scores);
+                let sym_lps = tape.log_softmax(sym_vec);
+                for (pos, &(orig_idx, _)) in entries.iter().enumerate() {
+                    let lp_sym = tape.index(sym_lps, pos);
+                    scattered[orig_idx] = Some(tape.add(lp_prefix, lp_sym));
                 }
             }
-            let add_cat = tape.concat(add_scores);
-            let add_lps = tape.log_softmax(add_cat);
-            let count = tape.val(add_lps).len();
-            for i in 0..count {
-                let lp_i = tape.index(add_lps, i);
-                action_log_probs.push(tape.add(lp_fam0, lp_i));
+            for lp in scattered {
+                action_log_probs.push(lp.expect("Chaque action ADD_CONC possède un log_p"));
             }
         }
         if let Some(lp_fam1) = fam_lp[1] {
@@ -1651,7 +1736,7 @@ impl RelationalBackbone {
     ) -> Vec<f64> {
         let mut tape = TensorTape::new();
         let enc = self.encode_on_tape(&mut tape, state, obs, residual);
-        let lps = self.forward_log_probs_on_tape(&mut tape, &enc, mask);
+        let lps = self.forward_log_probs_on_tape(&mut tape, &enc, mask, &state.config().alphabet);
         lps.into_iter().map(|n| tape.scalar(n)).collect()
     }
     pub fn backward_log_probs(
@@ -1704,11 +1789,49 @@ fn canonical_forward_equivalence_indices(
     next_state: &HypothesisGraph,
 ) -> Vec<usize> {
     match *chosen {
-        ForwardAction::AddNode(_) | ForwardAction::Stop => legal_actions
+        ForwardAction::AddNode(AddNodeKind::Rule) | ForwardAction::Stop => legal_actions
             .iter()
             .position(|a| a == chosen)
             .into_iter()
             .collect(),
+        ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }) => {
+            if block == Block::Seed {
+                return legal_actions
+                    .iter()
+                    .position(|a| a == chosen)
+                    .into_iter()
+                    .collect();
+            }
+            let is_lhs = matches!(block, Block::RuleLhs(_));
+            let target_key = next_state.canonical_key();
+            let mut indices = Vec::new();
+            for (idx, a) in legal_actions.iter().enumerate() {
+                if let ForwardAction::AddNode(AddNodeKind::ConcIn {
+                    block: b2,
+                    symbol: s2,
+                }) = *a
+                {
+                    if s2 == symbol
+                        && b2 != Block::Seed
+                        && matches!(b2, Block::RuleLhs(_)) == is_lhs
+                    {
+                        if b2 == block {
+                            indices.push(idx);
+                        } else if let Ok(cand) = state.apply_forward(a) {
+                            if cand.canonical_key() == target_key {
+                                indices.push(idx);
+                            }
+                        }
+                    }
+                }
+            }
+            indices
+        }
+        /*ForwardAction::AddNode(_) | ForwardAction::Stop => legal_actions
+            .iter()
+            .position(|a| a == chosen)
+            .into_iter()
+            .collect(),*/
         ForwardAction::Connect(target_edge) => {
             let target_key = next_state.canonical_key();
             let mut indices = Vec::new();
@@ -1760,7 +1883,7 @@ fn canonical_backward_equivalence_indices(
         ForwardAction::AddNode(kind) => {
             let expected_node_kind = match kind {
                 AddNodeKind::Rule => NodeKind::Rule,
-                AddNodeKind::Conc(c) => NodeKind::Conc(c),
+                AddNodeKind::ConcIn { symbol, .. } => NodeKind::Conc(symbol),
             };
             for (idx, ba) in legal_backward.iter().enumerate() {
                 if let BackwardAction::DelNode(v) = *ba {
@@ -1847,7 +1970,7 @@ pub fn subtb_loss_and_accumulate_grad(
         log_f_tilde.push(backbone.log_flow_on_tape(&mut tape, &enc));
         let f_mask = state.forward_mask();
         let f_actions = f_mask.to_actions(&state.config().alphabet);
-        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, &f_mask);
+        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, &f_mask, &state.config().alphabet);
         debug_assert_eq!(f_actions.len(), f_lps.len());
         let chosen_f = &traj.actions[t];
         let eq_f = if t + 1 < m {
@@ -2076,12 +2199,13 @@ impl TrajectoryReplayBuffer {
         if self.is_empty() {
             return None;
         }
-        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.7);
+        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.5);
         if use_elite {
             let lps: Vec<f64> = self.elite.iter().map(|t| t.log_phi_sharp).collect();
-            let idx = sample_from_log_probs(&lps, 3.0, 0.05, rng);
+            let idx = sample_from_log_probs(&lps, 5.0, 0.1, rng);
             Some(&self.elite[idx])
-        } else {
+        }
+        else {
             let idx = (rng.next_u64() as usize) % self.recent.len();
             self.recent.get(idx)
         }
