@@ -2076,9 +2076,10 @@ impl TrajectoryReplayBuffer {
         if self.is_empty() {
             return None;
         }
-        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.6);
+        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.7);
         if use_elite {
-            let idx = (rng.next_u64() as usize) % self.elite.len();
+            let lps: Vec<f64> = self.elite.iter().map(|t| t.log_phi_sharp).collect();
+            let idx = sample_from_log_probs(&lps, 3.0, 0.05, rng);
             Some(&self.elite[idx])
         } else {
             let idx = (rng.next_u64() as usize) % self.recent.len();
@@ -2298,7 +2299,7 @@ impl SubTbTrainer {
         let mut total_loss = 0.0;
         let mut total_log_phi = 0.0;
         let mut total_res = 0.0;
-        let mut best_log_phi: f64 = 0.0;
+        let mut best_log_phi = f64::NEG_INFINITY;
         let mut exact_trajectories = 0;
         let fl_alpha = self.cfg.refutation_cfg.alpha;
         for traj in trajectories {
