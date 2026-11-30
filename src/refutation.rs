@@ -52,8 +52,8 @@ pub struct RefutationConfig {
 impl Default for RefutationConfig {
     fn default() -> Self {
         Self {
-            alpha: 2.0,
-            beta: 10.0,
+            alpha: 2.5,
+            beta: 9.0,
             lambda: 0.15,
             mask_weight: 0.55,
             ablation_weight: 0.45,
@@ -162,7 +162,9 @@ pub fn evaluate_phi_sharp(
     } else {
         cfg.non_normal_penalty
     };
-    let stab_ref = cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score
+    let positive_stab = cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score;
+    let fidelity_gate = 1.0 / (1.0 + residual.norm);
+    let stab_ref = fidelity_gate * positive_stab
         - (parasitic_count as f64) * cfg.parasitic_rule_penalty
         - term_penalty;
     let refuted_elems = count_refuted_elements(h, &rule_reports);
