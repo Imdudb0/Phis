@@ -698,43 +698,51 @@ fn build_ablated_hypothesis(h: &HypothesisGraph, drop_rule: NodeId) -> Hypothesi
     let fallback_sym = cfg.alphabet[0];
     let mut ablated = HypothesisGraph::new(cfg);
     let mut old_to_new: Vec<Option<NodeId>> = vec![None; h.node_count()];
-    old_to_new[0] = Some(0); 
+    old_to_new[0] = Some(0);
+    // Passe 1 : hubs RULE survivants
     for v in 1..h.node_count() {
-        if v == drop_rule || h.owner_rule(v) == Some(drop_rule) {
+        if v == drop_rule || h.nodes()[v] != NodeKind::Rule {
             continue;
         }
         let new_id = ablated.node_count();
+        ablated = ablated
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::Rule))
+            .expect("Ajout RULE valide lors de l'ablation");
+        old_to_new[v] = Some(new_id);
+    }
+    // Passe 2 : nœuds CONC / VAR directement dans leur bloc
+    for v in 1..h.node_count() {
+        if v == drop_rule || h.owner_rule(v) == Some(drop_rule) || h.nodes()[v] == NodeKind::Rule {
+            continue;
+        }
+        let block = match h.membership(v) {
+            Some(Block::Seed) => Block::Seed,
+            Some(Block::RuleLhs(r)) => Block::RuleLhs(old_to_new[r].expect("Rule mappée")),
+            Some(Block::RuleRhs(r)) => Block::RuleRhs(old_to_new[r].expect("Rule mappée")),
+            None => continue,
+        };
+        let new_id = ablated.node_count();
         match h.nodes()[v] {
-            NodeKind::Rule => {
+            NodeKind::Conc(symbol) => {
                 ablated = ablated
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Rule))
-                    .expect("Ajout RULE valide lors de l'ablation");
-            }
-            NodeKind::Conc(sym) => {
-                ablated = ablated
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
+                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
                     .expect("Ajout CONC valide lors de l'ablation");
             }
             NodeKind::Var => {
                 ablated = ablated
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(fallback_sym)))
+                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn {
+                        block,
+                        symbol: fallback_sym,
+                    }))
                     .expect("Ajout CONC temporaire valide")
                     .apply_forward(&ForwardAction::Abstract(new_id))
                     .expect("Abstraction VAR valide lors de l'ablation");
             }
-            NodeKind::Seed => {}
+            NodeKind::Seed | NodeKind::Rule => {}
         }
         old_to_new[v] = Some(new_id);
     }
-    for &e in h.edges() {
-        if e.kind.is_membership() {
-            if let (Some(ns), Some(nd)) = (old_to_new[e.src], old_to_new[e.dst]) {
-                ablated = ablated
-                    .apply_forward(&ForwardAction::Connect(Edge::new(ns, nd, e.kind)))
-                    .expect("Arête d'appartenance valide lors de l'ablation");
-            }
-        }
-    }
+    // Passe 3 : arêtes internes Struct / SameAs
     for &e in h.edges() {
         if !e.kind.is_membership() {
             if let (Some(ns), Some(nd)) = (old_to_new[e.src], old_to_new[e.dst]) {
