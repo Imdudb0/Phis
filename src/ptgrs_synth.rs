@@ -947,6 +947,8 @@ fn rebuild_with_config(h: &HypothesisGraph, target_cfg: GraphConfig) -> Option<H
             old_to_new[v] = Some(new_id);
         }
     }
+    let mut lhs_vars = Vec::new();
+    let mut rhs_vars = Vec::new();
     for v in 1..h.node_count() {
         if h.nodes()[v] == NodeKind::Rule {
             continue;
@@ -957,25 +959,25 @@ fn rebuild_with_config(h: &HypothesisGraph, target_cfg: GraphConfig) -> Option<H
             Block::RuleRhs(r) => Block::RuleRhs(old_to_new[r]?),
         };
         let new_id = out.node_count();
-        match h.nodes()[v] {
-            NodeKind::Conc(symbol) => {
-                out = out
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
-                    .ok()?;
-            }
+        let symbol = match h.nodes()[v] {
+            NodeKind::Conc(s) => s,
             NodeKind::Var => {
-                out = out
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn {
-                        block,
-                        symbol: fallback,
-                    }))
-                    .ok()?
-                    .apply_forward(&ForwardAction::Abstract(new_id))
-                    .ok()?;
+                match block {
+                    Block::RuleLhs(_) => lhs_vars.push(new_id),
+                    Block::RuleRhs(_) => rhs_vars.push(new_id),
+                    Block::Seed => return None,
+                }
+                fallback
             }
             NodeKind::Seed | NodeKind::Rule => return None,
-        }
+        };
+        out = out
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
+            .ok()?;
         old_to_new[v] = Some(new_id);
+    }
+    for id in lhs_vars.into_iter().chain(rhs_vars) {
+        out = out.apply_forward(&ForwardAction::Abstract(id)).ok()?;
     }
     for &e in h.edges() {
         if !e.kind.is_membership() {
