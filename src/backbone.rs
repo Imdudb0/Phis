@@ -2169,7 +2169,7 @@ pub fn subtb_loss_and_accumulate_grad(
                 terms.push((-1.0, lp));
             }
             let delta = tape.linear_comb(const_bias, terms);
-            let hub = tape.huber(delta, 10.0);
+            let hub = tape.huber(delta, 8.0);
             weighted_terms.push((w_ij, hub));
         }
     }
@@ -2480,9 +2480,9 @@ impl SubTbTrainer {
         assert!(!batch.is_empty(), "Le batch d'entraînement ne peut pas être vide");
         let mut trajectories =
             Vec::with_capacity(2 * batch.len() + self.cfg.replay_samples_per_step + 1);
-
+            
         for sample in batch {
-            // 1) Échantillonnage on-policy pur par P_F
+            // 1) Trajectoire on-policy pure
             let s_seed = self.rng.next_u64();
             let traj = sample_on_policy_trajectory(
                 backbone,
@@ -2496,11 +2496,31 @@ impl SubTbTrainer {
             );
             self.replay.push(traj.clone());
 
-            // 2) LS-GFN pur sur cette observation (P_B + P_F + phi_sharp uniquement)
+            // 2) Trajectoire tempérée off-policy (même réseau P_F, évite le verrouillage verbatim)
+            let t_seed = self.rng.next_u64();
+            let tempered = sample_on_policy_trajectory(
+                backbone,
+                &sample.effect,
+                sample.recommended_graph_cfg.clone(),
+                self.cfg.refutation_cfg,
+                self.cfg.max_trajectory_steps,
+                (self.cfg.sample_temperature * 1.6).max(1.65),
+                (self.cfg.epsilon_uniform * 2.5).min(0.08),
+                t_seed,
+            );
+            self.replay.push(tempered.clone());
+
+            let seed_for_ls = if tempered.log_phi_sharp > traj.log_phi_sharp {
+                &tempered
+            } else {
+                &traj
+            };
+
+            // 3) LS-GFN pur (P_B + P_F + phi_sharp uniquement)
             if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
                 if let Some(ls_best) = run_local_search_gfn(
                     backbone,
-                    &traj,
+                    seed_for_ls,
                     self.cfg.ls_iterations,
                     self.cfg.ls_proposals_per_iter,
                     self.cfg.back_and_forth_steps,
@@ -2516,6 +2536,7 @@ impl SubTbTrainer {
                 }
             }
             trajectories.push(traj);
+            trajectories.push(tempered);
         }
 
         // 3) Raffinement LS-GFN supplémentaire sur une trajectoire tirée du Replay Buffer
