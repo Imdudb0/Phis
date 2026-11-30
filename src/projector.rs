@@ -648,6 +648,10 @@ pub struct ResidualSummary {
     pub missing_edges: usize,
     pub excess_edges: usize,
     pub conflict_edges: usize,
+    pub exec_steps: usize,
+    pub rule_generated_nodes: usize,
+    pub predicted_nodes: usize,
+    pub exec_warning: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResidualGraph {
@@ -684,7 +688,13 @@ pub fn project_and_residual(
     weights: ResidualWeights,
 ) -> (ProjectionOutcome, ResidualGraph) {
     let outcome = project(h, proj_cfg);
-    let residual = compute_residual(obs, &outcome.predicted, weights);
+    let mut residual = compute_residual(obs, &outcome.predicted, weights);
+    residual.summary.exec_steps = outcome.steps_executed;
+    residual.summary.rule_generated_nodes =
+        outcome.node_origin_from_rule.iter().filter(|&&b| b).count();
+    residual.summary.predicted_nodes = outcome.predicted.node_count();
+    residual.summary.exec_warning =
+        outcome.skipped_rules > 0 || outcome.termination != TerminationReason::NormalForm;
     (outcome, residual)
 }
 fn build_residual_from_mapping(
