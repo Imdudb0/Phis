@@ -145,6 +145,8 @@ pub fn extract_rule_pattern_key(h: &HypothesisGraph, rule_id: NodeId) -> Option<
         .ok()?;
     let mut map: BTreeMap<NodeId, NodeId> = BTreeMap::new();
     map.insert(rule_id, 1);
+    let mut lhs_vars = Vec::new();
+    let mut rhs_vars = Vec::new();
     for v in 1..h.node_count() {
         let block = match h.membership(v) {
             Some(Block::RuleLhs(r)) if r == rule_id => Block::RuleLhs(1),
@@ -152,25 +154,25 @@ pub fn extract_rule_pattern_key(h: &HypothesisGraph, rule_id: NodeId) -> Option<
             _ => continue,
         };
         let new_id = mini.node_count();
-        match h.nodes()[v] {
-            NodeKind::Conc(symbol) => {
-                mini = mini
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
-                    .ok()?;
-            }
+        let symbol = match h.nodes()[v] {
+            NodeKind::Conc(s) => s,
             NodeKind::Var => {
-                mini = mini
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn {
-                        block,
-                        symbol: fallback_sym,
-                    }))
-                    .ok()?
-                    .apply_forward(&ForwardAction::Abstract(new_id))
-                    .ok()?;
+                match block {
+                    Block::RuleLhs(_) => lhs_vars.push(new_id),
+                    Block::RuleRhs(_) => rhs_vars.push(new_id),
+                    Block::Seed => {}
+                }
+                fallback_sym
             }
-            NodeKind::Seed | NodeKind::Rule => {}
-        }
+            NodeKind::Seed | NodeKind::Rule => continue,
+        };
+        mini = mini
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
+            .ok()?;
         map.insert(v, new_id);
+    }
+    for id in lhs_vars.into_iter().chain(rhs_vars) {
+        mini = mini.apply_forward(&ForwardAction::Abstract(id)).ok()?;
     }
     for &e in h.edges() {
         if !e.kind.is_membership() {
