@@ -2298,7 +2298,7 @@ impl SubTbTrainer {
         let mut total_loss = 0.0;
         let mut total_log_phi = 0.0;
         let mut total_res = 0.0;
-        let mut best_log_phi = 0.0;
+        let mut best_log_phi: f64 = 0.0;
         let mut exact_trajectories = 0;
         let fl_alpha = self.cfg.refutation_cfg.alpha;
         for traj in trajectories {
