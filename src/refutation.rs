@@ -48,7 +48,9 @@ pub struct RefutationConfig {
     pub parsimony: ParsimonyWeights,
     pub projector_cfg: ProjectorConfig,
     pub residual_weights: ResidualWeights,
+    pub non_generative_penalty: f64,
 }
+
 impl Default for RefutationConfig {
     fn default() -> Self {
         Self {
@@ -69,6 +71,7 @@ impl Default for RefutationConfig {
                 conflict_node: 2.2,
                 ..ResidualWeights::default()
             },
+            non_generative_penalty: 3.5,
         }
     }
 }
@@ -170,10 +173,16 @@ pub fn evaluate_phi_sharp(
     let refuted_elems = count_refuted_elements(h, &rule_reports);
     let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
     let effective_res = residual.norm.min(max_eff_res);
+    let non_gen_pen = if outcome.steps_executed == 0 {
+        cfg.non_generative_penalty
+    } else {
+        0.0
+    };
     let log_phi_sharp = -cfg.alpha * effective_res
         + cfg.beta * stab_ref
         - cfg.lambda * structural_complexity
-        - cfg.dead_element_penalty * (refuted_elems as f64);
+        - cfg.dead_element_penalty * (refuted_elems as f64)
+        - non_gen_pen;
     let phi_sharp = log_phi_sharp.clamp(-500.0, 500.0).exp();
     RefutationReport {
         outcome,
