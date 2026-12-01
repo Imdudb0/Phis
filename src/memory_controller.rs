@@ -789,7 +789,14 @@ impl AskController {
                 }
                 let logits = policy.score_forward(&state, obs, &residual, &masked);
                 debug_assert_eq!(logits.len(), masked.legal_actions.len());
-                let chosen_idx = sample_softmax(&logits, self.cfg.forward_temperature, &mut rng);
+                
+                let eff_temp = if anchor_state.is_some() {
+                    (self.cfg.forward_temperature * 0.75).max(0.45)
+                } else {
+                    self.cfg.forward_temperature
+                };
+                let chosen_idx = sample_softmax(&logits, eff_temp, &mut rng);
+
                 let action = masked.legal_actions[chosen_idx];
                 state = state
                     .apply_forward(&action)
