@@ -86,7 +86,11 @@ pub fn sample_on_policy_trajectory(
             project_and_residual(&state, obs, ref_cfg.projector_cfg, ref_cfg.residual_weights);
         let mask = state.forward_mask();
         let legal = mask.to_actions(&state.config().alphabet);
-        let chosen = if step + 1 == step_limit && mask.allow_stop {
+        let hit_exact_causal = mask.allow_stop
+            && residual.is_zero()
+            && residual.summary.exec_steps > 0
+            && !residual.summary.exec_warning;
+        let chosen = if (step + 1 == step_limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
             let lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
@@ -269,31 +273,15 @@ fn sample_back_and_forth_with_rng(
         if pivot.is_initial() {
             break;
         }
-        let (_, res) = project_and_residual(
-            &pivot,
-            &base.obs,
-            ref_cfg.projector_cfg,
-            ref_cfg.residual_weights,
-        );
-        let b_mask = pivot.backward_mask();
-        let legal_b = b_mask.to_actions(pivot.edges(), &cfg.alphabet);
-        let lps = backbone.backward_log_probs(&pivot, &base.obs, &res, &b_mask);
-        let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, rng);
+        let legal_b = pivot.legal_backward_actions();
+        let idx = (rng.next_u64() as usize) % legal_b.len();
         pivot = pivot.apply_backward(&legal_b[idx]).ok()?;
     }
     let mut keys_rev = vec![pivot.canonical_key()];
     let mut cur = pivot;
     while !cur.is_initial() {
-        let (_, res) = project_and_residual(
-            &cur,
-            &base.obs,
-            ref_cfg.projector_cfg,
-            ref_cfg.residual_weights,
-        );
-        let b_mask = cur.backward_mask();
-        let legal_b = b_mask.to_actions(cur.edges(), &cfg.alphabet);
-        let lps = backbone.backward_log_probs(&cur, &base.obs, &res, &b_mask);
-        let idx = sample_from_log_probs(&lps, 1.0, 0.05, rng);
+        let legal_b = cur.legal_backward_actions();
+        let idx = (rng.next_u64() as usize) % legal_b.len();
         cur = cur.apply_backward(&legal_b[idx]).ok()?;
         keys_rev.push(cur.canonical_key());
     }
@@ -331,11 +319,15 @@ fn sample_back_and_forth_with_rng(
         if legal.is_empty() {
             break;
         }
-        let chosen = if states.len() + 1 == limit && mask.allow_stop {
+        let hit_exact_causal = mask.allow_stop
+            && residual.is_zero()
+            && residual.summary.exec_steps > 0
+            && !residual.summary.exec_warning;
+        let chosen = if (step + 1 == step_limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
-            let lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
-            let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, rng);
+            let lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
+            let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, &mut rng);
             legal[idx]
         };
         states.push(state.clone());
@@ -1164,6 +1156,7 @@ struct ParamLayout {
     flow_b1: ParamSlice,
     flow_w2: ParamSlice,
     flow_b2: ParamSlice,
+    flow_param_range: (usize, usize),
     pf_fam_w: ParamMat,
     pf_fam_b: ParamSlice,
     pf_add_rule_w: ParamSlice,
@@ -1235,10 +1228,12 @@ impl ParamLayout {
         }
         let global_w = a.mat(d, 3 * d + GLOBAL_RES_DIM);
         let global_b = a.slice(d);
+        let flow_start = a.offset;
         let flow_w1 = a.mat(d, d);
         let flow_b1 = a.slice(d);
         let flow_w2 = a.slice(d);
         let flow_b2 = a.slice(1);
+        let flow_param_range = (flow_start, a.offset);
         let pf_fam_w = a.mat(4, d);
         let pf_fam_b = a.slice(4);
         let pf_add_rule_w = a.slice(d);
@@ -1976,13 +1971,13 @@ impl AbductivePolicy for RelationalBackbone {
     }
     fn score_backward(
         &mut self,
-        state: &HypothesisGraph,
-        obs: &ObservationGraph,
-        residual: &ResidualGraph,
-        mask: &BackwardMask,
-        _legal_backward: &[BackwardAction],
+        _state: &HypothesisGraph,
+        _obs: &ObservationGraph,
+        _residual: &ResidualGraph,
+        _mask: &BackwardMask,
+        legal_backward: &[BackwardAction],
     ) -> Vec<f64> {
-        self.backward_log_probs(state, obs, residual, mask)
+        vec![0.0; legal_backward.len()]
     }
 }
 #[derive(Clone, Debug)]
@@ -2147,36 +2142,6 @@ fn canonical_backward_equivalence_indices(
     }
     indices
 }
-#[inline]
-fn effective_residual_norm(obs: &ObservationGraph, residual_norm: f64) -> f64 {
-    let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
-    residual_norm.min(max_eff_res)
-}
-fn forward_looking_energy(
-    state: &HypothesisGraph,
-    obs: &ObservationGraph,
-    res: &ResidualGraph,
-    ref_cfg: RefutationConfig,
-) -> f64 {
-    let eff_res = effective_residual_norm(obs, res.norm);
-    let seed_nodes = (1..state.node_count())
-        .filter(|&v| state.membership(v) == Some(Block::Seed))
-        .count();
-    let seed_bloat = seed_nodes.saturating_sub(obs.node_count()) as f64;
-    let mut energy = -ref_cfg.alpha * eff_res - 4.0 * seed_bloat;
-
-    let rule_diag = CompiledPtgrs::compile(state).rule_diagnostics();
-    if !rule_diag.is_empty() {
-        energy += 1.5;
-    }
-    if res.summary.exec_steps > 0
-        && !res.summary.exec_warning
-        && seed_nodes <= obs.node_count()
-    {
-        energy += 4.0;
-    }
-    energy
-}
 pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
     traj: &AbductiveTrajectory,
@@ -2190,16 +2155,19 @@ pub fn subtb_loss_and_accumulate_grad(
     assert_eq!(traj.residuals.len(), m);
     assert_eq!(traj.actions.len(), m);
     assert_eq!(traj.actions[m - 1], ForwardAction::Stop);
+
+    // Énergie FL exacte : log phi_sharp(H_t, E) sur chaque état intermédiaire (zéro falaise à STOP)
+    let mut energies: Vec<f64> = Vec::with_capacity(m);
+    for t in 0..(m - 1) {
+        energies.push(evaluate_phi_sharp(&traj.states[t], &traj.obs, ref_cfg).log_phi_sharp);
+    }
+    energies.push(traj.log_phi_sharp);
+
     let mut tape = TensorTape::new();
     let mut log_f_tilde: Vec<TapeNode> = Vec::with_capacity(m);
     let mut log_pf: Vec<TapeNode> = Vec::with_capacity(m);
-    let mut log_pb: Vec<TapeNode> = Vec::with_capacity(m - 1);
-    let energies: Vec<f64> = traj
-        .states
-        .iter()
-        .zip(traj.residuals.iter())
-        .map(|(s, r)| forward_looking_energy(s, &traj.obs, r, ref_cfg))
-        .collect();
+    let mut log_pb: Vec<f64> = Vec::with_capacity(m - 1);
+
     for t in 0..m {
         let state = &traj.states[t];
         let residual = &traj.residuals[t];
@@ -2207,7 +2175,7 @@ pub fn subtb_loss_and_accumulate_grad(
         log_f_tilde.push(backbone.log_flow_on_tape(&mut tape, &enc));
         let f_mask = state.forward_mask();
         let f_actions = f_mask.to_actions(&state.config().alphabet);
-        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, &f_mask, state);
+        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, state, &f_mask);
         debug_assert_eq!(f_actions.len(), f_lps.len());
         let chosen_f = &traj.actions[t];
         let eq_f = if t + 1 < m {
@@ -2226,11 +2194,11 @@ pub fn subtb_loss_and_accumulate_grad(
         );
         let f_nodes: Vec<TapeNode> = eq_f.into_iter().map(|i| f_lps[i]).collect();
         log_pf.push(tape.log_sum_exp(f_nodes));
+
+        // P_B uniforme canonique : 100 % du gradient SubTB va dans P_F et F_tilde
         if t >= 1 {
             let b_mask = state.backward_mask();
             let b_actions = b_mask.to_actions(state.edges(), &state.config().alphabet);
-            let b_lps = backbone.backward_log_probs_on_tape(&mut tape, &enc, state, &b_mask);
-            debug_assert_eq!(b_actions.len(), b_lps.len());
             let eq_b = canonical_backward_equivalence_indices(
                 &traj.states[t - 1],
                 state,
@@ -2242,8 +2210,7 @@ pub fn subtb_loss_and_accumulate_grad(
                 "Inverse arrière introuvable à l'étape {t} pour {:?}",
                 traj.actions[t - 1]
             );
-            let b_nodes: Vec<TapeNode> = eq_b.into_iter().map(|i| b_lps[i]).collect();
-            log_pb.push(tape.log_sum_exp(b_nodes));
+            log_pb.push((eq_b.len() as f64).ln() - (b_actions.len() as f64).ln());
         }
     }
 
@@ -2254,23 +2221,21 @@ pub fn subtb_loss_and_accumulate_grad(
         for j in (i + 1)..=m {
             let w_ij = lam.powi((j - i) as i32);
             weight_sum += w_ij;
-            let mut terms: Vec<(f64, TapeNode)> = Vec::with_capacity(2 * (j - i) + 2);
+            let mut terms: Vec<(f64, TapeNode)> = Vec::with_capacity((j - i) + 2);
             terms.push((1.0, log_f_tilde[i]));
             for &lp in &log_pf[i..j] {
                 terms.push((1.0, lp));
             }
+            let pb_end = j.min(m - 1);
+            let pb_sum: f64 = log_pb[i..pb_end].iter().sum();
             let const_bias = if j < m {
                 terms.push((-1.0, log_f_tilde[j]));
-                energies[i] - energies[j]
+                (energies[i] - energies[j]) - pb_sum
             } else {
-                energies[i] - traj.log_phi_sharp
+                (energies[i] - traj.log_phi_sharp) - pb_sum
             };
-            let pb_end = j.min(m - 1);
-            for &lp in &log_pb[i..pb_end] {
-                terms.push((-1.0, lp));
-            }
             let delta = tape.linear_comb(const_bias, terms);
-            let hub = tape.huber(delta, 8.0);
+            let hub = tape.huber(delta, 25.0);
             weighted_terms.push((w_ij, hub));
         }
     }
@@ -2284,7 +2249,6 @@ pub fn subtb_loss_and_accumulate_grad(
     tape.backward(scaled_loss, backbone.params(), param_grads);
     raw_loss
 }
-
 pub fn eval_subtb_loss(
     backbone: &RelationalBackbone,
     traj: &AbductiveTrajectory,
@@ -2705,11 +2669,14 @@ impl SubTbTrainer {
             }
         }
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
-        let causal_p = (self.replay.causal_len() as f64 / 5.0).min(0.85);
-        if causal_p > 0.0 && self.rng.next_f64() < causal_p {
+        let c_len = self.replay.causal_len();
+        let causal_draws = if c_len >= 3 { 2 } else if c_len >= 1 { 1 } else { 0 };
+        for _ in 0..causal_draws {
             if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
-                replay_seen.push(c_traj.obs.clone());
-                trajectories.push(c_traj);
+                if !replay_seen.contains(&c_traj.obs) {
+                    replay_seen.push(c_traj.obs.clone());
+                    trajectories.push(c_traj);
+                }
             }
         }
         for _ in 0..self.cfg.replay_samples_per_step {
@@ -2754,6 +2721,10 @@ impl SubTbTrainer {
             total_res += traj.terminal_residual_norm;
             best_log_phi = best_log_phi.max(traj.log_phi_sharp);
             if traj.terminal_residual_norm <= 1e-9 { exact_trajectories += 1; }
+        }
+        let (f_start, f_end) = backbone.layout.flow_param_range;
+        for g in &mut grads[f_start..f_end] {
+            *g *= 3.0;
         }
         let grad_norm = self.optimizer.step(backbone.params_mut(), &grads);
         TrainStepMetrics {
