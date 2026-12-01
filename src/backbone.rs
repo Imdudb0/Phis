@@ -1296,7 +1296,7 @@ struct ParamLayout {
     pf_add_slot_w: [ParamSlice; 3],
     pf_add_slot_ctx_w: ParamMat,
     pf_add_slot_ctx_b: ParamSlice,
-    pf_add_sym_bilin: [ParamMat 3],
+    pf_add_sym_bilin: [ParamMat; 3],
     pf_conn_type_w: ParamMat,
     pf_conn_type_b: ParamSlice,
     pf_conn_bilin: [ParamMat; NUM_CONNECT_CATS],
