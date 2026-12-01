@@ -11,6 +11,7 @@ use crate::projector::{
 pub struct RefutationConfig {
     pub alpha: f64,
     pub beta: f64,
+    pub non_generative_penalty: f64,
     pub max_norm_residual: f64,
     pub fidelity_slope: f64,
     pub non_normal_penalty: f64,
@@ -25,8 +26,9 @@ pub struct RefutationConfig {
 impl Default for RefutationConfig {
     fn default() -> Self {
         Self {
-            alpha: 6.0,
+            alpha: 5.0,
             beta: 10.0,
+            non_generative_penalty: 4.0,
             max_norm_residual: 2.5,
             fidelity_slope: 3.0,
             non_normal_penalty: 3.0,
@@ -144,6 +146,14 @@ pub fn forward_looking_energy(
     let norm_res = residual.norm / r0;
     let fidelity_gate = 1.0 / (1.0 + cfg.fidelity_slope * norm_res);
     let generativity = residual.summary.generativity;
+    let firing_clean = residual.summary.exec_steps > 0
+        && !residual.summary.non_normal_term
+        && residual.norm < r0 - 1e-9;
+    let non_gen_pen = if firing_clean {
+        0.0
+    } else {
+        cfg.non_generative_penalty
+    };
     let extra_inactive = state
         .rule_count()
         .saturating_sub(residual.summary.active_rule_count)
@@ -162,6 +172,7 @@ pub fn forward_looking_energy(
     let bloat_pen = cfg.seed_bloat_penalty * (1.0 - omega_s);
     -cfg.alpha * norm_res.min(cfg.max_norm_residual)
         + 0.5 * cfg.beta * fidelity_gate * generativity
+        - non_gen_pen
         - term_pen
         - extra_dead_pen
         - bloat_pen
@@ -186,9 +197,15 @@ pub fn evaluate_phi_sharp(
     let (discrimination, rule_reports) =
         evaluate_discrimination(h, &compiled, obs, residual.norm, r0, active_purity, cfg);
 
+    let necessary_count = rule_reports
+        .iter()
+        .filter(|r| r.status == RuleStatus::Necessary)
+        .count();
     let is_normal = outcome.termination == TerminationReason::NormalForm;
+    let has_necessary_firing = is_normal && outcome.steps_executed > 0 && necessary_count > 0;
+
     let (projection, proj_local, proj_transport, proj_tests) =
-        if is_normal && outcome.steps_executed > 0 && generativity > 1e-9 && discrimination > 1e-9 {
+        if has_necessary_firing && generativity > 1e-9 && discrimination > 1e-9 {
             let (p_loc, n_loc) = eval_local_projection(&compiled, obs, cfg);
             let (p_trans, n_trans) = eval_transport_projection(&compiled, obs, cfg);
             let combined = (1.0 - (1.0 - p_loc) * (1.0 - p_trans)).clamp(0.0, 1.0);
@@ -197,18 +214,23 @@ pub fn evaluate_phi_sharp(
             (0.0, 0.0, 0.0, 0)
         };
 
-    let integrated_score = if is_normal {
+    let integrated_score = if has_necessary_firing {
         (generativity * discrimination * projection).max(0.0).cbrt()
     } else {
         0.0
     };
 
+    let non_gen_pen = if has_necessary_firing {
+        0.0
+    } else {
+        cfg.non_generative_penalty
+    };
     let term_pen = if is_normal {
         0.0
     } else {
         cfg.non_normal_penalty
     };
-    let dead_pen = if h.node_count() > 1 {
+    let dead_pen = if has_necessary_firing {
         cfg.dead_structure_penalty * (1.0 - active_purity)
     } else {
         0.0
@@ -223,6 +245,7 @@ pub fn evaluate_phi_sharp(
 
     let log_phi_sharp = -cfg.alpha * normalized_residual.min(cfg.max_norm_residual)
         + cfg.beta * fidelity_gate * integrated_score
+        - non_gen_pen
         - term_pen
         - dead_pen
         - bloat_pen;
