@@ -71,7 +71,7 @@ impl Default for RefutationConfig {
                 conflict_node: 2.2,
                 ..ResidualWeights::default()
             },
-            non_generative_penalty: 7.0,
+            non_generative_penalty: 9.0,
         }
     }
 }
