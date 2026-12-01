@@ -6,10 +6,10 @@ use crate::hypothesis_graph::{
 };
 use crate::memory_controller::{AbductivePolicy, MaskedForwardView, ResidualGuidedHeuristicPolicy};
 use crate::projector::{
-    NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual,
+    NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual, CompiledPtgrs,
 };
 use crate::ptgrs_synth::TrainingSample;
-use crate::refutation::{RefutationConfig, evaluate_phi_sharp};
+use crate::refutation::{RefutationConfig, evaluate_phi_sharp, compute_structural_complexity};
 pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
 pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 16; // 12 -> 16 (pont relationnel sym->sym)
@@ -2376,6 +2376,10 @@ pub fn sample_trajectory_with_guide(
     }
     let terminal_h = states.last().expect("Au moins H_1 présent");
     let report = evaluate_phi_sharp(terminal_h, obs, ref_cfg);
+    let is_clean_causal = report.residual.is_zero()
+        && report.outcome.steps_executed > 0
+        && report.parasitic_rule_count() == 0
+        && report.log_phi_sharp > 0.0;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -2383,6 +2387,7 @@ pub fn sample_trajectory_with_guide(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        is_clean_causal,
     }
 }
 #[derive(Clone, Debug)]
