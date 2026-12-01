@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 use std::collections::{BTreeMap, BTreeSet};
 use crate::hypothesis_graph::{Block, EdgeKind, HypothesisGraph, NodeId, NodeKind, RelId, SymbolId};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObsEdge {
     pub src: NodeId,
@@ -13,6 +14,7 @@ impl ObsEdge {
         Self { src, dst, rel }
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ObservationGraph {
     pub nodes: Vec<SymbolId>,
@@ -58,6 +60,31 @@ impl ObservationGraph {
         alpha
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NodeOrigin {
+    Seed,
+    RuleConc { rule_node: NodeId },
+    RuleVar { rule_node: NodeId, var_class: usize },
+}
+impl NodeOrigin {
+    #[inline]
+    pub fn is_from_rule(self) -> bool {
+        !matches!(self, NodeOrigin::Seed)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EdgeOrigin {
+    Seed,
+    RuleConc { rule_node: NodeId },
+    RuleVar {
+        rule_node: NodeId,
+        var_a: usize,
+        var_b: Option<usize>,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum PatternAtom {
     Conc(SymbolId),
@@ -111,11 +138,15 @@ pub enum TerminationReason {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionOutcome {
     pub predicted: ObservationGraph,
-    pub node_origin_from_rule: Vec<bool>,
+    pub node_origins: Vec<NodeOrigin>,
+    pub edge_origins: BTreeMap<ObsEdge, EdgeOrigin>,
+    pub rule_applications: BTreeMap<NodeId, usize>,
+    pub var_distinct_bindings: BTreeMap<(NodeId, usize), usize>,
     pub steps_executed: usize,
     pub skipped_rules: usize,
     pub termination: TerminationReason,
 }
+
 struct DisjointSet {
     parent: Vec<usize>,
 }
@@ -145,6 +176,7 @@ impl DisjointSet {
         }
     }
 }
+
 fn compute_boundary_nodes(n: usize, edges: &[ObsEdge]) -> (Vec<usize>, Vec<usize>) {
     if n == 0 {
         return (Vec::new(), Vec::new());
@@ -161,6 +193,7 @@ fn compute_boundary_nodes(n: usize, edges: &[ObsEdge]) -> (Vec<usize>, Vec<usize
     let exits: Vec<usize> = (0..n).filter(|&i| out_deg[i] == min_out).collect();
     (entries, exits)
 }
+
 fn is_pattern_connected(num_nodes: usize, edges: &[ObsEdge]) -> bool {
     if num_nodes <= 1 {
         return true;
@@ -185,10 +218,29 @@ fn is_pattern_connected(num_nodes: usize, edges: &[ObsEdge]) -> bool {
     }
     visited == num_nodes
 }
+
 impl CompiledPtgrs {
+    #[inline]
+    pub fn seed(&self) -> &ObservationGraph {
+        &self.seed
+    }
+
     pub fn has_compiled_rule(&self, rule_id: NodeId) -> bool {
         self.rules.iter().any(|r| r.rule_node == rule_id)
     }
+
+    pub fn concrete_symbols(&self) -> BTreeSet<SymbolId> {
+        let mut syms: BTreeSet<SymbolId> = self.seed.nodes.iter().copied().collect();
+        for rule in &self.rules {
+            for atom in rule.lhs.atoms.iter().chain(rule.rhs.atoms.iter()) {
+                if let PatternAtom::Conc(c) = *atom {
+                    syms.insert(c);
+                }
+            }
+        }
+        syms
+    }
+
     pub fn compile(h: &HypothesisGraph) -> Self {
         let n = h.node_count();
         let memberships: Vec<Option<Block>> = (0..n).map(|v| h.membership(v)).collect();
@@ -353,13 +405,33 @@ impl CompiledPtgrs {
             skipped_rules,
         }
     }
+
     pub fn execute(&self, cfg: ProjectorConfig) -> ProjectionOutcome {
-        let mut host = self.seed.clone();
-        let mut node_origin_from_rule = vec![false; host.node_count()];
+        self.execute_with_seed(self.seed.clone(), cfg)
+    }
+
+    pub fn execute_with_seed(&self, seed: ObservationGraph, cfg: ProjectorConfig) -> ProjectionOutcome {
+        let mut host = seed;
+        let mut node_origins = vec![NodeOrigin::Seed; host.node_count()];
+        let mut edge_origins: BTreeMap<ObsEdge, EdgeOrigin> = host
+            .edges
+            .iter()
+            .map(|&e| (e, EdgeOrigin::Seed))
+            .collect();
+        let mut rule_applications: BTreeMap<NodeId, usize> = BTreeMap::new();
+        let mut var_bindings_seen: BTreeMap<(NodeId, usize), BTreeSet<SymbolId>> = BTreeMap::new();
+
+        let finalize_vars = |seen: BTreeMap<(NodeId, usize), BTreeSet<SymbolId>>| -> BTreeMap<(NodeId, usize), usize> {
+            seen.into_iter().map(|(k, s)| (k, s.len())).collect()
+        };
+
         if host.node_count() > cfg.max_nodes {
             return ProjectionOutcome {
                 predicted: host,
-                node_origin_from_rule,
+                node_origins,
+                edge_origins,
+                rule_applications,
+                var_distinct_bindings: finalize_vars(var_bindings_seen),
                 steps_executed: 0,
                 skipped_rules: self.skipped_rules,
                 termination: TerminationReason::MaxNodesReached,
@@ -379,31 +451,54 @@ impl CompiledPtgrs {
                     if projected_size > cfg.max_nodes {
                         return ProjectionOutcome {
                             predicted: host,
-                            node_origin_from_rule,
+                            node_origins,
+                            edge_origins,
+                            rule_applications,
+                            var_distinct_bindings: finalize_vars(var_bindings_seen),
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::MaxNodesReached,
                         };
                     }
-                    let (next_host, next_origins) =
-                        apply_rewrite(&host, &node_origin_from_rule, rule, &mapping, &bindings);
+                    let (next_host, next_node_origins, next_edge_origins) = apply_rewrite(
+                        &host,
+                        &node_origins,
+                        &edge_origins,
+                        rule,
+                        &mapping,
+                        &bindings,
+                    );
                     if next_host.edge_count() > cfg.max_edges {
                         return ProjectionOutcome {
                             predicted: host,
-                            node_origin_from_rule,
+                            node_origins,
+                            edge_origins,
+                            rule_applications,
+                            var_distinct_bindings: finalize_vars(var_bindings_seen),
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::MaxEdgesReached,
                         };
                     }
                     host = next_host;
-                    node_origin_from_rule = next_origins;
+                    node_origins = next_node_origins;
+                    edge_origins = next_edge_origins;
+                    *rule_applications.entry(rule.rule_node).or_insert(0) += 1;
+                    for (&cid, &sym) in &bindings {
+                        var_bindings_seen
+                            .entry((rule.rule_node, cid))
+                            .or_default()
+                            .insert(sym);
+                    }
                     steps += 1;
                     applied = true;
                     if cfg.stop_on_cycle && !visited.insert(host.clone()) {
                         return ProjectionOutcome {
                             predicted: host,
-                            node_origin_from_rule,
+                            node_origins,
+                            edge_origins,
+                            rule_applications,
+                            var_distinct_bindings: finalize_vars(var_bindings_seen),
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::CycleDetected,
@@ -415,7 +510,10 @@ impl CompiledPtgrs {
             if !applied {
                 return ProjectionOutcome {
                     predicted: host,
-                    node_origin_from_rule,
+                    node_origins,
+                    edge_origins,
+                    rule_applications,
+                    var_distinct_bindings: finalize_vars(var_bindings_seen),
                     steps_executed: steps,
                     skipped_rules: self.skipped_rules,
                     termination: TerminationReason::NormalForm,
@@ -424,12 +522,16 @@ impl CompiledPtgrs {
         }
         ProjectionOutcome {
             predicted: host,
-            node_origin_from_rule,
+            node_origins,
+            edge_origins,
+            rule_applications,
+            var_distinct_bindings: finalize_vars(var_bindings_seen),
             steps_executed: steps,
             skipped_rules: self.skipped_rules,
             termination: TerminationReason::MaxStepsReached,
         }
     }
+
     pub fn rule_diagnostics(&self) -> BTreeMap<NodeId, bool> {
         let mut out = BTreeMap::new();
         for rule in &self.rules {
@@ -439,9 +541,11 @@ impl CompiledPtgrs {
         out
     }
 }
+
 pub fn project(h: &HypothesisGraph, cfg: ProjectorConfig) -> ProjectionOutcome {
     CompiledPtgrs::compile(h).execute(cfg)
 }
+
 fn find_first_match(
     host: &ObservationGraph,
     lhs: &CompiledPattern,
@@ -459,6 +563,7 @@ fn find_first_match(
         None
     }
 }
+
 fn backtrack_match(
     idx: usize,
     host: &ObservationGraph,
@@ -527,13 +632,15 @@ fn backtrack_match(
     }
     false
 }
+
 fn apply_rewrite(
     host: &ObservationGraph,
-    origins: &[bool],
+    node_origins: &[NodeOrigin],
+    edge_origins: &BTreeMap<ObsEdge, EdgeOrigin>,
     rule: &CompiledRule,
     mapping: &[NodeId],
     bindings: &BTreeMap<usize, SymbolId>,
-) -> (ObservationGraph, Vec<bool>) {
+) -> (ObservationGraph, Vec<NodeOrigin>, BTreeMap<ObsEdge, EdgeOrigin>) {
     let n = host.node_count();
     let mut host_to_lhs: Vec<Option<usize>> = vec![None; n];
     for (lhs_idx, &h_node) in mapping.iter().enumerate() {
@@ -541,36 +648,66 @@ fn apply_rewrite(
     }
     let cap = n - mapping.len() + rule.rhs.atoms.len();
     let mut new_nodes: Vec<SymbolId> = Vec::with_capacity(cap);
-    let mut new_origins: Vec<bool> = Vec::with_capacity(cap);
+    let mut new_node_origins: Vec<NodeOrigin> = Vec::with_capacity(cap);
     let mut old_to_new: Vec<Option<NodeId>> = vec![None; n];
     for (h_node, &sym) in host.nodes.iter().enumerate() {
         if host_to_lhs[h_node].is_none() {
             old_to_new[h_node] = Some(new_nodes.len());
             new_nodes.push(sym);
-            new_origins.push(origins[h_node]);
+            new_node_origins.push(node_origins[h_node]);
         }
     }
     let rhs_offset = new_nodes.len();
     for atom in &rule.rhs.atoms {
-        let sym = match *atom {
-            PatternAtom::Conc(c) => c,
-            PatternAtom::Var(cid) => bindings[&cid],
-        };
-        new_nodes.push(sym);
-        new_origins.push(true);
+        match *atom {
+            PatternAtom::Conc(c) => {
+                new_nodes.push(c);
+                new_node_origins.push(NodeOrigin::RuleConc {
+                    rule_node: rule.rule_node,
+                });
+            }
+            PatternAtom::Var(cid) => {
+                new_nodes.push(bindings[&cid]);
+                new_node_origins.push(NodeOrigin::RuleVar {
+                    rule_node: rule.rule_node,
+                    var_class: cid,
+                });
+            }
+        }
     }
     let mut new_edges: BTreeSet<ObsEdge> = BTreeSet::new();
+    let mut new_edge_origins: BTreeMap<ObsEdge, EdgeOrigin> = BTreeMap::new();
     for e in &rule.rhs.edges {
-        new_edges.insert(ObsEdge::new(rhs_offset + e.src, rhs_offset + e.dst, e.rel));
+        let ne = ObsEdge::new(rhs_offset + e.src, rhs_offset + e.dst, e.rel);
+        let origin = match (rule.rhs.atoms[e.src], rule.rhs.atoms[e.dst]) {
+            (PatternAtom::Var(a), PatternAtom::Var(b)) => EdgeOrigin::RuleVar {
+                rule_node: rule.rule_node,
+                var_a: a,
+                var_b: Some(b),
+            },
+            (PatternAtom::Var(a), _) | (_, PatternAtom::Var(a)) => EdgeOrigin::RuleVar {
+                rule_node: rule.rule_node,
+                var_a: a,
+                var_b: None,
+            },
+            (PatternAtom::Conc(_), PatternAtom::Conc(_)) => EdgeOrigin::RuleConc {
+                rule_node: rule.rule_node,
+            },
+        };
+        new_edges.insert(ne);
+        new_edge_origins.insert(ne, origin);
     }
     let lhs_entry_set: BTreeSet<usize> = rule.lhs.entries.iter().copied().collect();
     let lhs_exit_set: BTreeSet<usize> = rule.lhs.exits.iter().copied().collect();
     for &e in &host.edges {
+        let prev_origin = edge_origins.get(&e).copied().unwrap_or(EdgeOrigin::Seed);
         match (host_to_lhs[e.src], host_to_lhs[e.dst]) {
             (None, None) => {
                 let ns = old_to_new[e.src].unwrap();
                 let nd = old_to_new[e.dst].unwrap();
-                new_edges.insert(ObsEdge::new(ns, nd, e.rel));
+                let ne = ObsEdge::new(ns, nd, e.rel);
+                new_edges.insert(ne);
+                new_edge_origins.entry(ne).or_insert(prev_origin);
             }
             (Some(_), Some(_)) => {}
             (None, Some(lhs_idx)) => {
@@ -580,7 +717,9 @@ fn apply_rewrite(
                 let ns = old_to_new[e.src].unwrap();
                 let targets = resolve_incoming_targets(rule, lhs_idx, &lhs_entry_set);
                 for &rhs_idx in targets {
-                    new_edges.insert(ObsEdge::new(ns, rhs_offset + rhs_idx, e.rel));
+                    let ne = ObsEdge::new(ns, rhs_offset + rhs_idx, e.rel);
+                    new_edges.insert(ne);
+                    new_edge_origins.entry(ne).or_insert(prev_origin);
                 }
             }
             (Some(lhs_idx), None) => {
@@ -590,7 +729,9 @@ fn apply_rewrite(
                 let nd = old_to_new[e.dst].unwrap();
                 let sources = resolve_outgoing_sources(rule, lhs_idx, &lhs_exit_set);
                 for &rhs_idx in sources {
-                    new_edges.insert(ObsEdge::new(rhs_offset + rhs_idx, nd, e.rel));
+                    let ne = ObsEdge::new(rhs_offset + rhs_idx, nd, e.rel);
+                    new_edges.insert(ne);
+                    new_edge_origins.entry(ne).or_insert(prev_origin);
                 }
             }
         }
@@ -600,9 +741,11 @@ fn apply_rewrite(
             nodes: new_nodes,
             edges: new_edges,
         },
-        new_origins,
+        new_node_origins,
+        new_edge_origins,
     )
 }
+
 fn resolve_incoming_targets<'a>(
     rule: &'a CompiledRule,
     lhs_idx: usize,
@@ -620,6 +763,7 @@ fn resolve_incoming_targets<'a>(
     }
     &rule.rhs.entries
 }
+
 fn resolve_outgoing_sources<'a>(
     rule: &'a CompiledRule,
     lhs_idx: usize,
@@ -637,6 +781,7 @@ fn resolve_outgoing_sources<'a>(
     }
     &rule.rhs.exits
 }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResidualWeights {
     pub missing_node: f64,
@@ -658,6 +803,7 @@ impl Default for ResidualWeights {
         }
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeAlignmentStatus {
     Matched(SymbolId),
@@ -702,6 +848,7 @@ pub struct ResidualSummary {
     pub rule_generated_nodes: usize,
     pub predicted_nodes: usize,
     pub exec_warning: bool,
+    pub non_normal_termination: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResidualGraph {
@@ -711,6 +858,8 @@ pub struct ResidualGraph {
     pub edges: Vec<ResidualEdge>,
     pub summary: ResidualSummary,
     pub norm: f64,
+    pub generative_score: f64,
+    pub active_purity: f64,
 }
 impl ResidualGraph {
     #[inline]
@@ -723,6 +872,143 @@ impl ResidualGraph {
             && self.summary.conflict_edges == 0
     }
 }
+
+#[inline]
+pub fn empty_residual_norm(obs: &ObservationGraph, w: ResidualWeights) -> f64 {
+    (obs.node_count() as f64) * w.missing_node + (obs.edge_count() as f64) * w.missing_edge
+}
+
+pub fn compute_generative_score(
+    h: &HypothesisGraph,
+    obs: &ObservationGraph,
+    outcome: &ProjectionOutcome,
+    residual: &ResidualGraph,
+    w: ResidualWeights,
+) -> f64 {
+    let r0 = empty_residual_norm(obs, w);
+    if r0 <= 1e-12 || outcome.steps_executed == 0 {
+        return 0.0;
+    }
+    let seed_nodes = (1..h.node_count())
+        .filter(|&v| h.membership(v) == Some(Block::Seed))
+        .count();
+    let seed_edges = h
+        .edges()
+        .iter()
+        .filter(|e| {
+            matches!(e.kind, EdgeKind::Struct(_))
+                && h.membership(e.src) == Some(Block::Seed)
+                && h.membership(e.dst) == Some(Block::Seed)
+        })
+        .count();
+    let seed_w = (seed_nodes as f64) * w.missing_node + (seed_edges as f64) * w.missing_edge;
+    if seed_w <= 1e-12 {
+        return 0.0;
+    }
+    let omega_s = (r0 / seed_w).min(1.0);
+
+    let conc_credit = |rule_node: NodeId| -> f64 {
+        let c = outcome.rule_applications.get(&rule_node).copied().unwrap_or(0);
+        if c <= 1 {
+            0.0
+        } else {
+            1.0 - 1.0 / (c as f64)
+        }
+    };
+    let var_credit = |rule_node: NodeId, var_a: usize, var_b: Option<usize>| -> f64 {
+        let c = outcome.rule_applications.get(&rule_node).copied().unwrap_or(0);
+        if c == 0 {
+            return 0.0;
+        }
+        let ua = outcome
+            .var_distinct_bindings
+            .get(&(rule_node, var_a))
+            .copied()
+            .unwrap_or(0);
+        let ub = var_b.map_or(0, |b| {
+            outcome
+                .var_distinct_bindings
+                .get(&(rule_node, b))
+                .copied()
+                .unwrap_or(0)
+        });
+        if c >= 2 || ua >= 2 || ub >= 2 {
+            1.0
+        } else {
+            0.5
+        }
+    };
+
+    let mut gen_sum = 0.0;
+    for al in &residual.aligned_nodes {
+        if matches!(al.status, NodeAlignmentStatus::Matched(_)) {
+            let credit = match outcome.node_origins.get(al.pred_node).copied() {
+                Some(NodeOrigin::RuleConc { rule_node }) => conc_credit(rule_node),
+                Some(NodeOrigin::RuleVar {
+                    rule_node,
+                    var_class,
+                }) => var_credit(rule_node, var_class, None),
+                Some(NodeOrigin::Seed) | None => 0.0,
+            };
+            gen_sum += w.missing_node * credit;
+        }
+    }
+    for re in &residual.edges {
+        if let ResidualEdgeKind::Matched(rel) = re.kind {
+            if let Some((pu, pv)) = re.pred_endpoints {
+                let credit = match outcome.edge_origins.get(&ObsEdge::new(pu, pv, rel)).copied() {
+                    Some(EdgeOrigin::RuleConc { rule_node }) => conc_credit(rule_node),
+                    Some(EdgeOrigin::RuleVar {
+                        rule_node,
+                        var_a,
+                        var_b,
+                    }) => var_credit(rule_node, var_a, var_b),
+                    Some(EdgeOrigin::Seed) | None => 0.0,
+                };
+                gen_sum += w.missing_edge * credit;
+            }
+        }
+    }
+    (omega_s * (gen_sum / r0)).clamp(0.0, 1.0)
+}
+
+pub fn compute_active_purity(h: &HypothesisGraph, outcome: &ProjectionOutcome) -> f64 {
+    let n = h.node_count();
+    let mut node_active = vec![false; n];
+    node_active[0] = true;
+    let mut total = 0usize;
+    let mut active = 0usize;
+    for v in 1..n {
+        total += 1;
+        let is_act = match h.nodes()[v] {
+            NodeKind::Rule => outcome.rule_applications.get(&v).copied().unwrap_or(0) > 0,
+            NodeKind::Conc(_) | NodeKind::Var => match h.membership(v) {
+                Some(Block::Seed) => true,
+                Some(Block::RuleLhs(r) | Block::RuleRhs(r)) => {
+                    outcome.rule_applications.get(&r).copied().unwrap_or(0) > 0
+                }
+                None => false,
+            },
+            NodeKind::Seed => true,
+        };
+        node_active[v] = is_act;
+        if is_act {
+            active += 1;
+        }
+    }
+    for &e in h.edges() {
+        total += 1;
+        if node_active[e.src] && node_active[e.dst] {
+            active += 1;
+        }
+    }
+    if total == 0 {
+        0.0
+    } else {
+        (active as f64) / (total as f64)
+    }
+}
+
 pub fn compute_residual(
     obs: &ObservationGraph,
     pred: &ObservationGraph,
@@ -731,660 +1017,37 @@ pub fn compute_residual(
     let mapping = align_graphs(obs, pred, weights);
     build_residual_from_mapping(obs, pred, &mapping, weights)
 }
+
+pub fn execute_and_residual(
+    h: &HypothesisGraph,
+    compiled: &CompiledPtgrs,
+    obs: &ObservationGraph,
+    proj_cfg: ProjectorConfig,
+    weights: ResidualWeights,
+) -> (ProjectionOutcome, ResidualGraph) {
+    let outcome = compiled.execute(proj_cfg);
+    let mut residual = compute_residual(obs, &outcome.predicted, weights);
+    residual.summary.exec_steps = outcome.steps_executed;
+    residual.summary.rule_generated_nodes = outcome
+        .node_origins
+        .iter()
+        .filter(|o| o.is_from_rule())
+        .count();
+    residual.summary.predicted_nodes = outcome.predicted.node_count();
+    residual.summary.non_normal_termination = outcome.termination != TerminationReason::NormalForm;
+    residual.summary.exec_warning =
+        outcome.skipped_rules > 0 || residual.summary.non_normal_termination;
+    residual.generative_score = compute_generative_score(h, obs, &outcome, &residual, weights);
+    residual.active_purity = compute_active_purity(h, &outcome);
+    (outcome, residual)
+}
+
 pub fn project_and_residual(
     h: &HypothesisGraph,
     obs: &ObservationGraph,
     proj_cfg: ProjectorConfig,
     weights: ResidualWeights,
 ) -> (ProjectionOutcome, ResidualGraph) {
-    let outcome = project(h, proj_cfg);
-    let mut residual = compute_residual(obs, &outcome.predicted, weights);
-    residual.summary.exec_steps = outcome.steps_executed;
-    residual.summary.rule_generated_nodes =
-        outcome.node_origin_from_rule.iter().filter(|&&b| b).count();
-    residual.summary.predicted_nodes = outcome.predicted.node_count();
-    residual.summary.exec_warning =
-        outcome.skipped_rules > 0 || outcome.termination != TerminationReason::NormalForm;
-    (outcome, residual)
-}
-fn build_residual_from_mapping(
-    obs: &ObservationGraph,
-    pred: &ObservationGraph,
-    obs_to_pred: &[Option<NodeId>],
-    weights: ResidualWeights,
-) -> ResidualGraph {
-    let n_obs = obs.node_count();
-    let n_pred = pred.node_count();
-    let mut pred_to_obs: Vec<Option<NodeId>> = vec![None; n_pred];
-    let mut aligned_nodes = Vec::new();
-    let mut missing_nodes = Vec::new();
-    let mut summary = ResidualSummary::default();
-    for u in 0..n_obs {
-        match obs_to_pred[u] {
-            Some(pu) => {
-                pred_to_obs[pu] = Some(u);
-                let expected = obs.nodes[u];
-                let predicted = pred.nodes[pu];
-                let status = if expected == predicted {
-                    summary.matched_nodes += 1;
-                    NodeAlignmentStatus::Matched(expected)
-                } else {
-                    summary.conflict_nodes += 1;
-                    NodeAlignmentStatus::Conflict {
-                        expected,
-                        predicted,
-                    }
-                };
-                aligned_nodes.push(AlignedNode {
-                    obs_node: u,
-                    pred_node: pu,
-                    status,
-                });
-            }
-            None => {
-                summary.missing_nodes += 1;
-                missing_nodes.push((u, obs.nodes[u]));
-            }
-        }
-    }
-    let mut excess_nodes = Vec::new();
-    for pu in 0..n_pred {
-        if pred_to_obs[pu].is_none() {
-            summary.excess_nodes += 1;
-            excess_nodes.push((pu, pred.nodes[pu]));
-        }
-    }
-    let mut obs_pair_rels: BTreeMap<(NodeId, NodeId), Vec<RelId>> = BTreeMap::new();
-    for &e in &obs.edges {
-        obs_pair_rels.entry((e.src, e.dst)).or_default().push(e.rel);
-    }
-    let mut pred_pair_rels: BTreeMap<(NodeId, NodeId), Vec<RelId>> = BTreeMap::new();
-    for &e in &pred.edges {
-        pred_pair_rels.entry((e.src, e.dst)).or_default().push(e.rel);
-    }
-    let mut edges = Vec::new();
-    let mut consumed_pred_pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
-    for (&(u, v), o_rels) in &obs_pair_rels {
-        match (obs_to_pred[u], obs_to_pred[v]) {
-            (Some(pu), Some(pv)) => {
-                consumed_pred_pairs.insert((pu, pv));
-                let empty = Vec::new();
-                let p_rels = pred_pair_rels.get(&(pu, pv)).unwrap_or(&empty);
-                let mut only_obs = Vec::new();
-                let mut only_pred = Vec::new();
-                for &r in o_rels {
-                    if p_rels.binary_search(&r).is_ok() {
-                        summary.matched_edges += 1;
-                        edges.push(ResidualEdge {
-                            kind: ResidualEdgeKind::Matched(r),
-                            obs_endpoints: Some((u, v)),
-                            pred_endpoints: Some((pu, pv)),
-                        });
-                    } else {
-                        only_obs.push(r);
-                    }
-                }
-                for &r in p_rels {
-                    if o_rels.binary_search(&r).is_err() {
-                        only_pred.push(r);
-                    }
-                }
-                let conflicts = only_obs.len().min(only_pred.len());
-                for i in 0..conflicts {
-                    summary.conflict_edges += 1;
-                    edges.push(ResidualEdge {
-                        kind: ResidualEdgeKind::Conflict {
-                            expected_rel: only_obs[i],
-                            predicted_rel: only_pred[i],
-                        },
-                        obs_endpoints: Some((u, v)),
-                        pred_endpoints: Some((pu, pv)),
-                    });
-                }
-                for &r in &only_obs[conflicts..] {
-                    summary.missing_edges += 1;
-                    edges.push(ResidualEdge {
-                        kind: ResidualEdgeKind::Missing(r),
-                        obs_endpoints: Some((u, v)),
-                        pred_endpoints: None,
-                    });
-                }
-                for &r in &only_pred[conflicts..] {
-                    summary.excess_edges += 1;
-                    edges.push(ResidualEdge {
-                        kind: ResidualEdgeKind::Excess(r),
-                        obs_endpoints: None,
-                        pred_endpoints: Some((pu, pv)),
-                    });
-                }
-            }
-            _ => {
-                for &r in o_rels {
-                    summary.missing_edges += 1;
-                    edges.push(ResidualEdge {
-                        kind: ResidualEdgeKind::Missing(r),
-                        obs_endpoints: Some((u, v)),
-                        pred_endpoints: None,
-                    });
-                }
-            }
-        }
-    }
-    for (&(pu, pv), p_rels) in &pred_pair_rels {
-        if consumed_pred_pairs.contains(&(pu, pv)) {
-            continue;
-        }
-        for &r in p_rels {
-            summary.excess_edges += 1;
-            edges.push(ResidualEdge {
-                kind: ResidualEdgeKind::Excess(r),
-                obs_endpoints: None,
-                pred_endpoints: Some((pu, pv)),
-            });
-        }
-    }
-    let norm = summary.missing_nodes as f64 * weights.missing_node
-        + summary.excess_nodes as f64 * weights.excess_node
-        + summary.conflict_nodes as f64 * weights.conflict_node
-        + summary.missing_edges as f64 * weights.missing_edge
-        + summary.excess_edges as f64 * weights.excess_edge
-        + summary.conflict_edges as f64 * weights.conflict_edge;
-    ResidualGraph {
-        aligned_nodes,
-        missing_nodes,
-        excess_nodes,
-        edges,
-        summary,
-        norm,
-    }
-}
-struct IndexedGraph {
-    nodes: Vec<SymbolId>,
-    out_adj: Vec<Vec<(NodeId, RelId)>>,
-    in_adj: Vec<Vec<(NodeId, RelId)>>,
-    pair_rels: BTreeMap<(NodeId, NodeId), Vec<RelId>>,
-}
-impl IndexedGraph {
-    fn from_obs(g: &ObservationGraph) -> Self {
-        let n = g.node_count();
-        let mut out_adj = vec![Vec::new(); n];
-        let mut in_adj = vec![Vec::new(); n];
-        let mut pair_rels: BTreeMap<(NodeId, NodeId), Vec<RelId>> = BTreeMap::new();
-        for &e in &g.edges {
-            out_adj[e.src].push((e.dst, e.rel));
-            in_adj[e.dst].push((e.src, e.rel));
-            pair_rels.entry((e.src, e.dst)).or_default().push(e.rel);
-        }
-        Self {
-            nodes: g.nodes.clone(),
-            out_adj,
-            in_adj,
-            pair_rels,
-        }
-    }
-    fn rels_between(&self, u: NodeId, v: NodeId) -> &[RelId] {
-        self.pair_rels.get(&(u, v)).map_or(&[], Vec::as_slice)
-    }
-}
-fn evaluate_alignment_cost(
-    obs: &IndexedGraph,
-    pred: &IndexedGraph,
-    obs_to_pred: &[Option<NodeId>],
-    w: ResidualWeights,
-) -> f64 {
-    let mut pred_used = vec![false; pred.nodes.len()];
-    let mut cost = 0.0;
-    for (u, &mapped) in obs_to_pred.iter().enumerate() {
-        match mapped {
-            Some(pu) => {
-                pred_used[pu] = true;
-                if obs.nodes[u] != pred.nodes[pu] {
-                    cost += w.conflict_node;
-                }
-            }
-            None => cost += w.missing_node,
-        }
-    }
-    for &used in &pred_used {
-        if !used {
-            cost += w.excess_node;
-        }
-    }
-    let mut consumed_pred_pairs: BTreeSet<(NodeId, NodeId)> = BTreeSet::new();
-    for (&(u, v), o_rels) in &obs.pair_rels {
-        match (obs_to_pred[u], obs_to_pred[v]) {
-            (Some(pu), Some(pv)) => {
-                consumed_pred_pairs.insert((pu, pv));
-                let p_rels = pred.rels_between(pu, pv);
-                cost += pair_edge_cost(o_rels, p_rels, w);
-            }
-            _ => {
-                cost += o_rels.len() as f64 * w.missing_edge;
-            }
-        }
-    }
-    for (&(pu, pv), p_rels) in &pred.pair_rels {
-        if !consumed_pred_pairs.contains(&(pu, pv)) {
-            cost += p_rels.len() as f64 * w.excess_edge;
-        }
-    }
-    cost
-}
-#[inline]
-fn pair_edge_cost(o_rels: &[RelId], p_rels: &[RelId], w: ResidualWeights) -> f64 {
-    let mut matched = 0usize;
-    for &r in o_rels {
-        if p_rels.binary_search(&r).is_ok() {
-            matched += 1;
-        }
-    }
-    let only_o = o_rels.len() - matched;
-    let only_p = p_rels.len() - matched;
-    let conflicts = only_o.min(only_p);
-    conflicts as f64 * w.conflict_edge
-        + (only_o - conflicts) as f64 * w.missing_edge
-        + (only_p - conflicts) as f64 * w.excess_edge
-}
-fn align_graphs(
-    obs: &ObservationGraph,
-    pred: &ObservationGraph,
-    w: ResidualWeights,
-) -> Vec<Option<NodeId>> {
-    let n_obs = obs.node_count();
-    let n_pred = pred.node_count();
-    if n_obs == 0 {
-        return Vec::new();
-    }
-    if n_pred == 0 {
-        return vec![None; n_obs];
-    }
-    let i_obs = IndexedGraph::from_obs(obs);
-    let i_pred = IndexedGraph::from_obs(pred);
-    let (mut best_map, mut best_cost) = heuristic_align(&i_obs, &i_pred, w);
-    if best_cost == 0.0 {
-        return best_map;
-    }
-    if n_obs <= 6 && n_pred <= 6 {
-        let mut ctx = ExactAlignCtx {
-            obs: &i_obs,
-            pred: &i_pred,
-            w,
-            best_cost,
-            best_map: best_map.clone(),
-            budget_left: 12_000,
-        };
-        let mut current = vec![None; n_obs];
-        let mut pred_used = vec![false; n_pred];
-        ctx.search(0, 0.0, &mut current, &mut pred_used);
-        if ctx.best_cost < best_cost {
-            best_map = ctx.best_map;
-            best_cost = ctx.best_cost;
-        }
-    }
-    let _ = best_cost;
-    best_map
-}
-struct ExactAlignCtx<'a> {
-    obs: &'a IndexedGraph,
-    pred: &'a IndexedGraph,
-    w: ResidualWeights,
-    best_cost: f64,
-    best_map: Vec<Option<NodeId>>,
-    budget_left: usize,
-}
-impl<'a> ExactAlignCtx<'a> {
-    fn remaining_node_lower_bound(&self, obs_idx: usize, pred_used: &[bool]) -> f64 {
-        let rem_o = self.obs.nodes.len() - obs_idx;
-        let rem_p = pred_used.iter().filter(|&&u| !u).count();
-        let mut o_counts = [0usize; 256];
-        for &sym in &self.obs.nodes[obs_idx..] {
-            o_counts[usize::from(sym)] += 1;
-        }
-        let mut p_counts = [0usize; 256];
-        for (pu, &used) in pred_used.iter().enumerate() {
-            if !used {
-                p_counts[usize::from(self.pred.nodes[pu])] += 1;
-            }
-        }
-        let max_exact: usize = o_counts
-            .iter()
-            .zip(p_counts.iter())
-            .map(|(&a, &b)| a.min(b))
-            .sum();
-        let max_k = rem_o.min(rem_p);
-        let candidates = [0usize, max_exact.min(max_k), max_k];
-        let mut min_lb = f64::INFINITY;
-        for k in candidates {
-            let conflicts = k.saturating_sub(max_exact);
-            let lb = (rem_o - k) as f64 * self.w.missing_node
-                + (rem_p - k) as f64 * self.w.excess_node
-                + conflicts as f64 * self.w.conflict_node;
-            if lb < min_lb {
-                min_lb = lb;
-            }
-        }
-        min_lb
-    }
-    fn incremental_edge_cost(&self, u: usize, current: &[Option<NodeId>]) -> f64 {
-        let mut delta = 0.0;
-        let pu_opt = current[u];
-        let o_self = self.obs.rels_between(u, u);
-        match pu_opt {
-            Some(pu) => {
-                let p_self = self.pred.rels_between(pu, pu);
-                if !o_self.is_empty() || !p_self.is_empty() {
-                    delta += pair_edge_cost(o_self, p_self, self.w);
-                }
-            }
-            None => {
-                delta += o_self.len() as f64 * self.w.missing_edge;
-            }
-        }
-        for v in 0..u {
-            let pv_opt = current[v];
-            let o_uv = self.obs.rels_between(u, v);
-            let o_vu = self.obs.rels_between(v, u);
-            match (pu_opt, pv_opt) {
-                (Some(pu), Some(pv)) => {
-                    let p_uv = self.pred.rels_between(pu, pv);
-                    let p_vu = self.pred.rels_between(pv, pu);
-                    if !o_uv.is_empty() || !p_uv.is_empty() {
-                        delta += pair_edge_cost(o_uv, p_uv, self.w);
-                    }
-                    if !o_vu.is_empty() || !p_vu.is_empty() {
-                        delta += pair_edge_cost(o_vu, p_vu, self.w);
-                    }
-                }
-                _ => {
-                    delta += (o_uv.len() + o_vu.len()) as f64 * self.w.missing_edge;
-                }
-            }
-        }
-        delta
-    }
-    fn search(
-        &mut self,
-        u: usize,
-        acc_cost: f64,
-        current: &mut [Option<NodeId>],
-        pred_used: &mut [bool],
-    ) {
-        if self.budget_left == 0 {
-            return;
-        }
-        self.budget_left -= 1;
-        if acc_cost + self.remaining_node_lower_bound(u, pred_used) >= self.best_cost - 1e-12 {
-            return;
-        }
-        if u == self.obs.nodes.len() {
-            let total = evaluate_alignment_cost(self.obs, self.pred, current, self.w);
-            if total < self.best_cost - 1e-12 {
-                self.best_cost = total;
-                self.best_map = current.to_vec();
-            }
-            return;
-        }
-        let mut candidates: Vec<NodeId> = (0..self.pred.nodes.len())
-            .filter(|&pu| !pred_used[pu])
-            .collect();
-        let target_sym = self.obs.nodes[u];
-        candidates.sort_by_key(|&pu| usize::from(self.pred.nodes[pu] != target_sym));
-        for pu in candidates {
-            pred_used[pu] = true;
-            current[u] = Some(pu);
-            let node_delta = if self.pred.nodes[pu] == target_sym {
-                0.0
-            } else {
-                self.w.conflict_node
-            };
-            let edge_delta = self.incremental_edge_cost(u, current);
-            self.search(u + 1, acc_cost + node_delta + edge_delta, current, pred_used);
-            current[u] = None;
-            pred_used[pu] = false;
-            if self.best_cost == 0.0 || self.budget_left == 0 {
-                return;
-            }
-        }
-        current[u] = None;
-        let edge_delta = self.incremental_edge_cost(u, current);
-        self.search(
-            u + 1,
-            acc_cost + self.w.missing_node + edge_delta,
-            current,
-            pred_used,
-        );
-    }
-}
-fn heuristic_align(
-    obs: &IndexedGraph,
-    pred: &IndexedGraph,
-    w: ResidualWeights,
-) -> (Vec<Option<NodeId>>, f64) {
-    let n_obs = obs.nodes.len();
-    let n_pred = pred.nodes.len();
-    let mut affinity = vec![vec![0.0f64; n_pred]; n_obs];
-    for u in 0..n_obs {
-        for pu in 0..n_pred {
-            let mut score = if obs.nodes[u] == pred.nodes[pu] {
-                3.0
-            } else {
-                0.2
-            };
-            let mut o_out: Vec<(RelId, SymbolId)> = obs.out_adj[u]
-                .iter()
-                .map(|&(v, r)| (r, obs.nodes[v]))
-                .collect();
-            let mut p_out: Vec<(RelId, SymbolId)> = pred.out_adj[pu]
-                .iter()
-                .map(|&(v, r)| (r, pred.nodes[v]))
-                .collect();
-            score += multiset_overlap(&mut o_out, &mut p_out) as f64 * 1.5;
-            let mut o_in: Vec<(RelId, SymbolId)> = obs.in_adj[u]
-                .iter()
-                .map(|&(v, r)| (r, obs.nodes[v]))
-                .collect();
-            let mut p_in: Vec<(RelId, SymbolId)> = pred.in_adj[pu]
-                .iter()
-                .map(|&(v, r)| (r, pred.nodes[v]))
-                .collect();
-            score += multiset_overlap(&mut o_in, &mut p_in) as f64 * 1.5;
-            affinity[u][pu] = score;
-        }
-    }
-    let mut best_map = vec![None; n_obs];
-    let mut best_cost = evaluate_alignment_cost(obs, pred, &best_map, w);
-    let mut pairs: Vec<(f64, NodeId, NodeId)> = Vec::with_capacity(n_obs * n_pred);
-    for (u, row) in affinity.iter().enumerate() {
-        for (pu, &s) in row.iter().enumerate() {
-            pairs.push((s, u, pu));
-        }
-    }
-    pairs.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| a.1.cmp(&b.1))
-            .then_with(|| a.2.cmp(&b.2))
-    });
-    let mut greedy_map = vec![None; n_obs];
-    let mut used_p = vec![false; n_pred];
-    for &(_, u, pu) in &pairs {
-        if greedy_map[u].is_none() && !used_p[pu] {
-            greedy_map[u] = Some(pu);
-            used_p[pu] = true;
-        }
-    }
-    let greedy_cost = refine_local_search(obs, pred, &mut greedy_map, w);
-    if greedy_cost < best_cost {
-        best_cost = greedy_cost;
-        best_map = greedy_map;
-    }
-    let max_anchors = 16.min(pairs.len());
-    for &(_, anchor_u, anchor_pu) in pairs.iter().take(max_anchors) {
-        if best_cost == 0.0 {
-            break;
-        }
-        let mut map = seed_and_extend(obs, pred, anchor_u, anchor_pu, &affinity);
-        let cost = refine_local_search(obs, pred, &mut map, w);
-        if cost < best_cost {
-            best_cost = cost;
-            best_map = map;
-        }
-    }
-    (best_map, best_cost)
-}
-fn multiset_overlap(a: &mut [(RelId, SymbolId)], b: &mut [(RelId, SymbolId)]) -> usize {
-    a.sort_unstable();
-    b.sort_unstable();
-    let (mut i, mut j, mut count) = (0, 0, 0);
-    while i < a.len() && j < b.len() {
-        match a[i].cmp(&b[j]) {
-            std::cmp::Ordering::Equal => {
-                count += 1;
-                i += 1;
-                j += 1;
-            }
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-        }
-    }
-    count
-}
-fn seed_and_extend(
-    obs: &IndexedGraph,
-    pred: &IndexedGraph,
-    anchor_u: NodeId,
-    anchor_pu: NodeId,
-    affinity: &[Vec<f64>],
-) -> Vec<Option<NodeId>> {
-    let n_obs = obs.nodes.len();
-    let n_pred = pred.nodes.len();
-    let mut map = vec![None; n_obs];
-    let mut used_p = vec![false; n_pred];
-    let mut frontier = std::collections::VecDeque::new();
-    map[anchor_u] = Some(anchor_pu);
-    used_p[anchor_pu] = true;
-    frontier.push_back((anchor_u, anchor_pu));
-    while let Some((u, pu)) = frontier.pop_front() {
-        for &(v, rel) in &obs.out_adj[u] {
-            if map[v].is_some() {
-                continue;
-            }
-            let best_pv = pred.out_adj[pu]
-                .iter()
-                .filter(|&&(pv, prel)| prel == rel && !used_p[pv])
-                .max_by(|&&(pv1, _), &&(pv2, _)| {
-                    affinity[v][pv1]
-                        .total_cmp(&affinity[v][pv2])
-                        .then_with(|| pv2.cmp(&pv1))
-                })
-                .map(|&(pv, _)| pv);
-            if let Some(pv) = best_pv {
-                map[v] = Some(pv);
-                used_p[pv] = true;
-                frontier.push_back((v, pv));
-            }
-        }
-        for &(v, rel) in &obs.in_adj[u] {
-            if map[v].is_some() {
-                continue;
-            }
-            let best_pv = pred.in_adj[pu]
-                .iter()
-                .filter(|&&(pv, prel)| prel == rel && !used_p[pv])
-                .max_by(|&&(pv1, _), &&(pv2, _)| {
-                    affinity[v][pv1]
-                        .total_cmp(&affinity[v][pv2])
-                        .then_with(|| pv2.cmp(&pv1))
-                })
-                .map(|&(pv, _)| pv);
-            if let Some(pv) = best_pv {
-                map[v] = Some(pv);
-                used_p[pv] = true;
-                frontier.push_back((v, pv));
-            }
-        }
-    }
-    for u in 0..n_obs {
-        if map[u].is_some() {
-            continue;
-        }
-        let best_pv = (0..n_pred)
-            .filter(|&pv| !used_p[pv])
-            .max_by(|&a, &b| affinity[u][a].total_cmp(&affinity[u][b]).then_with(|| b.cmp(&a)));
-        if let Some(pv) = best_pv {
-            map[u] = Some(pv);
-            used_p[pv] = true;
-        }
-    }
-    map
-}
-fn refine_local_search(
-    obs: &IndexedGraph,
-    pred: &IndexedGraph,
-    map: &mut [Option<NodeId>],
-    w: ResidualWeights,
-) -> f64 {
-    let n_obs = obs.nodes.len();
-    let n_pred = pred.nodes.len();
-    let mut best_cost = evaluate_alignment_cost(obs, pred, map, w);
-    loop {
-        let mut improved = false;
-        for u1 in 0..n_obs {
-            for u2 in (u1 + 1)..n_obs {
-                if map[u1] == map[u2] {
-                    continue;
-                }
-                map.swap(u1, u2);
-                let c = evaluate_alignment_cost(obs, pred, map, w);
-                if c < best_cost - 1e-12 {
-                    best_cost = c;
-                    improved = true;
-                } else {
-                    map.swap(u1, u2);
-                }
-            }
-        }
-        let mut used_p = vec![false; n_pred];
-        for &opt in map.iter() {
-            if let Some(pu) = opt {
-                used_p[pu] = true;
-            }
-        }
-        for u in 0..n_obs {
-            let old = map[u];
-            if let Some(pu) = old {
-                map[u] = None;
-                let c = evaluate_alignment_cost(obs, pred, map, w);
-                if c < best_cost - 1e-12 {
-                    best_cost = c;
-                    used_p[pu] = false;
-                    improved = true;
-                    continue;
-                } else {
-                    map[u] = old;
-                }
-            }
-            for pu in 0..n_pred {
-                if used_p[pu] {
-                    continue;
-                }
-                map[u] = Some(pu);
-                let c = evaluate_alignment_cost(obs, pred, map, w);
-                if c < best_cost - 1e-12 {
-                    best_cost = c;
-                    if let Some(old_pu) = old {
-                        used_p[old_pu] = false;
-                    }
-                    used_p[pu] = true;
-                    improved = true;
-                    break;
-                } else {
-                    map[u] = old;
-                }
-            }
-        }
-        if !improved || best_cost == 0.0 {
-            break;
-        }
-    }
-    best_cost
+    let compiled = CompiledPtgrs::compile(h);
+    execute_and_residual(h, &compiled, obs, proj_cfg, weights)
 }
