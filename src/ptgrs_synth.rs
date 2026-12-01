@@ -459,7 +459,7 @@ impl PtgrsSynthesizer {
     }
     fn build_concrete_expansion(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
-        if !self.cfg.require_self_specified && self.cfg.alphabet_pool.len() >= 4 {
+        if self.cfg.alphabet_pool.len() < 3 || self.cfg.difficulty == 0 {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 4)?;
             let (m, s0, s1, s2) = (syms[0], syms[1], syms[2], syms[3]);
             let max_k = (self.cfg.max_effect_nodes / 3).clamp(1, 4);
