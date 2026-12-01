@@ -753,6 +753,30 @@ impl AskController {
                 let key = state.canonical_key();
                 let (_, residual) =
                     cache.get_or_compute_residual(&state, &key, obs, self.cfg.refutation_cfg);
+                if !state.is_initial()
+                    && residual.is_zero()
+                    && residual.summary.exec_steps > 0
+                    && !residual.summary.exec_warning
+                {
+                    let report = cache.get_or_compute_refutation(
+                        &state,
+                        &key,
+                        obs,
+                        self.cfg.refutation_cfg,
+                    );
+                    if report.log_phi_sharp > 0.0 {
+                        archive.consider(state.clone(), key.clone(), trajectory.clone(), report);
+                        if raw_mask.allow_stop {
+                            let stop_action = ForwardAction::Stop;
+                            state = state.apply_forward(&stop_action).expect("STOP légal");
+                            trajectory.push(TrajectoryStep::Forward(stop_action));
+                            stats.steps_used += 1;
+                            stats.forward_steps += 1;
+                            break;
+                        }
+                    }
+                }
+
                 let raw_mask = state.forward_mask();
                 let masked = nogoods.apply_mask(&state, &raw_mask);
                 stats.actions_masked_by_nogoods += masked.blocked_count;
