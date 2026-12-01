@@ -1,21 +1,20 @@
 #![forbid(unsafe_code)]
 use std::collections::{BTreeMap, BTreeSet};
 use crate::hypothesis_graph::{
-    AddNodeKind, Edge, EdgeKind, ForwardAction, GraphConfig, HypothesisGraph, NodeId, NodeKind,
-    RelId, SymbolId, Block
+    AddNodeKind, Block, Edge, EdgeKind, ForwardAction, GraphConfig, HypothesisGraph, NodeId,
+    NodeKind, RelId, SymbolId,
 };
-use crate::projector::{
-    ObservationGraph, TerminationReason, project,
-};
-use crate::refutation::{
-    RefutationConfig, RefutationReport, RuleStatus, evaluate_phi_sharp,
-};
+use crate::projector::{ObservationGraph, TerminationReason, project};
+use crate::refutation::{RefutationConfig, RefutationReport, RuleStatus, evaluate_phi_sharp};
+
 #[derive(Clone, Debug)]
 struct SplitMix64(u64);
+
 impl SplitMix64 {
     fn new(seed: u64) -> Self {
         Self(seed)
     }
+
     fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -23,6 +22,7 @@ impl SplitMix64 {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
+
     fn range_usize(&mut self, low: usize, high_inclusive: usize) -> usize {
         if high_inclusive <= low {
             return low;
@@ -30,15 +30,18 @@ impl SplitMix64 {
         let span = high_inclusive - low + 1;
         low + ((self.next_u64() as usize) % span)
     }
+
     fn next_bool(&mut self, num: u64, den: u64) -> bool {
         debug_assert!(den > 0);
         (self.next_u64() % den) < num
     }
+
     fn pick<'a, T>(&mut self, slice: &'a [T]) -> &'a T {
         debug_assert!(!slice.is_empty());
         let idx = (self.next_u64() as usize) % slice.len();
         &slice[idx]
     }
+
     fn pick_distinct<T: Copy>(&mut self, slice: &[T], k: usize) -> Option<Vec<T>> {
         if k > slice.len() {
             return None;
@@ -52,6 +55,7 @@ impl SplitMix64 {
         Some(out)
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RuleArchetype {
     PrimitiveRewrite,
@@ -64,6 +68,7 @@ pub enum RuleArchetype {
     ChainedRules,
     FreeRandom,
 }
+
 #[derive(Clone, Debug)]
 pub struct SynthConfig {
     pub alphabet_pool: Vec<SymbolId>,
@@ -81,12 +86,13 @@ pub struct SynthConfig {
     pub headroom_edges: usize,
     pub refutation_cfg: RefutationConfig,
 }
+
 impl Default for SynthConfig {
     fn default() -> Self {
         Self {
             alphabet_pool: b"abcdefgh".to_vec(),
             num_struct_rels: 2,
-            min_effect_nodes: 2,
+            min_effect_nodes: 3,
             max_effect_nodes: 12,
             min_rewrite_steps: 1,
             difficulty: 3,
@@ -101,6 +107,7 @@ impl Default for SynthConfig {
         }
     }
 }
+
 #[derive(Clone, Debug)]
 pub struct TrainingSample {
     pub sample_id: u64,
@@ -108,6 +115,7 @@ pub struct TrainingSample {
     pub recommended_graph_cfg: GraphConfig,
     pub difficulty: u8,
 }
+
 #[derive(Clone, Debug)]
 pub struct EvalSample {
     pub training: TrainingSample,
@@ -116,6 +124,7 @@ pub struct EvalSample {
     pub archetype: RuleArchetype,
     pub rewrite_steps: usize,
 }
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SynthStats {
     pub accepted: usize,
@@ -128,18 +137,22 @@ pub struct SynthStats {
     pub rejected_not_beating_verbatim: usize,
     pub by_archetype: BTreeMap<RuleArchetype, usize>,
 }
+
 struct GraphBuilder {
     graph: HypothesisGraph,
 }
+
 impl GraphBuilder {
     fn new(cfg: GraphConfig) -> Self {
         Self {
             graph: HypothesisGraph::new(cfg),
         }
     }
+
     fn finish(self) -> HypothesisGraph {
         self.graph
     }
+
     fn add_rule(&mut self) -> Option<NodeId> {
         let id = self.graph.node_count();
         self.graph = self
@@ -148,6 +161,7 @@ impl GraphBuilder {
             .ok()?;
         Some(id)
     }
+
     fn add_seed_conc(&mut self, symbol: SymbolId) -> Option<NodeId> {
         let id = self.graph.node_count();
         self.graph = self
@@ -159,6 +173,7 @@ impl GraphBuilder {
             .ok()?;
         Some(id)
     }
+
     fn add_rule_conc(&mut self, rule: NodeId, in_lhs: bool, symbol: SymbolId) -> Option<NodeId> {
         let id = self.graph.node_count();
         let block = if in_lhs {
@@ -172,6 +187,7 @@ impl GraphBuilder {
             .ok()?;
         Some(id)
     }
+
     fn add_rule_var(&mut self, rule: NodeId, in_lhs: bool) -> Option<NodeId> {
         let fallback = self.graph.config().alphabet[0];
         let id = self.add_rule_conc(rule, in_lhs, fallback)?;
@@ -181,6 +197,7 @@ impl GraphBuilder {
             .ok()?;
         Some(id)
     }
+
     fn connect_struct(&mut self, src: NodeId, dst: NodeId, rel: RelId) -> Option<()> {
         self.graph = self
             .graph
@@ -192,6 +209,7 @@ impl GraphBuilder {
             .ok()?;
         Some(())
     }
+
     fn try_connect_struct(&mut self, src: NodeId, dst: NodeId, rel: RelId) -> bool {
         let action = ForwardAction::Connect(Edge::new(src, dst, EdgeKind::Struct(rel)));
         if let Ok(next) = self.graph.apply_forward(&action) {
@@ -201,12 +219,14 @@ impl GraphBuilder {
             false
         }
     }
+
     fn connect_chain(&mut self, nodes: &[NodeId], rel: RelId) -> Option<()> {
         for pair in nodes.windows(2) {
             self.connect_struct(pair[0], pair[1], rel)?;
         }
         Some(())
     }
+
     fn connect_same_as(&mut self, u: NodeId, v: NodeId) -> Option<()> {
         self.graph = self
             .graph
@@ -215,12 +235,14 @@ impl GraphBuilder {
         Some(())
     }
 }
+
 pub struct PtgrsSynthesizer {
     cfg: SynthConfig,
     rng: SplitMix64,
     next_id: u64,
     stats: SynthStats,
 }
+
 impl PtgrsSynthesizer {
     pub fn new(mut cfg: SynthConfig, seed: u64) -> Result<Self, &'static str> {
         cfg.alphabet_pool.sort_unstable();
@@ -241,18 +263,23 @@ impl PtgrsSynthesizer {
             stats: SynthStats::default(),
         })
     }
+
     pub fn config(&self) -> &SynthConfig {
         &self.cfg
     }
+
     pub fn stats(&self) -> &SynthStats {
         &self.stats
     }
+
     pub fn set_difficulty(&mut self, difficulty: u8) {
         self.cfg.difficulty = difficulty.min(3);
     }
+
     pub fn next_training_sample(&mut self) -> Option<TrainingSample> {
         self.next_eval_sample().map(|eval| eval.training)
     }
+
     pub fn next_training_batch(&mut self, batch_size: usize) -> Vec<TrainingSample> {
         let mut batch = Vec::with_capacity(batch_size);
         for _ in 0..batch_size {
@@ -264,6 +291,7 @@ impl PtgrsSynthesizer {
         }
         batch
     }
+
     pub fn next_eval_sample(&mut self) -> Option<EvalSample> {
         for _ in 0..self.cfg.max_attempts_per_sample {
             let archetype = self.choose_archetype();
@@ -273,6 +301,7 @@ impl PtgrsSynthesizer {
         }
         None
     }
+
     pub fn next_eval_batch(&mut self, batch_size: usize) -> Vec<EvalSample> {
         let mut batch = Vec::with_capacity(batch_size);
         for _ in 0..batch_size {
@@ -284,6 +313,7 @@ impl PtgrsSynthesizer {
         }
         batch
     }
+
     pub fn sample_archetype(&mut self, archetype: RuleArchetype) -> Option<EvalSample> {
         for _ in 0..self.cfg.max_attempts_per_sample {
             if let Some(sample) = self.try_single_sample(archetype) {
@@ -292,6 +322,7 @@ impl PtgrsSynthesizer {
         }
         None
     }
+
     fn choose_archetype(&mut self) -> RuleArchetype {
         let allow_multi_rel = self.cfg.num_struct_rels >= 2;
         let allow_chain = self.cfg.alphabet_pool.len() >= 3 && self.cfg.max_effect_nodes >= 5;
@@ -339,6 +370,7 @@ impl PtgrsSynthesizer {
         }
         *self.rng.pick(&pool)
     }
+
     fn internal_graph_cfg(&self) -> GraphConfig {
         GraphConfig::new(
             self.cfg.alphabet_pool.clone(),
@@ -349,6 +381,7 @@ impl PtgrsSynthesizer {
         )
         .expect("SynthConfig déjà validée")
     }
+
     fn try_single_sample(&mut self, archetype: RuleArchetype) -> Option<EvalSample> {
         let raw_cause = match archetype {
             RuleArchetype::PrimitiveRewrite => self.build_primitive_rewrite(),
@@ -396,10 +429,8 @@ impl PtgrsSynthesizer {
             merged.extend(cause_symbols);
             merged.into_iter().collect()
         };
-        let max_nodes = raw_cause
-            .node_count()
-            .max(effect.node_count() + 1)
-            + self.cfg.headroom_nodes;
+        let max_nodes =
+            raw_cause.node_count().max(effect.node_count() + 1) + self.cfg.headroom_nodes;
         let max_rules = raw_cause.rule_count().max(1) + self.cfg.headroom_rules;
         let max_edges = raw_cause
             .edges()
@@ -434,7 +465,7 @@ impl PtgrsSynthesizer {
         if self.cfg.require_beats_verbatim {
             let verbatim = build_verbatim_copy(&effect, recommended_graph_cfg.clone())?;
             let verbatim_report = evaluate_phi_sharp(&verbatim, &effect, self.cfg.refutation_cfg);
-            if hidden_report.log_phi_sharp <= verbatim_report.log_phi_sharp + 1e-6 {
+            if hidden_report.log_phi_sharp <= verbatim_report.log_phi_sharp + 0.1 {
                 self.stats.rejected_not_beating_verbatim += 1;
                 return None;
             }
@@ -457,24 +488,41 @@ impl PtgrsSynthesizer {
             rewrite_steps: outcome.steps_executed,
         })
     }
+
     fn build_concrete_expansion(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
-        if self.cfg.alphabet_pool.len() < 3 || self.cfg.difficulty == 0 {
+        if self.cfg.alphabet_pool.len() < 3
+            || self.cfg.difficulty == 0
+            || self.cfg.max_effect_nodes < 6
+        {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
             let (sym_a, sym_b) = (syms[0], syms[1]);
-            let max_k = ((self.cfg.max_effect_nodes + 1) / 4).clamp(1, 3);
-            let k = if self.cfg.difficulty == 0 {
-                self.rng.range_usize(1, max_k.min(2))
-            } else {
-                self.rng.range_usize(1, max_k)
-            };
+            let use_separated = self.cfg.max_effect_nodes >= 7 && self.rng.next_bool(1, 2);
             let mut seed_ids = Vec::new();
-            for block in 0..k {
-                if block > 0 {
-                    seed_ids.push(b.add_seed_conc(sym_b)?);
+            if use_separated {
+                let max_k = ((self.cfg.max_effect_nodes + 1) / 4).clamp(2, 3);
+                let k = if self.cfg.difficulty == 0 {
+                    2
+                } else {
+                    self.rng.range_usize(2, max_k)
+                };
+                for block in 0..k {
+                    if block > 0 {
+                        seed_ids.push(b.add_seed_conc(sym_b)?);
+                    }
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
                 }
-                seed_ids.push(b.add_seed_conc(sym_a)?);
-                seed_ids.push(b.add_seed_conc(sym_a)?);
+            } else {
+                let max_seed = ((self.cfg.max_effect_nodes + 1) / 2).clamp(3, 5);
+                let seed_len = if self.cfg.difficulty == 0 {
+                    self.rng.range_usize(3, max_seed.min(4))
+                } else {
+                    self.rng.range_usize(3, max_seed)
+                };
+                for _ in 0..seed_len {
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                }
             }
             b.connect_chain(&seed_ids, 0)?;
             let rule = b.add_rule()?;
@@ -487,11 +535,14 @@ impl PtgrsSynthesizer {
             b.connect_chain(&[r0, r1, r2], 0)?;
             return Some(b.finish());
         }
-        if self.cfg.alphabet_pool.len() >= 4 && self.rng.next_bool(1, 2) {
+        if self.cfg.alphabet_pool.len() >= 4
+            && self.cfg.max_effect_nodes >= 6
+            && self.rng.next_bool(1, 2)
+        {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 4)?;
             let (m, s0, s1, s2) = (syms[0], syms[1], syms[2], syms[3]);
-            let max_k = (self.cfg.max_effect_nodes / 3).clamp(1, 4);
-            let min_k = (self.cfg.min_effect_nodes.div_ceil(3)).clamp(1, max_k);
+            let max_k = (self.cfg.max_effect_nodes / 3).clamp(2, 4);
+            let min_k = self.cfg.min_effect_nodes.div_ceil(3).clamp(2, max_k);
             let k = self.rng.range_usize(min_k, max_k);
             let mut seed_ids = Vec::with_capacity(k);
             for _ in 0..k {
@@ -515,8 +566,8 @@ impl PtgrsSynthesizer {
             .pick_distinct(&self.cfg.alphabet_pool, if use_len4 { 4 } else { 3 })?;
         let (sym_a, sym_b, sym_c) = (syms[0], syms[1], syms[2]);
         let rhs_len = if use_len4 { 4 } else { 3 };
-        let max_k = (self.cfg.max_effect_nodes / rhs_len).clamp(1, 3);
-        let min_k = self.cfg.min_effect_nodes.div_ceil(rhs_len).clamp(1, max_k);
+        let max_k = (self.cfg.max_effect_nodes / rhs_len).clamp(2, 3);
+        let min_k = self.cfg.min_effect_nodes.div_ceil(rhs_len).clamp(2, max_k);
         let k = self.rng.range_usize(min_k, max_k);
         let mut seed_ids = Vec::with_capacity(2 * k);
         for _ in 0..k {
@@ -590,7 +641,6 @@ impl PtgrsSynthesizer {
     }
 
     fn build_abstract_swap(&mut self) -> Option<HypothesisGraph> {
-        // Miroir/swap observable, terminant et auto-spécifié : a a X Y => X Y a Y X (X, Y != a).
         if self.cfg.alphabet_pool.len() < 3 || self.cfg.max_effect_nodes < 5 {
             return None;
         }
@@ -682,6 +732,7 @@ impl PtgrsSynthesizer {
         b.connect_same_as(lx, rx)?;
         Some(b.finish())
     }
+
     fn build_multi_rel_transform(&mut self) -> Option<HypothesisGraph> {
         if self.cfg.num_struct_rels < 2 || self.cfg.max_effect_nodes < 3 {
             return None;
@@ -726,6 +777,7 @@ impl PtgrsSynthesizer {
         b.connect_same_as(rx1, rx2)?;
         Some(b.finish())
     }
+
     fn build_chained_rules(&mut self) -> Option<HypothesisGraph> {
         if self.cfg.alphabet_pool.len() < 3 || self.cfg.max_effect_nodes < 5 {
             return None;
@@ -772,6 +824,7 @@ impl PtgrsSynthesizer {
         b.connect_same_as(r2_rx1, r2_rx2)?;
         Some(b.finish())
     }
+
     fn build_free_random(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         let sub_size = self.cfg.alphabet_pool.len().min(4);
@@ -846,36 +899,45 @@ impl PtgrsSynthesizer {
         }
         Some(b.finish())
     }
+
     fn build_primitive_rewrite(&mut self) -> Option<HypothesisGraph> {
+        if self.cfg.max_effect_nodes < 4 {
+            return None;
+        }
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
         let (sym_a, sym_b) = (syms[0], syms[1]);
-        let max_len = self.cfg.max_effect_nodes.clamp(2, 4);
-        let min_len = self.cfg.min_effect_nodes.clamp(2, max_len);
+        let max_len = self.cfg.max_effect_nodes.clamp(4, 6);
+        let min_len = self.cfg.min_effect_nodes.clamp(4, max_len);
         let target_len = self.rng.range_usize(min_len, max_len);
-
         let mut seed_ids = Vec::with_capacity(target_len);
         match target_len {
-            2 => {
-                // a -> a  ==>  a -> b  (17 actions)
-                seed_ids.push(b.add_seed_conc(sym_a)?);
-                seed_ids.push(b.add_seed_conc(sym_a)?);
+            4 => {
+                for _ in 0..4 {
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                }
             }
-            3 => {
-                // b -> a -> a  ==>  b -> a -> b  (20 actions)
-                seed_ids.push(b.add_seed_conc(sym_b)?);
-                seed_ids.push(b.add_seed_conc(sym_a)?);
-                seed_ids.push(b.add_seed_conc(sym_a)?);
+            5 => {
+                if self.rng.next_bool(1, 2) {
+                    seed_ids.push(b.add_seed_conc(sym_b)?);
+                    for _ in 0..4 {
+                        seed_ids.push(b.add_seed_conc(sym_a)?);
+                    }
+                } else {
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                    seed_ids.push(b.add_seed_conc(sym_b)?);
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                }
             }
             _ => {
-                // a -> a -> a -> a  ==>  a -> b -> a -> b  (23 actions, 2 réécritures)
-                for _ in 0..4 {
+                for _ in 0..6 {
                     seed_ids.push(b.add_seed_conc(sym_a)?);
                 }
             }
         }
         b.connect_chain(&seed_ids, 0)?;
-
         let rule = b.add_rule()?;
         let l0 = b.add_rule_conc(rule, true, sym_a)?;
         let l1 = b.add_rule_conc(rule, true, sym_a)?;
@@ -885,6 +947,7 @@ impl PtgrsSynthesizer {
         b.connect_struct(r0, r1, 0)?;
         Some(b.finish())
     }
+
     fn build_primitive_abstract(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         let sym_a = *self.rng.pick(&self.cfg.alphabet_pool);
@@ -901,7 +964,6 @@ impl PtgrsSynthesizer {
         let max_len = self.cfg.max_effect_nodes.clamp(2, 4);
         let min_len = self.cfg.min_effect_nodes.clamp(2, max_len);
         let target_len = self.rng.range_usize(min_len, max_len);
-
         let mut seed_ids = Vec::with_capacity(target_len);
         seed_ids.push(b.add_seed_conc(sym_a)?);
         for _ in 1..target_len {
@@ -909,7 +971,6 @@ impl PtgrsSynthesizer {
             seed_ids.push(b.add_seed_conc(p)?);
         }
         b.connect_chain(&seed_ids, 0)?;
-
         let rule = b.add_rule()?;
         let la = b.add_rule_conc(rule, true, sym_a)?;
         let lx = b.add_rule_var(rule, true)?;
@@ -921,6 +982,7 @@ impl PtgrsSynthesizer {
         Some(b.finish())
     }
 }
+
 fn collect_concrete_symbols(h: &HypothesisGraph) -> BTreeSet<SymbolId> {
     let mut set = BTreeSet::new();
     for &kind in h.nodes() {
@@ -930,6 +992,7 @@ fn collect_concrete_symbols(h: &HypothesisGraph) -> BTreeSet<SymbolId> {
     }
     set
 }
+
 fn rebuild_with_config(h: &HypothesisGraph, target_cfg: GraphConfig) -> Option<HypothesisGraph> {
     let fallback = target_cfg.alphabet[0];
     let mut out = HypothesisGraph::new(target_cfg);
@@ -987,6 +1050,7 @@ fn rebuild_with_config(h: &HypothesisGraph, target_cfg: GraphConfig) -> Option<H
     }
     Some(out)
 }
+
 pub fn build_verbatim_copy(obs: &ObservationGraph, cfg: GraphConfig) -> Option<HypothesisGraph> {
     let mut b = GraphBuilder::new(cfg);
     let mut ids = Vec::with_capacity(obs.node_count());
