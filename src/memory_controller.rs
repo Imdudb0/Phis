@@ -884,7 +884,7 @@ impl AskController {
                 stats.full_restarts += 1;
                 continue;
             }
-            
+
             if let Some(eg) = eval_graph_opt {
                 let eval_fires = archive
                     .modes()
@@ -904,7 +904,7 @@ impl AskController {
                 } else {
                     stagnant_cycles += 1;
                 }
-                let dead_anchor = !anchor_fires && cycles_on_anchor >= 5;
+                let dead_anchor = !anchor_fires && cycles_on_anchor >= 2;
                 if stagnant_cycles >= 4 || dead_anchor {
                     state = HypothesisGraph::new(graph_cfg.clone());
                     trajectory.clear();
