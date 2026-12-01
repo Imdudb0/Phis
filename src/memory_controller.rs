@@ -853,7 +853,9 @@ impl AskController {
             }
             if stagnant_cycles == 1 {
                 if let Some(best_causal) = archive.modes().iter().find(|m| {
-                    m.report.outcome.steps_executed > 0 && m.report.residual.norm <= 2.0
+                    m.report.outcome.steps_executed > 0
+                        && m.report.necessary_rule_count() > 0
+                        && m.report.residual.norm <= 3.0
                 }) {
                     state = best_causal.graph.clone();
                     trajectory = best_causal.trajectory.clone();
