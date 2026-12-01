@@ -746,6 +746,8 @@ impl AskController {
         let mut anchor_state: Option<HypothesisGraph> = None;
         let mut anchor_traj: Vec<TrajectoryStep> = Vec::new();
         let mut anchor_phi = f64::NEG_INFINITY;
+        let mut cycles_on_anchor = 0usize;
+        let mut anchor_fires = false;
         while stats.steps_used < self.cfg.budget_steps {
             let mut forward_in_cycle = 0usize;
             let mut hit_dead_end = false;
@@ -789,7 +791,7 @@ impl AskController {
                 }
                 let logits = policy.score_forward(&state, obs, &residual, &masked);
                 debug_assert_eq!(logits.len(), masked.legal_actions.len());
-                
+
                 let eff_temp = if anchor_state.is_some() {
                     (self.cfg.forward_temperature * 0.75).max(0.45)
                 } else {
@@ -882,8 +884,14 @@ impl AskController {
                 stats.full_restarts += 1;
                 continue;
             }
-
+            
             if let Some(eg) = eval_graph_opt {
+                let eval_fires = archive
+                    .modes()
+                    .iter()
+                    .find(|m| m.graph == eg)
+                    .is_some_and(|m| m.report.outcome.steps_executed > 0);
+                cycles_on_anchor += 1;
                 if eval_phi > anchor_phi + 1e-9 {
                     anchor_state = Some(eg);
                     anchor_traj = trajectory.clone();
@@ -891,19 +899,25 @@ impl AskController {
                         anchor_traj.pop();
                     }
                     anchor_phi = eval_phi;
+                    anchor_fires = eval_fires;
                     stagnant_cycles = 0;
                 } else {
                     stagnant_cycles += 1;
-                    if stagnant_cycles >= 4 {
-                        state = HypothesisGraph::new(graph_cfg.clone());
-                        trajectory.clear();
-                        anchor_state = None;
-                        anchor_traj.clear();
-                        anchor_phi = f64::NEG_INFINITY;
-                        stagnant_cycles = 0;
-                        stats.full_restarts += 1;
-                        continue;
-                    }
+                }
+                let dead_anchor = !anchor_fires && cycles_on_anchor >= 5;
+                if stagnant_cycles >= 4 || dead_anchor {
+                    state = HypothesisGraph::new(graph_cfg.clone());
+                    trajectory.clear();
+                    anchor_state = None;
+                    anchor_traj.clear();
+                    anchor_phi = f64::NEG_INFINITY;
+                    anchor_fires = false;
+                    stagnant_cycles = 0;
+                    cycles_on_anchor = 0;
+                    stats.full_restarts += 1;
+                    continue;
+                }
+                if stagnant_cycles > 0 {
                     if let Some(ref anc) = anchor_state {
                         state = anc.clone();
                         trajectory = anchor_traj.clone();
@@ -958,6 +972,8 @@ impl AskController {
                 anchor_traj.clear();
                 anchor_phi = f64::NEG_INFINITY;
                 stagnant_cycles = 0;
+                cycles_on_anchor = 0;
+                anchor_fires = false;
             } else if hit_dead_end {
                 let cur_mask = nogoods.apply_mask(&state, &state.forward_mask());
                 if cur_mask.legal_actions.is_empty() {
@@ -969,6 +985,8 @@ impl AskController {
                     anchor_phi = f64::NEG_INFINITY;
                     stagnant_cycles = 0;
                     stats.full_restarts += 1;
+                    cycles_on_anchor = 0;
+                    anchor_fires = false;
                 }
             }
         }
