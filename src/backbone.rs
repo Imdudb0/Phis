@@ -2159,31 +2159,23 @@ fn forward_looking_energy(
     ref_cfg: RefutationConfig,
 ) -> f64 {
     let eff_res = effective_residual_norm(obs, res.norm);
-    let complexity = compute_structural_complexity(
-        state,
-        usize::from(res.summary.exec_warning),
-        ref_cfg.parsimony,
-    );
-    let non_gen = if res.summary.exec_steps == 0 {
-        ref_cfg.non_generative_penalty
-    } else {
-        0.0
-    };
-    let gen_bonus = if res.summary.exec_steps > 0 {
-        let seed_nodes = (1..state.node_count())
-            .filter(|&v| state.membership(v) == Some(Block::Seed))
-            .count();
-        if seed_nodes <= obs.node_count() {
-            let gen_frac = (res.summary.rule_generated_nodes as f64)
-                / (res.summary.predicted_nodes.max(1) as f64);
-            (ref_cfg.beta * 0.55) * gen_frac / (1.0 + res.norm)
-        } else {
-            0.0
-        }
-    } else {
-        0.0
-    };
-    -ref_cfg.alpha * eff_res - ref_cfg.lambda * complexity - non_gen + gen_bonus
+    let seed_nodes = (1..state.node_count())
+        .filter(|&v| state.membership(v) == Some(Block::Seed))
+        .count();
+    let seed_bloat = seed_nodes.saturating_sub(obs.node_count()) as f64;
+    let mut energy = -ref_cfg.alpha * eff_res - 4.0 * seed_bloat;
+
+    let rule_diag = CompiledPtgrs::compile(state).rule_diagnostics();
+    if !rule_diag.is_empty() {
+        energy += 1.5;
+    }
+    if res.summary.exec_steps > 0
+        && !res.summary.exec_warning
+        && seed_nodes <= obs.node_count()
+    {
+        energy += 4.0;
+    }
+    energy
 }
 pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
@@ -2649,18 +2641,23 @@ impl SubTbTrainer {
                 sample.recommended_graph_cfg.clone(),
                 self.cfg.refutation_cfg,
                 self.cfg.max_trajectory_steps,
-                (self.cfg.sample_temperature * 1.6).max(1.65),
-                (self.cfg.epsilon_uniform * 2.5).min(0.08),
+                (self.cfg.sample_temperature * 1.9).max(2.0),
+                0.10,
                 t_seed,
             );
             self.replay.push(tempered.clone());
 
-            let traj_is_verbatim =
-                traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp <= 0.0;
+            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp < -5.0);
             let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
                 &tempered
             } else {
                 &traj
+            };
+            
+            let ls_iters = if self.replay.causal_len() == 0 {
+                self.cfg.ls_iterations.max(8)
+            } else {
+                self.cfg.ls_iterations
             };
 
             // 3) LS-GFN pur (P_B + P_F + phi_sharp uniquement)
@@ -2668,7 +2665,7 @@ impl SubTbTrainer {
                 if let Some(ls_best) = run_local_search_gfn(
                     backbone,
                     seed_for_ls,
-                    self.cfg.ls_iterations,
+                    ls_iters,
                     self.cfg.ls_proposals_per_iter,
                     self.cfg.back_and_forth_steps,
                     self.cfg.max_trajectory_steps,
