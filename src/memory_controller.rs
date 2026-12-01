@@ -852,13 +852,14 @@ impl AskController {
                 continue;
             }
             if stagnant_cycles == 1 {
-                if let Some(best_causal) = archive
-                    .modes()
-                    .iter()
-                    .find(|m| !(m.report.residual.is_zero() && m.report.mask_score <= 1e-6))
-                {
+                if let Some(best_causal) = archive.modes().iter().find(|m| {
+                    m.report.outcome.steps_executed > 0 && m.report.residual.norm <= 2.0
+                }) {
                     state = best_causal.graph.clone();
                     trajectory = best_causal.trajectory.clone();
+                    if trajectory.last() == Some(&TrajectoryStep::Forward(ForwardAction::Stop)) {
+                        trajectory.pop();
+                    }
                 }
             }
             let target_back = self
