@@ -309,6 +309,15 @@ impl CompiledPtgrs {
                 skipped_rules += 1;
                 continue;
             }
+            let has_rhs_conc = rhs_ids
+                .iter()
+                .any(|&id| matches!(h.nodes()[id], NodeKind::Conc(_)));
+            let expands_structure =
+                rhs_ids.len() > lhs_ids.len() || rhs_edges.len() > lhs_edges.len();
+            if !has_rhs_conc && !expands_structure {
+                skipped_rules += 1;
+                continue;
+            }
             let (lhs_entries, lhs_exits) = compute_boundary_nodes(lhs_atoms.len(), &lhs_edges);
             let (rhs_entries, rhs_exits) = compute_boundary_nodes(rhs_atoms.len(), &rhs_edges);
             rules.push(CompiledRule {
