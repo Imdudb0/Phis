@@ -2647,13 +2647,13 @@ impl SubTbTrainer {
             );
             self.replay.push(tempered.clone());
 
-            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp < -5.0);
+            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp < -5.0;
             let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
                 &tempered
             } else {
                 &traj
             };
-            
+
             let ls_iters = if self.replay.causal_len() == 0 {
                 self.cfg.ls_iterations.max(8)
             } else {
