@@ -766,7 +766,7 @@ impl AskController {
                     );
                     if report.log_phi_sharp > 0.0 {
                         archive.consider(state.clone(), key.clone(), trajectory.clone(), report);
-                        if raw_mask.allow_stop {
+                        if state.is_legal_forward(&ForwardAction::Stop) {
                             let stop_action = ForwardAction::Stop;
                             state = state.apply_forward(&stop_action).expect("STOP légal");
                             trajectory.push(TrajectoryStep::Forward(stop_action));
