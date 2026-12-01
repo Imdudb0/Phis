@@ -1,15 +1,17 @@
 #![forbid(unsafe_code)]
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::hypothesis_graph::{
-    AddNodeKind, BackwardAction, BackwardMask, CanonicalKey, Edge, EdgeKind, ForwardAction,
-    ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind, SymbolId, Block
+    AddNodeKind, BackwardAction, BackwardMask, Block, CanonicalKey, Edge, EdgeKind, ForwardAction,
+    ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind, SymbolId,
 };
 use crate::memory_controller::{AbductivePolicy, MaskedForwardView, ResidualGuidedHeuristicPolicy};
 use crate::projector::{
-    NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual, CompiledPtgrs,
+    CompiledPtgrs, NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph,
+    project_and_residual,
 };
 use crate::ptgrs_synth::TrainingSample;
-use crate::refutation::{RefutationConfig, compute_structural_complexity, evaluate_phi_sharp};
+use crate::refutation::{RefutationConfig, evaluate_phi_sharp, forward_looking_energy};
+
 pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
 pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 18;
@@ -33,6 +35,7 @@ fn pair_slot(state: &HypothesisGraph, edge: Edge) -> usize {
         EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => 0,
     }
 }
+
 #[inline]
 fn connect_category(kind: EdgeKind) -> usize {
     match kind {
@@ -44,12 +47,15 @@ fn connect_category(kind: EdgeKind) -> usize {
         EdgeKind::SameAs => 5,
     }
 }
+
 #[derive(Clone, Debug)]
 struct SplitMix64(u64);
+
 impl SplitMix64 {
     fn new(seed: u64) -> Self {
         Self(seed)
     }
+
     fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -57,14 +63,17 @@ impl SplitMix64 {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
+
     fn next_f64(&mut self) -> f64 {
         let bits = self.next_u64() >> 11;
         (bits as f64) * (1.0 / ((1u64 << 53) as f64))
     }
+
     fn uniform_sym(&mut self, limit: f64) -> f64 {
         (2.0 * self.next_f64() - 1.0) * limit
     }
 }
+
 fn sample_hierarchical_uniform_index(
     state: &HypothesisGraph,
     mask: &ForwardMask,
@@ -72,11 +81,6 @@ fn sample_hierarchical_uniform_index(
     rng: &mut SplitMix64,
 ) -> usize {
     debug_assert!(!legal.is_empty());
-    let mut fams: Vec<usize> = (0..3).filter(|&f| mask.family_mask[f]).collect();
-    if fams.is_empty() && mask.family_mask[3] {
-        fams.push(3);
-    }
-    
     let fam_weights = [0.45_f64, 0.45, 0.10];
     let active: Vec<(usize, f64)> = (0..3)
         .filter(|&f| mask.family_mask[f])
@@ -97,7 +101,6 @@ fn sample_hierarchical_uniform_index(
         }
         picked
     };
-
     let mut bucket: Vec<usize> = Vec::new();
     match chosen_fam {
         0 => {
@@ -161,6 +164,7 @@ fn sample_hierarchical_uniform_index(
         bucket[(rng.next_u64() as usize) % bucket.len()]
     }
 }
+
 fn sample_forward_action_index(
     state: &HypothesisGraph,
     mask: &ForwardMask,
@@ -178,6 +182,8 @@ fn sample_forward_action_index(
     }
     sample_from_log_probs(log_probs, temperature, 0.0, rng)
 }
+
+#[allow(clippy::too_many_arguments)]
 pub fn sample_on_policy_trajectory(
     backbone: &RelationalBackbone,
     obs: &ObservationGraph,
@@ -199,15 +205,19 @@ pub fn sample_on_policy_trajectory(
             project_and_residual(&state, obs, ref_cfg.projector_cfg, ref_cfg.residual_weights);
         let mask = state.forward_mask();
         let legal = mask.to_actions(&state.config().alphabet);
-        let hit_exact_causal = mask.allow_stop
-            && residual.is_zero()
-            && residual.summary.exec_steps > 0
-            && !residual.summary.exec_warning;
-        let chosen = if (step + 1 == step_limit && mask.allow_stop) || hit_exact_causal {
+        let chosen = if step + 1 == step_limit && mask.allow_stop {
             ForwardAction::Stop
         } else {
             let lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
-            let idx = sample_forward_action_index(&state, &mask, &legal, &lps, temperature, epsilon_uniform, &mut rng);
+            let idx = sample_forward_action_index(
+                &state,
+                &mask,
+                &legal,
+                &lps,
+                temperature,
+                epsilon_uniform,
+                &mut rng,
+            );
             legal[idx]
         };
         states.push(state.clone());
@@ -239,7 +249,8 @@ pub fn sample_on_policy_trajectory(
     let is_clean_causal = report.residual.is_zero()
         && report.outcome.steps_executed > 0
         && report.parasitic_rule_count() == 0
-        && report.log_phi_sharp > 0.0;
+        && report.integrated_score > 1e-3
+        && report.log_phi_sharp > 0.1;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -247,9 +258,11 @@ pub fn sample_on_policy_trajectory(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        generativity: report.generativity,
         is_clean_causal,
     }
 }
+
 fn fast_find_forward_to_key(
     state: &HypothesisGraph,
     target_key: &CanonicalKey,
@@ -366,6 +379,7 @@ fn fast_find_forward_to_key(
             .is_ok_and(|next| &next.canonical_key() == target_key)
     })
 }
+
 #[allow(clippy::too_many_arguments)]
 fn sample_back_and_forth_with_rng(
     backbone: &RelationalBackbone,
@@ -398,7 +412,6 @@ fn sample_back_and_forth_with_rng(
         keys_rev.push(cur.canonical_key());
     }
     keys_rev.reverse();
-
     let mut state = HypothesisGraph::new(cfg);
     let mut states = Vec::new();
     let mut residuals = Vec::new();
@@ -417,7 +430,6 @@ fn sample_back_and_forth_with_rng(
         actions.push(fa);
         state = next;
     }
-
     let prefix_len = states.len();
     let limit = max_total_steps.max(prefix_len + 4);
     while states.len() < limit {
@@ -432,16 +444,13 @@ fn sample_back_and_forth_with_rng(
         if legal.is_empty() {
             break;
         }
-        let hit_exact_causal = mask.allow_stop
-            && res.is_zero()
-            && res.summary.exec_steps > 0
-            && !res.summary.exec_warning;
-        let chosen = if (states.len() + 1 == limit && mask.allow_stop) || hit_exact_causal {
+        let chosen = if states.len() + 1 == limit && mask.allow_stop {
             ForwardAction::Stop
         } else {
             let mut lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
             if back_steps == 0 && states.len() == prefix_len && legal.len() > 1 {
-                if let Some(stop_pos) = legal.iter().position(|a| matches!(a, ForwardAction::Stop)) {
+                if let Some(stop_pos) = legal.iter().position(|a| matches!(a, ForwardAction::Stop))
+                {
                     lps[stop_pos] = -1e9;
                 }
             }
@@ -483,7 +492,8 @@ fn sample_back_and_forth_with_rng(
     let is_clean_causal = report.residual.is_zero()
         && report.outcome.steps_executed > 0
         && report.parasitic_rule_count() == 0
-        && report.log_phi_sharp > 0.0;
+        && report.integrated_score > 1e-3
+        && report.log_phi_sharp > 0.1;
     Some(AbductiveTrajectory {
         obs: base.obs.clone(),
         states,
@@ -491,9 +501,12 @@ fn sample_back_and_forth_with_rng(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        generativity: report.generativity,
         is_clean_causal,
     })
 }
+
+#[allow(clippy::too_many_arguments)]
 pub fn sample_back_and_forth_trajectory(
     backbone: &RelationalBackbone,
     base: &AbductiveTrajectory,
@@ -516,6 +529,7 @@ pub fn sample_back_and_forth_trajectory(
         &mut rng,
     )
 }
+
 #[allow(clippy::too_many_arguments)]
 fn run_local_search_gfn(
     backbone: &RelationalBackbone,
@@ -533,7 +547,6 @@ fn run_local_search_gfn(
     let mut current = initial.clone();
     let mut best = initial.clone();
     let mut improved = false;
-
     for iter in 0..iterations {
         let cur_pot = current
             .states
@@ -546,7 +559,7 @@ fn run_local_search_gfn(
         let mut best_prop: Option<AbductiveTrajectory> = None;
         for p in 0..proposals_per_iter.max(1) {
             let eff_back = if current.terminal_residual_norm > 1e-9
-                && current.log_phi_sharp > -8.5
+                && current.log_phi_sharp > -4.5
                 && p == 0
             {
                 0
@@ -601,9 +614,9 @@ fn run_local_search_gfn(
             current = cand;
         }
     }
-
     improved.then_some(best)
 }
+
 fn sample_from_log_probs(
     log_probs: &[f64],
     temperature: f64,
@@ -645,18 +658,22 @@ fn sample_from_log_probs(
     }
     log_probs.len() - 1
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ParamSlice {
     offset: usize,
     len: usize,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ParamMat {
     offset: usize,
     rows: usize,
     cols: usize,
 }
+
 type TapeNode = usize;
+
 enum TapeOp {
     Const,
     Param(ParamSlice),
@@ -682,16 +699,17 @@ enum TapeOp {
         const_bias: f64,
         terms: Vec<(f64, TapeNode)>,
     },
-    Square(TapeNode),
     Huber {
         x: TapeNode,
         delta: f64,
     },
 }
+
 struct TensorTape {
     values: Vec<Vec<f64>>,
     ops: Vec<TapeOp>,
 }
+
 impl TensorTape {
     fn new() -> Self {
         Self {
@@ -699,30 +717,37 @@ impl TensorTape {
             ops: Vec::new(),
         }
     }
+
     fn push(&mut self, val: Vec<f64>, op: TapeOp) -> TapeNode {
         let id = self.values.len();
         self.values.push(val);
         self.ops.push(op);
         id
     }
+
     #[inline]
     fn val(&self, node: TapeNode) -> &[f64] {
         &self.values[node]
     }
+
     #[inline]
     fn scalar(&self, node: TapeNode) -> f64 {
         debug_assert_eq!(self.values[node].len(), 1);
         self.values[node][0]
     }
+
     fn const_vec(&mut self, v: Vec<f64>) -> TapeNode {
         self.push(v, TapeOp::Const)
     }
+
     fn const_scalar(&mut self, c: f64) -> TapeNode {
         self.push(vec![c], TapeOp::Const)
     }
+
     fn param(&mut self, params: &[f64], s: ParamSlice) -> TapeNode {
         self.push(params[s.offset..s.offset + s.len].to_vec(), TapeOp::Param(s))
     }
+
     fn add(&mut self, a: TapeNode, b: TapeNode) -> TapeNode {
         let va = &self.values[a];
         let vb = &self.values[b];
@@ -730,6 +755,7 @@ impl TensorTape {
         let out: Vec<f64> = va.iter().zip(vb.iter()).map(|(&x, &y)| x + y).collect();
         self.push(out, TapeOp::Add(a, b))
     }
+
     fn add_bias(&mut self, params: &[f64], x: TapeNode, bias: ParamSlice) -> TapeNode {
         let vx = &self.values[x];
         debug_assert_eq!(vx.len(), bias.len);
@@ -737,10 +763,12 @@ impl TensorTape {
         let out: Vec<f64> = vx.iter().zip(b.iter()).map(|(&xi, &bi)| xi + bi).collect();
         self.push(out, TapeOp::AddBias(x, bias))
     }
+
     fn tanh(&mut self, x: TapeNode) -> TapeNode {
         let out: Vec<f64> = self.values[x].iter().map(|&v| v.tanh()).collect();
         self.push(out, TapeOp::Tanh(x))
     }
+
     fn matvec(&mut self, params: &[f64], mat: ParamMat, x: TapeNode) -> TapeNode {
         let vx = &self.values[x];
         debug_assert_eq!(vx.len(), mat.cols);
@@ -756,10 +784,12 @@ impl TensorTape {
         }
         self.push(out, TapeOp::MatVec { mat, x })
     }
+
     fn linear(&mut self, params: &[f64], mat: ParamMat, bias: ParamSlice, x: TapeNode) -> TapeNode {
         let mv = self.matvec(params, mat, x);
         self.add_bias(params, mv, bias)
     }
+
     fn dot(&mut self, a: TapeNode, b: TapeNode) -> TapeNode {
         let va = &self.values[a];
         let vb = &self.values[b];
@@ -767,6 +797,7 @@ impl TensorTape {
         let s: f64 = va.iter().zip(vb.iter()).map(|(&x, &y)| x * y).sum();
         self.push(vec![s], TapeOp::Dot(a, b))
     }
+
     fn bilinear(&mut self, params: &[f64], mat: ParamMat, u: TapeNode, v: TapeNode) -> TapeNode {
         let vu = &self.values[u];
         let vv = &self.values[v];
@@ -785,6 +816,7 @@ impl TensorTape {
         }
         self.push(vec![acc], TapeOp::Bilinear { mat, u, v })
     }
+
     fn mean_pool(&mut self, nodes: Vec<TapeNode>, dim: usize) -> TapeNode {
         if nodes.is_empty() {
             return self.const_vec(vec![0.0; dim]);
@@ -800,6 +832,7 @@ impl TensorTape {
         }
         self.push(out, TapeOp::MeanPool(nodes))
     }
+
     fn concat(&mut self, nodes: Vec<TapeNode>) -> TapeNode {
         let total: usize = nodes.iter().map(|&n| self.values[n].len()).sum();
         let mut out = Vec::with_capacity(total);
@@ -808,6 +841,7 @@ impl TensorTape {
         }
         self.push(out, TapeOp::Concat(nodes))
     }
+
     fn log_softmax(&mut self, x: TapeNode) -> TapeNode {
         let vx = &self.values[x];
         debug_assert!(!vx.is_empty());
@@ -817,10 +851,12 @@ impl TensorTape {
         let out: Vec<f64> = vx.iter().map(|&v| v - lse).collect();
         self.push(out, TapeOp::LogSoftmax(x))
     }
+
     fn index(&mut self, x: TapeNode, idx: usize) -> TapeNode {
         let v = self.values[x][idx];
         self.push(vec![v], TapeOp::Index(x, idx))
     }
+
     fn log_sum_exp(&mut self, scalars: Vec<TapeNode>) -> TapeNode {
         debug_assert!(!scalars.is_empty());
         if scalars.len() == 1 {
@@ -837,6 +873,7 @@ impl TensorTape {
         let out = max_v + sum_exp.ln();
         self.push(vec![out], TapeOp::LogSumExp(scalars))
     }
+
     fn linear_comb(&mut self, const_bias: f64, terms: Vec<(f64, TapeNode)>) -> TapeNode {
         let mut acc = const_bias;
         for &(c, n) in &terms {
@@ -844,10 +881,7 @@ impl TensorTape {
         }
         self.push(vec![acc], TapeOp::LinearComb { const_bias, terms })
     }
-    fn square(&mut self, x: TapeNode) -> TapeNode {
-        let v = self.values[x][0];
-        self.push(vec![v * v], TapeOp::Square(x))
-    }
+
     fn huber(&mut self, x: TapeNode, delta: f64) -> TapeNode {
         let v = self.values[x][0];
         let av = v.abs();
@@ -858,14 +892,11 @@ impl TensorTape {
         };
         self.push(vec![out], TapeOp::Huber { x, delta })
     }
+
     fn backward(&self, loss_node: TapeNode, params: &[f64], param_grads: &mut [f64]) {
         debug_assert_eq!(self.values[loss_node].len(), 1);
         debug_assert_eq!(params.len(), param_grads.len());
-        let mut grads: Vec<Vec<f64>> = self
-            .values
-            .iter()
-            .map(|v| vec![0.0; v.len()])
-            .collect();
+        let mut grads: Vec<Vec<f64>> = self.values.iter().map(|v| vec![0.0; v.len()]).collect();
         grads[loss_node][0] = 1.0;
         for node_id in (0..=loss_node).rev() {
             let gy = grads[node_id].clone();
@@ -983,15 +1014,14 @@ impl TensorTape {
                         grads[nid][0] += g * p;
                     }
                 }
-                TapeOp::LinearComb { const_bias: _, terms } => {
+                TapeOp::LinearComb {
+                    const_bias: _,
+                    terms,
+                } => {
                     let g = gy[0];
                     for &(c, nid) in terms {
                         grads[nid][0] += g * c;
                     }
-                }
-                TapeOp::Square(x) => {
-                    let vx = self.values[*x][0];
-                    grads[*x][0] += 2.0 * vx * gy[0];
                 }
                 TapeOp::Huber { x, delta } => {
                     let vx = self.values[*x][0];
@@ -1001,6 +1031,7 @@ impl TensorTape {
         }
     }
 }
+
 struct TripartiteGraph {
     node_feats: Vec<Vec<f64>>,
     global_res: Vec<f64>,
@@ -1009,6 +1040,7 @@ struct TripartiteGraph {
     sym_range: (usize, usize),
     edges: Vec<(usize, usize, usize)>,
 }
+
 fn build_tripartite_graph(
     state: &HypothesisGraph,
     obs: &ObservationGraph,
@@ -1093,13 +1125,6 @@ fn build_tripartite_graph(
             edges.push((obs_offset + u, sym_offset + s_idx, 10));
         }
     }
-    /*for (v, &kind) in state.nodes().iter().enumerate() {
-        if let NodeKind::Conc(sym) = kind {
-            if let Some(&s_idx) = sym_to_local.get(&sym) {
-                edges.push((hyp_offset + v, sym_offset + s_idx, 11));
-            }
-        }
-    }*/
     let mut sym_seed_cnt = vec![0usize; n_sym];
     let mut sym_lhs_cnt = vec![0usize; n_sym];
     let mut sym_rhs_cnt = vec![0usize; n_sym];
@@ -1181,7 +1206,9 @@ fn build_tripartite_graph(
         out_deg[u] += 1;
         in_deg[v] += 1;
     }
-    let norm_scaled = residual.norm / (residual.norm + 4.0);
+    let r0 = residual.summary.r0.max(1.0);
+    let norm_res = residual.norm / r0;
+    let norm_scaled = norm_res / (norm_res + 1.0);
     let denom_obs = (n_obs.max(1)) as f64;
     let mut node_feats = vec![vec![0.0; NODE_FEAT_DIM]; total_nodes];
     for u in 0..n_obs {
@@ -1216,6 +1243,7 @@ fn build_tripartite_graph(
                 f[7] = (residual.summary.rule_generated_nodes as f64)
                     / (residual.summary.predicted_nodes.max(1) as f64);
                 f[8] = f64::from(u8::from(residual.summary.exec_warning));
+                f[9] = residual.summary.generativity;
             }
             NodeKind::Rule => {
                 f[2] = 1.0;
@@ -1234,32 +1262,22 @@ fn build_tripartite_graph(
                 } else {
                     f[3] = 1.0;
                 }
-                match state.membership(v) {
+                let mem = state.membership(v);
+                match mem {
                     Some(Block::Seed) => f[6] = 1.0,
                     Some(Block::RuleLhs(_)) => f[7] = 1.0,
                     Some(Block::RuleRhs(_)) => f[8] = 1.0,
                     None => {}
                 }
+                f[9] = f64::from(u8::from(mem.is_some()));
             }
         }
-        let has_mem = state.membership(v).is_some();
-        f[9] = f64::from(u8::from(has_mem));
         let deg_h = state.total_degree(v) as f64;
         f[10] = deg_h / (deg_h + 1.0);
         f[11] = (in_deg[gid] as f64) / ((in_deg[gid] + 1) as f64);
         f[12] = (out_deg[gid] as f64) / ((out_deg[gid] + 1) as f64);
         f[13] = norm_scaled;
     }
-    /*for s in 0..n_sym {
-        let gid = sym_offset + s;
-        let f = &mut node_feats[gid];
-        f[5] = 1.0;
-        f[9] = (sym_missing_cnt[s] as f64) / denom_obs;
-        f[10] = (sym_excess_cnt[s] as f64) / denom_obs;
-        f[11] = (in_deg[gid] as f64) / ((in_deg[gid] + 1) as f64);
-        f[12] = (out_deg[gid] as f64) / ((out_deg[gid] + 1) as f64);
-        f[13] = norm_scaled;
-    }*/
     for s in 0..n_sym {
         let gid = sym_offset + s;
         let f = &mut node_feats[gid];
@@ -1291,11 +1309,13 @@ fn build_tripartite_graph(
         edges,
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BackboneConfig {
     pub hidden_dim: usize,
     pub num_layers: usize,
 }
+
 impl Default for BackboneConfig {
     fn default() -> Self {
         Self {
@@ -1304,6 +1324,7 @@ impl Default for BackboneConfig {
         }
     }
 }
+
 #[derive(Clone, Debug)]
 struct LayerLayout {
     w_fwd: [ParamMat; NUM_TRIPARTITE_EDGE_TYPES],
@@ -1311,6 +1332,7 @@ struct LayerLayout {
     w_self: ParamMat,
     b_layer: ParamSlice,
 }
+
 #[derive(Clone, Debug)]
 struct ParamLayout {
     in_w: ParamMat,
@@ -1328,7 +1350,6 @@ struct ParamLayout {
     pf_add_rule_w: ParamSlice,
     pf_add_rule_b: ParamSlice,
     pf_add_sym_w: [ParamSlice; 3],
-    pf_add_conc_ctx_w: ParamSlice,
     pf_add_conc_b: ParamSlice,
     pf_add_slot_w: [ParamSlice; 3],
     pf_add_slot_ctx_w: ParamMat,
@@ -1351,13 +1372,16 @@ struct ParamLayout {
     pb_unabs_sym_bilin: ParamMat,
     total_params: usize,
 }
+
 struct ParamAllocator {
     offset: usize,
 }
+
 impl ParamAllocator {
     fn new() -> Self {
         Self { offset: 0 }
     }
+
     fn slice(&mut self, len: usize) -> ParamSlice {
         let s = ParamSlice {
             offset: self.offset,
@@ -1366,6 +1390,7 @@ impl ParamAllocator {
         self.offset += len;
         s
     }
+
     fn mat(&mut self, rows: usize, cols: usize) -> ParamMat {
         let m = ParamMat {
             offset: self.offset,
@@ -1376,6 +1401,7 @@ impl ParamAllocator {
         m
     }
 }
+
 impl ParamLayout {
     fn build(cfg: BackboneConfig) -> Self {
         let d = cfg.hidden_dim;
@@ -1408,7 +1434,6 @@ impl ParamLayout {
         let pf_add_rule_w = a.slice(d);
         let pf_add_rule_b = a.slice(1);
         let pf_add_sym_w = std::array::from_fn(|_| a.slice(d));
-        let pf_add_conc_ctx_w = a.slice(d);
         let pf_add_conc_b = a.slice(1);
         let pf_add_slot_w = std::array::from_fn(|_| a.slice(d));
         let pf_add_slot_ctx_w = a.mat(3, d);
@@ -1445,7 +1470,6 @@ impl ParamLayout {
             pf_add_rule_w,
             pf_add_rule_b,
             pf_add_sym_w,
-            pf_add_conc_ctx_w,
             pf_add_conc_b,
             pf_add_slot_w,
             pf_add_slot_ctx_w,
@@ -1470,6 +1494,7 @@ impl ParamLayout {
         }
     }
 }
+
 struct PairRelationContext {
     obs_rel_counts: BTreeMap<(SymbolId, SymbolId, u8), usize>,
     missing_rel_set: BTreeSet<(SymbolId, SymbolId, u8)>,
@@ -1562,6 +1587,7 @@ impl PairRelationContext {
             weak_comp,
         }
     }
+
     fn edge_pair_features(&self, state: &HypothesisGraph, edge: Edge) -> Vec<f64> {
         let mut f = vec![0.0; PAIR_FEAT_DIM];
         let ku = state.nodes()[edge.src];
@@ -1609,18 +1635,21 @@ impl PairRelationContext {
         f
     }
 }
+
 struct EncodedState {
     hyp_nodes: Vec<TapeNode>,
     sym_nodes: Vec<TapeNode>,
     global_ctx: TapeNode,
     pair_ctx: PairRelationContext,
 }
+
 #[derive(Clone, Debug)]
 pub struct RelationalBackbone {
     cfg: BackboneConfig,
     layout: ParamLayout,
     params: Vec<f64>,
 }
+
 impl RelationalBackbone {
     pub fn new(cfg: BackboneConfig, seed: u64) -> Result<Self, &'static str> {
         if cfg.hidden_dim < 2 {
@@ -1659,7 +1688,6 @@ impl RelationalBackbone {
         init_vec(&mut params, layout.flow_w2, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_fam_w, &mut rng, 0.5);
         init_vec(&mut params, layout.pf_add_rule_w, &mut rng, 0.5);
-        init_vec(&mut params, layout.pf_add_conc_ctx_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_conn_type_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_add_slot_ctx_w, &mut rng, 0.5);
         for &m in &layout.pf_conn_bilin {
@@ -1697,6 +1725,7 @@ impl RelationalBackbone {
             params,
         })
     }
+
     pub fn from_params(cfg: BackboneConfig, params: Vec<f64>) -> Result<Self, &'static str> {
         if cfg.hidden_dim < 2 || cfg.num_layers == 0 {
             return Err("BackboneConfig invalide");
@@ -1711,22 +1740,27 @@ impl RelationalBackbone {
             params,
         })
     }
+
     #[inline]
     pub fn config(&self) -> BackboneConfig {
         self.cfg
     }
+
     #[inline]
     pub fn param_count(&self) -> usize {
         self.params.len()
     }
+
     #[inline]
     pub fn params(&self) -> &[f64] {
         &self.params
     }
+
     #[inline]
     pub fn params_mut(&mut self) -> &mut [f64] {
         &mut self.params
     }
+
     fn encode_on_tape(
         &self,
         tape: &mut TensorTape,
@@ -1785,6 +1819,7 @@ impl RelationalBackbone {
             pair_ctx: PairRelationContext::build(state, obs, residual),
         }
     }
+
     fn log_flow_on_tape(&self, tape: &mut TensorTape, enc: &EncodedState) -> TapeNode {
         let h1_lin = tape.linear(
             &self.params,
@@ -1797,6 +1832,7 @@ impl RelationalBackbone {
         let dot = tape.dot(w2, h1);
         tape.add_bias(&self.params, dot, self.layout.flow_b2)
     }
+
     fn forward_log_probs_on_tape(
         &self,
         tape: &mut TensorTape,
@@ -1832,8 +1868,6 @@ impl RelationalBackbone {
                 by_block.entry(block).or_default().push((orig_idx, sym));
             }
             let active_blocks: Vec<Block> = by_block.keys().copied().collect();
-
-            // Niveau 1 : choix du bloc cible (NewRule / Seed / RuleLhs / RuleRhs) — tête dédiée
             let mut slot_scores: Vec<TapeNode> =
                 Vec::with_capacity(usize::from(mask.allow_add_rule) + active_blocks.len());
             if mask.allow_add_rule {
@@ -1861,15 +1895,12 @@ impl RelationalBackbone {
             }
             let slot_vec = tape.concat(slot_scores);
             let slot_lps = tape.log_softmax(slot_vec);
-
             let mut slot_cursor = 0usize;
             if mask.allow_add_rule {
                 let lp_rule = tape.index(slot_lps, slot_cursor);
                 action_log_probs.push(tape.add(lp_fam0, lp_rule));
                 slot_cursor += 1;
             }
-
-            // Niveau 2 : choix du symbole dédié par rôle (Seed / RuleLhs / RuleRhs)
             let mut sym_to_idx: BTreeMap<SymbolId, usize> = BTreeMap::new();
             for (i, &s) in alphabet.iter().enumerate() {
                 sym_to_idx.insert(s, i);
@@ -1938,7 +1969,6 @@ impl RelationalBackbone {
             for (cat_pos, &cat) in active_cats.iter().enumerate() {
                 let lp_cat = tape.index(cat_lps, cat_pos);
                 let lp_prefix = tape.add(lp_fam1, lp_cat);
-                let w_pair = tape.param(&self.params, self.layout.pf_conn_pair_w[cat]);
                 let pair_scores: Vec<TapeNode> = by_cat[cat]
                     .iter()
                     .map(|&(_, edge)| {
@@ -1986,6 +2016,7 @@ impl RelationalBackbone {
         }
         action_log_probs
     }
+
     fn backward_log_probs_on_tape(
         &self,
         tape: &mut TensorTape,
@@ -2034,9 +2065,10 @@ impl RelationalBackbone {
                 action_log_probs.push(tape.add(lp_fam0, lp_i));
             }
         }
-        let pair_ws: [TapeNode; NUM_PAIR_SLOTS] = std::array::from_fn(|i| tape.param(&self.params, self.layout.pb_del_edge_pair_w[i]));
-
         if let Some(lp_fam1) = fam_lp[1] {
+            let pair_ws: [TapeNode; NUM_PAIR_SLOTS] = std::array::from_fn(|i| {
+                tape.param(&self.params, self.layout.pb_del_edge_pair_w[i])
+            });
             let b_all = tape.param(&self.params, self.layout.pb_del_edge_b);
             let mut scores = Vec::new();
             for (&edge, &allowed) in state.edges().iter().zip(mask.del_edges.iter()) {
@@ -2048,7 +2080,6 @@ impl RelationalBackbone {
                         enc.hyp_nodes[edge.src],
                         enc.hyp_nodes[edge.dst],
                     );
-                    let w_pair = tape.param(&self.params, self.layout.pb_del_edge_pair_w[cat]);
                     let pf = tape.const_vec(enc.pair_ctx.edge_pair_features(state, edge));
                     let pair_term = tape.dot(pair_ws[pair_slot(state, edge)], pf);
                     let bil_pair = tape.add(bil, pair_term);
@@ -2105,6 +2136,7 @@ impl RelationalBackbone {
         }
         action_log_probs
     }
+
     pub fn predict_log_flow(
         &self,
         state: &HypothesisGraph,
@@ -2116,6 +2148,7 @@ impl RelationalBackbone {
         let lf = self.log_flow_on_tape(&mut tape, &enc);
         tape.scalar(lf)
     }
+
     pub fn forward_log_probs(
         &self,
         state: &HypothesisGraph,
@@ -2128,6 +2161,7 @@ impl RelationalBackbone {
         let lps = self.forward_log_probs_on_tape(&mut tape, &enc, mask, state);
         lps.into_iter().map(|n| tape.scalar(n)).collect()
     }
+
     pub fn backward_log_probs(
         &self,
         state: &HypothesisGraph,
@@ -2141,6 +2175,7 @@ impl RelationalBackbone {
         lps.into_iter().map(|n| tape.scalar(n)).collect()
     }
 }
+
 impl AbductivePolicy for RelationalBackbone {
     fn score_forward(
         &mut self,
@@ -2151,6 +2186,7 @@ impl AbductivePolicy for RelationalBackbone {
     ) -> Vec<f64> {
         self.forward_log_probs(state, obs, residual, &masked.mask)
     }
+
     fn score_backward(
         &mut self,
         _state: &HypothesisGraph,
@@ -2162,6 +2198,7 @@ impl AbductivePolicy for RelationalBackbone {
         vec![0.0; legal_backward.len()]
     }
 }
+
 #[derive(Clone, Debug)]
 pub struct AbductiveTrajectory {
     pub obs: ObservationGraph,
@@ -2170,8 +2207,10 @@ pub struct AbductiveTrajectory {
     pub actions: Vec<ForwardAction>,
     pub log_phi_sharp: f64,
     pub terminal_residual_norm: f64,
+    pub generativity: f64,
     pub is_clean_causal: bool,
 }
+
 fn canonical_forward_equivalence_indices(
     state: &HypothesisGraph,
     legal_actions: &[ForwardAction],
@@ -2217,11 +2256,6 @@ fn canonical_forward_equivalence_indices(
             }
             indices
         }
-        /*ForwardAction::AddNode(_) | ForwardAction::Stop => legal_actions
-            .iter()
-            .position(|a| a == chosen)
-            .into_iter()
-            .collect(),*/
         ForwardAction::Connect(target_edge) => {
             let target_key = next_state.canonical_key();
             let mut indices = Vec::new();
@@ -2261,6 +2295,7 @@ fn canonical_forward_equivalence_indices(
         }
     }
 }
+
 fn canonical_backward_equivalence_indices(
     prev_state: &HypothesisGraph,
     next_state: &HypothesisGraph,
@@ -2324,57 +2359,7 @@ fn canonical_backward_equivalence_indices(
     }
     indices
 }
-fn forward_looking_energy(
-    state: &HypothesisGraph,
-    obs: &ObservationGraph,
-    res: &ResidualGraph,
-    ref_cfg: RefutationConfig,
-) -> f64 {
-    let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
-    let eff_res = res.norm.min(max_eff_res);
-    let seed_nodes = (1..state.node_count())
-        .filter(|&v| state.membership(v) == Some(Block::Seed))
-        .count();
-    let seed_edges = state
-        .edges()
-        .iter()
-        .filter(|e| {
-            matches!(e.kind, EdgeKind::Struct(_))
-                && state.membership(e.src) == Some(Block::Seed)
-                && state.membership(e.dst) == Some(Block::Seed)
-        })
-        .count();
-    let seed_bloat = (seed_nodes.saturating_sub(obs.node_count())
-        + seed_edges.saturating_sub(obs.edge_count())) as f64;
-    let total_rules = (1..state.node_count())
-        .filter(|&v| state.nodes()[v] == NodeKind::Rule)
-        .count();
-    let compiled_rules = CompiledPtgrs::compile(state).rule_diagnostics().len();
-    let extra_skipped = total_rules.saturating_sub(compiled_rules).saturating_sub(1);
-    let complexity = compute_structural_complexity(state, extra_skipped, ref_cfg.parsimony);
-    let firing_clean = res.summary.exec_steps > 0
-        && !res.summary.exec_warning
-        && seed_nodes <= obs.node_count()
-        && seed_edges <= obs.edge_count();
-    let non_gen = if firing_clean {
-        0.0
-    } else {
-        ref_cfg.non_generative_penalty
-    };
-    let gen_bonus = if firing_clean {
-        let gen_frac = (res.summary.rule_generated_nodes as f64)
-            / (res.summary.predicted_nodes.max(1) as f64);
-        (ref_cfg.beta * 0.55) * gen_frac / (1.0 + res.norm)
-    } else {
-        0.0
-    };
-    -ref_cfg.alpha * eff_res
-        - ref_cfg.lambda * complexity
-        - non_gen
-        - 4.0 * seed_bloat
-        - ref_cfg.dead_element_penalty * (extra_skipped as f64)
-        + gen_bonus
-}
+
 pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
     traj: &AbductiveTrajectory,
@@ -2385,23 +2370,23 @@ pub fn subtb_loss_and_accumulate_grad(
     param_grads: &mut [f64],
 ) -> f64 {
     let m = traj.states.len();
-    assert!(m >= 2, "Une trajectoire SubTB doit contenir au moins H_0 et H_1");
+    assert!(
+        m >= 2,
+        "Une trajectoire SubTB doit contenir au moins H_0 et H_1"
+    );
     assert_eq!(traj.residuals.len(), m);
     assert_eq!(traj.actions.len(), m);
     assert_eq!(traj.actions[m - 1], ForwardAction::Stop);
-
     let energies: Vec<f64> = traj
         .states
         .iter()
         .zip(traj.residuals.iter())
-        .map(|(s, r)| forward_looking_energy(s, &traj.obs, r, ref_cfg))
+        .map(|(s, r)| forward_looking_energy(s, r, ref_cfg))
         .collect();
-
     let mut tape = TensorTape::new();
     let mut log_f_tilde: Vec<TapeNode> = Vec::with_capacity(m);
     let mut log_pf: Vec<TapeNode> = Vec::with_capacity(m);
     let mut log_pb: Vec<f64> = Vec::with_capacity(m - 1);
-
     for t in 0..m {
         let state = &traj.states[t];
         let residual = &traj.residuals[t];
@@ -2428,8 +2413,6 @@ pub fn subtb_loss_and_accumulate_grad(
         );
         let f_nodes: Vec<TapeNode> = eq_f.into_iter().map(|i| f_lps[i]).collect();
         log_pf.push(tape.log_sum_exp(f_nodes));
-
-        // P_B uniforme canonique : 100 % du gradient SubTB va dans P_F et F_tilde
         if t >= 1 {
             let b_mask = state.backward_mask();
             let b_actions = b_mask.to_actions(state.edges(), &state.config().alphabet);
@@ -2469,7 +2452,7 @@ pub fn subtb_loss_and_accumulate_grad(
                 (energies[i] - traj.log_phi_sharp) - inv_beta * pb_sum
             };
             let delta = tape.linear_comb(const_bias, terms);
-            let hub = tape.huber(delta, 12.0);
+            let hub = tape.huber(delta, 8.0);
             weighted_terms.push((w_ij, hub));
         }
     }
@@ -2483,6 +2466,7 @@ pub fn subtb_loss_and_accumulate_grad(
     tape.backward(scaled_loss, backbone.params(), param_grads);
     raw_loss
 }
+
 pub fn eval_subtb_loss(
     backbone: &RelationalBackbone,
     traj: &AbductiveTrajectory,
@@ -2499,6 +2483,7 @@ pub fn eval_subtb_loss(
         &mut scratch,
     )
 }
+
 #[allow(clippy::too_many_arguments)]
 pub fn sample_trajectory_with_guide(
     backbone: &RelationalBackbone,
@@ -2570,7 +2555,8 @@ pub fn sample_trajectory_with_guide(
     let is_clean_causal = report.residual.is_zero()
         && report.outcome.steps_executed > 0
         && report.parasitic_rule_count() == 0
-        && report.log_phi_sharp > 0.0;
+        && report.integrated_score > 1e-3
+        && report.log_phi_sharp > 0.1;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -2578,9 +2564,11 @@ pub fn sample_trajectory_with_guide(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        generativity: report.generativity,
         is_clean_causal,
     }
 }
+
 #[derive(Clone, Debug)]
 pub struct TrajectoryReplayBuffer {
     max_elite: usize,
@@ -2590,6 +2578,7 @@ pub struct TrajectoryReplayBuffer {
     recent: VecDeque<AbductiveTrajectory>,
     bridge_elite: Vec<AbductiveTrajectory>,
 }
+
 impl TrajectoryReplayBuffer {
     pub fn new(max_elite: usize, max_recent: usize) -> Self {
         Self {
@@ -2601,34 +2590,43 @@ impl TrajectoryReplayBuffer {
             bridge_elite: Vec::new(),
         }
     }
-    pub fn bridge_len(&self) -> usize { self.bridge_elite.len() }
-    fn sample_bridge(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
-      if self.bridge_elite.is_empty() {
-          return None;
-      }
-      let lps: Vec<f64> = self.bridge_elite.iter().map(|t| t.log_phi_sharp).collect();
-      let idx = sample_from_log_probs(&lps, 3.0, 0.25, rng);
-      Some(&self.bridge_elite[idx])
+
+    pub fn bridge_len(&self) -> usize {
+        self.bridge_elite.len()
     }
+
+    fn sample_bridge(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        if self.bridge_elite.is_empty() {
+            return None;
+        }
+        let lps: Vec<f64> = self.bridge_elite.iter().map(|t| t.log_phi_sharp).collect();
+        let idx = sample_from_log_probs(&lps, 2.5, 0.25, rng);
+        Some(&self.bridge_elite[idx])
+    }
+
     pub fn len(&self) -> usize {
         self.elite.len() + self.recent.len()
     }
+
     pub fn causal_len(&self) -> usize {
         self.causal_elite.len()
     }
+
     pub fn is_empty(&self) -> bool {
         self.elite.is_empty() && self.recent.is_empty()
     }
+
     fn elite_priority(t: &AbductiveTrajectory) -> f64 {
-        t.log_phi_sharp + 0.5 * (t.obs.node_count() as f64)
+        t.log_phi_sharp + 0.25 * (t.obs.node_count() as f64)
     }
+
     pub fn push(&mut self, traj: AbductiveTrajectory) {
         if self.recent.len() >= self.max_recent {
             self.recent.pop_front();
         }
         self.recent.push_back(traj.clone());
-
         let causal_cap = self.max_elite.max(128);
+        let is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp <= 1e-6;
         if traj.is_clean_causal {
             self.bridge_elite.retain(|b| b.obs != traj.obs);
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
@@ -2647,7 +2645,8 @@ impl TrajectoryReplayBuffer {
                     self.causal_elite[w_idx] = traj.clone();
                 }
             }
-        } else if traj.log_phi_sharp > -8.5
+        } else if !is_verbatim
+            && (traj.generativity > 1e-6 || traj.log_phi_sharp > -3.5)
             && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
         {
             const BRIDGE_CAP: usize = 32;
@@ -2668,7 +2667,6 @@ impl TrajectoryReplayBuffer {
                 }
             }
         }
-
         if let Some(existing) = self.elite.iter_mut().find(|e| e.obs == traj.obs) {
             if traj.log_phi_sharp > existing.log_phi_sharp {
                 *existing = traj;
@@ -2687,10 +2685,12 @@ impl TrajectoryReplayBuffer {
             }
         }
     }
+
     fn sort_elite(&mut self) {
         self.elite
             .sort_by(|a, b| Self::elite_priority(b).total_cmp(&Self::elite_priority(a)));
     }
+
     fn sample_causal(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
         if self.causal_elite.is_empty() {
             return None;
@@ -2698,14 +2698,16 @@ impl TrajectoryReplayBuffer {
         let idx = (rng.next_u64() as usize) % self.causal_elite.len();
         Some(&self.causal_elite[idx])
     }
+
     fn sample(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
         if self.is_empty() {
             return None;
         }
-        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.5);
+        let use_elite =
+            !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.5);
         if use_elite {
             let lps: Vec<f64> = self.elite.iter().map(|t| t.log_phi_sharp).collect();
-            let idx = sample_from_log_probs(&lps, 6.0, 0.25, rng);
+            let idx = sample_from_log_probs(&lps, 4.0, 0.25, rng);
             Some(&self.elite[idx])
         } else {
             let idx = (rng.next_u64() as usize) % self.recent.len();
@@ -2713,6 +2715,7 @@ impl TrajectoryReplayBuffer {
         }
     }
 }
+
 #[derive(Clone, Debug)]
 pub struct AdamOptimizer {
     pub lr: f64,
@@ -2725,6 +2728,7 @@ pub struct AdamOptimizer {
     m: Vec<f64>,
     v: Vec<f64>,
 }
+
 impl AdamOptimizer {
     pub fn new(param_count: usize, lr: f64) -> Self {
         Self {
@@ -2739,6 +2743,7 @@ impl AdamOptimizer {
             v: vec![0.0; param_count],
         }
     }
+
     pub fn step(&mut self, params: &mut [f64], grads: &[f64]) -> f64 {
         debug_assert_eq!(params.len(), grads.len());
         debug_assert_eq!(params.len(), self.m.len());
@@ -2761,11 +2766,13 @@ impl AdamOptimizer {
             self.v[i] = self.beta2 * self.v[i] + (1.0 - self.beta2) * g * g;
             let m_hat = self.m[i] / bc1;
             let v_hat = self.v[i] / bc2;
-            params[i] -= self.lr * (m_hat / (v_hat.sqrt() + self.eps) + self.weight_decay * params[i]);
+            params[i] -=
+                self.lr * (m_hat / (v_hat.sqrt() + self.eps) + self.weight_decay * params[i]);
         }
         grad_norm
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrainStepMetrics {
     pub mean_subtb_loss: f64,
@@ -2776,6 +2783,7 @@ pub struct TrainStepMetrics {
     pub grad_norm: f64,
     pub trajectories_used: usize,
 }
+
 #[derive(Clone, Copy, Debug)]
 pub struct SubTbTrainConfig {
     pub learning_rate: f64,
@@ -2808,16 +2816,18 @@ impl Default for SubTbTrainConfig {
             ls_proposals_per_iter: 2,
             ls_metropolis_temp: 1.5,
             refutation_cfg: RefutationConfig::default(),
-            reward_beta: 2.5,
+            reward_beta: 1.6,
         }
     }
 }
+
 pub struct SubTbTrainer {
     cfg: SubTbTrainConfig,
     optimizer: AdamOptimizer,
     replay: TrajectoryReplayBuffer,
     rng: SplitMix64,
 }
+
 impl SubTbTrainer {
     pub fn new(
         backbone: &RelationalBackbone,
@@ -2833,28 +2843,39 @@ impl SubTbTrainer {
             rng: SplitMix64::new(seed),
         }
     }
-    pub fn bridge_replay_len(&self) -> usize { self.replay.bridge_len() }
-    pub fn causal_replay_len(&self) -> usize { self.replay.causal_len() }
+
+    pub fn bridge_replay_len(&self) -> usize {
+        self.replay.bridge_len()
+    }
+
+    pub fn causal_replay_len(&self) -> usize {
+        self.replay.causal_len()
+    }
+
     pub fn replay_len(&self) -> usize {
         self.replay.len()
     }
+
     pub fn set_max_trajectory_steps(&mut self, max_steps: usize) {
         self.cfg.max_trajectory_steps = max_steps.max(4);
     }
+
     pub fn set_learning_rate(&mut self, lr: f64) {
         self.optimizer.lr = lr.max(1e-6);
     }
+
     pub fn train_step(
         &mut self,
         backbone: &mut RelationalBackbone,
         batch: &[TrainingSample],
     ) -> TrainStepMetrics {
-        assert!(!batch.is_empty(), "Le batch d'entraînement ne peut pas être vide");
+        assert!(
+            !batch.is_empty(),
+            "Le batch d'entraînement ne peut pas être vide"
+        );
         let mut trajectories =
             Vec::with_capacity(2 * batch.len() + self.cfg.replay_samples_per_step + 1);
-
         for sample in batch {
-            // 1) Trajectoire on-policy pure
             let s_seed = self.rng.next_u64();
             let traj = sample_on_policy_trajectory(
                 backbone,
@@ -2867,7 +2888,6 @@ impl SubTbTrainer {
                 s_seed,
             );
             self.replay.push(traj.clone());
-
             let c_len_start = self.replay.causal_len();
             let eps_explore = if c_len_start == 0 {
                 0.35
@@ -2877,8 +2897,6 @@ impl SubTbTrainer {
                 0.14
             };
             let eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
-
-            // 2) Trajectoire tempérée off-policy (même réseau P_F, évite le verrouillage verbatim)
             let t_seed = self.rng.next_u64();
             let tempered = sample_on_policy_trajectory(
                 backbone,
@@ -2891,21 +2909,18 @@ impl SubTbTrainer {
                 t_seed,
             );
             self.replay.push(tempered.clone());
-
-            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp < -6.0;
+            let traj_is_verbatim =
+                traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp <= 1e-6;
             let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
                 &tempered
             } else {
                 &traj
             };
-
             let ls_iters = if c_len_start == 0 {
                 self.cfg.ls_iterations.max(8)
             } else {
                 self.cfg.ls_iterations
             };
-
-            // 3) LS-GFN pur (P_B + P_F + phi_sharp uniquement)
             if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
                 if let Some(ls_best) = run_local_search_gfn(
                     backbone,
@@ -2927,33 +2942,37 @@ impl SubTbTrainer {
             trajectories.push(traj);
             trajectories.push(tempered);
         }
-           if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
-       let eps_ls_replay = if self.replay.causal_len() == 0 { 0.22 } else { 0.08 };
-       let use_bridge = self.replay.bridge_len() > 0 && self.rng.next_f64() < 0.75;
-       let (base_opt, iters) = if use_bridge {
-           (self.replay.sample_bridge(&mut self.rng).cloned(), 4usize)
-       } else {
-           (self.replay.sample(&mut self.rng).cloned(), 2usize)
-       };
-       if let Some(base) = base_opt {
-           if let Some(bf_traj) = run_local_search_gfn(
-               backbone,
-               &base,
-               iters,
-               self.cfg.ls_proposals_per_iter,
-               self.cfg.back_and_forth_steps,
-               self.cfg.max_trajectory_steps,
-               self.cfg.refutation_cfg,
-               1.35,
-               eps_ls_replay,
-               self.cfg.ls_metropolis_temp,
-               &mut self.rng,
-           ) {
-               self.replay.push(bf_traj.clone());
-               trajectories.push(bf_traj);
-           }
-       }
-   }
+        if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
+            let eps_ls_replay = if self.replay.causal_len() == 0 {
+                0.22
+            } else {
+                0.08
+            };
+            let use_bridge = self.replay.bridge_len() > 0 && self.rng.next_f64() < 0.75;
+            let (base_opt, iters) = if use_bridge {
+                (self.replay.sample_bridge(&mut self.rng).cloned(), 4usize)
+            } else {
+                (self.replay.sample(&mut self.rng).cloned(), 2usize)
+            };
+            if let Some(base) = base_opt {
+                if let Some(bf_traj) = run_local_search_gfn(
+                    backbone,
+                    &base,
+                    iters,
+                    self.cfg.ls_proposals_per_iter,
+                    self.cfg.back_and_forth_steps,
+                    self.cfg.max_trajectory_steps,
+                    self.cfg.refutation_cfg,
+                    1.35,
+                    eps_ls_replay,
+                    self.cfg.ls_metropolis_temp,
+                    &mut self.rng,
+                ) {
+                    self.replay.push(bf_traj.clone());
+                    trajectories.push(bf_traj);
+                }
+            }
+        }
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
         let c_len = self.replay.causal_len();
         let causal_draws = if c_len >= 20 {
@@ -2975,15 +2994,14 @@ impl SubTbTrainer {
                 }
             }
         }
-           if c_len < 6 {
-       if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
-           if !replay_seen.contains(&b_traj.obs) {
-               replay_seen.push(b_traj.obs.clone());
-               trajectories.push(b_traj);
-           }
-       }
-   }
-
+        if c_len < 6 {
+            if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
+                if !replay_seen.contains(&b_traj.obs) {
+                    replay_seen.push(b_traj.obs.clone());
+                    trajectories.push(b_traj);
+                }
+            }
+        }
         for _ in 0..self.cfg.replay_samples_per_step {
             for _attempt in 0..4 {
                 if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
@@ -2997,6 +3015,7 @@ impl SubTbTrainer {
         }
         self.update_on_trajectories(backbone, &trajectories)
     }
+
     pub fn update_on_trajectories(
         &mut self,
         backbone: &mut RelationalBackbone,
@@ -3011,10 +3030,9 @@ impl SubTbTrainer {
         let mut total_res = 0.0;
         let mut best_log_phi = f64::NEG_INFINITY;
         let mut exact_trajectories = 0;
-        let fl_alpha = self.cfg.refutation_cfg.alpha;
         let c_len = self.replay.causal_len();
         let eff_beta = if c_len == 0 {
-         0.85
+            0.85
         } else {
             let frac = ((c_len as f64) / 16.0).min(1.0);
             1.0 + frac * (self.cfg.reward_beta - 1.0)
@@ -3033,7 +3051,9 @@ impl SubTbTrainer {
             total_log_phi += traj.log_phi_sharp;
             total_res += traj.terminal_residual_norm;
             best_log_phi = best_log_phi.max(traj.log_phi_sharp);
-            if traj.terminal_residual_norm <= 1e-9 { exact_trajectories += 1; }
+            if traj.terminal_residual_norm <= 1e-9 {
+                exact_trajectories += 1;
+            }
         }
         let (f_start, f_end) = backbone.layout.flow_param_range;
         for g in &mut grads[f_start..f_end] {
