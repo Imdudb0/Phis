@@ -14,7 +14,7 @@ pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
 pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 16; // 12 -> 16 (pont relationnel sym->sym)
 pub const NUM_CONNECT_CATS: usize = 6;
-pub const PAIR_FEAT_DIM: usize = 10;
+pub const PAIR_FEAT_DIM: usize = 11;
 const NUM_PAIR_SLOTS: usize = 7;
 
 #[inline]
@@ -119,6 +119,10 @@ pub fn sample_on_policy_trajectory(
     }
     let terminal_h = states.last().expect("Au moins H_1 présent");
     let report = evaluate_phi_sharp(terminal_h, obs, ref_cfg);
+    let is_clean_causal = report.residual.is_zero()
+        && report.outcome.steps_executed > 0
+        && report.parasitic_rule_count() == 0
+        && report.log_phi_sharp > 0.0;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -126,6 +130,7 @@ pub fn sample_on_policy_trajectory(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        is_clean_causal,
     }
 }
 fn fast_find_forward_to_key(
@@ -357,6 +362,10 @@ fn sample_back_and_forth_with_rng(
     }
     let terminal_h = states.last()?;
     let report = evaluate_phi_sharp(terminal_h, &base.obs, ref_cfg);
+    let is_clean_causal = report.residual.is_zero()
+        && report.outcome.steps_executed > 0
+        && report.parasitic_rule_count() == 0
+        && report.log_phi_sharp > 0.0;
     Some(AbductiveTrajectory {
         obs: base.obs.clone(),
         states,
@@ -364,6 +373,7 @@ fn sample_back_and_forth_with_rng(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        is_clean_causal,
     })
 }
 
@@ -1050,6 +1060,7 @@ fn build_tripartite_graph(
             _ => {}
         }
     }
+    let rule_diag = CompiledPtgrs::compile(state).rule_diagnostics();
     for (v, &kind) in state.nodes().iter().enumerate() {
         let gid = hyp_offset + v;
         let f = &mut node_feats[gid];
@@ -1067,7 +1078,10 @@ fn build_tripartite_graph(
                 let rc = rule_rhs_cnt[v] as f64;
                 f[6] = lc / (lc + 2.0);
                 f[7] = rc / (rc + 2.0);
-                f[8] = f64::from(u8::from(rule_lhs_cnt[v] > 0 && rule_rhs_cnt[v] > 0));
+                let is_compiled = rule_diag.contains_key(&v);
+                let matches_seed = rule_diag.get(&v).copied().unwrap_or(false);
+                f[8] = f64::from(u8::from(is_compiled));
+                f[9] = f64::from(u8::from(matches_seed));
             }
             NodeKind::Conc(_) | NodeKind::Var => {
                 if kind == NodeKind::Var {
@@ -1377,7 +1391,6 @@ impl PairRelationContext {
             weak_comp,
         }
     }
-
     fn edge_pair_features(&self, state: &HypothesisGraph, edge: Edge) -> Vec<f64> {
         let mut f = vec![0.0; PAIR_FEAT_DIM];
         let ku = state.nodes()[edge.src];
@@ -1421,6 +1434,7 @@ impl PairRelationContext {
             }
             EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => {}
         }
+        f[10] = 1.0;
         f
     }
 }
@@ -1498,7 +1512,7 @@ impl RelationalBackbone {
             init_vec(&mut params, s, &mut rng, 0.5);
         }
         params[layout.pf_fam_b.offset + 3] = -2.2;
-        params[layout.pf_fam_b.offset + 2] = -1.5; 
+        params[layout.pf_fam_b.offset + 2] = -2.0;
         params[layout.flow_b2.offset] = 0.0;
         Ok(Self {
             cfg,
@@ -1979,6 +1993,7 @@ pub struct AbductiveTrajectory {
     pub actions: Vec<ForwardAction>,
     pub log_phi_sharp: f64,
     pub terminal_residual_norm: f64,
+    pub is_clean_causal: bool,
 }
 fn canonical_forward_equivalence_indices(
     state: &HypothesisGraph,
@@ -2137,12 +2152,44 @@ fn effective_residual_norm(obs: &ObservationGraph, residual_norm: f64) -> f64 {
     let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
     residual_norm.min(max_eff_res)
 }
-
+fn forward_looking_energy(
+    state: &HypothesisGraph,
+    obs: &ObservationGraph,
+    res: &ResidualGraph,
+    ref_cfg: RefutationConfig,
+) -> f64 {
+    let eff_res = effective_residual_norm(obs, res.norm);
+    let complexity = compute_structural_complexity(
+        state,
+        usize::from(res.summary.exec_warning),
+        ref_cfg.parsimony,
+    );
+    let non_gen = if res.summary.exec_steps == 0 {
+        ref_cfg.non_generative_penalty
+    } else {
+        0.0
+    };
+    let gen_bonus = if res.summary.exec_steps > 0 {
+        let seed_nodes = (1..state.node_count())
+            .filter(|&v| state.membership(v) == Some(Block::Seed))
+            .count();
+        if seed_nodes <= obs.node_count() {
+            let gen_frac = (res.summary.rule_generated_nodes as f64)
+                / (res.summary.predicted_nodes.max(1) as f64);
+            (ref_cfg.beta * 0.55) * gen_frac / (1.0 + res.norm)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
+    -ref_cfg.alpha * eff_res - ref_cfg.lambda * complexity - non_gen + gen_bonus
+}
 pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
     traj: &AbductiveTrajectory,
     subtb_lambda: f64,
-    fl_alpha: f64,
+    ref_cfg: RefutationConfig,
     loss_scale: f64,
     param_grads: &mut [f64],
 ) -> f64 {
@@ -2156,11 +2203,11 @@ pub fn subtb_loss_and_accumulate_grad(
     let mut log_pf: Vec<TapeNode> = Vec::with_capacity(m);
     let mut log_pb: Vec<TapeNode> = Vec::with_capacity(m - 1);
     let energies: Vec<f64> = traj
-        .residuals
+        .states
         .iter()
-        .map(|r| -fl_alpha * effective_residual_norm(&traj.obs, r.norm))
+        .zip(traj.residuals.iter())
+        .map(|(s, r)| forward_looking_energy(s, &traj.obs, r, ref_cfg))
         .collect();
-
     for t in 0..m {
         let state = &traj.states[t];
         let residual = &traj.residuals[t];
@@ -2256,7 +2303,7 @@ pub fn eval_subtb_loss(
         backbone,
         traj,
         subtb_lambda,
-        RefutationConfig::default().alpha,
+        RefutationConfig::default(),
         1.0,
         &mut scratch,
     )
@@ -2374,8 +2421,7 @@ impl TrajectoryReplayBuffer {
         }
         self.recent.push_back(traj.clone());
 
-        // Piste dédiée aux vraies explications causales (log_phi > 0 => règle nécessaire validée)
-        if traj.log_phi_sharp > 0.0 && traj.terminal_residual_norm <= 1e-9 {
+        if traj.is_clean_causal {
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
                 if traj.log_phi_sharp > ex.log_phi_sharp {
                     *ex = traj.clone();
@@ -2528,7 +2574,7 @@ impl Default for SubTbTrainConfig {
             replay_samples_per_step: 2,
             use_back_and_forth: true,
             back_and_forth_steps: 8,
-            ls_iterations: 4,
+            ls_iterations: 6,
             ls_proposals_per_iter: 2,
             ls_metropolis_temp: 1.5,
             refutation_cfg: RefutationConfig::default(),
@@ -2603,7 +2649,7 @@ impl SubTbTrainer {
                 t_seed,
             );
             self.replay.push(tempered.clone());
-            
+
             let traj_is_verbatim =
                 traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp <= 0.0;
             let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
@@ -2657,9 +2703,12 @@ impl SubTbTrainer {
             }
         }
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
-        if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
-            replay_seen.push(c_traj.obs.clone());
-            trajectories.push(c_traj);
+        let causal_p = (self.replay.causal_len() as f64 / 5.0).min(0.85);
+        if causal_p > 0.0 && self.rng.next_f64() < causal_p {
+            if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
+                replay_seen.push(c_traj.obs.clone());
+                trajectories.push(c_traj);
+            }
         }
         for _ in 0..self.cfg.replay_samples_per_step {
             for _attempt in 0..4 {
@@ -2694,7 +2743,7 @@ impl SubTbTrainer {
                 backbone,
                 traj,
                 self.cfg.subtb_lambda,
-                fl_alpha,
+                self.cfg.refutation_cfg,
                 inv_n,
                 &mut grads,
             );
