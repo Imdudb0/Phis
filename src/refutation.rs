@@ -168,13 +168,24 @@ pub fn evaluate_phi_sharp(
     let seed_nodes = (1..h.node_count())
         .filter(|&v| h.membership(v) == Some(Block::Seed))
         .count();
-    let seed_bloat = seed_nodes.saturating_sub(obs.node_count()) as f64;
+    let seed_edges = h
+        .edges()
+        .iter()
+        .filter(|e| {
+            matches!(e.kind, EdgeKind::Struct(_))
+                && h.membership(e.src) == Some(Block::Seed)
+                && h.membership(e.dst) == Some(Block::Seed)
+        })
+        .count();
+    let seed_bloat = (seed_nodes.saturating_sub(obs.node_count())
+        + seed_edges.saturating_sub(obs.edge_count())) as f64;
     let necessary_count = rule_reports
         .iter()
         .filter(|r| r.status == RuleStatus::Necessary)
         .count();
     let is_generative = outcome.steps_executed > 0
         && seed_nodes <= obs.node_count()
+        && seed_edges <= obs.edge_count()
         && outcome.termination == TerminationReason::NormalForm
         && necessary_count > 0;
     let positive_stab = if is_generative {
