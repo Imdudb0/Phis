@@ -2537,21 +2537,22 @@ impl TrajectoryReplayBuffer {
             self.recent.pop_front();
         }
         self.recent.push_back(traj.clone());
-
+        
+        let causal_cap = self.max_elite.max(128);
         if traj.is_clean_causal {
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
                 if traj.log_phi_sharp > ex.log_phi_sharp {
                     *ex = traj.clone();
                 }
-            } else if self.causal_elite.len() < self.max_elite {
+            } else if self.causal_elite.len() < causal_cap {
                 self.causal_elite.push(traj.clone());
             } else if let Some((w_idx, worst)) = self
                 .causal_elite
                 .iter()
                 .enumerate()
-                .min_by(|(_, a), (_, b)| a.log_phi_sharp.total_cmp(&b.log_phi_sharp))
+                .min_by(|(_, a), (_, b)| Self::elite_priority(a).total_cmp(&Self::elite_priority(b)))
             {
-                if traj.log_phi_sharp > worst.log_phi_sharp {
+                if Self::elite_priority(&traj) > Self::elite_priority(worst) {
                     self.causal_elite[w_idx] = traj.clone();
                 }
             }
@@ -2894,7 +2895,7 @@ impl SubTbTrainer {
         }
         let (f_start, f_end) = backbone.layout.flow_param_range;
         for g in &mut grads[f_start..f_end] {
-            *g *= 3.0;
+            *g *= 1.5;
         }
         let grad_norm = self.optimizer.step(backbone.params_mut(), &grads);
         TrainStepMetrics {
