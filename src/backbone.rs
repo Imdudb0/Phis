@@ -15,6 +15,24 @@ pub const GLOBAL_RES_DIM: usize = 5;
 pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 16; // 12 -> 16 (pont relationnel sym->sym)
 pub const NUM_CONNECT_CATS: usize = 6;
 pub const PAIR_FEAT_DIM: usize = 10;
+const NUM_PAIR_SLOTS: usize = 7;
+
+#[inline]
+fn pair_slot(state: &HypothesisGraph, edge: Edge) -> usize {
+    match edge.kind {
+        EdgeKind::SameAs => 6,
+        EdgeKind::Struct(rel) => {
+            let base = if rel == 0 { 0 } else { 3 };
+            let block_off = match state.membership(edge.src) {
+                Some(Block::Seed) | None => 0,
+                Some(Block::RuleLhs(_)) => 1,
+                Some(Block::RuleRhs(_)) => 2,
+            };
+            base + block_off
+        }
+        EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => 0,
+    }
+}
 #[inline]
 fn connect_category(kind: EdgeKind) -> usize {
     match kind {
@@ -1143,8 +1161,8 @@ struct ParamLayout {
     pf_conn_type_w: ParamMat,
     pf_conn_type_b: ParamSlice,
     pf_conn_bilin: [ParamMat; NUM_CONNECT_CATS],
-    pf_conn_pair_w: [ParamSlice; NUM_CONNECT_CATS],
-    pb_del_edge_pair_w: [ParamSlice; NUM_CONNECT_CATS],
+    pf_conn_pair_w: [ParamSlice; NUM_PAIR_SLOTS],
+    pb_del_edge_pair_w: [ParamSlice; NUM_PAIR_SLOTS],
     pf_abs_w: ParamSlice,
     pf_abs_b: ParamSlice,
     pb_fam_w: ParamMat,
@@ -1270,9 +1288,12 @@ impl ParamLayout {
 struct PairRelationContext {
     obs_rel_counts: BTreeMap<(SymbolId, SymbolId, u8), usize>,
     missing_rel_set: BTreeSet<(SymbolId, SymbolId, u8)>,
+    seed_rel_set: BTreeSet<(SymbolId, SymbolId, u8)>,
+    lhs_rel_set: BTreeSet<(SymbolId, SymbolId, u8)>,
     max_obs_edge_count: f64,
     struct_out_deg: Vec<usize>,
     struct_in_deg: Vec<usize>,
+    weak_comp: Vec<usize>,
 }
 
 impl PairRelationContext {
@@ -1303,18 +1324,57 @@ impl PairRelationContext {
         let n = state.node_count();
         let mut struct_out_deg = vec![0usize; n];
         let mut struct_in_deg = vec![0usize; n];
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut seed_rel_set: BTreeSet<(SymbolId, SymbolId, u8)> = BTreeSet::new();
+        let mut lhs_rel_set: BTreeSet<(SymbolId, SymbolId, u8)> = BTreeSet::new();
         for &e in state.edges() {
-            if matches!(e.kind, EdgeKind::Struct(_)) {
+            if let EdgeKind::Struct(rel) = e.kind {
                 struct_out_deg[e.src] += 1;
                 struct_in_deg[e.dst] += 1;
+                adj[e.src].push(e.dst);
+                adj[e.dst].push(e.src);
+                if let (NodeKind::Conc(su), NodeKind::Conc(sv)) =
+                    (state.nodes()[e.src], state.nodes()[e.dst])
+                {
+                    match state.membership(e.src) {
+                        Some(Block::Seed) => {
+                            seed_rel_set.insert((su, sv, rel));
+                        }
+                        Some(Block::RuleLhs(_)) => {
+                            lhs_rel_set.insert((su, sv, rel));
+                        }
+                        Some(Block::RuleRhs(_)) | None => {}
+                    }
+                }
             }
+        }
+        let mut weak_comp = vec![usize::MAX; n];
+        let mut next_comp = 0usize;
+        for start in 0..n {
+            if weak_comp[start] != usize::MAX {
+                continue;
+            }
+            weak_comp[start] = next_comp;
+            let mut stack = vec![start];
+            while let Some(u) = stack.pop() {
+                for &v in &adj[u] {
+                    if weak_comp[v] == usize::MAX {
+                        weak_comp[v] = next_comp;
+                        stack.push(v);
+                    }
+                }
+            }
+            next_comp += 1;
         }
         Self {
             obs_rel_counts,
             missing_rel_set,
+            seed_rel_set,
+            lhs_rel_set,
             max_obs_edge_count: max_cnt as f64,
             struct_out_deg,
             struct_in_deg,
+            weak_comp,
         }
     }
 
@@ -1332,6 +1392,8 @@ impl PairRelationContext {
                 f[0] = (fwd / self.max_obs_edge_count).min(1.0);
                 f[1] = f64::from(u8::from(self.missing_rel_set.contains(&(su, sv, rel))));
                 f[2] = (rev / self.max_obs_edge_count).min(1.0);
+                f[7] = f64::from(u8::from(self.seed_rel_set.contains(&(su, sv, rel))));
+                f[8] = f64::from(u8::from(self.lhs_rel_set.contains(&(su, sv, rel))));
             }
         }
         match edge.kind {
@@ -1344,12 +1406,9 @@ impl PairRelationContext {
                 let id = self.struct_in_deg[edge.dst] as f64;
                 f[5] = od / (od + 1.0);
                 f[6] = id / (id + 1.0);
-                match state.membership(edge.src) {
-                    Some(Block::Seed) => f[7] = 1.0,
-                    Some(Block::RuleLhs(_)) => f[8] = 1.0,
-                    Some(Block::RuleRhs(_)) => f[9] = 1.0,
-                    None => {}
-                }
+                f[9] = f64::from(u8::from(
+                    self.weak_comp[edge.src] == self.weak_comp[edge.dst],
+                ));
             }
             EdgeKind::SameAs => {
                 let cross = matches!(
@@ -1365,7 +1424,6 @@ impl PairRelationContext {
         f
     }
 }
-
 struct EncodedState {
     hyp_nodes: Vec<TapeNode>,
     sym_nodes: Vec<TapeNode>,
@@ -1663,6 +1721,8 @@ impl RelationalBackbone {
             }
         }
         if let Some(lp_fam1) = fam_lp[1] {
+            let pair_ws: [TapeNode; NUM_PAIR_SLOTS] =
+                std::array::from_fn(|i| tape.param(&self.params, self.layout.pf_conn_pair_w[i]));
             let mut by_cat: [Vec<(usize, Edge)>; NUM_CONNECT_CATS] =
                 std::array::from_fn(|_| Vec::new());
             for (orig_idx, &edge) in mask.connect_edges.iter().enumerate() {
@@ -1698,7 +1758,7 @@ impl RelationalBackbone {
                             enc.hyp_nodes[edge.dst],
                         );
                         let pf = tape.const_vec(enc.pair_ctx.edge_pair_features(state, edge));
-                        let pair_term = tape.dot(w_pair, pf);
+                        let pair_term = tape.dot(pair_ws[pair_slot(state, edge)], pf);
                         tape.add(bil, pair_term)
                     })
                     .collect();
@@ -1783,6 +1843,8 @@ impl RelationalBackbone {
                 action_log_probs.push(tape.add(lp_fam0, lp_i));
             }
         }
+        let pair_ws: [TapeNode; NUM_PAIR_SLOTS] = std::array::from_fn(|i| tape.param(&self.params, self.layout.pb_del_edge_pair_w[i]));
+
         if let Some(lp_fam1) = fam_lp[1] {
             let b_all = tape.param(&self.params, self.layout.pb_del_edge_b);
             let mut scores = Vec::new();
@@ -1797,7 +1859,7 @@ impl RelationalBackbone {
                     );
                     let w_pair = tape.param(&self.params, self.layout.pb_del_edge_pair_w[cat]);
                     let pf = tape.const_vec(enc.pair_ctx.edge_pair_features(state, edge));
-                    let pair_term = tape.dot(w_pair, pf);
+                    let pair_term = tape.dot(pair_ws[pair_slot(state, edge)], pf);
                     let bil_pair = tape.add(bil, pair_term);
                     let b_cat = tape.index(b_all, cat);
                     scores.push(tape.add(bil_pair, b_cat));
@@ -2280,6 +2342,7 @@ pub fn sample_trajectory_with_guide(
 pub struct TrajectoryReplayBuffer {
     max_elite: usize,
     max_recent: usize,
+    causal_elite: Vec<AbductiveTrajectory>,
     elite: Vec<AbductiveTrajectory>,
     recent: VecDeque<AbductiveTrajectory>,
 }
@@ -2288,6 +2351,7 @@ impl TrajectoryReplayBuffer {
         Self {
             max_elite: max_elite.max(1),
             max_recent: max_recent.max(1),
+            causal_elite: Vec::new(),
             elite: Vec::new(),
             recent: VecDeque::new(),
         }
@@ -2295,19 +2359,41 @@ impl TrajectoryReplayBuffer {
     pub fn len(&self) -> usize {
         self.elite.len() + self.recent.len()
     }
+    pub fn causal_len(&self) -> usize {
+        self.causal_elite.len()
+    }
     pub fn is_empty(&self) -> bool {
         self.elite.is_empty() && self.recent.is_empty()
     }
     fn elite_priority(t: &AbductiveTrajectory) -> f64 {
         t.log_phi_sharp + 0.5 * (t.obs.node_count() as f64)
     }
-
     pub fn push(&mut self, traj: AbductiveTrajectory) {
         if self.recent.len() >= self.max_recent {
             self.recent.pop_front();
         }
         self.recent.push_back(traj.clone());
-        // Déduplication par observation : garde la meilleure trajectoire trouvée pour chaque E.
+
+        // Piste dédiée aux vraies explications causales (log_phi > 0 => règle nécessaire validée)
+        if traj.log_phi_sharp > 0.0 && traj.terminal_residual_norm <= 1e-9 {
+            if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
+                if traj.log_phi_sharp > ex.log_phi_sharp {
+                    *ex = traj.clone();
+                }
+            } else if self.causal_elite.len() < self.max_elite {
+                self.causal_elite.push(traj.clone());
+            } else if let Some((w_idx, worst)) = self
+                .causal_elite
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a.log_phi_sharp.total_cmp(&b.log_phi_sharp))
+            {
+                if traj.log_phi_sharp > worst.log_phi_sharp {
+                    self.causal_elite[w_idx] = traj.clone();
+                }
+            }
+        }
+
         if let Some(existing) = self.elite.iter_mut().find(|e| e.obs == traj.obs) {
             if traj.log_phi_sharp > existing.log_phi_sharp {
                 *existing = traj;
@@ -2330,6 +2416,13 @@ impl TrajectoryReplayBuffer {
         self.elite
             .sort_by(|a, b| Self::elite_priority(b).total_cmp(&Self::elite_priority(a)));
     }
+    fn sample_causal(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        if self.causal_elite.is_empty() {
+            return None;
+        }
+        let idx = (rng.next_u64() as usize) % self.causal_elite.len();
+        Some(&self.causal_elite[idx])
+    }
     fn sample(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
         if self.is_empty() {
             return None;
@@ -2337,7 +2430,7 @@ impl TrajectoryReplayBuffer {
         let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.5);
         if use_elite {
             let lps: Vec<f64> = self.elite.iter().map(|t| t.log_phi_sharp).collect();
-            let idx = sample_from_log_probs(&lps, 8.0, 0.35, rng);
+            let idx = sample_from_log_probs(&lps, 6.0, 0.25, rng);
             Some(&self.elite[idx])
         } else {
             let idx = (rng.next_u64() as usize) % self.recent.len();
@@ -2463,6 +2556,7 @@ impl SubTbTrainer {
             rng: SplitMix64::new(seed),
         }
     }
+    pub fn causal_replay_len(&self) -> usize { self.replay.causal_len() }
     pub fn replay_len(&self) -> usize {
         self.replay.len()
     }
@@ -2480,7 +2574,7 @@ impl SubTbTrainer {
         assert!(!batch.is_empty(), "Le batch d'entraînement ne peut pas être vide");
         let mut trajectories =
             Vec::with_capacity(2 * batch.len() + self.cfg.replay_samples_per_step + 1);
-            
+
         for sample in batch {
             // 1) Trajectoire on-policy pure
             let s_seed = self.rng.next_u64();
@@ -2509,8 +2603,10 @@ impl SubTbTrainer {
                 t_seed,
             );
             self.replay.push(tempered.clone());
-
-            let seed_for_ls = if tempered.log_phi_sharp > traj.log_phi_sharp {
+            
+            let traj_is_verbatim =
+                traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp <= 0.0;
+            let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
                 &tempered
             } else {
                 &traj
@@ -2561,6 +2657,10 @@ impl SubTbTrainer {
             }
         }
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
+        if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
+            replay_seen.push(c_traj.obs.clone());
+            trajectories.push(c_traj);
+        }
         for _ in 0..self.cfg.replay_samples_per_step {
             for _attempt in 0..4 {
                 if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
