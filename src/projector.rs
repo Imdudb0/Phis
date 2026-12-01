@@ -8,6 +8,7 @@ pub struct ObsEdge {
     pub dst: NodeId,
     pub rel: RelId,
 }
+
 impl ObsEdge {
     #[inline]
     pub const fn new(src: NodeId, dst: NodeId, rel: RelId) -> Self {
@@ -20,6 +21,7 @@ pub struct ObservationGraph {
     pub nodes: Vec<SymbolId>,
     pub edges: BTreeSet<ObsEdge>,
 }
+
 impl ObservationGraph {
     pub fn empty() -> Self {
         Self {
@@ -27,6 +29,7 @@ impl ObservationGraph {
             edges: BTreeSet::new(),
         }
     }
+
     pub fn new(nodes: Vec<SymbolId>, edges: impl IntoIterator<Item = ObsEdge>) -> Self {
         let mut set = BTreeSet::new();
         for e in edges {
@@ -35,6 +38,7 @@ impl ObservationGraph {
         }
         Self { nodes, edges: set }
     }
+
     pub fn from_bytes(bytes: &[u8]) -> Self {
         let mut edges = BTreeSet::new();
         for i in 0..bytes.len().saturating_sub(1) {
@@ -45,14 +49,17 @@ impl ObservationGraph {
             edges,
         }
     }
+
     #[inline]
     pub fn node_count(&self) -> usize {
         self.nodes.len()
     }
+
     #[inline]
     pub fn edge_count(&self) -> usize {
         self.edges.len()
     }
+
     pub fn alphabet(&self) -> Vec<SymbolId> {
         let mut alpha = self.nodes.clone();
         alpha.sort_unstable();
@@ -62,27 +69,10 @@ impl ObservationGraph {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum NodeOrigin {
+pub enum ElementProvenance {
     Seed,
     RuleConc { rule_node: NodeId },
     RuleVar { rule_node: NodeId, var_class: usize },
-}
-impl NodeOrigin {
-    #[inline]
-    pub fn is_from_rule(self) -> bool {
-        !matches!(self, NodeOrigin::Seed)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum EdgeOrigin {
-    Seed,
-    RuleConc { rule_node: NodeId },
-    RuleVar {
-        rule_node: NodeId,
-        var_a: usize,
-        var_b: Option<usize>,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -90,6 +80,7 @@ enum PatternAtom {
     Conc(SymbolId),
     Var(usize),
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct CompiledPattern {
     atoms: Vec<PatternAtom>,
@@ -97,6 +88,7 @@ struct CompiledPattern {
     entries: Vec<usize>,
     exits: Vec<usize>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct CompiledRule {
     rule_node: NodeId,
@@ -104,12 +96,14 @@ struct CompiledRule {
     rhs: CompiledPattern,
     rhs_var_positions: BTreeMap<usize, Vec<usize>>,
 }
+
 #[derive(Clone, Debug)]
 pub struct CompiledPtgrs {
     seed: ObservationGraph,
     rules: Vec<CompiledRule>,
     pub skipped_rules: usize,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProjectorConfig {
     pub max_steps: usize,
@@ -117,6 +111,7 @@ pub struct ProjectorConfig {
     pub max_edges: usize,
     pub stop_on_cycle: bool,
 }
+
 impl Default for ProjectorConfig {
     fn default() -> Self {
         Self {
@@ -127,6 +122,7 @@ impl Default for ProjectorConfig {
         }
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminationReason {
     NormalForm,
@@ -135,13 +131,16 @@ pub enum TerminationReason {
     MaxNodesReached,
     MaxEdgesReached,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectionOutcome {
     pub predicted: ObservationGraph,
-    pub node_origins: Vec<NodeOrigin>,
-    pub edge_origins: BTreeMap<ObsEdge, EdgeOrigin>,
-    pub rule_applications: BTreeMap<NodeId, usize>,
-    pub var_distinct_bindings: BTreeMap<(NodeId, usize), usize>,
+    pub node_origin_from_rule: Vec<bool>,
+    pub node_provenance: Vec<ElementProvenance>,
+    pub edge_provenance: BTreeMap<ObsEdge, ElementProvenance>,
+    pub rule_fire_counts: BTreeMap<NodeId, usize>,
+    pub var_distinct_bindings: BTreeMap<(NodeId, usize), BTreeSet<SymbolId>>,
+    pub active_rule_nodes: BTreeSet<NodeId>,
     pub steps_executed: usize,
     pub skipped_rules: usize,
     pub termination: TerminationReason,
@@ -150,12 +149,14 @@ pub struct ProjectionOutcome {
 struct DisjointSet {
     parent: Vec<usize>,
 }
+
 impl DisjointSet {
     fn new(n: usize) -> Self {
         Self {
             parent: (0..n).collect(),
         }
     }
+
     fn find(&mut self, mut x: usize) -> usize {
         while self.parent[x] != x {
             let p = self.parent[x];
@@ -164,6 +165,7 @@ impl DisjointSet {
         }
         x
     }
+
     fn union(&mut self, a: usize, b: usize) {
         let ra = self.find(a);
         let rb = self.find(b);
@@ -229,11 +231,23 @@ impl CompiledPtgrs {
         self.rules.iter().any(|r| r.rule_node == rule_id)
     }
 
+    #[inline]
+    pub fn compiled_rule_count(&self) -> usize {
+        self.rules.len()
+    }
+
+    pub fn has_any_var_rule(&self) -> bool {
+        self.rules.iter().any(|r| !r.rhs_var_positions.is_empty())
+    }
+
     pub fn concrete_symbols(&self) -> BTreeSet<SymbolId> {
-        let mut syms: BTreeSet<SymbolId> = self.seed.nodes.iter().copied().collect();
+        let mut syms = BTreeSet::new();
+        for &s in &self.seed.nodes {
+            syms.insert(s);
+        }
         for rule in &self.rules {
-            for atom in rule.lhs.atoms.iter().chain(rule.rhs.atoms.iter()) {
-                if let PatternAtom::Conc(c) = *atom {
+            for &atom in rule.lhs.atoms.iter().chain(rule.rhs.atoms.iter()) {
+                if let PatternAtom::Conc(c) = atom {
                     syms.insert(c);
                 }
             }
@@ -407,98 +421,157 @@ impl CompiledPtgrs {
     }
 
     pub fn execute(&self, cfg: ProjectorConfig) -> ProjectionOutcome {
-        self.execute_with_seed(self.seed.clone(), cfg)
+        self.execute_internal(&self.seed, None, cfg)
     }
 
-    pub fn execute_with_seed(&self, seed: ObservationGraph, cfg: ProjectorConfig) -> ProjectionOutcome {
-        let mut host = seed;
-        let mut node_origins = vec![NodeOrigin::Seed; host.node_count()];
-        let mut edge_origins: BTreeMap<ObsEdge, EdgeOrigin> = host
+    pub fn execute_with_seed(
+        &self,
+        custom_seed: &ObservationGraph,
+        cfg: ProjectorConfig,
+    ) -> ProjectionOutcome {
+        self.execute_internal(custom_seed, None, cfg)
+    }
+
+    pub fn execute_without_rule(
+        &self,
+        drop_rule: NodeId,
+        cfg: ProjectorConfig,
+    ) -> ProjectionOutcome {
+        self.execute_internal(&self.seed, Some(drop_rule), cfg)
+    }
+
+    pub fn execute_seed_only(&self) -> ProjectionOutcome {
+        let n = self.seed.node_count();
+        let edge_provenance = self
+            .seed
             .edges
             .iter()
-            .map(|&e| (e, EdgeOrigin::Seed))
+            .map(|&e| (e, ElementProvenance::Seed))
             .collect();
-        let mut rule_applications: BTreeMap<NodeId, usize> = BTreeMap::new();
-        let mut var_bindings_seen: BTreeMap<(NodeId, usize), BTreeSet<SymbolId>> = BTreeMap::new();
+        ProjectionOutcome {
+            predicted: self.seed.clone(),
+            node_origin_from_rule: vec![false; n],
+            node_provenance: vec![ElementProvenance::Seed; n],
+            edge_provenance,
+            rule_fire_counts: BTreeMap::new(),
+            var_distinct_bindings: BTreeMap::new(),
+            active_rule_nodes: BTreeSet::new(),
+            steps_executed: 0,
+            skipped_rules: self.skipped_rules,
+            termination: TerminationReason::NormalForm,
+        }
+    }
 
-        let finalize_vars = |seen: BTreeMap<(NodeId, usize), BTreeSet<SymbolId>>| -> BTreeMap<(NodeId, usize), usize> {
-            seen.into_iter().map(|(k, s)| (k, s.len())).collect()
-        };
+    fn execute_internal(
+        &self,
+        custom_seed: &ObservationGraph,
+        drop_rule: Option<NodeId>,
+        cfg: ProjectorConfig,
+    ) -> ProjectionOutcome {
+        let mut host = custom_seed.clone();
+        let mut node_origin_from_rule = vec![false; host.node_count()];
+        let mut node_provenance = vec![ElementProvenance::Seed; host.node_count()];
+        let mut edge_provenance: BTreeMap<ObsEdge, ElementProvenance> = host
+            .edges
+            .iter()
+            .map(|&e| (e, ElementProvenance::Seed))
+            .collect();
+        let mut rule_fire_counts: BTreeMap<NodeId, usize> = BTreeMap::new();
+        let mut var_distinct_bindings: BTreeMap<(NodeId, usize), BTreeSet<SymbolId>> =
+            BTreeMap::new();
 
         if host.node_count() > cfg.max_nodes {
             return ProjectionOutcome {
                 predicted: host,
-                node_origins,
-                edge_origins,
-                rule_applications,
-                var_distinct_bindings: finalize_vars(var_bindings_seen),
+                node_origin_from_rule,
+                node_provenance,
+                edge_provenance,
+                rule_fire_counts,
+                var_distinct_bindings,
+                active_rule_nodes: BTreeSet::new(),
                 steps_executed: 0,
                 skipped_rules: self.skipped_rules,
                 termination: TerminationReason::MaxNodesReached,
             };
         }
+
         let mut visited: BTreeSet<ObservationGraph> = BTreeSet::new();
         if cfg.stop_on_cycle {
             visited.insert(host.clone());
         }
+
         let mut steps = 0usize;
         while steps < cfg.max_steps {
             let mut applied = false;
             for rule in &self.rules {
+                if drop_rule == Some(rule.rule_node) {
+                    continue;
+                }
                 if let Some((mapping, bindings)) = find_first_match(&host, &rule.lhs) {
                     let projected_size =
                         host.node_count() - rule.lhs.atoms.len() + rule.rhs.atoms.len();
                     if projected_size > cfg.max_nodes {
+                        let active_rule_nodes = rule_fire_counts.keys().copied().collect();
                         return ProjectionOutcome {
                             predicted: host,
-                            node_origins,
-                            edge_origins,
-                            rule_applications,
-                            var_distinct_bindings: finalize_vars(var_bindings_seen),
+                            node_origin_from_rule,
+                            node_provenance,
+                            edge_provenance,
+                            rule_fire_counts,
+                            var_distinct_bindings,
+                            active_rule_nodes,
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::MaxNodesReached,
                         };
                     }
-                    let (next_host, next_node_origins, next_edge_origins) = apply_rewrite(
+                    let (next_host, next_origins, next_node_prov, next_edge_prov) = apply_rewrite(
                         &host,
-                        &node_origins,
-                        &edge_origins,
+                        &node_origin_from_rule,
+                        &node_provenance,
+                        &edge_provenance,
                         rule,
                         &mapping,
                         &bindings,
                     );
                     if next_host.edge_count() > cfg.max_edges {
+                        let active_rule_nodes = rule_fire_counts.keys().copied().collect();
                         return ProjectionOutcome {
                             predicted: host,
-                            node_origins,
-                            edge_origins,
-                            rule_applications,
-                            var_distinct_bindings: finalize_vars(var_bindings_seen),
+                            node_origin_from_rule,
+                            node_provenance,
+                            edge_provenance,
+                            rule_fire_counts,
+                            var_distinct_bindings,
+                            active_rule_nodes,
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::MaxEdgesReached,
                         };
                     }
-                    host = next_host;
-                    node_origins = next_node_origins;
-                    edge_origins = next_edge_origins;
-                    *rule_applications.entry(rule.rule_node).or_insert(0) += 1;
+                    *rule_fire_counts.entry(rule.rule_node).or_insert(0) += 1;
                     for (&cid, &sym) in &bindings {
-                        var_bindings_seen
+                        var_distinct_bindings
                             .entry((rule.rule_node, cid))
                             .or_default()
                             .insert(sym);
                     }
+                    host = next_host;
+                    node_origin_from_rule = next_origins;
+                    node_provenance = next_node_prov;
+                    edge_provenance = next_edge_prov;
                     steps += 1;
                     applied = true;
                     if cfg.stop_on_cycle && !visited.insert(host.clone()) {
+                        let active_rule_nodes = rule_fire_counts.keys().copied().collect();
                         return ProjectionOutcome {
                             predicted: host,
-                            node_origins,
-                            edge_origins,
-                            rule_applications,
-                            var_distinct_bindings: finalize_vars(var_bindings_seen),
+                            node_origin_from_rule,
+                            node_provenance,
+                            edge_provenance,
+                            rule_fire_counts,
+                            var_distinct_bindings,
+                            active_rule_nodes,
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::CycleDetected,
@@ -508,24 +581,30 @@ impl CompiledPtgrs {
                 }
             }
             if !applied {
+                let active_rule_nodes = rule_fire_counts.keys().copied().collect();
                 return ProjectionOutcome {
                     predicted: host,
-                    node_origins,
-                    edge_origins,
-                    rule_applications,
-                    var_distinct_bindings: finalize_vars(var_bindings_seen),
+                    node_origin_from_rule,
+                    node_provenance,
+                    edge_provenance,
+                    rule_fire_counts,
+                    var_distinct_bindings,
+                    active_rule_nodes,
                     steps_executed: steps,
                     skipped_rules: self.skipped_rules,
                     termination: TerminationReason::NormalForm,
                 };
             }
         }
+        let active_rule_nodes = rule_fire_counts.keys().copied().collect();
         ProjectionOutcome {
             predicted: host,
-            node_origins,
-            edge_origins,
-            rule_applications,
-            var_distinct_bindings: finalize_vars(var_bindings_seen),
+            node_origin_from_rule,
+            node_provenance,
+            edge_provenance,
+            rule_fire_counts,
+            var_distinct_bindings,
+            active_rule_nodes,
             steps_executed: steps,
             skipped_rules: self.skipped_rules,
             termination: TerminationReason::MaxStepsReached,
@@ -633,14 +712,21 @@ fn backtrack_match(
     false
 }
 
+#[allow(clippy::type_complexity)]
 fn apply_rewrite(
     host: &ObservationGraph,
-    node_origins: &[NodeOrigin],
-    edge_origins: &BTreeMap<ObsEdge, EdgeOrigin>,
+    origins: &[bool],
+    node_prov: &[ElementProvenance],
+    edge_prov: &BTreeMap<ObsEdge, ElementProvenance>,
     rule: &CompiledRule,
     mapping: &[NodeId],
     bindings: &BTreeMap<usize, SymbolId>,
-) -> (ObservationGraph, Vec<NodeOrigin>, BTreeMap<ObsEdge, EdgeOrigin>) {
+) -> (
+    ObservationGraph,
+    Vec<bool>,
+    Vec<ElementProvenance>,
+    BTreeMap<ObsEdge, ElementProvenance>,
+) {
     let n = host.node_count();
     let mut host_to_lhs: Vec<Option<usize>> = vec![None; n];
     for (lhs_idx, &h_node) in mapping.iter().enumerate() {
@@ -648,13 +734,15 @@ fn apply_rewrite(
     }
     let cap = n - mapping.len() + rule.rhs.atoms.len();
     let mut new_nodes: Vec<SymbolId> = Vec::with_capacity(cap);
-    let mut new_node_origins: Vec<NodeOrigin> = Vec::with_capacity(cap);
+    let mut new_origins: Vec<bool> = Vec::with_capacity(cap);
+    let mut new_node_prov: Vec<ElementProvenance> = Vec::with_capacity(cap);
     let mut old_to_new: Vec<Option<NodeId>> = vec![None; n];
     for (h_node, &sym) in host.nodes.iter().enumerate() {
         if host_to_lhs[h_node].is_none() {
             old_to_new[h_node] = Some(new_nodes.len());
             new_nodes.push(sym);
-            new_node_origins.push(node_origins[h_node]);
+            new_origins.push(origins[h_node]);
+            new_node_prov.push(node_prov[h_node]);
         }
     }
     let rhs_offset = new_nodes.len();
@@ -662,13 +750,15 @@ fn apply_rewrite(
         match *atom {
             PatternAtom::Conc(c) => {
                 new_nodes.push(c);
-                new_node_origins.push(NodeOrigin::RuleConc {
+                new_origins.push(true);
+                new_node_prov.push(ElementProvenance::RuleConc {
                     rule_node: rule.rule_node,
                 });
             }
             PatternAtom::Var(cid) => {
                 new_nodes.push(bindings[&cid]);
-                new_node_origins.push(NodeOrigin::RuleVar {
+                new_origins.push(true);
+                new_node_prov.push(ElementProvenance::RuleVar {
                     rule_node: rule.rule_node,
                     var_class: cid,
                 });
@@ -676,38 +766,37 @@ fn apply_rewrite(
         }
     }
     let mut new_edges: BTreeSet<ObsEdge> = BTreeSet::new();
-    let mut new_edge_origins: BTreeMap<ObsEdge, EdgeOrigin> = BTreeMap::new();
+    let mut new_edge_prov: BTreeMap<ObsEdge, ElementProvenance> = BTreeMap::new();
     for e in &rule.rhs.edges {
         let ne = ObsEdge::new(rhs_offset + e.src, rhs_offset + e.dst, e.rel);
-        let origin = match (rule.rhs.atoms[e.src], rule.rhs.atoms[e.dst]) {
-            (PatternAtom::Var(a), PatternAtom::Var(b)) => EdgeOrigin::RuleVar {
-                rule_node: rule.rule_node,
-                var_a: a,
-                var_b: Some(b),
-            },
-            (PatternAtom::Var(a), _) | (_, PatternAtom::Var(a)) => EdgeOrigin::RuleVar {
-                rule_node: rule.rule_node,
-                var_a: a,
-                var_b: None,
-            },
-            (PatternAtom::Conc(_), PatternAtom::Conc(_)) => EdgeOrigin::RuleConc {
+        let prov = match (rule.rhs.atoms[e.src], rule.rhs.atoms[e.dst]) {
+            (PatternAtom::Var(cid), _) | (_, PatternAtom::Var(cid)) => {
+                ElementProvenance::RuleVar {
+                    rule_node: rule.rule_node,
+                    var_class: cid,
+                }
+            }
+            _ => ElementProvenance::RuleConc {
                 rule_node: rule.rule_node,
             },
         };
         new_edges.insert(ne);
-        new_edge_origins.insert(ne, origin);
+        new_edge_prov.insert(ne, prov);
     }
     let lhs_entry_set: BTreeSet<usize> = rule.lhs.entries.iter().copied().collect();
     let lhs_exit_set: BTreeSet<usize> = rule.lhs.exits.iter().copied().collect();
     for &e in &host.edges {
-        let prev_origin = edge_origins.get(&e).copied().unwrap_or(EdgeOrigin::Seed);
+        let old_p = edge_prov
+            .get(&e)
+            .copied()
+            .unwrap_or(ElementProvenance::Seed);
         match (host_to_lhs[e.src], host_to_lhs[e.dst]) {
             (None, None) => {
                 let ns = old_to_new[e.src].unwrap();
                 let nd = old_to_new[e.dst].unwrap();
                 let ne = ObsEdge::new(ns, nd, e.rel);
                 new_edges.insert(ne);
-                new_edge_origins.entry(ne).or_insert(prev_origin);
+                new_edge_prov.entry(ne).or_insert(old_p);
             }
             (Some(_), Some(_)) => {}
             (None, Some(lhs_idx)) => {
@@ -719,7 +808,7 @@ fn apply_rewrite(
                 for &rhs_idx in targets {
                     let ne = ObsEdge::new(ns, rhs_offset + rhs_idx, e.rel);
                     new_edges.insert(ne);
-                    new_edge_origins.entry(ne).or_insert(prev_origin);
+                    new_edge_prov.entry(ne).or_insert(old_p);
                 }
             }
             (Some(lhs_idx), None) => {
@@ -731,7 +820,7 @@ fn apply_rewrite(
                 for &rhs_idx in sources {
                     let ne = ObsEdge::new(rhs_offset + rhs_idx, nd, e.rel);
                     new_edges.insert(ne);
-                    new_edge_origins.entry(ne).or_insert(prev_origin);
+                    new_edge_prov.entry(ne).or_insert(old_p);
                 }
             }
         }
@@ -741,8 +830,9 @@ fn apply_rewrite(
             nodes: new_nodes,
             edges: new_edges,
         },
-        new_node_origins,
-        new_edge_origins,
+        new_origins,
+        new_node_prov,
+        new_edge_prov,
     )
 }
 
@@ -791,6 +881,7 @@ pub struct ResidualWeights {
     pub excess_edge: f64,
     pub conflict_edge: f64,
 }
+
 impl Default for ResidualWeights {
     fn default() -> Self {
         Self {
@@ -812,12 +903,14 @@ pub enum NodeAlignmentStatus {
         predicted: SymbolId,
     },
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AlignedNode {
     pub obs_node: NodeId,
     pub pred_node: NodeId,
     pub status: NodeAlignmentStatus,
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResidualEdgeKind {
     Matched(RelId),
@@ -828,13 +921,15 @@ pub enum ResidualEdgeKind {
         predicted_rel: RelId,
     },
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResidualEdge {
     pub kind: ResidualEdgeKind,
     pub obs_endpoints: Option<(NodeId, NodeId)>,
     pub pred_endpoints: Option<(NodeId, NodeId)>,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ResidualSummary {
     pub matched_nodes: usize,
     pub missing_nodes: usize,
@@ -848,8 +943,14 @@ pub struct ResidualSummary {
     pub rule_generated_nodes: usize,
     pub predicted_nodes: usize,
     pub exec_warning: bool,
-    pub non_normal_termination: bool,
+    pub non_normal_term: bool,
+    pub active_rule_count: usize,
+    pub compiled_rule_count: usize,
+    pub r0: f64,
+    pub seed_weight: f64,
+    pub generativity: f64,
 }
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResidualGraph {
     pub aligned_nodes: Vec<AlignedNode>,
@@ -858,9 +959,8 @@ pub struct ResidualGraph {
     pub edges: Vec<ResidualEdge>,
     pub summary: ResidualSummary,
     pub norm: f64,
-    pub generative_score: f64,
-    pub active_purity: f64,
 }
+
 impl ResidualGraph {
     #[inline]
     pub fn is_zero(&self) -> bool {
@@ -874,139 +974,100 @@ impl ResidualGraph {
 }
 
 #[inline]
-pub fn empty_residual_norm(obs: &ObservationGraph, w: ResidualWeights) -> f64 {
-    (obs.node_count() as f64) * w.missing_node + (obs.edge_count() as f64) * w.missing_edge
+pub fn obs_weight(obs: &ObservationGraph, weights: ResidualWeights) -> f64 {
+    obs.node_count() as f64 * weights.missing_node + obs.edge_count() as f64 * weights.missing_edge
 }
 
-pub fn compute_generative_score(
-    h: &HypothesisGraph,
-    obs: &ObservationGraph,
-    outcome: &ProjectionOutcome,
-    residual: &ResidualGraph,
-    w: ResidualWeights,
-) -> f64 {
-    let r0 = empty_residual_norm(obs, w);
-    if r0 <= 1e-12 || outcome.steps_executed == 0 {
-        return 0.0;
-    }
-    let seed_nodes = (1..h.node_count())
-        .filter(|&v| h.membership(v) == Some(Block::Seed))
-        .count();
-    let seed_edges = h
-        .edges()
-        .iter()
-        .filter(|e| {
-            matches!(e.kind, EdgeKind::Struct(_))
-                && h.membership(e.src) == Some(Block::Seed)
-                && h.membership(e.dst) == Some(Block::Seed)
-        })
-        .count();
-    let seed_w = (seed_nodes as f64) * w.missing_node + (seed_edges as f64) * w.missing_edge;
-    if seed_w <= 1e-12 {
-        return 0.0;
-    }
-    let omega_s = (r0 / seed_w).min(1.0);
-
-    let conc_credit = |rule_node: NodeId| -> f64 {
-        let c = outcome.rule_applications.get(&rule_node).copied().unwrap_or(0);
-        if c <= 1 {
-            0.0
-        } else {
-            1.0 - 1.0 / (c as f64)
+#[inline]
+fn provenance_credit(prov: ElementProvenance, outcome: &ProjectionOutcome) -> f64 {
+    match prov {
+        ElementProvenance::Seed => 0.0,
+        ElementProvenance::RuleConc { rule_node } => {
+            let c = outcome.rule_fire_counts.get(&rule_node).copied().unwrap_or(0);
+            if c <= 1 {
+                0.0
+            } else {
+                1.0 - 1.0 / (c as f64)
+            }
         }
-    };
-    let var_credit = |rule_node: NodeId, var_a: usize, var_b: Option<usize>| -> f64 {
-        let c = outcome.rule_applications.get(&rule_node).copied().unwrap_or(0);
-        if c == 0 {
-            return 0.0;
-        }
-        let ua = outcome
-            .var_distinct_bindings
-            .get(&(rule_node, var_a))
-            .copied()
-            .unwrap_or(0);
-        let ub = var_b.map_or(0, |b| {
-            outcome
+        ElementProvenance::RuleVar {
+            rule_node,
+            var_class,
+        } => {
+            let c = outcome.rule_fire_counts.get(&rule_node).copied().unwrap_or(0);
+            if c == 0 {
+                return 0.0;
+            }
+            let u = outcome
                 .var_distinct_bindings
-                .get(&(rule_node, b))
-                .copied()
-                .unwrap_or(0)
-        });
-        if c >= 2 || ua >= 2 || ub >= 2 {
-            1.0
-        } else {
-            0.5
-        }
-    };
-
-    let mut gen_sum = 0.0;
-    for al in &residual.aligned_nodes {
-        if matches!(al.status, NodeAlignmentStatus::Matched(_)) {
-            let credit = match outcome.node_origins.get(al.pred_node).copied() {
-                Some(NodeOrigin::RuleConc { rule_node }) => conc_credit(rule_node),
-                Some(NodeOrigin::RuleVar {
-                    rule_node,
-                    var_class,
-                }) => var_credit(rule_node, var_class, None),
-                Some(NodeOrigin::Seed) | None => 0.0,
-            };
-            gen_sum += w.missing_node * credit;
-        }
-    }
-    for re in &residual.edges {
-        if let ResidualEdgeKind::Matched(rel) = re.kind {
-            if let Some((pu, pv)) = re.pred_endpoints {
-                let credit = match outcome.edge_origins.get(&ObsEdge::new(pu, pv, rel)).copied() {
-                    Some(EdgeOrigin::RuleConc { rule_node }) => conc_credit(rule_node),
-                    Some(EdgeOrigin::RuleVar {
-                        rule_node,
-                        var_a,
-                        var_b,
-                    }) => var_credit(rule_node, var_a, var_b),
-                    Some(EdgeOrigin::Seed) | None => 0.0,
-                };
-                gen_sum += w.missing_edge * credit;
+                .get(&(rule_node, var_class))
+                .map_or(0, BTreeSet::len);
+            if u >= 2 {
+                1.0
+            } else if c >= 2 {
+                0.85
+            } else {
+                0.5
             }
         }
     }
-    (omega_s * (gen_sum / r0)).clamp(0.0, 1.0)
 }
 
-pub fn compute_active_purity(h: &HypothesisGraph, outcome: &ProjectionOutcome) -> f64 {
-    let n = h.node_count();
-    let mut node_active = vec![false; n];
-    node_active[0] = true;
-    let mut total = 0usize;
-    let mut active = 0usize;
-    for v in 1..n {
-        total += 1;
-        let is_act = match h.nodes()[v] {
-            NodeKind::Rule => outcome.rule_applications.get(&v).copied().unwrap_or(0) > 0,
-            NodeKind::Conc(_) | NodeKind::Var => match h.membership(v) {
-                Some(Block::Seed) => true,
-                Some(Block::RuleLhs(r) | Block::RuleRhs(r)) => {
-                    outcome.rule_applications.get(&r).copied().unwrap_or(0) > 0
-                }
-                None => false,
-            },
-            NodeKind::Seed => true,
-        };
-        node_active[v] = is_act;
-        if is_act {
-            active += 1;
-        }
+pub fn compute_generativity(
+    outcome: &ProjectionOutcome,
+    residual: &ResidualGraph,
+    r0: f64,
+    seed_weight: f64,
+    weights: ResidualWeights,
+) -> f64 {
+    if r0 <= 1e-12 || outcome.steps_executed == 0 {
+        return 0.0;
     }
-    for &e in h.edges() {
-        total += 1;
-        if node_active[e.src] && node_active[e.dst] {
-            active += 1;
-        }
-    }
-    if total == 0 {
-        0.0
+    let omega_s = if seed_weight <= r0 {
+        1.0
     } else {
-        (active as f64) / (total as f64)
+        (r0 / seed_weight).clamp(0.0, 1.0)
+    };
+    let mut credit_sum = 0.0;
+    for al in &residual.aligned_nodes {
+        if matches!(al.status, NodeAlignmentStatus::Matched(_)) {
+            if let Some(&prov) = outcome.node_provenance.get(al.pred_node) {
+                credit_sum += weights.missing_node * provenance_credit(prov, outcome);
+            }
+        }
     }
+    for re in &residual.edges {
+        if let (ResidualEdgeKind::Matched(rel), Some((pu, pv))) = (re.kind, re.pred_endpoints) {
+            if let Some(&prov) = outcome.edge_provenance.get(&ObsEdge::new(pu, pv, rel)) {
+                credit_sum += weights.missing_edge * provenance_credit(prov, outcome);
+            }
+        }
+    }
+    (omega_s * (credit_sum / r0)).clamp(0.0, 1.0)
+}
+
+pub fn populate_residual_summary(
+    residual: &mut ResidualGraph,
+    compiled: &CompiledPtgrs,
+    outcome: &ProjectionOutcome,
+    obs: &ObservationGraph,
+    weights: ResidualWeights,
+) {
+    let r0 = obs_weight(obs, weights);
+    let seed_weight = obs_weight(compiled.seed(), weights);
+    let generativity = compute_generativity(outcome, residual, r0, seed_weight, weights);
+    let non_normal_term = outcome.termination != TerminationReason::NormalForm;
+    residual.summary.exec_steps = outcome.steps_executed;
+    residual.summary.rule_generated_nodes =
+        outcome.node_origin_from_rule.iter().filter(|&&b| b).count();
+    residual.summary.predicted_nodes = outcome.predicted.node_count();
+    residual.summary.exec_warning = outcome.skipped_rules > 0 || non_normal_term;
+    residual.summary.non_normal_term = non_normal_term;
+    residual.summary.active_rule_count = outcome.active_rule_nodes.len();
+    residual.summary.compiled_rule_count = compiled.compiled_rule_count();
+    residual.summary.r0 = r0;
+    residual.summary.seed_weight = seed_weight;
+    residual.summary.generativity = generativity;
 }
 
 pub fn compute_residual(
@@ -1018,30 +1079,6 @@ pub fn compute_residual(
     build_residual_from_mapping(obs, pred, &mapping, weights)
 }
 
-pub fn execute_and_residual(
-    h: &HypothesisGraph,
-    compiled: &CompiledPtgrs,
-    obs: &ObservationGraph,
-    proj_cfg: ProjectorConfig,
-    weights: ResidualWeights,
-) -> (ProjectionOutcome, ResidualGraph) {
-    let outcome = compiled.execute(proj_cfg);
-    let mut residual = compute_residual(obs, &outcome.predicted, weights);
-    residual.summary.exec_steps = outcome.steps_executed;
-    residual.summary.rule_generated_nodes = outcome
-        .node_origins
-        .iter()
-        .filter(|o| o.is_from_rule())
-        .count();
-    residual.summary.predicted_nodes = outcome.predicted.node_count();
-    residual.summary.non_normal_termination = outcome.termination != TerminationReason::NormalForm;
-    residual.summary.exec_warning =
-        outcome.skipped_rules > 0 || residual.summary.non_normal_termination;
-    residual.generative_score = compute_generative_score(h, obs, &outcome, &residual, weights);
-    residual.active_purity = compute_active_purity(h, &outcome);
-    (outcome, residual)
-}
-
 pub fn project_and_residual(
     h: &HypothesisGraph,
     obs: &ObservationGraph,
@@ -1049,8 +1086,12 @@ pub fn project_and_residual(
     weights: ResidualWeights,
 ) -> (ProjectionOutcome, ResidualGraph) {
     let compiled = CompiledPtgrs::compile(h);
-    execute_and_residual(h, &compiled, obs, proj_cfg, weights)
+    let outcome = compiled.execute(proj_cfg);
+    let mut residual = compute_residual(obs, &outcome.predicted, weights);
+    populate_residual_summary(&mut residual, &compiled, &outcome, obs, weights);
+    (outcome, residual)
 }
+
 fn build_residual_from_mapping(
     obs: &ObservationGraph,
     pred: &ObservationGraph,
@@ -1200,16 +1241,16 @@ fn build_residual_from_mapping(
         edges,
         summary,
         norm,
-        generative_score: 0.0, 
-        active_purity: 0.0
     }
 }
+
 struct IndexedGraph {
     nodes: Vec<SymbolId>,
     out_adj: Vec<Vec<(NodeId, RelId)>>,
     in_adj: Vec<Vec<(NodeId, RelId)>>,
     pair_rels: BTreeMap<(NodeId, NodeId), Vec<RelId>>,
 }
+
 impl IndexedGraph {
     fn from_obs(g: &ObservationGraph) -> Self {
         let n = g.node_count();
@@ -1228,10 +1269,12 @@ impl IndexedGraph {
             pair_rels,
         }
     }
+
     fn rels_between(&self, u: NodeId, v: NodeId) -> &[RelId] {
         self.pair_rels.get(&(u, v)).map_or(&[], Vec::as_slice)
     }
 }
+
 fn evaluate_alignment_cost(
     obs: &IndexedGraph,
     pred: &IndexedGraph,
@@ -1276,6 +1319,7 @@ fn evaluate_alignment_cost(
     }
     cost
 }
+
 #[inline]
 fn pair_edge_cost(o_rels: &[RelId], p_rels: &[RelId], w: ResidualWeights) -> f64 {
     let mut matched = 0usize;
@@ -1291,6 +1335,7 @@ fn pair_edge_cost(o_rels: &[RelId], p_rels: &[RelId], w: ResidualWeights) -> f64
         + (only_o - conflicts) as f64 * w.missing_edge
         + (only_p - conflicts) as f64 * w.excess_edge
 }
+
 fn align_graphs(
     obs: &ObservationGraph,
     pred: &ObservationGraph,
@@ -1330,6 +1375,7 @@ fn align_graphs(
     let _ = best_cost;
     best_map
 }
+
 struct ExactAlignCtx<'a> {
     obs: &'a IndexedGraph,
     pred: &'a IndexedGraph,
@@ -1338,6 +1384,7 @@ struct ExactAlignCtx<'a> {
     best_map: Vec<Option<NodeId>>,
     budget_left: usize,
 }
+
 impl<'a> ExactAlignCtx<'a> {
     fn remaining_node_lower_bound(&self, obs_idx: usize, pred_used: &[bool]) -> f64 {
         let rem_o = self.obs.nodes.len() - obs_idx;
@@ -1371,6 +1418,7 @@ impl<'a> ExactAlignCtx<'a> {
         }
         min_lb
     }
+
     fn incremental_edge_cost(&self, u: usize, current: &[Option<NodeId>]) -> f64 {
         let mut delta = 0.0;
         let pu_opt = current[u];
@@ -1408,6 +1456,7 @@ impl<'a> ExactAlignCtx<'a> {
         }
         delta
     }
+
     fn search(
         &mut self,
         u: usize,
@@ -1461,6 +1510,7 @@ impl<'a> ExactAlignCtx<'a> {
         );
     }
 }
+
 fn heuristic_align(
     obs: &IndexedGraph,
     pred: &IndexedGraph,
@@ -1537,6 +1587,7 @@ fn heuristic_align(
     }
     (best_map, best_cost)
 }
+
 fn multiset_overlap(a: &mut [(RelId, SymbolId)], b: &mut [(RelId, SymbolId)]) -> usize {
     a.sort_unstable();
     b.sort_unstable();
@@ -1554,6 +1605,7 @@ fn multiset_overlap(a: &mut [(RelId, SymbolId)], b: &mut [(RelId, SymbolId)]) ->
     }
     count
 }
+
 fn seed_and_extend(
     obs: &IndexedGraph,
     pred: &IndexedGraph,
@@ -1623,6 +1675,7 @@ fn seed_and_extend(
     }
     map
 }
+
 fn refine_local_search(
     obs: &IndexedGraph,
     pred: &IndexedGraph,
