@@ -1267,6 +1267,7 @@ impl ParamLayout {
             flow_b1,
             flow_w2,
             flow_b2,
+            flow_param_range,
             pf_fam_w,
             pf_fam_b,
             pf_add_rule_w,
