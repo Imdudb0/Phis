@@ -2300,6 +2300,7 @@ pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
     traj: &AbductiveTrajectory,
     subtb_lambda: f64,
+    reward_beta: f64,
     ref_cfg: RefutationConfig,
     loss_scale: f64,
     param_grads: &mut [f64],
@@ -2753,7 +2754,7 @@ impl SubTbTrainer {
                 s_seed,
             );
             self.replay.push(traj.clone());
-            
+
             let c_len_start = self.replay.causal_len();
             let eps_explore = if c_len_start == 0 {
                 0.30
