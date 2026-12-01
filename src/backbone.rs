@@ -76,7 +76,28 @@ fn sample_hierarchical_uniform_index(
     if fams.is_empty() && mask.family_mask[3] {
         fams.push(3);
     }
-    let chosen_fam = fams[(rng.next_u64() as usize) % fams.len()];
+    
+    let fam_weights = [0.45_f64, 0.45, 0.10];
+    let active: Vec<(usize, f64)> = (0..3)
+        .filter(|&f| mask.family_mask[f])
+        .map(|f| (f, fam_weights[f]))
+        .collect();
+    let chosen_fam = if active.is_empty() {
+        3
+    } else {
+        let total: f64 = active.iter().map(|&(_, w)| w).sum();
+        let mut u = rng.next_f64() * total;
+        let mut picked = active[active.len() - 1].0;
+        for &(f, w) in &active {
+            if u <= w {
+                picked = f;
+                break;
+            }
+            u -= w;
+        }
+        picked
+    };
+
     let mut bucket: Vec<usize> = Vec::new();
     match chosen_fam {
         0 => {
@@ -359,7 +380,7 @@ fn sample_back_and_forth_with_rng(
     let start_h = base.states.last()?.clone();
     let cfg = start_h.config().clone();
     let mut pivot = start_h;
-    let steps_to_take = back_steps.min(pivot.potential().saturating_sub(1)).max(1);
+    let steps_to_take = back_steps.min(pivot.potential().saturating_sub(1));
     for _ in 0..steps_to_take {
         if pivot.is_initial() {
             break;
@@ -397,7 +418,8 @@ fn sample_back_and_forth_with_rng(
         state = next;
     }
 
-    let limit = max_total_steps.max(states.len() + 2);
+    let prefix_len = states.len();
+    let limit = max_total_steps.max(prefix_len + 4);
     while states.len() < limit {
         let (_, res) = project_and_residual(
             &state,
@@ -417,8 +439,21 @@ fn sample_back_and_forth_with_rng(
         let chosen = if (states.len() + 1 == limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
-            let lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
-            let idx = sample_forward_action_index(&state, &mask, &legal, &lps, temperature, epsilon_uniform, rng);
+            let mut lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
+            if back_steps == 0 && states.len() == prefix_len && legal.len() > 1 {
+                if let Some(stop_pos) = legal.iter().position(|a| matches!(a, ForwardAction::Stop)) {
+                    lps[stop_pos] = -1e9;
+                }
+            }
+            let idx = sample_forward_action_index(
+                &state,
+                &mask,
+                &legal,
+                &lps,
+                temperature,
+                epsilon_uniform,
+                rng,
+            );
             legal[idx]
         };
         states.push(state.clone());
@@ -481,9 +516,6 @@ pub fn sample_back_and_forth_trajectory(
         &mut rng,
     )
 }
-
-/// Chaîne LS-GFN pure (100 % P_B / P_F / phi_sharp, sans heuristique ni motif codé en dur) :
-/// effectue `iterations` mutations Back-and-Forth avec sélection Metropolis et renvoie la meilleure.
 #[allow(clippy::too_many_arguments)]
 fn run_local_search_gfn(
     backbone: &RelationalBackbone,
@@ -511,25 +543,30 @@ fn run_local_search_gfn(
         if cur_pot == 0 {
             break;
         }
-        let span = max_back_steps.min(cur_pot).max(1);
-        // Alterne ajustements locaux (1..=3) et décrochages plus profonds (1..=span)
-        let k_hi = if iter % 2 == 0 { span.min(3) } else { span };
-        let back_k = match iter % 3 {
-            0 => 1 + ((rng.next_u64() as usize) % cur_pot.min(3).max(1)),
-            1 => 1 + ((rng.next_u64() as usize) % max_back_steps.min(cur_pot).max(1)),
-            _ => {
-                let lo = (cur_pot / 3).max(1);
-                let hi = cur_pot.max(lo);
-                lo + ((rng.next_u64() as usize) % (hi - lo + 1))
-            }
-        };
-
         let mut best_prop: Option<AbductiveTrajectory> = None;
-        for _ in 0..proposals_per_iter.max(1) {
+        for p in 0..proposals_per_iter.max(1) {
+            let eff_back = if current.terminal_residual_norm > 1e-9
+                && current.log_phi_sharp > -8.5
+                && p == 0
+            {
+                0
+            } else {
+                let deep = match iter % 3 {
+                    0 => 1 + ((rng.next_u64() as usize) % cur_pot.min(3).max(1)),
+                    1 => 1 + ((rng.next_u64() as usize) % max_back_steps.min(cur_pot).max(1)),
+                    _ => {
+                        let lo = (cur_pot / 3).max(1);
+                        let hi = cur_pot.max(lo);
+                        lo + ((rng.next_u64() as usize) % (hi - lo + 1))
+                    }
+                };
+                let radii = [1usize, 2.min(cur_pot).max(1), 3.min(cur_pot).max(1), deep];
+                radii[(rng.next_u64() as usize) % radii.len()]
+            };
             if let Some(cand) = sample_back_and_forth_with_rng(
                 backbone,
                 &current,
-                back_k,
+                eff_back,
                 max_total_steps,
                 ref_cfg,
                 temperature,
@@ -2551,6 +2588,7 @@ pub struct TrajectoryReplayBuffer {
     causal_elite: Vec<AbductiveTrajectory>,
     elite: Vec<AbductiveTrajectory>,
     recent: VecDeque<AbductiveTrajectory>,
+    bridge_elite: Vec<AbductiveTrajectory>,
 }
 impl TrajectoryReplayBuffer {
     pub fn new(max_elite: usize, max_recent: usize) -> Self {
@@ -2560,7 +2598,17 @@ impl TrajectoryReplayBuffer {
             causal_elite: Vec::new(),
             elite: Vec::new(),
             recent: VecDeque::new(),
+            bridge_elite: Vec::new(),
         }
+    }
+    pub fn bridge_len(&self) -> usize { self.bridge_elite.len() }
+    fn sample_bridge(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+      if self.bridge_elite.is_empty() {
+          return None;
+      }
+      let lps: Vec<f64> = self.bridge_elite.iter().map(|t| t.log_phi_sharp).collect();
+      let idx = sample_from_log_probs(&lps, 3.0, 0.25, rng);
+      Some(&self.bridge_elite[idx])
     }
     pub fn len(&self) -> usize {
         self.elite.len() + self.recent.len()
@@ -2582,6 +2630,7 @@ impl TrajectoryReplayBuffer {
 
         let causal_cap = self.max_elite.max(128);
         if traj.is_clean_causal {
+            self.bridge_elite.retain(|b| b.obs != traj.obs);
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
                 if traj.log_phi_sharp > ex.log_phi_sharp {
                     *ex = traj.clone();
@@ -2596,6 +2645,26 @@ impl TrajectoryReplayBuffer {
             {
                 if Self::elite_priority(&traj) > Self::elite_priority(worst) {
                     self.causal_elite[w_idx] = traj.clone();
+                }
+            }
+        } else if traj.log_phi_sharp > -8.5
+            && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
+        {
+            const BRIDGE_CAP: usize = 32;
+            if let Some(ex) = self.bridge_elite.iter_mut().find(|b| b.obs == traj.obs) {
+                if traj.log_phi_sharp > ex.log_phi_sharp {
+                    *ex = traj.clone();
+                }
+            } else if self.bridge_elite.len() < BRIDGE_CAP {
+                self.bridge_elite.push(traj.clone());
+            } else if let Some((w_idx, worst)) = self
+                .bridge_elite
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a.log_phi_sharp.total_cmp(&b.log_phi_sharp))
+            {
+                if traj.log_phi_sharp > worst.log_phi_sharp {
+                    self.bridge_elite[w_idx] = traj.clone();
                 }
             }
         }
@@ -2764,6 +2833,7 @@ impl SubTbTrainer {
             rng: SplitMix64::new(seed),
         }
     }
+    pub fn bridge_replay_len(&self) -> usize { self.replay.bridge_len() }
     pub fn causal_replay_len(&self) -> usize { self.replay.causal_len() }
     pub fn replay_len(&self) -> usize {
         self.replay.len()
@@ -2800,7 +2870,7 @@ impl SubTbTrainer {
 
             let c_len_start = self.replay.causal_len();
             let eps_explore = if c_len_start == 0 {
-                0.30
+                0.35
             } else if c_len_start < 15 {
                 0.20
             } else {
@@ -2857,29 +2927,33 @@ impl SubTbTrainer {
             trajectories.push(traj);
             trajectories.push(tempered);
         }
-
-        // 4) Raffinement LS-GFN supplémentaire sur une trajectoire tirée du Replay Buffer
-        if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
-            let eps_ls_replay = if self.replay.causal_len() == 0 { 0.22 } else { 0.06 };
-            if let Some(base) = self.replay.sample(&mut self.rng).cloned() {
-                if let Some(bf_traj) = run_local_search_gfn(
-                    backbone,
-                    &base,
-                    2,
-                    self.cfg.ls_proposals_per_iter,
-                    self.cfg.back_and_forth_steps,
-                    self.cfg.max_trajectory_steps,
-                    self.cfg.refutation_cfg,
-                    1.35,
-                    eps_ls_replay,
-                    self.cfg.ls_metropolis_temp,
-                    &mut self.rng,
-                ) {
-                    self.replay.push(bf_traj.clone());
-                    trajectories.push(bf_traj);
-                }
-            }
-        }
+           if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
+       let eps_ls_replay = if self.replay.causal_len() == 0 { 0.22 } else { 0.08 };
+       let use_bridge = self.replay.bridge_len() > 0 && self.rng.next_f64() < 0.75;
+       let (base_opt, iters) = if use_bridge {
+           (self.replay.sample_bridge(&mut self.rng).cloned(), 4usize)
+       } else {
+           (self.replay.sample(&mut self.rng).cloned(), 2usize)
+       };
+       if let Some(base) = base_opt {
+           if let Some(bf_traj) = run_local_search_gfn(
+               backbone,
+               &base,
+               iters,
+               self.cfg.ls_proposals_per_iter,
+               self.cfg.back_and_forth_steps,
+               self.cfg.max_trajectory_steps,
+               self.cfg.refutation_cfg,
+               1.35,
+               eps_ls_replay,
+               self.cfg.ls_metropolis_temp,
+               &mut self.rng,
+           ) {
+               self.replay.push(bf_traj.clone());
+               trajectories.push(bf_traj);
+           }
+       }
+   }
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
         let c_len = self.replay.causal_len();
         let causal_draws = if c_len >= 20 {
@@ -2901,6 +2975,15 @@ impl SubTbTrainer {
                 }
             }
         }
+           if c_len < 6 {
+       if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
+           if !replay_seen.contains(&b_traj.obs) {
+               replay_seen.push(b_traj.obs.clone());
+               trajectories.push(b_traj);
+           }
+       }
+   }
+
         for _ in 0..self.cfg.replay_samples_per_step {
             for _attempt in 0..4 {
                 if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
@@ -2929,12 +3012,19 @@ impl SubTbTrainer {
         let mut best_log_phi = f64::NEG_INFINITY;
         let mut exact_trajectories = 0;
         let fl_alpha = self.cfg.refutation_cfg.alpha;
+        let c_len = self.replay.causal_len();
+        let eff_beta = if c_len == 0 {
+         0.85
+        } else {
+            let frac = ((c_len as f64) / 16.0).min(1.0);
+            1.0 + frac * (self.cfg.reward_beta - 1.0)
+        };
         for traj in trajectories {
             let loss = subtb_loss_and_accumulate_grad(
                 backbone,
                 traj,
                 self.cfg.subtb_lambda,
-                self.cfg.reward_beta,
+                eff_beta,
                 self.cfg.refutation_cfg,
                 inv_n,
                 &mut grads,
