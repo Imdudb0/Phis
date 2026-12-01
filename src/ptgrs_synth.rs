@@ -460,28 +460,6 @@ impl PtgrsSynthesizer {
     fn build_concrete_expansion(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         if self.cfg.alphabet_pool.len() < 3 || self.cfg.difficulty == 0 {
-            let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 4)?;
-            let (m, s0, s1, s2) = (syms[0], syms[1], syms[2], syms[3]);
-            let max_k = (self.cfg.max_effect_nodes / 3).clamp(1, 4);
-            let min_k = (self.cfg.min_effect_nodes.div_ceil(3)).clamp(1, max_k);
-            let k = self.rng.range_usize(min_k, max_k);
-            let mut seed_ids = Vec::with_capacity(k);
-            for _ in 0..k {
-                seed_ids.push(b.add_seed_conc(m)?);
-            }
-            b.connect_chain(&seed_ids, 0)?;
-            let rule = b.add_rule()?;
-            let _lhs = b.add_rule_conc(rule, true, m)?;
-            let r0 = b.add_rule_conc(rule, false, s0)?;
-            let r1 = b.add_rule_conc(rule, false, s1)?;
-            let r2 = b.add_rule_conc(rule, false, s2)?;
-            b.connect_chain(&[r0, r1, r2], 0)?;
-            return Some(b.finish());
-        }
-        // En difficulté 0 (ou alphabet binaire), amorçage court : a a => a b a (~20 actions).
-        if self.cfg.alphabet_pool.len() < 3
-            || (self.cfg.difficulty == 0 && self.rng.next_bool(1, 2))
-        {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
             let (sym_a, sym_b) = (syms[0], syms[1]);
             let max_k = ((self.cfg.max_effect_nodes + 1) / 4).clamp(1, 3);
@@ -506,6 +484,25 @@ impl PtgrsSynthesizer {
             let r0 = b.add_rule_conc(rule, false, sym_a)?;
             let r1 = b.add_rule_conc(rule, false, sym_b)?;
             let r2 = b.add_rule_conc(rule, false, sym_a)?;
+            b.connect_chain(&[r0, r1, r2], 0)?;
+            return Some(b.finish());
+        }
+        if self.cfg.alphabet_pool.len() >= 4 && self.rng.next_bool(1, 2) {
+            let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 4)?;
+            let (m, s0, s1, s2) = (syms[0], syms[1], syms[2], syms[3]);
+            let max_k = (self.cfg.max_effect_nodes / 3).clamp(1, 4);
+            let min_k = (self.cfg.min_effect_nodes.div_ceil(3)).clamp(1, max_k);
+            let k = self.rng.range_usize(min_k, max_k);
+            let mut seed_ids = Vec::with_capacity(k);
+            for _ in 0..k {
+                seed_ids.push(b.add_seed_conc(m)?);
+            }
+            b.connect_chain(&seed_ids, 0)?;
+            let rule = b.add_rule()?;
+            let _lhs = b.add_rule_conc(rule, true, m)?;
+            let r0 = b.add_rule_conc(rule, false, s0)?;
+            let r1 = b.add_rule_conc(rule, false, s1)?;
+            let r2 = b.add_rule_conc(rule, false, s2)?;
             b.connect_chain(&[r0, r1, r2], 0)?;
             return Some(b.finish());
         }
