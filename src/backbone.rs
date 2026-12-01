@@ -9,7 +9,7 @@ use crate::projector::{
     NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual, CompiledPtgrs,
 };
 use crate::ptgrs_synth::TrainingSample;
-use crate::refutation::{RefutationConfig, evaluate_phi_sharp, compute_structural_complexity};
+use crate::refutation::{RefutationConfig, evaluate_phi_sharp};
 pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
 pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 16; // 12 -> 16 (pont relationnel sym->sym)
@@ -253,7 +253,6 @@ fn fast_find_forward_to_key(
             .is_ok_and(|next| &next.canonical_key() == target_key)
     })
 }
-
 #[allow(clippy::too_many_arguments)]
 fn sample_back_and_forth_with_rng(
     backbone: &RelationalBackbone,
@@ -320,14 +319,14 @@ fn sample_back_and_forth_with_rng(
             break;
         }
         let hit_exact_causal = mask.allow_stop
-            && residual.is_zero()
-            && residual.summary.exec_steps > 0
-            && !residual.summary.exec_warning;
-        let chosen = if (step + 1 == step_limit && mask.allow_stop) || hit_exact_causal {
+            && res.is_zero()
+            && res.summary.exec_steps > 0
+            && !res.summary.exec_warning;
+        let chosen = if (states.len() + 1 == limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
-            let lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
-            let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, &mut rng);
+            let lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
+            let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, rng);
             legal[idx]
         };
         states.push(state.clone());
@@ -368,7 +367,6 @@ fn sample_back_and_forth_with_rng(
         is_clean_causal,
     })
 }
-
 pub fn sample_back_and_forth_trajectory(
     backbone: &RelationalBackbone,
     base: &AbductiveTrajectory,
@@ -2176,7 +2174,7 @@ pub fn subtb_loss_and_accumulate_grad(
         log_f_tilde.push(backbone.log_flow_on_tape(&mut tape, &enc));
         let f_mask = state.forward_mask();
         let f_actions = f_mask.to_actions(&state.config().alphabet);
-        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, state, &f_mask);
+        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, &f_mask, state);
         debug_assert_eq!(f_actions.len(), f_lps.len());
         let chosen_f = &traj.actions[t];
         let eq_f = if t + 1 < m {
