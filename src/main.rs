@@ -1,15 +1,11 @@
 #![forbid(unsafe_code)]
-
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
-
-use phisharp::backbone::{
-    BackboneConfig, RelationalBackbone, SubTbTrainConfig, SubTbTrainer,
-};
+use phisharp::backbone::{BackboneConfig, RelationalBackbone, SubTbTrainConfig, SubTbTrainer};
 use phisharp::hypothesis_graph::{
     Block, EdgeKind, GraphConfig, HypothesisGraph, NodeId, NodeKind,
 };
@@ -25,14 +21,12 @@ fn main() -> ExitCode {
         print_usage();
         return ExitCode::SUCCESS;
     }
-
     let result = match args[0].as_str() {
         "train" => run_train(&args[1..]),
         "ask" => run_ask(&args[1..]),
         "inspect" => run_inspect(&args[1..]),
         other => Err(format!("Commande inconnue : '{other}'. Utilise --help.")),
     };
-
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
@@ -53,16 +47,16 @@ fn print_usage() {
                Options :\n\
                  --out <PATH>            Fichier de sortie (défaut : out/sharp.phis)\n\
                  --resume <PATH>         Reprend depuis un checkpoint `.phis` existant\n\
-                 --steps <N>             Pas d'entraînement SubTB (défaut : 120)\n\
+                 --steps <N>             Pas d'entraînement SubTB (défaut : 600)\n\
                  --batch-size <N>        Effets PTGRS par pas (défaut : 2)\n\
                  --hidden-dim <D>        Dimension cachée D (défaut : 24)\n\
-                 --layers <L>            Couches non-réciproques L (défaut : 2)\n\
+                 --layers <L>            Couches non-réciproques L (défaut : 3)\n\
                  --lr <F>                Taux d'apprentissage AdamW (défaut : 0.003)\n\
-                 --max-traj-steps <N>    Profondeur max de trajectoire SubTB (défaut : 14)\n\
+                 --max-traj-steps <N>    Profondeur max de trajectoire SubTB (défaut : 44)\n\
                  --max-difficulty <0..3> Niveau final du curriculum PTGRS (défaut : 3)\n\
-                 --eval-samples <N>      Tâches d'évaluation hors-ligne en fin de run (défaut : 4)\n\
-                 --eval-budget <B>       Budget Back-and-Forth en évaluation (défaut : 60)\n\
-                 --log-every <N>         Fréquence d'affichage des métriques (défaut : 10)\n\
+                 --eval-samples <N>      Tâches d'évaluation hors-ligne en fin de run (défaut : 6)\n\
+                 --eval-budget <B>       Budget Back-and-Forth en évaluation (défaut : 240)\n\
+                 --log-every <N>         Fréquence d'affichage des métriques (défaut : 20)\n\
                  --seed <U64>            Graine déterministe (défaut : 1346914643)\n\
          \n\
            ask --model <PATH> --file <PATH> [OPTIONS]\n\
@@ -70,8 +64,8 @@ fn print_usage() {
                Options :\n\
                  --model <PATH>          Modèle binaire `.phis` (ex. out/sharp.phis)\n\
                  --file <PATH>           Fichier d'effet brut en octets (ex. perceived.eff)\n\
-                 --budget <B>            Budget fixe de transitions P_F + P_B (défaut : 120)\n\
-                 --max-forward <N>       Longueur max d'une marche avant (défaut : 24)\n\
+                 --budget <B>            Budget fixe de transitions P_F + P_B (défaut : 240)\n\
+                 --max-forward <N>       Longueur max d'une marche avant (défaut : 40)\n\
                  --max-modes <K>         Nombre max de bassins causaux archivés (défaut : 4)\n\
                  --max-nodes <N>         Borne V_max du graphe d'hypothèse (défaut : auto)\n\
                  --max-rules <N>         Borne R_max sur les règles (défaut : 3)\n\
@@ -87,10 +81,6 @@ fn print_usage() {
     );
 }
 
-// ============================================================================
-// Parsing d'arguments minimal (zéro dépendance)
-// ============================================================================
-
 fn next_val<'a>(args: &'a [String], i: &mut usize, flag: &str) -> Result<&'a str, String> {
     *i += 1;
     args.get(*i)
@@ -102,10 +92,6 @@ fn parse_val<T: std::str::FromStr>(raw: &str, flag: &str) -> Result<T, String> {
     raw.parse::<T>()
         .map_err(|_| format!("Valeur invalide pour {flag} : '{raw}'"))
 }
-
-// ============================================================================
-// Commande 1 : `train` (Curriculum PTGRS + GFlowNet SubTB + Validation)
-// ============================================================================
 
 struct TrainCliArgs {
     out_path: PathBuf,
@@ -187,7 +173,6 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
 fn run_train(args: &[String]) -> Result<(), String> {
     let cli = parse_train_args(args)?;
     let start_time = Instant::now();
-
     let (mut backbone, mut prev_steps) = if let Some(ref resume) = cli.resume_path {
         let loaded = load_phis(resume).map_err(|e| format!("Chargement {:?} : {e}", resume))?;
         println!(
@@ -216,14 +201,12 @@ fn run_train(args: &[String]) -> Result<(), String> {
         );
         (bb, 0)
     };
-
-    let stage_horizon = |diff: u8, cap: usize| (24 + 6 * usize::from(diff)).min(cap.max(14));
-
+    let stage_horizon = |diff: u8, cap: usize| (26 + 6 * usize::from(diff)).min(cap.max(18));
     let synth_cfg = SynthConfig {
         difficulty: 0,
         num_struct_rels: if cli.max_difficulty == 0 { 1 } else { 2 },
-        min_effect_nodes: 2,
-        max_effect_nodes: if cli.max_difficulty == 0 { 4 } else { 10 },
+        min_effect_nodes: 3,
+        max_effect_nodes: if cli.max_difficulty == 0 { 7 } else { 10 },
         ..SynthConfig::default()
     };
     let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
@@ -242,20 +225,17 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let max_stage_steps = (cli.steps / stages).max(30);
     let mut steps_in_stage = 0usize;
     let mut ema_res: Option<f64> = None;
-
     println!(
-        "Démarrage training FL-SubTB + LS-GFN pur : {} pas, batch={}, H_0={}, curriculum 0..={}",
+        "Démarrage training FL-SubTB + LS-GFN (phi# G^D^P) : {} pas, batch={}, H_0={}, curriculum 0..={}",
         cli.steps,
         cli.batch_size,
         stage_horizon(0, cli.max_traj_steps),
         cli.max_difficulty
     );
-
     for step in 0..cli.steps {
         let t_frac = (step as f64) / (cli.steps.max(1) as f64);
         let cos_lr = cli.lr * (0.15 + 0.85 * 0.5 * (1.0 + (std::f64::consts::PI * t_frac).cos()));
         trainer.set_learning_rate(cos_lr);
-
         let batch = synth.next_training_batch(cli.batch_size);
         if batch.is_empty() {
             return Err("Le synthétiseur PTGRS n'a pas pu produire de batch".into());
@@ -265,13 +245,11 @@ fn run_train(args: &[String]) -> Result<(), String> {
         last_log_phi = metrics.mean_log_phi_sharp;
         prev_steps += 1;
         steps_in_stage += 1;
-
         let cur_ema = match ema_res {
             None => metrics.mean_terminal_residual,
             Some(prev) => 0.85 * prev + 0.15 * metrics.mean_terminal_residual,
         };
         ema_res = Some(cur_ema);
-
         let step_num = step + 1;
         if cli.log_every > 0
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
@@ -289,11 +267,10 @@ fn run_train(args: &[String]) -> Result<(), String> {
                 metrics.exact_trajectories,
                 metrics.trajectories_used,
                 metrics.grad_norm,
-                trainer.causal_replay_len(), 
+                trainer.causal_replay_len(),
                 trainer.bridge_replay_len(),
             );
         }
-
         if current_diff < cli.max_difficulty && steps_in_stage >= min_stage_steps {
             let threshold = 1.5 + 1.0 * f64::from(current_diff);
             if cur_ema <= threshold || steps_in_stage >= max_stage_steps {
@@ -314,7 +291,6 @@ fn run_train(args: &[String]) -> Result<(), String> {
             }
         }
     }
-
     let meta = ModelMetadata {
         trained_steps: prev_steps,
         max_difficulty: cli.max_difficulty,
@@ -328,8 +304,6 @@ fn run_train(args: &[String]) -> Result<(), String> {
         cli.out_path,
         start_time.elapsed().as_secs_f64()
     );
-
-    // Validation hors-ligne optionnelle sur EvalSample (cause cachée utilisée uniquement ici).
     if cli.eval_samples > 0 {
         run_offline_validation(
             &mut backbone,
@@ -339,7 +313,6 @@ fn run_train(args: &[String]) -> Result<(), String> {
             cli.seed ^ 0xDEAD_BEEF,
         )?;
     }
-
     Ok(())
 }
 
@@ -353,8 +326,8 @@ fn run_offline_validation(
     let eval_synth_cfg = SynthConfig {
         difficulty,
         num_struct_rels: if difficulty == 0 { 1 } else { 2 },
-        min_effect_nodes: 2,
-        max_effect_nodes: if difficulty == 0 { 4 } else { 10 },
+        min_effect_nodes: 3,
+        max_effect_nodes: if difficulty == 0 { 7 } else { 10 },
         ..SynthConfig::default()
     };
     let mut eval_synth = PtgrsSynthesizer::new(eval_synth_cfg, seed).map_err(|e| e.to_string())?;
@@ -365,14 +338,14 @@ fn run_offline_validation(
         forward_temperature: 0.85,
         ..AskConfig::default()
     };
-
     let controller = AskController::new(ask_cfg);
-
     let mut exact_hits = 0usize;
     let mut sum_res_ratio = 0.0;
     let mut sum_phi_gap = 0.0;
-
-    println!("\nValidation hors-ligne ({} tâches PTGRS inédites) :", eval_batch.len());
+    println!(
+        "\nValidation hors-ligne ({} tâches PTGRS inédites) :",
+        eval_batch.len()
+    );
     for (idx, sample) in eval_batch.iter().enumerate() {
         let base_res = evaluate_phi_sharp(
             &HypothesisGraph::new(sample.training.recommended_graph_cfg.clone()),
@@ -381,14 +354,12 @@ fn run_offline_validation(
         )
         .residual
         .norm;
-
         let res = controller.ask(
             &sample.training.effect,
             sample.training.recommended_graph_cfg.clone(),
             backbone,
             seed.wrapping_add(idx as u64),
         );
-
         if let Some(best) = res.modes.first() {
             let ratio = if base_res > 0.0 {
                 best.report.residual.norm / base_res
@@ -402,7 +373,7 @@ fn run_offline_validation(
             sum_res_ratio += ratio;
             sum_phi_gap += phi_gap;
             println!(
-                "  #{:<2} {:<20?} | |E|={:<2} | R_0={:>5.2} -> R*={:>5.2} | log_phi*={:>7.3} (H_true={:>7.3}) | modes={}",
+                "  #{:<2} {:<20?} | |E|={:<2} | R_0={:>5.2} -> R*={:>5.2} | log_phi*={:>7.3} (H_true={:>7.3}) | G={:.2} D={:.2} P={:.2} | modes={}",
                 idx + 1,
                 sample.archetype,
                 sample.training.effect.node_count(),
@@ -410,11 +381,13 @@ fn run_offline_validation(
                 best.report.residual.norm,
                 best.report.log_phi_sharp,
                 sample.hidden_report.log_phi_sharp,
+                best.report.generativity,
+                best.report.discrimination,
+                best.report.projection,
                 res.modes.len()
             );
         }
     }
-
     if !eval_batch.is_empty() {
         let n = eval_batch.len() as f64;
         println!(
@@ -426,10 +399,6 @@ fn run_offline_validation(
     }
     Ok(())
 }
-
-// ============================================================================
-// Commande 2 : `ask --model out/sharp.phis --file perceived.eff`
-// ============================================================================
 
 struct AskCliArgs {
     model_path: Option<PathBuf>,
@@ -513,22 +482,18 @@ fn run_ask(args: &[String]) -> Result<(), String> {
     let file_path = cli
         .file_path
         .ok_or("Option requise manquante : --file <PATH>")?;
-
     let mut loaded =
         load_phis(&model_path).map_err(|e| format!("Chargement {:?} : {e}", model_path))?;
-    let raw_bytes =
-        fs::read(&file_path).map_err(|e| format!("Lecture {:?} : {e}", file_path))?;
+    let raw_bytes = fs::read(&file_path).map_err(|e| format!("Lecture {:?} : {e}", file_path))?;
     if raw_bytes.is_empty() {
         return Err(format!("Le fichier {:?} est vide (0 octet)", file_path));
     }
-
     let obs = ObservationGraph::from_bytes(&raw_bytes);
     let alphabet = obs.alphabet();
     let max_nodes = cli.max_nodes.unwrap_or_else(|| (obs.node_count() + 6).max(12));
     let max_edges = cli
         .max_edges
         .unwrap_or_else(|| (obs.edge_count() + obs.node_count() + 14).max(20));
-
     let graph_cfg = GraphConfig::new(
         alphabet.clone(),
         cli.num_struct_rels.max(1),
@@ -537,7 +502,6 @@ fn run_ask(args: &[String]) -> Result<(), String> {
         max_edges,
     )
     .map_err(|e| e.to_string())?;
-
     let ask_cfg = AskConfig {
         budget_steps: cli.budget_steps,
         max_forward_run: cli.max_forward_run,
@@ -546,12 +510,10 @@ fn run_ask(args: &[String]) -> Result<(), String> {
         backward_temperature: cli.temp_b,
         ..AskConfig::default()
     };
-
     let t0 = Instant::now();
     let controller = AskController::new(ask_cfg);
     let result = controller.ask(&obs, graph_cfg, &mut loaded.backbone, cli.seed);
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-
     println!("=== Phisharp V1 — Résultat abductif ===");
     println!(
         "Modèle : {:?} (D={}, L={}, {} pas d'entraînement)",
@@ -584,7 +546,6 @@ fn run_ask(args: &[String]) -> Result<(), String> {
         "Cache  : résidus {} hits / {} misses | réfutations {} hits / {} misses",
         cache.residual_hits, cache.residual_misses, cache.refutation_hits, cache.refutation_misses
     );
-
     let amb = &result.ambiguity;
     println!(
         "\nAmbiguïté causale : {} | bassins={} | N_eff={:.2} | entropie_norm={:.3} | écart_top12={}",
@@ -599,22 +560,16 @@ fn run_ask(args: &[String]) -> Result<(), String> {
         amb.top_score_gap
             .map_or_else(|| "n/a".into(), |g| format!("{g:.3}"))
     );
-
     if result.modes.is_empty() {
         println!("\nAucun bassin causal découvert dans le budget imparti.");
         return Ok(());
     }
-
     for (rank, mode) in result.modes.iter().enumerate() {
         let weight = amb.mode_weights.get(rank).copied().unwrap_or(0.0);
         print_archived_mode(rank + 1, weight, mode, cli.show_trace);
     }
     Ok(())
 }
-
-// ============================================================================
-// Commande 3 : `inspect --model out/sharp.phis`
-// ============================================================================
 
 fn run_inspect(args: &[String]) -> Result<(), String> {
     let mut model_path: Option<PathBuf> = None;
@@ -636,7 +591,6 @@ fn run_inspect(args: &[String]) -> Result<(), String> {
     let params = loaded.backbone.params();
     let l2: f64 = params.iter().map(|&w| w * w).sum::<f64>().sqrt();
     let max_abs: f64 = params.iter().map(|&w| w.abs()).fold(0.0, f64::max);
-
     println!("Fichier .phis valide (checksum FNV-1a OK) : {:?}", path);
     println!(
         "  Architecture : hidden_dim={}, num_layers={}, params={}",
@@ -654,10 +608,6 @@ fn run_inspect(args: &[String]) -> Result<(), String> {
     println!("  Poids        : norme L2={l2:.4}, max|w|={max_abs:.4}");
     Ok(())
 }
-
-// ============================================================================
-// Affichage lisible d'une cause PTGRS (SEED, Règles, VAR/SAME_AS, Résidu)
-// ============================================================================
 
 fn format_byte(b: u8) -> String {
     if (0x21..=0x7E).contains(&b) {
@@ -685,15 +635,20 @@ fn print_archived_mode(rank: usize, weight: f64, mode: &ArchivedMode, show_trace
     let rep = &mode.report;
     println!("\n--- Bassin #{rank} (poids={:.1}%) ---", weight * 100.0);
     println!(
-        "  phi_sharp : log={:.3} (val={:.4e}) | résidu ||R||={:.2}{} | mask={:.2} ({} tests) | ablation={:.2} | |H|={:.2}",
+        "  phi_sharp : log={:.3} (val={:.4e}) | résidu ||R||={:.2} (r={:.2}){} | S_int={:.2} [G={:.2}, D={:.2}, P={:.2} (loc={:.2}, tr={:.2}, {} tests)] | pureté={:.2}",
         rep.log_phi_sharp,
         rep.phi_sharp,
         rep.residual.norm,
+        rep.normalized_residual,
         if rep.residual.is_zero() { " [EXACT]" } else { "" },
-        rep.mask_score,
-        rep.masks_tested,
-        rep.ablation_score,
-        rep.structural_complexity
+        rep.integrated_score,
+        rep.generativity,
+        rep.discrimination,
+        rep.projection,
+        rep.proj_local,
+        rep.proj_transport,
+        rep.proj_tests,
+        rep.active_purity
     );
     println!(
         "  Exécution : {:?} en {} pas | E_hat={} nœuds, {} arêtes ({})",
@@ -703,9 +658,7 @@ fn print_archived_mode(rank: usize, weight: f64, mode: &ArchivedMode, show_trace
         rep.outcome.predicted.edge_count(),
         format_byte_preview(&rep.outcome.predicted.nodes, 32)
     );
-
     print_hypothesis_structure(&mode.graph, rep);
-
     if show_trace {
         println!("  Trajectoire ({} actions) :", mode.trajectory.len());
         for (t, step) in mode.trajectory.iter().enumerate() {
@@ -715,7 +668,6 @@ fn print_archived_mode(rank: usize, weight: f64, mode: &ArchivedMode, show_trace
 }
 
 fn print_hypothesis_structure(h: &HypothesisGraph, rep: &phisharp::refutation::RefutationReport) {
-    // 1. Affichage du germe SEED.
     let mut seed_nodes = Vec::new();
     for v in 1..h.node_count() {
         if h.membership(v) == Some(Block::Seed) {
@@ -747,14 +699,11 @@ fn print_hypothesis_structure(h: &HypothesisGraph, rep: &phisharp::refutation::R
         seed_labels.join(", "),
         seed_edges.join(", ")
     );
-
-    // 2. Affichage de chaque hub RULE avec ses classes de variables SAME_AS et son statut d'ablation.
     let status_map: BTreeMap<NodeId, (RuleStatus, f64)> = rep
         .rule_reports
         .iter()
         .map(|r| (r.rule_node, (r.status, r.delta_residual)))
         .collect();
-
     for (rule_id, &kind) in h.nodes().iter().enumerate() {
         if kind != NodeKind::Rule {
             continue;
@@ -777,7 +726,6 @@ fn resolve_rule_var_names(h: &HypothesisGraph, rule_id: NodeId) -> BTreeMap<Node
         .filter(|&v| h.owner_rule(v) == Some(rule_id) && h.nodes()[v] == NodeKind::Var)
         .collect();
     let mut parent: BTreeMap<NodeId, NodeId> = vars.iter().map(|&v| (v, v)).collect();
-
     let find = |parent: &mut BTreeMap<NodeId, NodeId>, mut x: NodeId| -> NodeId {
         while parent[&x] != x {
             let p = parent[&x];
@@ -785,7 +733,6 @@ fn resolve_rule_var_names(h: &HypothesisGraph, rule_id: NodeId) -> BTreeMap<Node
         }
         x
     };
-
     for &e in h.edges() {
         if e.kind == EdgeKind::SameAs
             && h.owner_rule(e.src) == Some(rule_id)
@@ -800,7 +747,6 @@ fn resolve_rule_var_names(h: &HypothesisGraph, rule_id: NodeId) -> BTreeMap<Node
             }
         }
     }
-
     let mut root_to_idx: BTreeMap<NodeId, usize> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for v in vars {
