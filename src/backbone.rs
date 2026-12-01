@@ -65,6 +65,98 @@ impl SplitMix64 {
         (2.0 * self.next_f64() - 1.0) * limit
     }
 }
+fn sample_hierarchical_uniform_index(
+    state: &HypothesisGraph,
+    mask: &ForwardMask,
+    legal: &[ForwardAction],
+    rng: &mut SplitMix64,
+) -> usize {
+    debug_assert!(!legal.is_empty());
+    let mut fams: Vec<usize> = (0..3).filter(|&f| mask.family_mask[f]).collect();
+    if fams.is_empty() && mask.family_mask[3] {
+        fams.push(3);
+    }
+    let chosen_fam = fams[(rng.next_u64() as usize) % fams.len()];
+    let mut bucket: Vec<usize> = Vec::new();
+    match chosen_fam {
+        0 => {
+            let mut slots: Vec<Option<Block>> = Vec::new();
+            if mask.allow_add_rule {
+                slots.push(None);
+            }
+            for &(block, _) in &mask.add_conc {
+                if !slots.contains(&Some(block)) {
+                    slots.push(Some(block));
+                }
+            }
+            let chosen_slot = slots[(rng.next_u64() as usize) % slots.len()];
+            for (idx, a) in legal.iter().enumerate() {
+                match (chosen_slot, *a) {
+                    (None, ForwardAction::AddNode(AddNodeKind::Rule)) => bucket.push(idx),
+                    (Some(b), ForwardAction::AddNode(AddNodeKind::ConcIn { block, .. }))
+                        if block == b =>
+                    {
+                        bucket.push(idx);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        1 => {
+            let mut active_slots: Vec<usize> = Vec::new();
+            for &edge in &mask.connect_edges {
+                let s = pair_slot(state, edge);
+                if !active_slots.contains(&s) {
+                    active_slots.push(s);
+                }
+            }
+            let chosen_slot = active_slots[(rng.next_u64() as usize) % active_slots.len()];
+            for (idx, a) in legal.iter().enumerate() {
+                if let ForwardAction::Connect(edge) = *a {
+                    if pair_slot(state, edge) == chosen_slot {
+                        bucket.push(idx);
+                    }
+                }
+            }
+        }
+        2 => {
+            for (idx, a) in legal.iter().enumerate() {
+                if matches!(a, ForwardAction::Abstract(_)) {
+                    bucket.push(idx);
+                }
+            }
+        }
+        _ => {
+            for (idx, a) in legal.iter().enumerate() {
+                if matches!(a, ForwardAction::Stop) {
+                    bucket.push(idx);
+                }
+            }
+        }
+    }
+    if bucket.is_empty() {
+        (rng.next_u64() as usize) % legal.len()
+    } else {
+        bucket[(rng.next_u64() as usize) % bucket.len()]
+    }
+}
+fn sample_forward_action_index(
+    state: &HypothesisGraph,
+    mask: &ForwardMask,
+    legal: &[ForwardAction],
+    log_probs: &[f64],
+    temperature: f64,
+    epsilon_hier: f64,
+    rng: &mut SplitMix64,
+) -> usize {
+    if legal.len() == 1 {
+        return 0;
+    }
+    if epsilon_hier > 0.0 && rng.next_f64() < epsilon_hier {
+        return sample_hierarchical_uniform_index(state, mask, legal, rng);
+    }
+    sample_from_log_probs(log_probs, temperature, 0.0, rng)
+}
 pub fn sample_on_policy_trajectory(
     backbone: &RelationalBackbone,
     obs: &ObservationGraph,
@@ -94,7 +186,7 @@ pub fn sample_on_policy_trajectory(
             ForwardAction::Stop
         } else {
             let lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
-            let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, &mut rng);
+            let idx = sample_forward_action_index(&state, &mask, &legal, &lps, temperature, epsilon_uniform, &mut rng);
             legal[idx]
         };
         states.push(state.clone());
@@ -326,7 +418,7 @@ fn sample_back_and_forth_with_rng(
             ForwardAction::Stop
         } else {
             let lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
-            let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, rng);
+            let idx = sample_forward_action_index(&state, &mask, &legal, &lps, temperature, epsilon_uniform, rng);
             legal[idx]
         };
         states.push(state.clone());
@@ -2141,6 +2233,30 @@ fn canonical_backward_equivalence_indices(
     }
     indices
 }
+fn forward_looking_energy(
+    state: &HypothesisGraph,
+    obs: &ObservationGraph,
+    res: &ResidualGraph,
+    ref_cfg: RefutationConfig,
+) -> f64 {
+    let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
+    let eff_res = res.norm.min(max_eff_res);
+    let seed_nodes = (1..state.node_count())
+        .filter(|&v| state.membership(v) == Some(Block::Seed))
+        .count();
+    let seed_bloat = seed_nodes.saturating_sub(obs.node_count()) as f64;
+    let gen_bonus = if res.summary.exec_steps > 0
+        && !res.summary.exec_warning
+        && seed_nodes <= obs.node_count()
+    {
+        let gen_frac = (res.summary.rule_generated_nodes as f64)
+            / (res.summary.predicted_nodes.max(1) as f64);
+        (ref_cfg.beta * 0.55) * gen_frac / (1.0 + res.norm)
+    } else {
+        0.0
+    };
+    -ref_cfg.alpha * eff_res - 4.0 * seed_bloat + gen_bonus
+}
 pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
     traj: &AbductiveTrajectory,
@@ -2155,12 +2271,12 @@ pub fn subtb_loss_and_accumulate_grad(
     assert_eq!(traj.actions.len(), m);
     assert_eq!(traj.actions[m - 1], ForwardAction::Stop);
 
-    // Énergie FL exacte : log phi_sharp(H_t, E) sur chaque état intermédiaire (zéro falaise à STOP)
-    let mut energies: Vec<f64> = Vec::with_capacity(m);
-    for t in 0..(m - 1) {
-        energies.push(evaluate_phi_sharp(&traj.states[t], &traj.obs, ref_cfg).log_phi_sharp);
-    }
-    energies.push(traj.log_phi_sharp);
+    let energies: Vec<f64> = traj
+        .states
+        .iter()
+        .zip(traj.residuals.iter())
+        .map(|(s, r)| forward_looking_energy(s, &traj.obs, r, ref_cfg))
+        .collect();
 
     let mut tape = TensorTape::new();
     let mut log_f_tilde: Vec<TapeNode> = Vec::with_capacity(m);
@@ -2595,6 +2711,16 @@ impl SubTbTrainer {
                 s_seed,
             );
             self.replay.push(traj.clone());
+            
+            let c_len_start = self.replay.causal_len();
+            let eps_explore = if c_len_start == 0 {
+                0.30
+            } else if c_len_start < 10 {
+                0.18
+            } else {
+                0.10
+            };
+            let eps_ls = if c_len_start == 0 { 0.22 } else { 0.06 };
 
             // 2) Trajectoire tempérée off-policy (même réseau P_F, évite le verrouillage verbatim)
             let t_seed = self.rng.next_u64();
@@ -2604,20 +2730,20 @@ impl SubTbTrainer {
                 sample.recommended_graph_cfg.clone(),
                 self.cfg.refutation_cfg,
                 self.cfg.max_trajectory_steps,
-                (self.cfg.sample_temperature * 1.9).max(2.0),
-                0.10,
+                (self.cfg.sample_temperature * 1.65).max(1.75),
+                eps_explore,
                 t_seed,
             );
             self.replay.push(tempered.clone());
 
-            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp < -5.0;
+            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp < -6.0;
             let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
                 &tempered
             } else {
                 &traj
             };
 
-            let ls_iters = if self.replay.causal_len() == 0 {
+            let ls_iters = if c_len_start == 0 {
                 self.cfg.ls_iterations.max(8)
             } else {
                 self.cfg.ls_iterations
@@ -2633,8 +2759,8 @@ impl SubTbTrainer {
                     self.cfg.back_and_forth_steps,
                     self.cfg.max_trajectory_steps,
                     self.cfg.refutation_cfg,
-                    self.cfg.sample_temperature,
-                    self.cfg.epsilon_uniform,
+                    1.35,
+                    eps_ls,
                     self.cfg.ls_metropolis_temp,
                     &mut self.rng,
                 ) {
@@ -2646,8 +2772,9 @@ impl SubTbTrainer {
             trajectories.push(tempered);
         }
 
-        // 3) Raffinement LS-GFN supplémentaire sur une trajectoire tirée du Replay Buffer
+        // 4) Raffinement LS-GFN supplémentaire sur une trajectoire tirée du Replay Buffer
         if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
+            let eps_ls_replay = if self.replay.causal_len() == 0 { 0.22 } else { 0.06 };
             if let Some(base) = self.replay.sample(&mut self.rng).cloned() {
                 if let Some(bf_traj) = run_local_search_gfn(
                     backbone,
@@ -2657,8 +2784,8 @@ impl SubTbTrainer {
                     self.cfg.back_and_forth_steps,
                     self.cfg.max_trajectory_steps,
                     self.cfg.refutation_cfg,
-                    self.cfg.sample_temperature,
-                    self.cfg.epsilon_uniform,
+                    1.35,
+                    eps_ls_replay,
                     self.cfg.ls_metropolis_temp,
                     &mut self.rng,
                 ) {
