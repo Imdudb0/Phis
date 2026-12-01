@@ -1294,9 +1294,9 @@ struct ParamLayout {
     pf_add_conc_ctx_w: ParamSlice,
     pf_add_conc_b: ParamSlice,
     pf_add_slot_w: [ParamSlice; 3],
-    pf_add_slot_ctx_w: ParamSlice,
+    pf_add_slot_ctx_w: ParamMat,
     pf_add_slot_ctx_b: ParamSlice,
-    pf_add_sym_bilin: [ParamSlice; 3],
+    pf_add_sym_bilin: [ParamMat 3],
     pf_conn_type_w: ParamMat,
     pf_conn_type_b: ParamSlice,
     pf_conn_bilin: [ParamMat; NUM_CONNECT_CATS],
@@ -1407,7 +1407,6 @@ impl ParamLayout {
             pf_fam_b,
             pf_add_rule_w,
             pf_add_rule_b,
-            pf_add_conc_sym_w,
             pf_add_sym_w,
             pf_add_conc_ctx_w,
             pf_add_conc_b,
@@ -1623,7 +1622,6 @@ impl RelationalBackbone {
         init_vec(&mut params, layout.flow_w2, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_fam_w, &mut rng, 0.5);
         init_vec(&mut params, layout.pf_add_rule_w, &mut rng, 0.5);
-        init_vec(&mut params, layout.pf_add_conc_sym_w, &mut rng, 0.5);
         init_vec(&mut params, layout.pf_add_conc_ctx_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_conn_type_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_add_slot_ctx_w, &mut rng, 0.5);
