@@ -9,7 +9,7 @@ use crate::projector::{
     NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual, CompiledPtgrs,
 };
 use crate::ptgrs_synth::TrainingSample;
-use crate::refutation::{RefutationConfig, evaluate_phi_sharp};
+use crate::refutation::{RefutationConfig, compute_structural_complexity, evaluate_phi_sharp};
 pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
 pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 18;
@@ -1290,10 +1290,13 @@ struct ParamLayout {
     pf_fam_b: ParamSlice,
     pf_add_rule_w: ParamSlice,
     pf_add_rule_b: ParamSlice,
-    pf_add_conc_sym_w: ParamSlice,
+    pf_add_sym_w: [ParamSlice; 3],
     pf_add_conc_ctx_w: ParamSlice,
     pf_add_conc_b: ParamSlice,
     pf_add_slot_w: [ParamSlice; 3],
+    pf_add_slot_ctx_w: ParamSlice,
+    pf_add_slot_ctx_b: ParamSlice,
+    pf_add_sym_bilin: [ParamSlice; 3],
     pf_conn_type_w: ParamMat,
     pf_conn_type_b: ParamSlice,
     pf_conn_bilin: [ParamMat; NUM_CONNECT_CATS],
@@ -1367,10 +1370,13 @@ impl ParamLayout {
         let pf_fam_b = a.slice(4);
         let pf_add_rule_w = a.slice(d);
         let pf_add_rule_b = a.slice(1);
-        let pf_add_conc_sym_w = a.slice(d);
+        let pf_add_sym_w = std::array::from_fn(|_| a.slice(d));
         let pf_add_conc_ctx_w = a.slice(d);
         let pf_add_conc_b = a.slice(1);
         let pf_add_slot_w = std::array::from_fn(|_| a.slice(d));
+        let pf_add_slot_ctx_w = a.mat(3, d);
+        let pf_add_slot_ctx_b = a.slice(3);
+        let pf_add_sym_bilin = std::array::from_fn(|_| a.mat(d, d));
         let pf_conn_type_w = a.mat(NUM_CONNECT_CATS, d);
         let pf_conn_type_b = a.slice(NUM_CONNECT_CATS);
         let pf_conn_bilin = std::array::from_fn(|_| a.mat(d, d));
@@ -1402,9 +1408,13 @@ impl ParamLayout {
             pf_add_rule_w,
             pf_add_rule_b,
             pf_add_conc_sym_w,
+            pf_add_sym_w,
             pf_add_conc_ctx_w,
             pf_add_conc_b,
             pf_add_slot_w,
+            pf_add_slot_ctx_w,
+            pf_add_slot_ctx_b,
+            pf_add_sym_bilin,
             pf_conn_type_w,
             pf_conn_type_b,
             pf_conn_bilin,
@@ -1616,7 +1626,11 @@ impl RelationalBackbone {
         init_vec(&mut params, layout.pf_add_conc_sym_w, &mut rng, 0.5);
         init_vec(&mut params, layout.pf_add_conc_ctx_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_conn_type_w, &mut rng, 0.5);
+        init_mat(&mut params, layout.pf_add_slot_ctx_w, &mut rng, 0.5);
         for &m in &layout.pf_conn_bilin {
+            init_mat(&mut params, m, &mut rng, 0.5);
+        }
+        for &m in &layout.pf_add_sym_bilin {
             init_mat(&mut params, m, &mut rng, 0.5);
         }
         init_vec(&mut params, layout.pf_abs_w, &mut rng, 0.5);
@@ -1634,6 +1648,9 @@ impl RelationalBackbone {
             init_vec(&mut params, s, &mut rng, 0.5);
         }
         for &s in &layout.pf_add_slot_w {
+            init_vec(&mut params, s, &mut rng, 0.5);
+        }
+        for &s in &layout.pf_add_sym_w {
             init_vec(&mut params, s, &mut rng, 0.5);
         }
         params[layout.pf_fam_b.offset + 3] = -2.2;
@@ -1781,7 +1798,7 @@ impl RelationalBackbone {
             }
             let active_blocks: Vec<Block> = by_block.keys().copied().collect();
 
-            // Niveau 1 : choix du bloc cible (NewRule / Seed / RuleLhs / RuleRhs)
+            // Niveau 1 : choix du bloc cible (NewRule / Seed / RuleLhs / RuleRhs) — tête dédiée
             let mut slot_scores: Vec<TapeNode> =
                 Vec::with_capacity(usize::from(mask.allow_add_rule) + active_blocks.len());
             if mask.allow_add_rule {
@@ -1791,8 +1808,8 @@ impl RelationalBackbone {
             }
             let cat_all = tape.linear(
                 &self.params,
-                self.layout.pf_conn_type_w,
-                self.layout.pf_conn_type_b,
+                self.layout.pf_add_slot_ctx_w,
+                self.layout.pf_add_slot_ctx_b,
                 enc.global_ctx,
             );
             for &block in &active_blocks {
@@ -1817,12 +1834,11 @@ impl RelationalBackbone {
                 slot_cursor += 1;
             }
 
-            // Niveau 2 : choix du symbole conditionné par le hub du bloc
+            // Niveau 2 : choix du symbole dédié par rôle (Seed / RuleLhs / RuleRhs)
             let mut sym_to_idx: BTreeMap<SymbolId, usize> = BTreeMap::new();
             for (i, &s) in alphabet.iter().enumerate() {
                 sym_to_idx.insert(s, i);
             }
-            let w_sym = tape.param(&self.params, self.layout.pf_add_conc_sym_w);
             let mut scattered: Vec<Option<TapeNode>> = vec![None; mask.add_conc.len()];
             for &block in &active_blocks {
                 let lp_slot = tape.index(slot_lps, slot_cursor);
@@ -1833,6 +1849,7 @@ impl RelationalBackbone {
                     Block::RuleLhs(r) => (r, 1usize),
                     Block::RuleRhs(r) => (r, 2usize),
                 };
+                let w_sym = tape.param(&self.params, self.layout.pf_add_sym_w[cat]);
                 let entries = &by_block[&block];
                 let sym_scores: Vec<TapeNode> = entries
                     .iter()
@@ -1840,7 +1857,7 @@ impl RelationalBackbone {
                         let s_idx = sym_to_idx[&sym];
                         let bil = tape.bilinear(
                             &self.params,
-                            self.layout.pf_conn_bilin[cat],
+                            self.layout.pf_add_sym_bilin[cat],
                             enc.hyp_nodes[hub_id],
                             enc.sym_nodes[s_idx],
                         );
@@ -2284,17 +2301,23 @@ fn forward_looking_energy(
         .filter(|&v| state.membership(v) == Some(Block::Seed))
         .count();
     let seed_bloat = seed_nodes.saturating_sub(obs.node_count()) as f64;
-    let gen_bonus = if res.summary.exec_steps > 0
+    let complexity = compute_structural_complexity(state, 0, ref_cfg.parsimony);
+    let firing_clean = res.summary.exec_steps > 0
         && !res.summary.exec_warning
-        && seed_nodes <= obs.node_count()
-    {
+        && seed_nodes <= obs.node_count();
+    let non_gen = if firing_clean {
+        0.0
+    } else {
+        ref_cfg.non_generative_penalty
+    };
+    let gen_bonus = if firing_clean {
         let gen_frac = (res.summary.rule_generated_nodes as f64)
             / (res.summary.predicted_nodes.max(1) as f64);
         (ref_cfg.beta * 0.55) * gen_frac / (1.0 + res.norm)
     } else {
         0.0
     };
-    -ref_cfg.alpha * eff_res - 4.0 * seed_bloat + gen_bonus
+    -ref_cfg.alpha * eff_res - ref_cfg.lambda * complexity - non_gen - 4.0 * seed_bloat + gen_bonus
 }
 pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
@@ -2537,7 +2560,7 @@ impl TrajectoryReplayBuffer {
             self.recent.pop_front();
         }
         self.recent.push_back(traj.clone());
-        
+
         let causal_cap = self.max_elite.max(128);
         if traj.is_clean_causal {
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
