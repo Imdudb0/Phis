@@ -4,18 +4,17 @@ use crate::hypothesis_graph::{
     AddNodeKind, BackwardAction, BackwardMask, Block, CanonicalKey, Edge, EdgeKind, ForwardAction,
     ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind,
 };
-use crate::projector::{
-    ObservationGraph, ProjectionOutcome, ResidualGraph, project_and_residual,
-};
-use crate::refutation::{
-    RefutationConfig, RefutationReport, RuleStatus, evaluate_phi_sharp,
-};
+use crate::projector::{ObservationGraph, ProjectionOutcome, ResidualGraph, project_and_residual};
+use crate::refutation::{RefutationConfig, RefutationReport, RuleStatus, evaluate_phi_sharp};
+
 #[derive(Clone, Debug)]
 struct SplitMix64(u64);
+
 impl SplitMix64 {
     fn new(seed: u64) -> Self {
         Self(seed)
     }
+
     fn next_u64(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -23,21 +22,20 @@ impl SplitMix64 {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
+
     fn next_f64(&mut self) -> f64 {
         let bits = self.next_u64() >> 11;
         (bits as f64) * (1.0 / ((1u64 << 53) as f64))
     }
 }
+
 fn sample_softmax(logits: &[f64], temperature: f64, rng: &mut SplitMix64) -> usize {
     debug_assert!(!logits.is_empty());
     if logits.len() == 1 {
         return 0;
     }
     let temp = temperature.max(1e-6);
-    let max_val = logits
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
+    let max_val = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut weights = Vec::with_capacity(logits.len());
     let mut sum = 0.0;
     for &l in logits {
@@ -61,6 +59,7 @@ fn sample_softmax(logits: &[f64], temperature: f64, rng: &mut SplitMix64) -> usi
     }
     logits.len() - 1
 }
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CacheStats {
     pub residual_hits: usize,
@@ -68,21 +67,25 @@ pub struct CacheStats {
     pub refutation_hits: usize,
     pub refutation_misses: usize,
 }
+
 #[derive(Clone, Debug)]
 struct CachedResidualEntry {
     outcome: ProjectionOutcome,
     residual: ResidualGraph,
 }
+
 #[derive(Clone, Debug, Default)]
 pub struct CanonicalCache {
     residuals: BTreeMap<CanonicalKey, CachedResidualEntry>,
     refutations: BTreeMap<CanonicalKey, RefutationReport>,
     pub stats: CacheStats,
 }
+
 impl CanonicalCache {
     pub fn new() -> Self {
         Self::default()
     }
+
     pub fn get_or_compute_residual(
         &mut self,
         h: &HypothesisGraph,
@@ -106,6 +109,7 @@ impl CanonicalCache {
         );
         (outcome, residual)
     }
+
     pub fn get_or_compute_refutation(
         &mut self,
         h: &HypothesisGraph,
@@ -119,20 +123,25 @@ impl CanonicalCache {
         }
         self.stats.refutation_misses += 1;
         let report = evaluate_phi_sharp(h, obs, ref_cfg);
-        self.residuals.entry(key.clone()).or_insert_with(|| CachedResidualEntry {
-            outcome: report.outcome.clone(),
-            residual: report.residual.clone(),
-        });
+        self.residuals
+            .entry(key.clone())
+            .or_insert_with(|| CachedResidualEntry {
+                outcome: report.outcome.clone(),
+                residual: report.residual.clone(),
+            });
         self.refutations.insert(key.clone(), report.clone());
         report
     }
+
     pub fn cached_residual_count(&self) -> usize {
         self.residuals.len()
     }
+
     pub fn cached_refutation_count(&self) -> usize {
         self.refutations.len()
     }
 }
+
 pub fn extract_rule_pattern_key(h: &HypothesisGraph, rule_id: NodeId) -> Option<CanonicalKey> {
     if rule_id >= h.node_count() || h.nodes()[rule_id] != NodeKind::Rule {
         return None;
@@ -185,28 +194,34 @@ pub fn extract_rule_pattern_key(h: &HypothesisGraph, rule_id: NodeId) -> Option<
     }
     Some(mini.canonical_key())
 }
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MaskedForwardView {
     pub mask: ForwardMask,
     pub legal_actions: Vec<ForwardAction>,
     pub blocked_count: usize,
 }
+
 #[derive(Clone, Debug, Default)]
 pub struct NogoodRegistry {
     dead_states: BTreeSet<CanonicalKey>,
     parasitic_rule_patterns: BTreeSet<CanonicalKey>,
     evaluated_terminals: BTreeSet<CanonicalKey>,
 }
+
 impl NogoodRegistry {
     pub fn new() -> Self {
         Self::default()
     }
+
     pub fn mark_dead_state(&mut self, key: CanonicalKey) {
         self.dead_states.insert(key);
     }
+
     pub fn mark_evaluated_terminal(&mut self, key: CanonicalKey) {
         self.evaluated_terminals.insert(key);
     }
+
     pub fn record_from_refutation(
         &mut self,
         h: &HypothesisGraph,
@@ -224,12 +239,15 @@ impl NogoodRegistry {
         }
         added
     }
+
     pub fn dead_state_count(&self) -> usize {
         self.dead_states.len()
     }
+
     pub fn parasitic_pattern_count(&self) -> usize {
         self.parasitic_rule_patterns.len()
     }
+
     fn contains_parasitic_pattern(&self, candidate: &HypothesisGraph) -> bool {
         if self.parasitic_rule_patterns.is_empty() {
             return false;
@@ -245,6 +263,7 @@ impl NogoodRegistry {
         }
         false
     }
+
     fn is_action_blocked(&self, state: &HypothesisGraph, action: &ForwardAction) -> bool {
         let Ok(next) = state.apply_forward(action) else {
             return true;
@@ -261,6 +280,7 @@ impl NogoodRegistry {
         }
         false
     }
+
     pub fn apply_mask(
         &self,
         state: &HypothesisGraph,
@@ -320,12 +340,14 @@ impl NogoodRegistry {
         }
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum StructuralFeature {
     SeedNode(NodeKind),
     SeedEdge(NodeKind, u8, NodeKind),
     RulePattern(CanonicalKey),
 }
+
 fn extract_structural_multiset(h: &HypothesisGraph) -> BTreeMap<StructuralFeature, usize> {
     let mut bag: BTreeMap<StructuralFeature, usize> = BTreeMap::new();
     for (v, &kind) in h.nodes().iter().enumerate().skip(1) {
@@ -348,6 +370,7 @@ fn extract_structural_multiset(h: &HypothesisGraph) -> BTreeMap<StructuralFeatur
     }
     bag
 }
+
 pub fn structural_distance(h1: &HypothesisGraph, h2: &HypothesisGraph) -> f64 {
     let k1 = h1.canonical_key();
     let k2 = h2.canonical_key();
@@ -373,11 +396,13 @@ pub fn structural_distance(h1: &HypothesisGraph, h2: &HypothesisGraph) -> f64 {
     let jaccard = 1.0 - (inter as f64) / (union as f64);
     jaccard.max(0.05)
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrajectoryStep {
     Forward(ForwardAction),
     Backward(BackwardAction),
 }
+
 #[derive(Clone, Debug)]
 pub struct ArchivedMode {
     pub graph: HypothesisGraph,
@@ -385,6 +410,7 @@ pub struct ArchivedMode {
     pub trajectory: Vec<TrajectoryStep>,
     pub report: RefutationReport,
 }
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AmbiguityReport {
     pub is_ambiguous: bool,
@@ -394,6 +420,7 @@ pub struct AmbiguityReport {
     pub effective_modes: f64,
     pub top_score_gap: Option<f64>,
 }
+
 #[derive(Clone, Debug)]
 pub struct MultiModeArchive {
     max_modes: usize,
@@ -402,6 +429,7 @@ pub struct MultiModeArchive {
     ambiguity_temperature: f64,
     modes: Vec<ArchivedMode>,
 }
+
 impl MultiModeArchive {
     pub fn new(
         max_modes: usize,
@@ -417,12 +445,15 @@ impl MultiModeArchive {
             modes: Vec::new(),
         }
     }
+
     pub fn modes(&self) -> &[ArchivedMode] {
         &self.modes
     }
+
     pub fn best(&self) -> Option<&ArchivedMode> {
         self.modes.first()
     }
+
     pub fn consider(
         &mut self,
         graph: HypothesisGraph,
@@ -475,6 +506,7 @@ impl MultiModeArchive {
             false
         }
     }
+
     fn sort_modes(&mut self) {
         self.modes.sort_by(|a, b| {
             b.report
@@ -483,6 +515,7 @@ impl MultiModeArchive {
                 .then_with(|| a.canonical_key.cmp(&b.canonical_key))
         });
     }
+
     pub fn ambiguity_report(&self) -> AmbiguityReport {
         let m = self.modes.len();
         if m == 0 {
@@ -535,6 +568,7 @@ impl MultiModeArchive {
         }
     }
 }
+
 pub trait AbductivePolicy {
     fn score_forward(
         &mut self,
@@ -543,6 +577,7 @@ pub trait AbductivePolicy {
         residual: &ResidualGraph,
         masked: &MaskedForwardView,
     ) -> Vec<f64>;
+
     fn score_backward(
         &mut self,
         state: &HypothesisGraph,
@@ -552,8 +587,10 @@ pub trait AbductivePolicy {
         legal_backward: &[BackwardAction],
     ) -> Vec<f64>;
 }
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct UniformPolicy;
+
 impl AbductivePolicy for UniformPolicy {
     fn score_forward(
         &mut self,
@@ -564,6 +601,7 @@ impl AbductivePolicy for UniformPolicy {
     ) -> Vec<f64> {
         vec![0.0; masked.legal_actions.len()]
     }
+
     fn score_backward(
         &mut self,
         _state: &HypothesisGraph,
@@ -575,8 +613,10 @@ impl AbductivePolicy for UniformPolicy {
         vec![0.0; legal_backward.len()]
     }
 }
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResidualGuidedHeuristicPolicy;
+
 impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
     fn score_forward(
         &mut self,
@@ -591,9 +631,9 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
             .iter()
             .map(|action| match *action {
                 ForwardAction::Stop => {
-                    if residual.is_zero() {
+                    if residual.is_zero() && residual.summary.generativity > 1e-6 {
                         6.0
-                    } else if residual.norm < 2.0 {
+                    } else if residual.norm < 2.0 && residual.summary.generativity > 1e-6 {
                         1.5
                     } else {
                         -2.0
@@ -637,6 +677,7 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
             })
             .collect()
     }
+
     fn score_backward(
         &mut self,
         state: &HypothesisGraph,
@@ -660,6 +701,7 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
             .collect()
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AskConfig {
     pub budget_steps: usize,
@@ -676,6 +718,7 @@ pub struct AskConfig {
     pub early_stop_after_modes: Option<usize>,
     pub refutation_cfg: RefutationConfig,
 }
+
 impl Default for AskConfig {
     fn default() -> Self {
         Self {
@@ -683,7 +726,7 @@ impl Default for AskConfig {
             max_forward_run: 24,
             min_backtrack_steps: 2,
             max_backtrack_steps: 12,
-            residual_backtrack_scale: 4.0,
+            residual_backtrack_scale: 0.5,
             forward_temperature: 1.0,
             backward_temperature: 1.0,
             max_modes: 4,
@@ -695,6 +738,7 @@ impl Default for AskConfig {
         }
     }
 }
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionStats {
     pub steps_used: usize,
@@ -707,22 +751,27 @@ pub struct SessionStats {
     pub dead_states_recorded: usize,
     pub cache_stats: CacheStats,
 }
+
 #[derive(Clone, Debug)]
 pub struct AskResult {
     pub modes: Vec<ArchivedMode>,
     pub ambiguity: AmbiguityReport,
     pub stats: SessionStats,
 }
+
 pub struct AskController {
     cfg: AskConfig,
 }
+
 impl AskController {
     pub fn new(cfg: AskConfig) -> Self {
         Self { cfg }
     }
+
     pub fn config(&self) -> AskConfig {
         self.cfg
     }
+
     pub fn ask<P: AbductivePolicy>(
         &self,
         obs: &ObservationGraph,
@@ -748,6 +797,7 @@ impl AskController {
         let mut anchor_phi = f64::NEG_INFINITY;
         let mut cycles_on_anchor = 0usize;
         let mut anchor_fires = false;
+
         while stats.steps_used < self.cfg.budget_steps {
             let mut forward_in_cycle = 0usize;
             let mut hit_dead_end = false;
@@ -760,7 +810,7 @@ impl AskController {
                     cache.get_or_compute_residual(&state, &key, obs, self.cfg.refutation_cfg);
                 if !state.is_initial()
                     && residual.is_zero()
-                    && residual.summary.exec_steps > 0
+                    && residual.summary.generativity > 1e-6
                     && !residual.summary.exec_warning
                 {
                     let report = cache.get_or_compute_refutation(
@@ -769,19 +819,10 @@ impl AskController {
                         obs,
                         self.cfg.refutation_cfg,
                     );
-                    if report.log_phi_sharp > 0.0 {
+                    if report.log_phi_sharp > 0.1 {
                         archive.consider(state.clone(), key.clone(), trajectory.clone(), report);
-                        if state.is_legal_forward(&ForwardAction::Stop) {
-                            let stop_action = ForwardAction::Stop;
-                            state = state.apply_forward(&stop_action).expect("STOP légal");
-                            trajectory.push(TrajectoryStep::Forward(stop_action));
-                            stats.steps_used += 1;
-                            stats.forward_steps += 1;
-                            break;
-                        }
                     }
                 }
-
                 let raw_mask = state.forward_mask();
                 let masked = nogoods.apply_mask(&state, &raw_mask);
                 stats.actions_masked_by_nogoods += masked.blocked_count;
@@ -791,14 +832,12 @@ impl AskController {
                 }
                 let logits = policy.score_forward(&state, obs, &residual, &masked);
                 debug_assert_eq!(logits.len(), masked.legal_actions.len());
-
                 let eff_temp = if anchor_state.is_some() {
                     (self.cfg.forward_temperature * 0.75).max(0.45)
                 } else {
                     self.cfg.forward_temperature
                 };
                 let chosen_idx = sample_softmax(&logits, eff_temp, &mut rng);
-
                 let action = masked.legal_actions[chosen_idx];
                 state = state
                     .apply_forward(&action)
@@ -811,7 +850,7 @@ impl AskController {
                     break;
                 }
             }
-            let (eval_residual_norm, eval_phi, eval_is_verbatim, eval_graph_opt) =
+            let (eval_norm_res, eval_phi, eval_is_verbatim, eval_fires, eval_graph_opt) =
                 if !state.is_initial() {
                     let eval_graph = if state.is_stopped() {
                         state
@@ -827,9 +866,10 @@ impl AskController {
                         obs,
                         self.cfg.refutation_cfg,
                     );
-                    let norm = report.residual.norm;
+                    let norm_res = report.normalized_residual;
                     let phi = report.log_phi_sharp;
-                    let is_verb = report.residual.is_zero() && report.mask_score <= 1e-6;
+                    let is_verb = report.residual.is_zero() && report.integrated_score <= 1e-6;
+                    let fires = report.outcome.steps_executed > 0 && report.generativity > 1e-6;
                     stats.parasitic_patterns_learned +=
                         nogoods.record_from_refutation(&eval_graph, &report);
                     if state.is_stopped() {
@@ -838,31 +878,20 @@ impl AskController {
                     if hit_dead_end {
                         nogoods.mark_dead_state(eval_key.clone());
                     }
-                    archive.consider(
-                        eval_graph.clone(),
-                        eval_key,
-                        trajectory.clone(),
-                        report,
-                    );
+                    archive.consider(eval_graph.clone(), eval_key, trajectory.clone(), report);
                     stats.cycles_completed += 1;
-                    (norm, phi, is_verb, Some(eval_graph))
+                    (norm_res, phi, is_verb, fires, Some(eval_graph))
                 } else {
                     if hit_dead_end {
                         break;
                     }
-                    (
-                        self.cfg.residual_backtrack_scale,
-                        f64::NEG_INFINITY,
-                        false,
-                        None,
-                    )
+                    (1.0, f64::NEG_INFINITY, false, false, None)
                 };
-
             if let Some(target_modes) = self.cfg.early_stop_after_modes {
                 let perfect_modes = archive
                     .modes()
                     .iter()
-                    .filter(|m| m.report.residual.is_zero() && m.report.log_phi_sharp > 0.0)
+                    .filter(|m| m.report.residual.is_zero() && m.report.log_phi_sharp > 0.1)
                     .count();
                 if perfect_modes >= target_modes {
                     break;
@@ -871,26 +900,19 @@ impl AskController {
             if stats.steps_used >= self.cfg.budget_steps {
                 break;
             }
-
-            // Sélection par réfutation : on garde la meilleure conjecture comme ancrage,
-            // on rejette les branches régressives, et on repart de H_0 si l'ancrage s'épuise.
             if eval_is_verbatim {
                 state = HypothesisGraph::new(graph_cfg.clone());
                 trajectory.clear();
                 anchor_state = None;
                 anchor_traj.clear();
                 anchor_phi = f64::NEG_INFINITY;
+                anchor_fires = false;
                 stagnant_cycles = 0;
+                cycles_on_anchor = 0;
                 stats.full_restarts += 1;
                 continue;
             }
-
             if let Some(eg) = eval_graph_opt {
-                let eval_fires = archive
-                    .modes()
-                    .iter()
-                    .find(|m| m.graph == eg)
-                    .is_some_and(|m| m.report.outcome.steps_executed > 0);
                 cycles_on_anchor += 1;
                 if eval_phi > anchor_phi + 1e-9 {
                     anchor_state = Some(eg);
@@ -924,10 +946,8 @@ impl AskController {
                     }
                 }
             }
-
-            // Profondeur de recul progressive autour de l'ancrage (ajustement fin puis plus large)
             let base_back = self
-                .compute_backtrack_depth(eval_residual_norm, &state, hit_dead_end)
+                .compute_backtrack_depth(eval_norm_res, &state, hit_dead_end)
                 .min(self.cfg.max_backtrack_steps.max(1));
             let target_back = match stagnant_cycles {
                 0 => base_back.min(3).max(2),
@@ -999,9 +1019,10 @@ impl AskController {
             stats,
         }
     }
+
     fn compute_backtrack_depth(
         &self,
-        residual_norm: f64,
+        normalized_residual: f64,
         state: &HypothesisGraph,
         hit_dead_end: bool,
     ) -> usize {
@@ -1013,13 +1034,12 @@ impl AskController {
             return self.cfg.max_backtrack_steps.min(max_possible).max(1);
         }
         let scale = self.cfg.residual_backtrack_scale.max(1e-6);
-        let ratio = (residual_norm / (residual_norm + scale)).clamp(0.0, 1.0);
+        let ratio = (normalized_residual / (normalized_residual + scale)).clamp(0.0, 1.0);
         let span = self
             .cfg
             .max_backtrack_steps
             .saturating_sub(self.cfg.min_backtrack_steps) as f64;
         let raw = (self.cfg.min_backtrack_steps as f64 + span * ratio).ceil() as usize;
-
         raw.clamp(1, max_possible)
     }
 }
