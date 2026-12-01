@@ -743,6 +743,9 @@ impl AskController {
         let mut state = HypothesisGraph::new(graph_cfg.clone());
         let mut trajectory: Vec<TrajectoryStep> = Vec::new();
         let mut stagnant_cycles = 0usize;
+        let mut anchor_state: Option<HypothesisGraph> = None;
+        let mut anchor_traj: Vec<TrajectoryStep> = Vec::new();
+        let mut anchor_phi = f64::NEG_INFINITY;
         while stats.steps_used < self.cfg.budget_steps {
             let mut forward_in_cycle = 0usize;
             let mut hit_dead_end = false;
@@ -799,59 +802,58 @@ impl AskController {
                     break;
                 }
             }
-            let prev_best_phi = archive
-                .best()
-                .map_or(f64::NEG_INFINITY, |m| m.report.log_phi_sharp);
-            let mut hit_non_generative_exact = false;
-            let eval_residual_norm = if !state.is_initial() {
-                let eval_graph = if state.is_stopped() {
-                    state
-                        .apply_backward(&BackwardAction::UnStop)
-                        .expect("UnStop toujours valide sur un état STOP")
+            let (eval_residual_norm, eval_phi, eval_is_verbatim, eval_graph_opt) =
+                if !state.is_initial() {
+                    let eval_graph = if state.is_stopped() {
+                        state
+                            .apply_backward(&BackwardAction::UnStop)
+                            .expect("UnStop toujours valide sur un état STOP")
+                    } else {
+                        state.clone()
+                    };
+                    let eval_key = eval_graph.canonical_key();
+                    let report = cache.get_or_compute_refutation(
+                        &eval_graph,
+                        &eval_key,
+                        obs,
+                        self.cfg.refutation_cfg,
+                    );
+                    let norm = report.residual.norm;
+                    let phi = report.log_phi_sharp;
+                    let is_verb = report.residual.is_zero() && report.mask_score <= 1e-6;
+                    stats.parasitic_patterns_learned +=
+                        nogoods.record_from_refutation(&eval_graph, &report);
+                    if state.is_stopped() {
+                        nogoods.mark_evaluated_terminal(state.canonical_key());
+                    }
+                    if hit_dead_end {
+                        nogoods.mark_dead_state(eval_key.clone());
+                    }
+                    archive.consider(
+                        eval_graph.clone(),
+                        eval_key,
+                        trajectory.clone(),
+                        report,
+                    );
+                    stats.cycles_completed += 1;
+                    (norm, phi, is_verb, Some(eval_graph))
                 } else {
-                    state.clone()
+                    if hit_dead_end {
+                        break;
+                    }
+                    (
+                        self.cfg.residual_backtrack_scale,
+                        f64::NEG_INFINITY,
+                        false,
+                        None,
+                    )
                 };
-                let eval_key = eval_graph.canonical_key();
-                let report = cache.get_or_compute_refutation(
-                    &eval_graph,
-                    &eval_key,
-                    obs,
-                    self.cfg.refutation_cfg,
-                );
-                let norm = report.residual.norm;
-                hit_non_generative_exact = report.residual.is_zero() && report.mask_score <= 1e-6;
-                stats.parasitic_patterns_learned +=
-                    nogoods.record_from_refutation(&eval_graph, &report);
-                if state.is_stopped() {
-                    nogoods.mark_evaluated_terminal(state.canonical_key());
-                }
-                if hit_dead_end {
-                    nogoods.mark_dead_state(eval_key.clone());
-                }
-                archive.consider(eval_graph, eval_key, trajectory.clone(), report);
-                stats.cycles_completed += 1;
-                norm
-            } else {
-                if hit_dead_end {
-                    break;
-                }
-                self.cfg.residual_backtrack_scale
-            };
-
-            let new_best_phi = archive
-                .best()
-                .map_or(f64::NEG_INFINITY, |m| m.report.log_phi_sharp);
-            if new_best_phi > prev_best_phi + 1e-9 {
-                stagnant_cycles = 0;
-            } else {
-                stagnant_cycles += 1;
-            }
 
             if let Some(target_modes) = self.cfg.early_stop_after_modes {
                 let perfect_modes = archive
                     .modes()
                     .iter()
-                    .filter(|m| m.report.residual.is_zero())
+                    .filter(|m| m.report.residual.is_zero() && m.report.log_phi_sharp > 0.0)
                     .count();
                 if perfect_modes >= target_modes {
                     break;
@@ -861,37 +863,57 @@ impl AskController {
                 break;
             }
 
-            let obs_scale = (obs.node_count() + obs.edge_count()).max(1) as f64;
-            let rel_residual = eval_residual_norm / obs_scale;
-            let should_restart = hit_non_generative_exact
-                || stagnant_cycles >= 2
-                || (!hit_dead_end
-                    && rel_residual > 0.85
-                    && state.potential() > self.cfg.max_backtrack_steps);
-            if should_restart {
+            // Sélection par réfutation : on garde la meilleure conjecture comme ancrage,
+            // on rejette les branches régressives, et on repart de H_0 si l'ancrage s'épuise.
+            if eval_is_verbatim {
                 state = HypothesisGraph::new(graph_cfg.clone());
                 trajectory.clear();
+                anchor_state = None;
+                anchor_traj.clear();
+                anchor_phi = f64::NEG_INFINITY;
                 stagnant_cycles = 0;
                 stats.full_restarts += 1;
                 continue;
             }
-            if stagnant_cycles == 1 {
-                if let Some(best_causal) = archive.modes().iter().find(|m| {
-                    m.report.outcome.steps_executed > 0
-                        && m.report.necessary_rule_count() > 0
-                        && m.report.residual.norm <= 3.0
-                }) {
-                    state = best_causal.graph.clone();
-                    trajectory = best_causal.trajectory.clone();
-                    if trajectory.last() == Some(&TrajectoryStep::Forward(ForwardAction::Stop)) {
-                        trajectory.pop();
+
+            if let Some(eg) = eval_graph_opt {
+                if eval_phi > anchor_phi + 1e-9 {
+                    anchor_state = Some(eg);
+                    anchor_traj = trajectory.clone();
+                    if anchor_traj.last() == Some(&TrajectoryStep::Forward(ForwardAction::Stop)) {
+                        anchor_traj.pop();
+                    }
+                    anchor_phi = eval_phi;
+                    stagnant_cycles = 0;
+                } else {
+                    stagnant_cycles += 1;
+                    if stagnant_cycles >= 4 {
+                        state = HypothesisGraph::new(graph_cfg.clone());
+                        trajectory.clear();
+                        anchor_state = None;
+                        anchor_traj.clear();
+                        anchor_phi = f64::NEG_INFINITY;
+                        stagnant_cycles = 0;
+                        stats.full_restarts += 1;
+                        continue;
+                    }
+                    if let Some(ref anc) = anchor_state {
+                        state = anc.clone();
+                        trajectory = anchor_traj.clone();
                     }
                 }
             }
-            let target_back = self
+
+            // Profondeur de recul progressive autour de l'ancrage (ajustement fin puis plus large)
+            let base_back = self
                 .compute_backtrack_depth(eval_residual_norm, &state, hit_dead_end)
                 .min(self.cfg.max_backtrack_steps.max(1));
-
+            let target_back = match stagnant_cycles {
+                0 => base_back.min(3).max(2),
+                1 => base_back.min(5).max(3),
+                _ => base_back.max(4),
+            }
+            .min(state.potential().saturating_sub(1).max(1));
             let mut stepped_back = 0usize;
             while stepped_back < target_back
                 && stats.steps_used < self.cfg.budget_steps
@@ -925,12 +947,20 @@ impl AskController {
             if state.is_initial() {
                 stats.full_restarts += 1;
                 trajectory.clear();
+                anchor_state = None;
+                anchor_traj.clear();
+                anchor_phi = f64::NEG_INFINITY;
+                stagnant_cycles = 0;
             } else if hit_dead_end {
                 let cur_mask = nogoods.apply_mask(&state, &state.forward_mask());
                 if cur_mask.legal_actions.is_empty() {
                     nogoods.mark_dead_state(state.canonical_key());
                     state = HypothesisGraph::new(graph_cfg.clone());
                     trajectory.clear();
+                    anchor_state = None;
+                    anchor_traj.clear();
+                    anchor_phi = f64::NEG_INFINITY;
+                    stagnant_cycles = 0;
                     stats.full_restarts += 1;
                 }
             }
