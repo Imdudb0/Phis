@@ -2861,7 +2861,17 @@ impl SubTbTrainer {
         }
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
         let c_len = self.replay.causal_len();
-        let causal_draws = if c_len >= 3 { 2 } else if c_len >= 1 { 1 } else { 0 };
+        let causal_draws = if c_len >= 20 {
+            4
+        } else if c_len >= 8 {
+            3
+        } else if c_len >= 3 {
+            2
+        } else if c_len >= 1 {
+            1
+        } else {
+            0
+        };
         for _ in 0..causal_draws {
             if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
                 if !replay_seen.contains(&c_traj.obs) {
