@@ -7,7 +7,7 @@ use crate::hypothesis_graph::{
 use crate::memory_controller::{AbductivePolicy, MaskedForwardView, ResidualGuidedHeuristicPolicy};
 use crate::projector::{
     CompiledPtgrs, NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph,
-    project_and_residual,
+    TerminationReason, project_and_residual,
 };
 use crate::ptgrs_synth::TrainingSample;
 use crate::refutation::{RefutationConfig, evaluate_phi_sharp, forward_looking_energy};
@@ -205,7 +205,11 @@ pub fn sample_on_policy_trajectory(
             project_and_residual(&state, obs, ref_cfg.projector_cfg, ref_cfg.residual_weights);
         let mask = state.forward_mask();
         let legal = mask.to_actions(&state.config().alphabet);
-        let chosen = if step + 1 == step_limit && mask.allow_stop {
+        let hit_exact_causal = mask.allow_stop
+            && residual.is_zero()
+            && residual.summary.generativity > 0.20
+            && !residual.summary.exec_warning;
+        let chosen = if (step + 1 == step_limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
             let lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
@@ -246,11 +250,14 @@ pub fn sample_on_policy_trajectory(
     }
     let terminal_h = states.last().expect("Au moins H_1 présent");
     let report = evaluate_phi_sharp(terminal_h, obs, ref_cfg);
-    let is_clean_causal = report.residual.is_zero()
+    let fires_necessary = report.outcome.termination == TerminationReason::NormalForm
         && report.outcome.steps_executed > 0
+        && report.necessary_rule_count() > 0;
+    let is_clean_causal = fires_necessary
+        && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
-        && report.integrated_score > 1e-3
-        && report.log_phi_sharp > 0.1;
+        && report.integrated_score > 0.05
+        && report.log_phi_sharp > 0.5;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -259,6 +266,7 @@ pub fn sample_on_policy_trajectory(
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
         generativity: report.generativity,
+        fires_necessary,
         is_clean_causal,
     }
 }
@@ -444,7 +452,11 @@ fn sample_back_and_forth_with_rng(
         if legal.is_empty() {
             break;
         }
-        let chosen = if states.len() + 1 == limit && mask.allow_stop {
+        let hit_exact_causal = mask.allow_stop
+            && res.is_zero()
+            && res.summary.generativity > 0.20
+            && !res.summary.exec_warning;
+        let chosen = if (states.len() + 1 == limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
             let mut lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
@@ -489,11 +501,14 @@ fn sample_back_and_forth_with_rng(
     }
     let terminal_h = states.last()?;
     let report = evaluate_phi_sharp(terminal_h, &base.obs, ref_cfg);
-    let is_clean_causal = report.residual.is_zero()
+    let fires_necessary = report.outcome.termination == TerminationReason::NormalForm
         && report.outcome.steps_executed > 0
+        && report.necessary_rule_count() > 0;
+    let is_clean_causal = fires_necessary
+        && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
-        && report.integrated_score > 1e-3
-        && report.log_phi_sharp > 0.1;
+        && report.integrated_score > 0.05
+        && report.log_phi_sharp > 0.5;
     Some(AbductiveTrajectory {
         obs: base.obs.clone(),
         states,
@@ -502,6 +517,7 @@ fn sample_back_and_forth_with_rng(
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
         generativity: report.generativity,
+        fires_necessary,
         is_clean_causal,
     })
 }
@@ -558,24 +574,22 @@ fn run_local_search_gfn(
         }
         let mut best_prop: Option<AbductiveTrajectory> = None;
         for p in 0..proposals_per_iter.max(1) {
-            let eff_back = if current.terminal_residual_norm > 1e-9
-                && current.log_phi_sharp > -4.5
-                && p == 0
-            {
-                0
-            } else {
-                let deep = match iter % 3 {
-                    0 => 1 + ((rng.next_u64() as usize) % cur_pot.min(3).max(1)),
-                    1 => 1 + ((rng.next_u64() as usize) % max_back_steps.min(cur_pot).max(1)),
-                    _ => {
-                        let lo = (cur_pot / 3).max(1);
-                        let hi = cur_pot.max(lo);
-                        lo + ((rng.next_u64() as usize) % (hi - lo + 1))
-                    }
+            let eff_back =
+                if current.terminal_residual_norm > 1e-9 && current.fires_necessary && p == 0 {
+                    0
+                } else {
+                    let deep = match iter % 3 {
+                        0 => 1 + ((rng.next_u64() as usize) % cur_pot.min(3).max(1)),
+                        1 => 1 + ((rng.next_u64() as usize) % max_back_steps.min(cur_pot).max(1)),
+                        _ => {
+                            let lo = (cur_pot / 3).max(1);
+                            let hi = cur_pot.max(lo);
+                            lo + ((rng.next_u64() as usize) % (hi - lo + 1))
+                        }
+                    };
+                    let radii = [1usize, 2.min(cur_pot).max(1), 3.min(cur_pot).max(1), deep];
+                    radii[(rng.next_u64() as usize) % radii.len()]
                 };
-                let radii = [1usize, 2.min(cur_pot).max(1), 3.min(cur_pot).max(1), deep];
-                radii[(rng.next_u64() as usize) % radii.len()]
-            };
             if let Some(cand) = sample_back_and_forth_with_rng(
                 backbone,
                 &current,
@@ -2208,6 +2222,7 @@ pub struct AbductiveTrajectory {
     pub log_phi_sharp: f64,
     pub terminal_residual_norm: f64,
     pub generativity: f64,
+    pub fires_necessary: bool,
     pub is_clean_causal: bool,
 }
 
@@ -2552,11 +2567,14 @@ pub fn sample_trajectory_with_guide(
     }
     let terminal_h = states.last().expect("Au moins H_1 présent");
     let report = evaluate_phi_sharp(terminal_h, obs, ref_cfg);
-    let is_clean_causal = report.residual.is_zero()
+    let fires_necessary = report.outcome.termination == TerminationReason::NormalForm
         && report.outcome.steps_executed > 0
+        && report.necessary_rule_count() > 0;
+    let is_clean_causal = fires_necessary
+        && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
-        && report.integrated_score > 1e-3
-        && report.log_phi_sharp > 0.1;
+        && report.integrated_score > 0.05
+        && report.log_phi_sharp > 0.5;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -2565,6 +2583,7 @@ pub fn sample_trajectory_with_guide(
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
         generativity: report.generativity,
+        fires_necessary,
         is_clean_causal,
     }
 }
@@ -2626,7 +2645,6 @@ impl TrajectoryReplayBuffer {
         }
         self.recent.push_back(traj.clone());
         let causal_cap = self.max_elite.max(128);
-        let is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp <= 1e-6;
         if traj.is_clean_causal {
             self.bridge_elite.retain(|b| b.obs != traj.obs);
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
@@ -2645,10 +2663,7 @@ impl TrajectoryReplayBuffer {
                     self.causal_elite[w_idx] = traj.clone();
                 }
             }
-        } else if !is_verbatim
-            && (traj.generativity > 1e-6 || traj.log_phi_sharp > -3.5)
-            && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
-        {
+        } else if traj.fires_necessary && !self.causal_elite.iter().any(|c| c.obs == traj.obs) {
             const BRIDGE_CAP: usize = 32;
             if let Some(ex) = self.bridge_elite.iter_mut().find(|b| b.obs == traj.obs) {
                 if traj.log_phi_sharp > ex.log_phi_sharp {
@@ -2909,8 +2924,7 @@ impl SubTbTrainer {
                 t_seed,
             );
             self.replay.push(tempered.clone());
-            let traj_is_verbatim =
-                traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp <= 1e-6;
+            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && !traj.fires_necessary;
             let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
                 &tempered
             } else {
@@ -2995,10 +3009,12 @@ impl SubTbTrainer {
             }
         }
         if c_len < 6 {
-            if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
-                if !replay_seen.contains(&b_traj.obs) {
-                    replay_seen.push(b_traj.obs.clone());
-                    trajectories.push(b_traj);
+            for _ in 0..2 {
+                if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
+                    if !replay_seen.contains(&b_traj.obs) {
+                        replay_seen.push(b_traj.obs.clone());
+                        trajectories.push(b_traj);
+                    }
                 }
             }
         }
