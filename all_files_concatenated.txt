@@ -9,14 +9,32 @@ use crate::hypothesis_graph::{
 };
 use crate::memory_controller::{AbductivePolicy, MaskedForwardView, ResidualGuidedHeuristicPolicy};
 use crate::projector::{
-    NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual,
+    NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual, CompiledPtgrs,
 };
 use crate::ptgrs_synth::TrainingSample;
-use crate::refutation::{RefutationConfig, evaluate_phi_sharp};
+use crate::refutation::{RefutationConfig, compute_structural_complexity, evaluate_phi_sharp};
 pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
-pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 16; 
+pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 18;
 pub const NUM_CONNECT_CATS: usize = 6;
+pub const PAIR_FEAT_DIM: usize = 11;
+const NUM_PAIR_SLOTS: usize = 7;
+#[inline]
+fn pair_slot(state: &HypothesisGraph, edge: Edge) -> usize {
+    match edge.kind {
+        EdgeKind::SameAs => 6,
+        EdgeKind::Struct(rel) => {
+            let base = if rel == 0 { 0 } else { 3 };
+            let block_off = match state.membership(edge.src) {
+                Some(Block::Seed) | None => 0,
+                Some(Block::RuleLhs(_)) => 1,
+                Some(Block::RuleRhs(_)) => 2,
+            };
+            base + block_off
+        }
+        EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => 0,
+    }
+}
 #[inline]
 fn connect_category(kind: EdgeKind) -> usize {
     match kind {
@@ -49,6 +67,117 @@ impl SplitMix64 {
         (2.0 * self.next_f64() - 1.0) * limit
     }
 }
+fn sample_hierarchical_uniform_index(
+    state: &HypothesisGraph,
+    mask: &ForwardMask,
+    legal: &[ForwardAction],
+    rng: &mut SplitMix64,
+) -> usize {
+    debug_assert!(!legal.is_empty());
+    let mut fams: Vec<usize> = (0..3).filter(|&f| mask.family_mask[f]).collect();
+    if fams.is_empty() && mask.family_mask[3] {
+        fams.push(3);
+    }
+    let fam_weights = [0.45_f64, 0.45, 0.10];
+    let active: Vec<(usize, f64)> = (0..3)
+        .filter(|&f| mask.family_mask[f])
+        .map(|f| (f, fam_weights[f]))
+        .collect();
+    let chosen_fam = if active.is_empty() {
+        3
+    } else {
+        let total: f64 = active.iter().map(|&(_, w)| w).sum();
+        let mut u = rng.next_f64() * total;
+        let mut picked = active[active.len() - 1].0;
+        for &(f, w) in &active {
+            if u <= w {
+                picked = f;
+                break;
+            }
+            u -= w;
+        }
+        picked
+    };
+    let mut bucket: Vec<usize> = Vec::new();
+    match chosen_fam {
+        0 => {
+            let mut slots: Vec<Option<Block>> = Vec::new();
+            if mask.allow_add_rule {
+                slots.push(None);
+            }
+            for &(block, _) in &mask.add_conc {
+                if !slots.contains(&Some(block)) {
+                    slots.push(Some(block));
+                }
+            }
+            let chosen_slot = slots[(rng.next_u64() as usize) % slots.len()];
+            for (idx, a) in legal.iter().enumerate() {
+                match (chosen_slot, *a) {
+                    (None, ForwardAction::AddNode(AddNodeKind::Rule)) => bucket.push(idx),
+                    (Some(b), ForwardAction::AddNode(AddNodeKind::ConcIn { block, .. }))
+                        if block == b =>
+                    {
+                        bucket.push(idx);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        1 => {
+            let mut active_slots: Vec<usize> = Vec::new();
+            for &edge in &mask.connect_edges {
+                let s = pair_slot(state, edge);
+                if !active_slots.contains(&s) {
+                    active_slots.push(s);
+                }
+            }
+            let chosen_slot = active_slots[(rng.next_u64() as usize) % active_slots.len()];
+            for (idx, a) in legal.iter().enumerate() {
+                if let ForwardAction::Connect(edge) = *a {
+                    if pair_slot(state, edge) == chosen_slot {
+                        bucket.push(idx);
+                    }
+                }
+            }
+        }
+        2 => {
+            for (idx, a) in legal.iter().enumerate() {
+                if matches!(a, ForwardAction::Abstract(_)) {
+                    bucket.push(idx);
+                }
+            }
+        }
+        _ => {
+            for (idx, a) in legal.iter().enumerate() {
+                if matches!(a, ForwardAction::Stop) {
+                    bucket.push(idx);
+                }
+            }
+        }
+    }
+    if bucket.is_empty() {
+        (rng.next_u64() as usize) % legal.len()
+    } else {
+        bucket[(rng.next_u64() as usize) % bucket.len()]
+    }
+}
+fn sample_forward_action_index(
+    state: &HypothesisGraph,
+    mask: &ForwardMask,
+    legal: &[ForwardAction],
+    log_probs: &[f64],
+    temperature: f64,
+    epsilon_hier: f64,
+    rng: &mut SplitMix64,
+) -> usize {
+    if legal.len() == 1 {
+        return 0;
+    }
+    if epsilon_hier > 0.0 && rng.next_f64() < epsilon_hier {
+        return sample_hierarchical_uniform_index(state, mask, legal, rng);
+    }
+    sample_from_log_probs(log_probs, temperature, 0.0, rng)
+}
 pub fn sample_on_policy_trajectory(
     backbone: &RelationalBackbone,
     obs: &ObservationGraph,
@@ -70,11 +199,15 @@ pub fn sample_on_policy_trajectory(
             project_and_residual(&state, obs, ref_cfg.projector_cfg, ref_cfg.residual_weights);
         let mask = state.forward_mask();
         let legal = mask.to_actions(&state.config().alphabet);
-        let chosen = if step + 1 == step_limit && mask.allow_stop {
+        let hit_exact_causal = mask.allow_stop
+            && residual.is_zero()
+            && residual.summary.exec_steps > 0
+            && !residual.summary.exec_warning;
+        let chosen = if (step + 1 == step_limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
             let lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
-            let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, &mut rng);
+            let idx = sample_forward_action_index(&state, &mask, &legal, &lps, temperature, epsilon_uniform, &mut rng);
             legal[idx]
         };
         states.push(state.clone());
@@ -103,6 +236,10 @@ pub fn sample_on_policy_trajectory(
     }
     let terminal_h = states.last().expect("Au moins H_1 présent");
     let report = evaluate_phi_sharp(terminal_h, obs, ref_cfg);
+    let is_clean_causal = report.residual.is_zero()
+        && report.outcome.steps_executed > 0
+        && report.parasitic_rule_count() == 0
+        && report.log_phi_sharp > 0.0;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -110,6 +247,7 @@ pub fn sample_on_policy_trajectory(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        is_clean_causal,
     }
 }
 fn fast_find_forward_to_key(
@@ -129,17 +267,36 @@ fn fast_find_forward_to_key(
         for &k in &target_key.nodes {
             let c = cur_counts.entry(k).or_insert(0);
             if *c == 0 {
-                let fa = match k {
-                    NodeKind::Rule => ForwardAction::AddNode(AddNodeKind::Rule),
-                    NodeKind::Conc(sym) => ForwardAction::AddNode(AddNodeKind::Conc(sym)),
-                    NodeKind::Seed | NodeKind::Var => break,
-                };
-                if state
-                    .apply_forward(&fa)
-                    .is_ok_and(|next| &next.canonical_key() == target_key)
-                {
-                    return Some(fa);
+                match k {
+                    NodeKind::Rule => {
+                        let fa = ForwardAction::AddNode(AddNodeKind::Rule);
+                        if state
+                            .apply_forward(&fa)
+                            .is_ok_and(|next| &next.canonical_key() == target_key)
+                        {
+                            return Some(fa);
+                        }
+                    }
+                    NodeKind::Conc(sym) => {
+                        let mask = state.forward_mask();
+                        for (block, s) in mask.add_conc {
+                            if s == sym {
+                                let fa = ForwardAction::AddNode(AddNodeKind::ConcIn {
+                                    block,
+                                    symbol: s,
+                                });
+                                if state
+                                    .apply_forward(&fa)
+                                    .is_ok_and(|next| &next.canonical_key() == target_key)
+                                {
+                                    return Some(fa);
+                                }
+                            }
+                        }
+                    }
+                    NodeKind::Seed | NodeKind::Var => {}
                 }
+                break;
             } else {
                 *c -= 1;
             }
@@ -223,29 +380,21 @@ fn sample_back_and_forth_with_rng(
     let start_h = base.states.last()?.clone();
     let cfg = start_h.config().clone();
     let mut pivot = start_h;
-    let steps_to_take = back_steps.min(pivot.potential().saturating_sub(1)).max(1);
+    let steps_to_take = back_steps.min(pivot.potential().saturating_sub(1));
     for _ in 0..steps_to_take {
         if pivot.is_initial() {
             break;
         }
-        let (_, res) = project_and_residual(
-            &pivot,
-            &base.obs,
-            ref_cfg.projector_cfg,
-            ref_cfg.residual_weights,
-        );
-        let b_mask = pivot.backward_mask();
-        let legal_b = b_mask.to_actions(pivot.edges(), &cfg.alphabet);
-        let lps = backbone.backward_log_probs(&pivot, &base.obs, &res, &b_mask);
-        let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, rng);
+        let legal_b = pivot.legal_backward_actions();
+        let idx = (rng.next_u64() as usize) % legal_b.len();
         pivot = pivot.apply_backward(&legal_b[idx]).ok()?;
     }
     let mut keys_rev = vec![pivot.canonical_key()];
     let mut cur = pivot;
     while !cur.is_initial() {
         let legal_b = cur.legal_backward_actions();
-        let chosen_b = legal_b[(rng.next_u64() as usize) % legal_b.len()];
-        cur = cur.apply_backward(&chosen_b).ok()?;
+        let idx = (rng.next_u64() as usize) % legal_b.len();
+        cur = cur.apply_backward(&legal_b[idx]).ok()?;
         keys_rev.push(cur.canonical_key());
     }
     keys_rev.reverse();
@@ -267,7 +416,8 @@ fn sample_back_and_forth_with_rng(
         actions.push(fa);
         state = next;
     }
-    let limit = max_total_steps.max(states.len() + 2);
+    let prefix_len = states.len();
+    let limit = max_total_steps.max(prefix_len + 4);
     while states.len() < limit {
         let (_, res) = project_and_residual(
             &state,
@@ -280,11 +430,28 @@ fn sample_back_and_forth_with_rng(
         if legal.is_empty() {
             break;
         }
-        let chosen = if states.len() + 1 == limit && mask.allow_stop {
+        let hit_exact_causal = mask.allow_stop
+            && res.is_zero()
+            && res.summary.exec_steps > 0
+            && !res.summary.exec_warning;
+        let chosen = if (states.len() + 1 == limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
-            let lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
-            let idx = sample_from_log_probs(&lps, temperature, epsilon_uniform, rng);
+            let mut lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
+            if back_steps == 0 && states.len() == prefix_len && legal.len() > 1 {
+                if let Some(stop_pos) = legal.iter().position(|a| matches!(a, ForwardAction::Stop)) {
+                    lps[stop_pos] = -1e9;
+                }
+            }
+            let idx = sample_forward_action_index(
+                &state,
+                &mask,
+                &legal,
+                &lps,
+                temperature,
+                epsilon_uniform,
+                rng,
+            );
             legal[idx]
         };
         states.push(state.clone());
@@ -311,6 +478,10 @@ fn sample_back_and_forth_with_rng(
     }
     let terminal_h = states.last()?;
     let report = evaluate_phi_sharp(terminal_h, &base.obs, ref_cfg);
+    let is_clean_causal = report.residual.is_zero()
+        && report.outcome.steps_executed > 0
+        && report.parasitic_rule_count() == 0
+        && report.log_phi_sharp > 0.0;
     Some(AbductiveTrajectory {
         obs: base.obs.clone(),
         states,
@@ -318,6 +489,7 @@ fn sample_back_and_forth_with_rng(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        is_clean_causal,
     })
 }
 pub fn sample_back_and_forth_trajectory(
@@ -368,23 +540,30 @@ fn run_local_search_gfn(
         if cur_pot == 0 {
             break;
         }
-        let span = max_back_steps.min(cur_pot).max(1);
-        let k_hi = if iter % 2 == 0 { span.min(3) } else { span };
-        let back_k = match iter % 3 {
-            0 => 1 + ((rng.next_u64() as usize) % cur_pot.min(3).max(1)),
-            1 => 1 + ((rng.next_u64() as usize) % max_back_steps.min(cur_pot).max(1)),
-            _ => {
-                let lo = (cur_pot / 3).max(1);
-                let hi = cur_pot.max(lo);
-                lo + ((rng.next_u64() as usize) % (hi - lo + 1))
-            }
-        };
         let mut best_prop: Option<AbductiveTrajectory> = None;
-        for _ in 0..proposals_per_iter.max(1) {
+        for p in 0..proposals_per_iter.max(1) {
+            let eff_back = if current.terminal_residual_norm > 1e-9
+                && current.log_phi_sharp > -8.5
+                && p == 0
+            {
+                0
+            } else {
+                let deep = match iter % 3 {
+                    0 => 1 + ((rng.next_u64() as usize) % cur_pot.min(3).max(1)),
+                    1 => 1 + ((rng.next_u64() as usize) % max_back_steps.min(cur_pot).max(1)),
+                    _ => {
+                        let lo = (cur_pot / 3).max(1);
+                        let hi = cur_pot.max(lo);
+                        lo + ((rng.next_u64() as usize) % (hi - lo + 1))
+                    }
+                };
+                let radii = [1usize, 2.min(cur_pot).max(1), 3.min(cur_pot).max(1), deep];
+                radii[(rng.next_u64() as usize) % radii.len()]
+            };
             if let Some(cand) = sample_back_and_forth_with_rng(
                 backbone,
                 &current,
-                back_k,
+                eff_back,
                 max_total_steps,
                 ref_cfg,
                 temperature,
@@ -910,10 +1089,29 @@ fn build_tripartite_graph(
             edges.push((obs_offset + u, sym_offset + s_idx, 10));
         }
     }
+    let mut sym_seed_cnt = vec![0usize; n_sym];
+    let mut sym_lhs_cnt = vec![0usize; n_sym];
+    let mut sym_rhs_cnt = vec![0usize; n_sym];
     for (v, &kind) in state.nodes().iter().enumerate() {
         if let NodeKind::Conc(sym) = kind {
             if let Some(&s_idx) = sym_to_local.get(&sym) {
-                edges.push((hyp_offset + v, sym_offset + s_idx, 11));
+                match state.membership(v) {
+                    Some(Block::Seed) => {
+                        sym_seed_cnt[s_idx] += 1;
+                        edges.push((hyp_offset + v, sym_offset + s_idx, 11));
+                    }
+                    Some(Block::RuleLhs(_)) => {
+                        sym_lhs_cnt[s_idx] += 1;
+                        edges.push((hyp_offset + v, sym_offset + s_idx, 16));
+                    }
+                    Some(Block::RuleRhs(_)) => {
+                        sym_rhs_cnt[s_idx] += 1;
+                        edges.push((hyp_offset + v, sym_offset + s_idx, 17));
+                    }
+                    None => {
+                        edges.push((hyp_offset + v, sym_offset + s_idx, 11));
+                    }
+                }
             }
         }
     }
@@ -996,18 +1194,28 @@ fn build_tripartite_graph(
             _ => {}
         }
     }
+    let rule_diag = CompiledPtgrs::compile(state).rule_diagnostics();
     for (v, &kind) in state.nodes().iter().enumerate() {
         let gid = hyp_offset + v;
         let f = &mut node_feats[gid];
         match kind {
-            NodeKind::Seed => f[1] = 1.0,
+            NodeKind::Seed => {
+                f[1] = 1.0;
+                f[6] = f64::from(u8::from(residual.summary.exec_steps > 0));
+                f[7] = (residual.summary.rule_generated_nodes as f64)
+                    / (residual.summary.predicted_nodes.max(1) as f64);
+                f[8] = f64::from(u8::from(residual.summary.exec_warning));
+            }
             NodeKind::Rule => {
                 f[2] = 1.0;
                 let lc = rule_lhs_cnt[v] as f64;
                 let rc = rule_rhs_cnt[v] as f64;
                 f[6] = lc / (lc + 2.0);
                 f[7] = rc / (rc + 2.0);
-                f[8] = f64::from(u8::from(rule_lhs_cnt[v] > 0 && rule_rhs_cnt[v] > 0));
+                let is_compiled = rule_diag.contains_key(&v);
+                let matches_seed = rule_diag.get(&v).copied().unwrap_or(false);
+                f[8] = f64::from(u8::from(is_compiled));
+                f[9] = f64::from(u8::from(matches_seed));
             }
             NodeKind::Conc(_) | NodeKind::Var => {
                 if kind == NodeKind::Var {
@@ -1035,6 +1243,9 @@ fn build_tripartite_graph(
         let gid = sym_offset + s;
         let f = &mut node_feats[gid];
         f[5] = 1.0;
+        f[6] = (sym_seed_cnt[s] as f64) / denom_obs;
+        f[7] = (sym_lhs_cnt[s] as f64) / denom_obs;
+        f[8] = (sym_rhs_cnt[s] as f64) / denom_obs;
         f[9] = (sym_missing_cnt[s] as f64) / denom_obs;
         f[10] = (sym_excess_cnt[s] as f64) / denom_obs;
         f[11] = (in_deg[gid] as f64) / ((in_deg[gid] + 1) as f64);
@@ -1090,16 +1301,23 @@ struct ParamLayout {
     flow_b1: ParamSlice,
     flow_w2: ParamSlice,
     flow_b2: ParamSlice,
+    flow_param_range: (usize, usize),
     pf_fam_w: ParamMat,
     pf_fam_b: ParamSlice,
     pf_add_rule_w: ParamSlice,
     pf_add_rule_b: ParamSlice,
-    pf_add_conc_sym_w: ParamSlice,
+    pf_add_sym_w: [ParamSlice; 3],
     pf_add_conc_ctx_w: ParamSlice,
     pf_add_conc_b: ParamSlice,
+    pf_add_slot_w: [ParamSlice; 3],
+    pf_add_slot_ctx_w: ParamMat,
+    pf_add_slot_ctx_b: ParamSlice,
+    pf_add_sym_bilin: [ParamMat; 3],
     pf_conn_type_w: ParamMat,
     pf_conn_type_b: ParamSlice,
     pf_conn_bilin: [ParamMat; NUM_CONNECT_CATS],
+    pf_conn_pair_w: [ParamSlice; NUM_PAIR_SLOTS],
+    pb_del_edge_pair_w: [ParamSlice; NUM_PAIR_SLOTS],
     pf_abs_w: ParamSlice,
     pf_abs_b: ParamSlice,
     pb_fam_w: ParamMat,
@@ -1158,20 +1376,28 @@ impl ParamLayout {
         }
         let global_w = a.mat(d, 3 * d + GLOBAL_RES_DIM);
         let global_b = a.slice(d);
+        let flow_start = a.offset;
         let flow_w1 = a.mat(d, d);
         let flow_b1 = a.slice(d);
         let flow_w2 = a.slice(d);
         let flow_b2 = a.slice(1);
+        let flow_param_range = (flow_start, a.offset);
         let pf_fam_w = a.mat(4, d);
         let pf_fam_b = a.slice(4);
         let pf_add_rule_w = a.slice(d);
         let pf_add_rule_b = a.slice(1);
-        let pf_add_conc_sym_w = a.slice(d);
+        let pf_add_sym_w = std::array::from_fn(|_| a.slice(d));
         let pf_add_conc_ctx_w = a.slice(d);
         let pf_add_conc_b = a.slice(1);
+        let pf_add_slot_w = std::array::from_fn(|_| a.slice(d));
+        let pf_add_slot_ctx_w = a.mat(3, d);
+        let pf_add_slot_ctx_b = a.slice(3);
+        let pf_add_sym_bilin = std::array::from_fn(|_| a.mat(d, d));
         let pf_conn_type_w = a.mat(NUM_CONNECT_CATS, d);
         let pf_conn_type_b = a.slice(NUM_CONNECT_CATS);
         let pf_conn_bilin = std::array::from_fn(|_| a.mat(d, d));
+        let pf_conn_pair_w = std::array::from_fn(|_| a.slice(PAIR_FEAT_DIM));
+        let pb_del_edge_pair_w = std::array::from_fn(|_| a.slice(PAIR_FEAT_DIM));
         let pf_abs_w = a.slice(d);
         let pf_abs_b = a.slice(1);
         let pb_fam_w = a.mat(4, d);
@@ -1192,16 +1418,23 @@ impl ParamLayout {
             flow_b1,
             flow_w2,
             flow_b2,
+            flow_param_range,
             pf_fam_w,
             pf_fam_b,
             pf_add_rule_w,
             pf_add_rule_b,
-            pf_add_conc_sym_w,
+            pf_add_sym_w,
             pf_add_conc_ctx_w,
             pf_add_conc_b,
+            pf_add_slot_w,
+            pf_add_slot_ctx_w,
+            pf_add_slot_ctx_b,
+            pf_add_sym_bilin,
             pf_conn_type_w,
             pf_conn_type_b,
             pf_conn_bilin,
+            pf_conn_pair_w,
+            pb_del_edge_pair_w,
             pf_abs_w,
             pf_abs_b,
             pb_fam_w,
@@ -1216,10 +1449,149 @@ impl ParamLayout {
         }
     }
 }
+struct PairRelationContext {
+    obs_rel_counts: BTreeMap<(SymbolId, SymbolId, u8), usize>,
+    missing_rel_set: BTreeSet<(SymbolId, SymbolId, u8)>,
+    seed_rel_set: BTreeSet<(SymbolId, SymbolId, u8)>,
+    lhs_rel_set: BTreeSet<(SymbolId, SymbolId, u8)>,
+    max_obs_edge_count: f64,
+    struct_out_deg: Vec<usize>,
+    struct_in_deg: Vec<usize>,
+    weak_comp: Vec<usize>,
+}
+impl PairRelationContext {
+    fn build(state: &HypothesisGraph, obs: &ObservationGraph, residual: &ResidualGraph) -> Self {
+        let mut obs_rel_counts: BTreeMap<(SymbolId, SymbolId, u8), usize> = BTreeMap::new();
+        let mut max_cnt = 1usize;
+        for &e in &obs.edges {
+            let key = (obs.nodes[e.src], obs.nodes[e.dst], e.rel);
+            let c = obs_rel_counts.entry(key).or_insert(0);
+            *c += 1;
+            if *c > max_cnt {
+                max_cnt = *c;
+            }
+        }
+        let mut missing_rel_set: BTreeSet<(SymbolId, SymbolId, u8)> = BTreeSet::new();
+        for re in &residual.edges {
+            if let Some((u, v)) = re.obs_endpoints {
+                let rel = match re.kind {
+                    ResidualEdgeKind::Missing(r) => Some(r),
+                    ResidualEdgeKind::Conflict { expected_rel, .. } => Some(expected_rel),
+                    ResidualEdgeKind::Matched(_) | ResidualEdgeKind::Excess(_) => None,
+                };
+                if let Some(r) = rel {
+                    missing_rel_set.insert((obs.nodes[u], obs.nodes[v], r));
+                }
+            }
+        }
+        let n = state.node_count();
+        let mut struct_out_deg = vec![0usize; n];
+        let mut struct_in_deg = vec![0usize; n];
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut seed_rel_set: BTreeSet<(SymbolId, SymbolId, u8)> = BTreeSet::new();
+        let mut lhs_rel_set: BTreeSet<(SymbolId, SymbolId, u8)> = BTreeSet::new();
+        for &e in state.edges() {
+            if let EdgeKind::Struct(rel) = e.kind {
+                struct_out_deg[e.src] += 1;
+                struct_in_deg[e.dst] += 1;
+                adj[e.src].push(e.dst);
+                adj[e.dst].push(e.src);
+                if let (NodeKind::Conc(su), NodeKind::Conc(sv)) =
+                    (state.nodes()[e.src], state.nodes()[e.dst])
+                {
+                    match state.membership(e.src) {
+                        Some(Block::Seed) => {
+                            seed_rel_set.insert((su, sv, rel));
+                        }
+                        Some(Block::RuleLhs(_)) => {
+                            lhs_rel_set.insert((su, sv, rel));
+                        }
+                        Some(Block::RuleRhs(_)) | None => {}
+                    }
+                }
+            }
+        }
+        let mut weak_comp = vec![usize::MAX; n];
+        let mut next_comp = 0usize;
+        for start in 0..n {
+            if weak_comp[start] != usize::MAX {
+                continue;
+            }
+            weak_comp[start] = next_comp;
+            let mut stack = vec![start];
+            while let Some(u) = stack.pop() {
+                for &v in &adj[u] {
+                    if weak_comp[v] == usize::MAX {
+                        weak_comp[v] = next_comp;
+                        stack.push(v);
+                    }
+                }
+            }
+            next_comp += 1;
+        }
+        Self {
+            obs_rel_counts,
+            missing_rel_set,
+            seed_rel_set,
+            lhs_rel_set,
+            max_obs_edge_count: max_cnt as f64,
+            struct_out_deg,
+            struct_in_deg,
+            weak_comp,
+        }
+    }
+    fn edge_pair_features(&self, state: &HypothesisGraph, edge: Edge) -> Vec<f64> {
+        let mut f = vec![0.0; PAIR_FEAT_DIM];
+        let ku = state.nodes()[edge.src];
+        let kv = state.nodes()[edge.dst];
+        if let (NodeKind::Conc(su), NodeKind::Conc(sv)) = (ku, kv) {
+            if su == sv {
+                f[3] = 1.0;
+            }
+            if let EdgeKind::Struct(rel) = edge.kind {
+                let fwd = self.obs_rel_counts.get(&(su, sv, rel)).copied().unwrap_or(0) as f64;
+                let rev = self.obs_rel_counts.get(&(sv, su, rel)).copied().unwrap_or(0) as f64;
+                f[0] = (fwd / self.max_obs_edge_count).min(1.0);
+                f[1] = f64::from(u8::from(self.missing_rel_set.contains(&(su, sv, rel))));
+                f[2] = (rev / self.max_obs_edge_count).min(1.0);
+                f[7] = f64::from(u8::from(self.seed_rel_set.contains(&(su, sv, rel))));
+                f[8] = f64::from(u8::from(self.lhs_rel_set.contains(&(su, sv, rel))));
+            }
+        }
+        match edge.kind {
+            EdgeKind::Struct(rel) => {
+                let rev_exists = state
+                    .edges()
+                    .contains(&Edge::new(edge.dst, edge.src, EdgeKind::Struct(rel)));
+                f[4] = f64::from(u8::from(rev_exists));
+                let od = self.struct_out_deg[edge.src] as f64;
+                let id = self.struct_in_deg[edge.dst] as f64;
+                f[5] = od / (od + 1.0);
+                f[6] = id / (id + 1.0);
+                f[9] = f64::from(u8::from(
+                    self.weak_comp[edge.src] == self.weak_comp[edge.dst],
+                ));
+            }
+            EdgeKind::SameAs => {
+                let cross = matches!(
+                    (state.membership(edge.src), state.membership(edge.dst)),
+                    (Some(Block::RuleLhs(_)), Some(Block::RuleRhs(_)))
+                        | (Some(Block::RuleRhs(_)), Some(Block::RuleLhs(_)))
+                );
+                f[9] = f64::from(u8::from(cross));
+                f[8] = f64::from(u8::from(!cross));
+            }
+            EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => {}
+        }
+        f[10] = 1.0;
+        f
+    }
+}
 struct EncodedState {
     hyp_nodes: Vec<TapeNode>,
     sym_nodes: Vec<TapeNode>,
     global_ctx: TapeNode,
+    pair_ctx: PairRelationContext,
 }
 #[derive(Clone, Debug)]
 pub struct RelationalBackbone {
@@ -1265,10 +1637,13 @@ impl RelationalBackbone {
         init_vec(&mut params, layout.flow_w2, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_fam_w, &mut rng, 0.5);
         init_vec(&mut params, layout.pf_add_rule_w, &mut rng, 0.5);
-        init_vec(&mut params, layout.pf_add_conc_sym_w, &mut rng, 0.5);
         init_vec(&mut params, layout.pf_add_conc_ctx_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_conn_type_w, &mut rng, 0.5);
+        init_mat(&mut params, layout.pf_add_slot_ctx_w, &mut rng, 0.5);
         for &m in &layout.pf_conn_bilin {
+            init_mat(&mut params, m, &mut rng, 0.5);
+        }
+        for &m in &layout.pf_add_sym_bilin {
             init_mat(&mut params, m, &mut rng, 0.5);
         }
         init_vec(&mut params, layout.pf_abs_w, &mut rng, 0.5);
@@ -1279,7 +1654,20 @@ impl RelationalBackbone {
         }
         init_vec(&mut params, layout.pb_unabs_node_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pb_unabs_sym_bilin, &mut rng, 0.5);
+        for &s in &layout.pf_conn_pair_w {
+            init_vec(&mut params, s, &mut rng, 0.5);
+        }
+        for &s in &layout.pb_del_edge_pair_w {
+            init_vec(&mut params, s, &mut rng, 0.5);
+        }
+        for &s in &layout.pf_add_slot_w {
+            init_vec(&mut params, s, &mut rng, 0.5);
+        }
+        for &s in &layout.pf_add_sym_w {
+            init_vec(&mut params, s, &mut rng, 0.5);
+        }
         params[layout.pf_fam_b.offset + 3] = -2.2;
+        params[layout.pf_fam_b.offset + 2] = -2.0;
         params[layout.flow_b2.offset] = 0.0;
         Ok(Self {
             cfg,
@@ -1372,6 +1760,7 @@ impl RelationalBackbone {
             hyp_nodes: h[tri.hyp_range.0..tri.hyp_range.1].to_vec(),
             sym_nodes: h[tri.sym_range.0..tri.sym_range.1].to_vec(),
             global_ctx,
+            pair_ctx: PairRelationContext::build(state, obs, residual),
         }
     }
     fn log_flow_on_tape(&self, tape: &mut TensorTape, enc: &EncodedState) -> TapeNode {
@@ -1391,7 +1780,9 @@ impl RelationalBackbone {
         tape: &mut TensorTape,
         enc: &EncodedState,
         mask: &ForwardMask,
+        state: &HypothesisGraph,
     ) -> Vec<TapeNode> {
+        let alphabet = &state.config().alphabet;
         let active_fams: Vec<usize> = (0..4).filter(|&i| mask.family_mask[i]).collect();
         if active_fams.is_empty() {
             return Vec::new();
@@ -1414,31 +1805,88 @@ impl RelationalBackbone {
         }
         let mut action_log_probs = Vec::new();
         if let Some(lp_fam0) = fam_lp[0] {
-            let mut add_scores = Vec::new();
+            let mut by_block: BTreeMap<Block, Vec<(usize, SymbolId)>> = BTreeMap::new();
+            for (orig_idx, &(block, sym)) in mask.add_conc.iter().enumerate() {
+                by_block.entry(block).or_default().push((orig_idx, sym));
+            }
+            let active_blocks: Vec<Block> = by_block.keys().copied().collect();
+            let mut slot_scores: Vec<TapeNode> =
+                Vec::with_capacity(usize::from(mask.allow_add_rule) + active_blocks.len());
             if mask.allow_add_rule {
                 let w = tape.param(&self.params, self.layout.pf_add_rule_w);
                 let dot = tape.dot(w, enc.global_ctx);
-                add_scores.push(tape.add_bias(&self.params, dot, self.layout.pf_add_rule_b));
+                slot_scores.push(tape.add_bias(&self.params, dot, self.layout.pf_add_rule_b));
             }
-            let w_sym = tape.param(&self.params, self.layout.pf_add_conc_sym_w);
-            let w_ctx = tape.param(&self.params, self.layout.pf_add_conc_ctx_w);
-            let ctx_term = tape.dot(w_ctx, enc.global_ctx);
-            for (sym_idx, &allowed) in mask.allow_add_conc.iter().enumerate() {
-                if allowed {
-                    let sym_term = tape.dot(w_sym, enc.sym_nodes[sym_idx]);
-                    let sum = tape.add(sym_term, ctx_term);
-                    add_scores.push(tape.add_bias(&self.params, sum, self.layout.pf_add_conc_b));
+            let cat_all = tape.linear(
+                &self.params,
+                self.layout.pf_add_slot_ctx_w,
+                self.layout.pf_add_slot_ctx_b,
+                enc.global_ctx,
+            );
+            for &block in &active_blocks {
+                let (hub_id, cat) = match block {
+                    Block::Seed => (0usize, 0usize),
+                    Block::RuleLhs(r) => (r, 1usize),
+                    Block::RuleRhs(r) => (r, 2usize),
+                };
+                let w_slot = tape.param(&self.params, self.layout.pf_add_slot_w[cat]);
+                let cat_bias = tape.index(cat_all, cat);
+                let hub_score = tape.dot(w_slot, enc.hyp_nodes[hub_id]);
+                let sum = tape.add(hub_score, cat_bias);
+                slot_scores.push(tape.add_bias(&self.params, sum, self.layout.pf_add_conc_b));
+            }
+            let slot_vec = tape.concat(slot_scores);
+            let slot_lps = tape.log_softmax(slot_vec);
+            let mut slot_cursor = 0usize;
+            if mask.allow_add_rule {
+                let lp_rule = tape.index(slot_lps, slot_cursor);
+                action_log_probs.push(tape.add(lp_fam0, lp_rule));
+                slot_cursor += 1;
+            }
+            let mut sym_to_idx: BTreeMap<SymbolId, usize> = BTreeMap::new();
+            for (i, &s) in alphabet.iter().enumerate() {
+                sym_to_idx.insert(s, i);
+            }
+            let mut scattered: Vec<Option<TapeNode>> = vec![None; mask.add_conc.len()];
+            for &block in &active_blocks {
+                let lp_slot = tape.index(slot_lps, slot_cursor);
+                slot_cursor += 1;
+                let lp_prefix = tape.add(lp_fam0, lp_slot);
+                let (hub_id, cat) = match block {
+                    Block::Seed => (0usize, 0usize),
+                    Block::RuleLhs(r) => (r, 1usize),
+                    Block::RuleRhs(r) => (r, 2usize),
+                };
+                let w_sym = tape.param(&self.params, self.layout.pf_add_sym_w[cat]);
+                let entries = &by_block[&block];
+                let sym_scores: Vec<TapeNode> = entries
+                    .iter()
+                    .map(|&(_, sym)| {
+                        let s_idx = sym_to_idx[&sym];
+                        let bil = tape.bilinear(
+                            &self.params,
+                            self.layout.pf_add_sym_bilin[cat],
+                            enc.hyp_nodes[hub_id],
+                            enc.sym_nodes[s_idx],
+                        );
+                        let lin = tape.dot(w_sym, enc.sym_nodes[s_idx]);
+                        tape.add(bil, lin)
+                    })
+                    .collect();
+                let sym_vec = tape.concat(sym_scores);
+                let sym_lps = tape.log_softmax(sym_vec);
+                for (pos, &(orig_idx, _)) in entries.iter().enumerate() {
+                    let lp_sym = tape.index(sym_lps, pos);
+                    scattered[orig_idx] = Some(tape.add(lp_prefix, lp_sym));
                 }
             }
-            let add_cat = tape.concat(add_scores);
-            let add_lps = tape.log_softmax(add_cat);
-            let count = tape.val(add_lps).len();
-            for i in 0..count {
-                let lp_i = tape.index(add_lps, i);
-                action_log_probs.push(tape.add(lp_fam0, lp_i));
+            for lp in scattered {
+                action_log_probs.push(lp.expect("Chaque action ADD_CONC possède un log_p"));
             }
         }
         if let Some(lp_fam1) = fam_lp[1] {
+            let pair_ws: [TapeNode; NUM_PAIR_SLOTS] =
+                std::array::from_fn(|i| tape.param(&self.params, self.layout.pf_conn_pair_w[i]));
             let mut by_cat: [Vec<(usize, Edge)>; NUM_CONNECT_CATS] =
                 std::array::from_fn(|_| Vec::new());
             for (orig_idx, &edge) in mask.connect_edges.iter().enumerate() {
@@ -1463,15 +1911,19 @@ impl RelationalBackbone {
             for (cat_pos, &cat) in active_cats.iter().enumerate() {
                 let lp_cat = tape.index(cat_lps, cat_pos);
                 let lp_prefix = tape.add(lp_fam1, lp_cat);
+                let w_pair = tape.param(&self.params, self.layout.pf_conn_pair_w[cat]);
                 let pair_scores: Vec<TapeNode> = by_cat[cat]
                     .iter()
                     .map(|&(_, edge)| {
-                        tape.bilinear(
+                        let bil = tape.bilinear(
                             &self.params,
                             self.layout.pf_conn_bilin[cat],
                             enc.hyp_nodes[edge.src],
                             enc.hyp_nodes[edge.dst],
-                        )
+                        );
+                        let pf = tape.const_vec(enc.pair_ctx.edge_pair_features(state, edge));
+                        let pair_term = tape.dot(pair_ws[pair_slot(state, edge)], pf);
+                        tape.add(bil, pair_term)
                     })
                     .collect();
                 let pair_vec = tape.concat(pair_scores);
@@ -1555,6 +2007,7 @@ impl RelationalBackbone {
                 action_log_probs.push(tape.add(lp_fam0, lp_i));
             }
         }
+        let pair_ws: [TapeNode; NUM_PAIR_SLOTS] = std::array::from_fn(|i| tape.param(&self.params, self.layout.pb_del_edge_pair_w[i]));
         if let Some(lp_fam1) = fam_lp[1] {
             let b_all = tape.param(&self.params, self.layout.pb_del_edge_b);
             let mut scores = Vec::new();
@@ -1567,8 +2020,12 @@ impl RelationalBackbone {
                         enc.hyp_nodes[edge.src],
                         enc.hyp_nodes[edge.dst],
                     );
+                    let w_pair = tape.param(&self.params, self.layout.pb_del_edge_pair_w[cat]);
+                    let pf = tape.const_vec(enc.pair_ctx.edge_pair_features(state, edge));
+                    let pair_term = tape.dot(pair_ws[pair_slot(state, edge)], pf);
+                    let bil_pair = tape.add(bil, pair_term);
                     let b_cat = tape.index(b_all, cat);
-                    scores.push(tape.add(bil, b_cat));
+                    scores.push(tape.add(bil_pair, b_cat));
                 }
             }
             let vec_s = tape.concat(scores);
@@ -1640,7 +2097,7 @@ impl RelationalBackbone {
     ) -> Vec<f64> {
         let mut tape = TensorTape::new();
         let enc = self.encode_on_tape(&mut tape, state, obs, residual);
-        let lps = self.forward_log_probs_on_tape(&mut tape, &enc, mask);
+        let lps = self.forward_log_probs_on_tape(&mut tape, &enc, mask, state);
         lps.into_iter().map(|n| tape.scalar(n)).collect()
     }
     pub fn backward_log_probs(
@@ -1668,13 +2125,13 @@ impl AbductivePolicy for RelationalBackbone {
     }
     fn score_backward(
         &mut self,
-        state: &HypothesisGraph,
-        obs: &ObservationGraph,
-        residual: &ResidualGraph,
-        mask: &BackwardMask,
-        _legal_backward: &[BackwardAction],
+        _state: &HypothesisGraph,
+        _obs: &ObservationGraph,
+        _residual: &ResidualGraph,
+        _mask: &BackwardMask,
+        legal_backward: &[BackwardAction],
     ) -> Vec<f64> {
-        self.backward_log_probs(state, obs, residual, mask)
+        vec![0.0; legal_backward.len()]
     }
 }
 #[derive(Clone, Debug)]
@@ -1685,6 +2142,7 @@ pub struct AbductiveTrajectory {
     pub actions: Vec<ForwardAction>,
     pub log_phi_sharp: f64,
     pub terminal_residual_norm: f64,
+    pub is_clean_causal: bool,
 }
 fn canonical_forward_equivalence_indices(
     state: &HypothesisGraph,
@@ -1693,11 +2151,44 @@ fn canonical_forward_equivalence_indices(
     next_state: &HypothesisGraph,
 ) -> Vec<usize> {
     match *chosen {
-        ForwardAction::AddNode(_) | ForwardAction::Stop => legal_actions
+        ForwardAction::AddNode(AddNodeKind::Rule) | ForwardAction::Stop => legal_actions
             .iter()
             .position(|a| a == chosen)
             .into_iter()
             .collect(),
+        ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }) => {
+            if block == Block::Seed {
+                return legal_actions
+                    .iter()
+                    .position(|a| a == chosen)
+                    .into_iter()
+                    .collect();
+            }
+            let is_lhs = matches!(block, Block::RuleLhs(_));
+            let target_key = next_state.canonical_key();
+            let mut indices = Vec::new();
+            for (idx, a) in legal_actions.iter().enumerate() {
+                if let ForwardAction::AddNode(AddNodeKind::ConcIn {
+                    block: b2,
+                    symbol: s2,
+                }) = *a
+                {
+                    if s2 == symbol
+                        && b2 != Block::Seed
+                        && matches!(b2, Block::RuleLhs(_)) == is_lhs
+                    {
+                        if b2 == block {
+                            indices.push(idx);
+                        } else if let Ok(cand) = state.apply_forward(a) {
+                            if cand.canonical_key() == target_key {
+                                indices.push(idx);
+                            }
+                        }
+                    }
+                }
+            }
+            indices
+        }
         ForwardAction::Connect(target_edge) => {
             let target_key = next_state.canonical_key();
             let mut indices = Vec::new();
@@ -1749,7 +2240,7 @@ fn canonical_backward_equivalence_indices(
         ForwardAction::AddNode(kind) => {
             let expected_node_kind = match kind {
                 AddNodeKind::Rule => NodeKind::Rule,
-                AddNodeKind::Conc(c) => NodeKind::Conc(c),
+                AddNodeKind::ConcIn { symbol, .. } => NodeKind::Conc(symbol),
             };
             for (idx, ba) in legal_backward.iter().enumerate() {
                 if let BackwardAction::DelNode(v) = *ba {
@@ -1800,16 +2291,63 @@ fn canonical_backward_equivalence_indices(
     }
     indices
 }
-#[inline]
-fn effective_residual_norm(obs: &ObservationGraph, residual_norm: f64) -> f64 {
+fn forward_looking_energy(
+    state: &HypothesisGraph,
+    obs: &ObservationGraph,
+    res: &ResidualGraph,
+    ref_cfg: RefutationConfig,
+) -> f64 {
     let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
-    residual_norm.min(max_eff_res)
+    let eff_res = res.norm.min(max_eff_res);
+    let seed_nodes = (1..state.node_count())
+        .filter(|&v| state.membership(v) == Some(Block::Seed))
+        .count();
+    let seed_edges = state
+        .edges()
+        .iter()
+        .filter(|e| {
+            matches!(e.kind, EdgeKind::Struct(_))
+                && state.membership(e.src) == Some(Block::Seed)
+                && state.membership(e.dst) == Some(Block::Seed)
+        })
+        .count();
+    let seed_bloat = (seed_nodes.saturating_sub(obs.node_count())
+        + seed_edges.saturating_sub(obs.edge_count())) as f64;
+    let total_rules = (1..state.node_count())
+        .filter(|&v| state.nodes()[v] == NodeKind::Rule)
+        .count();
+    let compiled_rules = CompiledPtgrs::compile(state).rule_diagnostics().len();
+    let extra_skipped = total_rules.saturating_sub(compiled_rules).saturating_sub(1);
+    let complexity = compute_structural_complexity(state, extra_skipped, ref_cfg.parsimony);
+    let firing_clean = res.summary.exec_steps > 0
+        && !res.summary.exec_warning
+        && seed_nodes <= obs.node_count()
+        && seed_edges <= obs.edge_count();
+    let non_gen = if firing_clean {
+        0.0
+    } else {
+        ref_cfg.non_generative_penalty
+    };
+    let gen_bonus = if firing_clean {
+        let gen_frac = (res.summary.rule_generated_nodes as f64)
+            / (res.summary.predicted_nodes.max(1) as f64);
+        (ref_cfg.beta * 0.55) * gen_frac / (1.0 + res.norm)
+    } else {
+        0.0
+    };
+    -ref_cfg.alpha * eff_res
+        - ref_cfg.lambda * complexity
+        - non_gen
+        - 4.0 * seed_bloat
+        - ref_cfg.dead_element_penalty * (extra_skipped as f64)
+        + gen_bonus
 }
 pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
     traj: &AbductiveTrajectory,
     subtb_lambda: f64,
-    fl_alpha: f64,
+    reward_beta: f64,
+    ref_cfg: RefutationConfig,
     loss_scale: f64,
     param_grads: &mut [f64],
 ) -> f64 {
@@ -1818,15 +2356,16 @@ pub fn subtb_loss_and_accumulate_grad(
     assert_eq!(traj.residuals.len(), m);
     assert_eq!(traj.actions.len(), m);
     assert_eq!(traj.actions[m - 1], ForwardAction::Stop);
+    let energies: Vec<f64> = traj
+        .states
+        .iter()
+        .zip(traj.residuals.iter())
+        .map(|(s, r)| forward_looking_energy(s, &traj.obs, r, ref_cfg))
+        .collect();
     let mut tape = TensorTape::new();
     let mut log_f_tilde: Vec<TapeNode> = Vec::with_capacity(m);
     let mut log_pf: Vec<TapeNode> = Vec::with_capacity(m);
-    let mut log_pb: Vec<TapeNode> = Vec::with_capacity(m - 1);
-    let energies: Vec<f64> = traj
-        .residuals
-        .iter()
-        .map(|r| -fl_alpha * effective_residual_norm(&traj.obs, r.norm))
-        .collect();
+    let mut log_pb: Vec<f64> = Vec::with_capacity(m - 1);
     for t in 0..m {
         let state = &traj.states[t];
         let residual = &traj.residuals[t];
@@ -1834,7 +2373,7 @@ pub fn subtb_loss_and_accumulate_grad(
         log_f_tilde.push(backbone.log_flow_on_tape(&mut tape, &enc));
         let f_mask = state.forward_mask();
         let f_actions = f_mask.to_actions(&state.config().alphabet);
-        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, &f_mask);
+        let f_lps = backbone.forward_log_probs_on_tape(&mut tape, &enc, &f_mask, state);
         debug_assert_eq!(f_actions.len(), f_lps.len());
         let chosen_f = &traj.actions[t];
         let eq_f = if t + 1 < m {
@@ -1856,8 +2395,6 @@ pub fn subtb_loss_and_accumulate_grad(
         if t >= 1 {
             let b_mask = state.backward_mask();
             let b_actions = b_mask.to_actions(state.edges(), &state.config().alphabet);
-            let b_lps = backbone.backward_log_probs_on_tape(&mut tape, &enc, state, &b_mask);
-            debug_assert_eq!(b_actions.len(), b_lps.len());
             let eq_b = canonical_backward_equivalence_indices(
                 &traj.states[t - 1],
                 state,
@@ -1869,10 +2406,10 @@ pub fn subtb_loss_and_accumulate_grad(
                 "Inverse arrière introuvable à l'étape {t} pour {:?}",
                 traj.actions[t - 1]
             );
-            let b_nodes: Vec<TapeNode> = eq_b.into_iter().map(|i| b_lps[i]).collect();
-            log_pb.push(tape.log_sum_exp(b_nodes));
+            log_pb.push((eq_b.len() as f64).ln() - (b_actions.len() as f64).ln());
         }
     }
+    let inv_beta = 1.0 / reward_beta.max(1e-3);
     let lam = subtb_lambda.clamp(1e-4, 1.0);
     let mut weight_sum = 0.0;
     let mut weighted_terms: Vec<(f64, TapeNode)> = Vec::with_capacity((m * (m + 1)) / 2);
@@ -1880,23 +2417,21 @@ pub fn subtb_loss_and_accumulate_grad(
         for j in (i + 1)..=m {
             let w_ij = lam.powi((j - i) as i32);
             weight_sum += w_ij;
-            let mut terms: Vec<(f64, TapeNode)> = Vec::with_capacity(2 * (j - i) + 2);
+            let mut terms: Vec<(f64, TapeNode)> = Vec::with_capacity((j - i) + 2);
             terms.push((1.0, log_f_tilde[i]));
             for &lp in &log_pf[i..j] {
-                terms.push((1.0, lp));
+                terms.push((inv_beta, lp));
             }
+            let pb_end = j.min(m - 1);
+            let pb_sum: f64 = log_pb[i..pb_end].iter().sum();
             let const_bias = if j < m {
                 terms.push((-1.0, log_f_tilde[j]));
-                energies[i] - energies[j]
+                (energies[i] - energies[j]) - inv_beta * pb_sum
             } else {
-                energies[i] - traj.log_phi_sharp
+                (energies[i] - traj.log_phi_sharp) - inv_beta * pb_sum
             };
-            let pb_end = j.min(m - 1);
-            for &lp in &log_pb[i..pb_end] {
-                terms.push((-1.0, lp));
-            }
             let delta = tape.linear_comb(const_bias, terms);
-            let hub = tape.huber(delta, 10.0);
+            let hub = tape.huber(delta, 12.0);
             weighted_terms.push((w_ij, hub));
         }
     }
@@ -1920,7 +2455,8 @@ pub fn eval_subtb_loss(
         backbone,
         traj,
         subtb_lambda,
-        RefutationConfig::default().alpha,
+        SubTbTrainConfig::default().reward_beta,
+        RefutationConfig::default(),
         1.0,
         &mut scratch,
     )
@@ -1993,6 +2529,10 @@ pub fn sample_trajectory_with_guide(
     }
     let terminal_h = states.last().expect("Au moins H_1 présent");
     let report = evaluate_phi_sharp(terminal_h, obs, ref_cfg);
+    let is_clean_causal = report.residual.is_zero()
+        && report.outcome.steps_executed > 0
+        && report.parasitic_rule_count() == 0
+        && report.log_phi_sharp > 0.0;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -2000,26 +2540,43 @@ pub fn sample_trajectory_with_guide(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        is_clean_causal,
     }
 }
 #[derive(Clone, Debug)]
 pub struct TrajectoryReplayBuffer {
     max_elite: usize,
     max_recent: usize,
+    causal_elite: Vec<AbductiveTrajectory>,
     elite: Vec<AbductiveTrajectory>,
     recent: VecDeque<AbductiveTrajectory>,
+    bridge_elite: Vec<AbductiveTrajectory>,
 }
 impl TrajectoryReplayBuffer {
     pub fn new(max_elite: usize, max_recent: usize) -> Self {
         Self {
             max_elite: max_elite.max(1),
             max_recent: max_recent.max(1),
+            causal_elite: Vec::new(),
             elite: Vec::new(),
             recent: VecDeque::new(),
+            bridge_elite: Vec::new(),
         }
+    }
+    pub fn bridge_len(&self) -> usize { self.bridge_elite.len() }
+    fn sample_bridge(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+      if self.bridge_elite.is_empty() {
+          return None;
+      }
+      let lps: Vec<f64> = self.bridge_elite.iter().map(|t| t.log_phi_sharp).collect();
+      let idx = sample_from_log_probs(&lps, 3.0, 0.25, rng);
+      Some(&self.bridge_elite[idx])
     }
     pub fn len(&self) -> usize {
         self.elite.len() + self.recent.len()
+    }
+    pub fn causal_len(&self) -> usize {
+        self.causal_elite.len()
     }
     pub fn is_empty(&self) -> bool {
         self.elite.is_empty() && self.recent.is_empty()
@@ -2032,6 +2589,46 @@ impl TrajectoryReplayBuffer {
             self.recent.pop_front();
         }
         self.recent.push_back(traj.clone());
+        let causal_cap = self.max_elite.max(128);
+        if traj.is_clean_causal {
+            self.bridge_elite.retain(|b| b.obs != traj.obs);
+            if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
+                if traj.log_phi_sharp > ex.log_phi_sharp {
+                    *ex = traj.clone();
+                }
+            } else if self.causal_elite.len() < causal_cap {
+                self.causal_elite.push(traj.clone());
+            } else if let Some((w_idx, worst)) = self
+                .causal_elite
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| Self::elite_priority(a).total_cmp(&Self::elite_priority(b)))
+            {
+                if Self::elite_priority(&traj) > Self::elite_priority(worst) {
+                    self.causal_elite[w_idx] = traj.clone();
+                }
+            }
+        } else if traj.log_phi_sharp > -8.5
+            && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
+        {
+            const BRIDGE_CAP: usize = 32;
+            if let Some(ex) = self.bridge_elite.iter_mut().find(|b| b.obs == traj.obs) {
+                if traj.log_phi_sharp > ex.log_phi_sharp {
+                    *ex = traj.clone();
+                }
+            } else if self.bridge_elite.len() < BRIDGE_CAP {
+                self.bridge_elite.push(traj.clone());
+            } else if let Some((w_idx, worst)) = self
+                .bridge_elite
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a.log_phi_sharp.total_cmp(&b.log_phi_sharp))
+            {
+                if traj.log_phi_sharp > worst.log_phi_sharp {
+                    self.bridge_elite[w_idx] = traj.clone();
+                }
+            }
+        }
         if let Some(existing) = self.elite.iter_mut().find(|e| e.obs == traj.obs) {
             if traj.log_phi_sharp > existing.log_phi_sharp {
                 *existing = traj;
@@ -2054,14 +2651,21 @@ impl TrajectoryReplayBuffer {
         self.elite
             .sort_by(|a, b| Self::elite_priority(b).total_cmp(&Self::elite_priority(a)));
     }
+    fn sample_causal(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        if self.causal_elite.is_empty() {
+            return None;
+        }
+        let idx = (rng.next_u64() as usize) % self.causal_elite.len();
+        Some(&self.causal_elite[idx])
+    }
     fn sample(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
         if self.is_empty() {
             return None;
         }
-        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.7);
+        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.5);
         if use_elite {
             let lps: Vec<f64> = self.elite.iter().map(|t| t.log_phi_sharp).collect();
-            let idx = sample_from_log_probs(&lps, 3.0, 0.05, rng);
+            let idx = sample_from_log_probs(&lps, 6.0, 0.25, rng);
             Some(&self.elite[idx])
         } else {
             let idx = (rng.next_u64() as usize) % self.recent.len();
@@ -2089,7 +2693,7 @@ impl AdamOptimizer {
             beta2: 0.999,
             eps: 1e-8,
             weight_decay: 1e-4,
-            max_grad_norm: 5.0,
+            max_grad_norm: 3.0,
             step: 0,
             m: vec![0.0; param_count],
             v: vec![0.0; param_count],
@@ -2146,6 +2750,7 @@ pub struct SubTbTrainConfig {
     pub ls_proposals_per_iter: usize,
     pub ls_metropolis_temp: f64,
     pub refutation_cfg: RefutationConfig,
+    pub reward_beta: f64,
 }
 impl Default for SubTbTrainConfig {
     fn default() -> Self {
@@ -2158,10 +2763,11 @@ impl Default for SubTbTrainConfig {
             replay_samples_per_step: 2,
             use_back_and_forth: true,
             back_and_forth_steps: 8,
-            ls_iterations: 4,
+            ls_iterations: 6,
             ls_proposals_per_iter: 2,
             ls_metropolis_temp: 1.5,
             refutation_cfg: RefutationConfig::default(),
+            reward_beta: 2.5,
         }
     }
 }
@@ -2186,11 +2792,16 @@ impl SubTbTrainer {
             rng: SplitMix64::new(seed),
         }
     }
+    pub fn bridge_replay_len(&self) -> usize { self.replay.bridge_len() }
+    pub fn causal_replay_len(&self) -> usize { self.replay.causal_len() }
     pub fn replay_len(&self) -> usize {
         self.replay.len()
     }
     pub fn set_max_trajectory_steps(&mut self, max_steps: usize) {
         self.cfg.max_trajectory_steps = max_steps.max(4);
+    }
+    pub fn set_learning_rate(&mut self, lr: f64) {
+        self.optimizer.lr = lr.max(1e-6);
     }
     pub fn train_step(
         &mut self,
@@ -2213,17 +2824,49 @@ impl SubTbTrainer {
                 s_seed,
             );
             self.replay.push(traj.clone());
+            let c_len_start = self.replay.causal_len();
+            let eps_explore = if c_len_start == 0 {
+                0.35
+            } else if c_len_start < 15 {
+                0.20
+            } else {
+                0.14
+            };
+            let eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
+            let t_seed = self.rng.next_u64();
+            let tempered = sample_on_policy_trajectory(
+                backbone,
+                &sample.effect,
+                sample.recommended_graph_cfg.clone(),
+                self.cfg.refutation_cfg,
+                self.cfg.max_trajectory_steps,
+                (self.cfg.sample_temperature * 1.65).max(1.75),
+                eps_explore,
+                t_seed,
+            );
+            self.replay.push(tempered.clone());
+            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp < -6.0;
+            let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
+                &tempered
+            } else {
+                &traj
+            };
+            let ls_iters = if c_len_start == 0 {
+                self.cfg.ls_iterations.max(8)
+            } else {
+                self.cfg.ls_iterations
+            };
             if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
                 if let Some(ls_best) = run_local_search_gfn(
                     backbone,
-                    &traj,
-                    self.cfg.ls_iterations,
+                    seed_for_ls,
+                    ls_iters,
                     self.cfg.ls_proposals_per_iter,
                     self.cfg.back_and_forth_steps,
                     self.cfg.max_trajectory_steps,
                     self.cfg.refutation_cfg,
-                    self.cfg.sample_temperature,
-                    self.cfg.epsilon_uniform,
+                    1.35,
+                    eps_ls,
                     self.cfg.ls_metropolis_temp,
                     &mut self.rng,
                 ) {
@@ -2232,30 +2875,73 @@ impl SubTbTrainer {
                 }
             }
             trajectories.push(traj);
+            trajectories.push(tempered);
         }
-        if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
-            if let Some(base) = self.replay.sample(&mut self.rng).cloned() {
-                if let Some(bf_traj) = run_local_search_gfn(
-                    backbone,
-                    &base,
-                    2,
-                    self.cfg.ls_proposals_per_iter,
-                    self.cfg.back_and_forth_steps,
-                    self.cfg.max_trajectory_steps,
-                    self.cfg.refutation_cfg,
-                    self.cfg.sample_temperature,
-                    self.cfg.epsilon_uniform,
-                    self.cfg.ls_metropolis_temp,
-                    &mut self.rng,
-                ) {
-                    self.replay.push(bf_traj.clone());
-                    trajectories.push(bf_traj);
+           if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
+       let eps_ls_replay = if self.replay.causal_len() == 0 { 0.22 } else { 0.08 };
+       let use_bridge = self.replay.bridge_len() > 0 && self.rng.next_f64() < 0.75;
+       let (base_opt, iters) = if use_bridge {
+           (self.replay.sample_bridge(&mut self.rng).cloned(), 4usize)
+       } else {
+           (self.replay.sample(&mut self.rng).cloned(), 2usize)
+       };
+       if let Some(base) = base_opt {
+           if let Some(bf_traj) = run_local_search_gfn(
+               backbone,
+               &base,
+               iters,
+               self.cfg.ls_proposals_per_iter,
+               self.cfg.back_and_forth_steps,
+               self.cfg.max_trajectory_steps,
+               self.cfg.refutation_cfg,
+               1.35,
+               eps_ls_replay,
+               self.cfg.ls_metropolis_temp,
+               &mut self.rng,
+           ) {
+               self.replay.push(bf_traj.clone());
+               trajectories.push(bf_traj);
+           }
+       }
+   }
+        let mut replay_seen: Vec<ObservationGraph> = Vec::new();
+        let c_len = self.replay.causal_len();
+        let causal_draws = if c_len >= 20 {
+            4
+        } else if c_len >= 8 {
+            3
+        } else if c_len >= 3 {
+            2
+        } else if c_len >= 1 {
+            1
+        } else {
+            0
+        };
+        for _ in 0..causal_draws {
+            if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
+                if !replay_seen.contains(&c_traj.obs) {
+                    replay_seen.push(c_traj.obs.clone());
+                    trajectories.push(c_traj);
                 }
             }
         }
+           if c_len < 6 {
+       if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
+           if !replay_seen.contains(&b_traj.obs) {
+               replay_seen.push(b_traj.obs.clone());
+               trajectories.push(b_traj);
+           }
+       }
+   }
         for _ in 0..self.cfg.replay_samples_per_step {
-            if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
-                trajectories.push(t);
+            for _attempt in 0..4 {
+                if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
+                    if !replay_seen.contains(&t.obs) {
+                        replay_seen.push(t.obs.clone());
+                        trajectories.push(t);
+                        break;
+                    }
+                }
             }
         }
         self.update_on_trajectories(backbone, &trajectories)
@@ -2275,12 +2961,20 @@ impl SubTbTrainer {
         let mut best_log_phi = f64::NEG_INFINITY;
         let mut exact_trajectories = 0;
         let fl_alpha = self.cfg.refutation_cfg.alpha;
+        let c_len = self.replay.causal_len();
+        let eff_beta = if c_len == 0 {
+         0.85
+        } else {
+            let frac = ((c_len as f64) / 16.0).min(1.0);
+            1.0 + frac * (self.cfg.reward_beta - 1.0)
+        };
         for traj in trajectories {
             let loss = subtb_loss_and_accumulate_grad(
                 backbone,
                 traj,
                 self.cfg.subtb_lambda,
-                fl_alpha,
+                eff_beta,
+                self.cfg.refutation_cfg,
                 inv_n,
                 &mut grads,
             );
@@ -2289,6 +2983,10 @@ impl SubTbTrainer {
             total_res += traj.terminal_residual_norm;
             best_log_phi = best_log_phi.max(traj.log_phi_sharp);
             if traj.terminal_residual_norm <= 1e-9 { exact_trajectories += 1; }
+        }
+        let (f_start, f_end) = backbone.layout.flow_param_range;
+        for g in &mut grads[f_start..f_end] {
+            *g *= 1.5;
         }
         let grad_norm = self.optimizer.step(backbone.params_mut(), &grads);
         TrainStepMetrics {
@@ -2309,7 +3007,7 @@ impl SubTbTrainer {
 File: ./src/hypothesis_graph.rs
 ========================================
 #![forbid(unsafe_code)]
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 pub type NodeId = usize;
 pub type SymbolId = u8;
@@ -2411,7 +3109,7 @@ impl Edge {
         }
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Block {
     Seed,
     RuleLhs(NodeId),
@@ -2420,7 +3118,39 @@ pub enum Block {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AddNodeKind {
     Rule,
-    Conc(SymbolId),
+    ConcIn { block: Block, symbol: SymbolId },
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardMask {
+    pub family_mask: [bool; 4],
+    pub allow_add_rule: bool,
+    pub add_conc: Vec<(Block, SymbolId)>,
+    pub connect_edges: Vec<Edge>,
+    pub abstract_nodes: Vec<bool>,
+    pub allow_stop: bool,
+}
+impl ForwardMask {
+    pub fn to_actions(&self, _alphabet: &[SymbolId]) -> Vec<ForwardAction> {
+        let mut actions = Vec::new();
+        if self.allow_add_rule {
+            actions.push(ForwardAction::AddNode(AddNodeKind::Rule));
+        }
+        for &(block, symbol) in &self.add_conc {
+            actions.push(ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }));
+        }
+        for &edge in &self.connect_edges {
+            actions.push(ForwardAction::Connect(edge));
+        }
+        for (node, &allowed) in self.abstract_nodes.iter().enumerate() {
+            if allowed {
+                actions.push(ForwardAction::Abstract(node));
+            }
+        }
+        if self.allow_stop {
+            actions.push(ForwardAction::Stop);
+        }
+        actions
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ForwardAction {
@@ -2447,40 +3177,6 @@ impl fmt::Display for ActionError {
             ActionError::IllegalForwardAction(a) => write!(f, "Action P_F illégale : {a:?}"),
             ActionError::IllegalBackwardAction(a) => write!(f, "Action P_B illégale : {a:?}"),
         }
-    }
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ForwardMask {
-    pub family_mask: [bool; 4],
-    pub allow_add_rule: bool,
-    pub allow_add_conc: Vec<bool>,
-    pub connect_edges: Vec<Edge>,
-    pub abstract_nodes: Vec<bool>,
-    pub allow_stop: bool,
-}
-impl ForwardMask {
-    pub fn to_actions(&self, alphabet: &[SymbolId]) -> Vec<ForwardAction> {
-        let mut actions = Vec::new();
-        if self.allow_add_rule {
-            actions.push(ForwardAction::AddNode(AddNodeKind::Rule));
-        }
-        for (&allowed, &sym) in self.allow_add_conc.iter().zip(alphabet.iter()) {
-            if allowed {
-                actions.push(ForwardAction::AddNode(AddNodeKind::Conc(sym)));
-            }
-        }
-        for &edge in &self.connect_edges {
-            actions.push(ForwardAction::Connect(edge));
-        }
-        for (node, &allowed) in self.abstract_nodes.iter().enumerate() {
-            if allowed {
-                actions.push(ForwardAction::Abstract(node));
-            }
-        }
-        if self.allow_stop {
-            actions.push(ForwardAction::Stop);
-        }
-        actions
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2572,9 +3268,6 @@ impl HypothesisGraph {
     pub fn var_count(&self) -> usize {
         self.nodes.iter().filter(|&&k| k == NodeKind::Var).count()
     }
-    pub fn potential(&self) -> usize {
-        self.nodes.len() + self.edges.len() + self.var_count() + usize::from(self.stopped)
-    }
     pub fn membership(&self, node: NodeId) -> Option<Block> {
         for edge in &self.edges {
             if edge.dst == node {
@@ -2612,6 +3305,19 @@ impl HypothesisGraph {
             .filter(|e| e.kind == EdgeKind::SameAs && (e.src == node || e.dst == node))
             .count()
     }
+    pub fn legal_forward_actions(&self) -> Vec<ForwardAction> {
+        self.forward_mask().to_actions(&self.config.alphabet)
+    }
+    pub fn legal_backward_actions(&self) -> Vec<BackwardAction> {
+        self.backward_mask()
+            .to_actions(&self.edges, &self.config.alphabet)
+    }
+        pub fn internal_edge_count(&self) -> usize {
+        self.edges.iter().filter(|e| !e.kind.is_membership()).count()
+    }
+    pub fn potential(&self) -> usize {
+        self.nodes.len() + self.internal_edge_count() + self.var_count() + usize::from(self.stopped)
+    }
     pub fn is_legal_forward(&self, action: &ForwardAction) -> bool {
         if self.stopped {
             return false;
@@ -2621,20 +3327,25 @@ impl HypothesisGraph {
                 self.nodes.len() < self.config.max_nodes
                     && self.rule_count() < self.config.max_rules
             }
-            ForwardAction::AddNode(AddNodeKind::Conc(sym)) => {
-                self.nodes.len() < self.config.max_nodes && self.config.has_symbol(sym)
+            ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }) => {
+                let block_ok = match block {
+                    Block::Seed => true,
+                    Block::RuleLhs(r) | Block::RuleRhs(r) => {
+                        r < self.nodes.len() && self.nodes[r] == NodeKind::Rule
+                    }
+                };
+                self.nodes.len() < self.config.max_nodes
+                    && self.edges.len() < self.config.max_edges
+                    && block_ok
+                    && self.config.has_symbol(symbol)
             }
             ForwardAction::Connect(edge) => self.is_legal_connect(edge),
-            ForwardAction::Abstract(node) => {
-                node < self.nodes.len()
-                    && matches!(self.nodes[node], NodeKind::Conc(_))
-                    && self.membership(node) != Some(Block::Seed)
-            }
+            ForwardAction::Abstract(node) => self.can_abstract_node(node),
             ForwardAction::Stop => !self.is_initial(),
         }
     }
     fn is_legal_connect(&self, edge: Edge) -> bool {
-        if self.edges.len() >= self.config.max_edges {
+        if edge.kind.is_membership() || self.edges.len() >= self.config.max_edges {
             return false;
         }
         if edge.src >= self.nodes.len() || edge.dst >= self.nodes.len() {
@@ -2647,16 +3358,7 @@ impl HypothesisGraph {
             return false;
         }
         match edge.kind {
-            EdgeKind::InSeed => {
-                edge.src == 0
-                    && matches!(self.nodes[edge.dst], NodeKind::Conc(_))
-                    && self.membership(edge.dst).is_none()
-            }
-            EdgeKind::InLhs | EdgeKind::InRhs => {
-                self.nodes[edge.src] == NodeKind::Rule
-                    && matches!(self.nodes[edge.dst], NodeKind::Conc(_) | NodeKind::Var)
-                    && self.membership(edge.dst).is_none()
-            }
+            EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => false,
             EdgeKind::Struct(rel) => {
                 rel < self.config.num_struct_rels
                     && edge.src != edge.dst
@@ -2685,26 +3387,22 @@ impl HypothesisGraph {
         match *action {
             BackwardAction::UnStop => false,
             BackwardAction::DelNode(node) => {
-                node > 0
-                    && node < self.nodes.len()
-                    && matches!(self.nodes[node], NodeKind::Rule | NodeKind::Conc(_))
-                    && self.total_degree(node) == 0
-            }
-            BackwardAction::DelEdge(edge) => {
-                if !self.edges.contains(&edge) {
+                if node == 0 || node >= self.nodes.len() {
                     return false;
                 }
-                if edge.kind.is_membership() {
-                    self.struct_degree(edge.dst) == 0 && self.same_as_degree(edge.dst) == 0
-                } else {
-                    true
+                match self.nodes[node] {
+                    NodeKind::Rule => self.total_degree(node) == 0,
+                    NodeKind::Conc(_) => {
+                        self.struct_degree(node) == 0 && self.same_as_degree(node) == 0
+                    }
+                    NodeKind::Seed | NodeKind::Var => false,
                 }
             }
+            BackwardAction::DelEdge(edge) => {
+                !edge.kind.is_membership() && self.edges.contains(&edge)
+            }
             BackwardAction::UnAbstract { node, symbol } => {
-                node < self.nodes.len()
-                    && self.nodes[node] == NodeKind::Var
-                    && self.same_as_degree(node) == 0
-                    && self.config.has_symbol(symbol)
+                self.can_un_abstract_node(node) && self.config.has_symbol(symbol)
             }
         }
     }
@@ -2714,7 +3412,7 @@ impl HypothesisGraph {
             return ForwardMask {
                 family_mask: [false; 4],
                 allow_add_rule: false,
-                allow_add_conc: vec![false; self.config.alphabet.len()],
+                add_conc: Vec::new(),
                 connect_edges: Vec::new(),
                 abstract_nodes: vec![false; n],
                 allow_stop: false,
@@ -2722,7 +3420,22 @@ impl HypothesisGraph {
         }
         let can_add_node = n < self.config.max_nodes;
         let allow_add_rule = can_add_node && self.rule_count() < self.config.max_rules;
-        let allow_add_conc = vec![can_add_node; self.config.alphabet.len()];
+        let mut add_conc = Vec::new();
+        if can_add_node && self.edges.len() < self.config.max_edges {
+            for &sym in &self.config.alphabet {
+                add_conc.push((Block::Seed, sym));
+            }
+            for (r, &rk) in self.nodes.iter().enumerate().skip(1) {
+                if rk == NodeKind::Rule {
+                    for &sym in &self.config.alphabet {
+                        add_conc.push((Block::RuleLhs(r), sym));
+                    }
+                    for &sym in &self.config.alphabet {
+                        add_conc.push((Block::RuleRhs(r), sym));
+                    }
+                }
+            }
+        }
         let mut connect_edges = Vec::new();
         if self.edges.len() < self.config.max_edges {
             let memberships: Vec<Option<Block>> = (0..n).map(|v| self.membership(v)).collect();
@@ -2733,30 +3446,6 @@ impl HypothesisGraph {
                     _ => None,
                 })
                 .collect();
-            for (dst, &kind) in self.nodes.iter().enumerate().skip(1) {
-                if matches!(kind, NodeKind::Conc(_)) && memberships[dst].is_none() {
-                    let e = Edge::new(0, dst, EdgeKind::InSeed);
-                    if !self.edges.contains(&e) {
-                        connect_edges.push(e);
-                    }
-                }
-            }
-            for (rule, &rk) in self.nodes.iter().enumerate().skip(1) {
-                if rk != NodeKind::Rule {
-                    continue;
-                }
-                for (dst, &dk) in self.nodes.iter().enumerate().skip(1) {
-                    if matches!(dk, NodeKind::Conc(_) | NodeKind::Var) && memberships[dst].is_none()
-                    {
-                        for kind in [EdgeKind::InLhs, EdgeKind::InRhs] {
-                            let e = Edge::new(rule, dst, kind);
-                            if !self.edges.contains(&e) {
-                                connect_edges.push(e);
-                            }
-                        }
-                    }
-                }
-            }
             for u in 1..n {
                 let Some(bu) = memberships[u] else {
                     continue;
@@ -2790,14 +3479,10 @@ impl HypothesisGraph {
                 }
             }
         }
-        let abstract_nodes: Vec<bool> = (0..n)
-            .map(|v| {
-                matches!(self.nodes[v], NodeKind::Conc(_)) && self.membership(v) != Some(Block::Seed)
-            })
-            .collect();
+        let abstract_nodes: Vec<bool> = (0..n).map(|v| self.can_abstract_node(v)).collect();
         let allow_stop = !self.is_initial();
         let family_mask = [
-            allow_add_rule || allow_add_conc.iter().any(|&b| b),
+            allow_add_rule || !add_conc.is_empty(),
             !connect_edges.is_empty(),
             abstract_nodes.iter().any(|&b| b),
             allow_stop,
@@ -2805,7 +3490,7 @@ impl HypothesisGraph {
         ForwardMask {
             family_mask,
             allow_add_rule,
-            allow_add_conc,
+            add_conc,
             connect_edges,
             abstract_nodes,
             allow_stop,
@@ -2823,26 +3508,20 @@ impl HypothesisGraph {
             };
         }
         let del_nodes: Vec<bool> = (0..n)
-            .map(|v| {
-                v > 0
-                    && matches!(self.nodes[v], NodeKind::Rule | NodeKind::Conc(_))
-                    && self.total_degree(v) == 0
+            .map(|v| match self.nodes[v] {
+                NodeKind::Rule => v > 0 && self.total_degree(v) == 0,
+                NodeKind::Conc(_) => {
+                    v > 0 && self.struct_degree(v) == 0 && self.same_as_degree(v) == 0
+                }
+                NodeKind::Seed | NodeKind::Var => false,
             })
             .collect();
         let del_edges: Vec<bool> = self
             .edges
             .iter()
-            .map(|e| {
-                if e.kind.is_membership() {
-                    self.struct_degree(e.dst) == 0 && self.same_as_degree(e.dst) == 0
-                } else {
-                    true
-                }
-            })
+            .map(|e| !e.kind.is_membership())
             .collect();
-        let un_abstract_nodes: Vec<bool> = (0..n)
-            .map(|v| self.nodes[v] == NodeKind::Var && self.same_as_degree(v) == 0)
-            .collect();
+        let un_abstract_nodes: Vec<bool> = (0..n).map(|v| self.can_un_abstract_node(v)).collect();
         let family_mask = [
             del_nodes.iter().any(|&b| b),
             del_edges.iter().any(|&b| b),
@@ -2857,13 +3536,6 @@ impl HypothesisGraph {
             allow_un_stop: false,
         }
     }
-    pub fn legal_forward_actions(&self) -> Vec<ForwardAction> {
-        self.forward_mask().to_actions(&self.config.alphabet)
-    }
-    pub fn legal_backward_actions(&self) -> Vec<BackwardAction> {
-        self.backward_mask()
-            .to_actions(&self.edges, &self.config.alphabet)
-    }
     pub fn apply_forward(&self, action: &ForwardAction) -> Result<Self, ActionError> {
         if !self.is_legal_forward(action) {
             return Err(ActionError::IllegalForwardAction(*action));
@@ -2871,7 +3543,16 @@ impl HypothesisGraph {
         let mut next = self.clone();
         match *action {
             ForwardAction::AddNode(AddNodeKind::Rule) => next.nodes.push(NodeKind::Rule),
-            ForwardAction::AddNode(AddNodeKind::Conc(sym)) => next.nodes.push(NodeKind::Conc(sym)),
+            ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }) => {
+                let id = next.nodes.len();
+                next.nodes.push(NodeKind::Conc(symbol));
+                let mem_edge = match block {
+                    Block::Seed => Edge::new(0, id, EdgeKind::InSeed),
+                    Block::RuleLhs(r) => Edge::new(r, id, EdgeKind::InLhs),
+                    Block::RuleRhs(r) => Edge::new(r, id, EdgeKind::InRhs),
+                };
+                next.edges.insert(mem_edge);
+            }
             ForwardAction::Connect(edge) => {
                 next.edges.insert(edge);
             }
@@ -2899,6 +3580,7 @@ impl HypothesisGraph {
                 next.edges = next
                     .edges
                     .into_iter()
+                    .filter(|e| e.src != node && e.dst != node)
                     .map(|e| Edge::new(remap(e.src), remap(e.dst), e.kind))
                     .collect();
             }
@@ -2948,6 +3630,17 @@ impl HypothesisGraph {
         }
         if let Some((v, &cnt)) = membership_counts.iter().enumerate().find(|(_, c)| **c > 1) {
             return Err(format!("Nœud {v} possède {cnt} arêtes d'appartenance"));
+        }
+        for (v, &k) in self.nodes.iter().enumerate() {
+            match k {
+                NodeKind::Conc(_) | NodeKind::Var if membership_counts[v] != 1 => {
+                    return Err(format!("Nœud {v} a {} arêtes d'appartenance (attendu 1)", membership_counts[v]));
+                }
+                NodeKind::Seed | NodeKind::Rule if membership_counts[v] != 0 => {
+                    return Err(format!("Nœud hub {v} ne peut pas porter d'arête d'appartenance"));
+                }
+                _ => {}
+            }
         }
         for &edge in &self.edges {
             match edge.kind {
@@ -3128,6 +3821,41 @@ impl HypothesisGraph {
                 }
             }
             self.canonical_search(next_colors, out_adj, in_adj, best);
+        }
+    }
+    pub fn rule_side_var_count(&self, rule_id: NodeId, in_lhs: bool) -> usize {
+        let target = if in_lhs {
+            Block::RuleLhs(rule_id)
+        } else {
+            Block::RuleRhs(rule_id)
+        };
+        (1..self.nodes.len())
+            .filter(|&v| self.nodes[v] == NodeKind::Var && self.membership(v) == Some(target))
+            .count()
+    }
+    fn can_abstract_node(&self, node: NodeId) -> bool {
+        if node >= self.nodes.len() || !matches!(self.nodes[node], NodeKind::Conc(_)) {
+            return false;
+        }
+        match self.membership(node) {
+            Some(Block::RuleLhs(_)) => true,
+            Some(Block::RuleRhs(r)) => self.rule_side_var_count(r, true) > 0,
+            Some(Block::Seed) | None => false,
+        }
+    }
+    fn can_un_abstract_node(&self, node: NodeId) -> bool {
+        if node >= self.nodes.len()
+            || self.nodes[node] != NodeKind::Var
+            || self.same_as_degree(node) != 0
+        {
+            return false;
+        }
+        match self.membership(node) {
+            Some(Block::RuleLhs(r)) => {
+                self.rule_side_var_count(r, true) > 1 || self.rule_side_var_count(r, false) == 0
+            }
+            Some(Block::RuleRhs(_)) => true,
+            Some(Block::Seed) | None => false,
         }
     }
 }
@@ -3347,7 +4075,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
         );
         (bb, 0)
     };
-    let stage_horizon = |diff: u8, cap: usize| (28 + 8 * usize::from(diff)).min(cap.max(16));
+    let stage_horizon = |diff: u8, cap: usize| (24 + 6 * usize::from(diff)).min(cap.max(14));
     let synth_cfg = SynthConfig {
         difficulty: 0,
         num_struct_rels: if cli.max_difficulty == 0 { 1 } else { 2 },
@@ -3379,6 +4107,9 @@ fn run_train(args: &[String]) -> Result<(), String> {
         cli.max_difficulty
     );
     for step in 0..cli.steps {
+        let t_frac = (step as f64) / (cli.steps.max(1) as f64);
+        let cos_lr = cli.lr * (0.15 + 0.85 * 0.5 * (1.0 + (std::f64::consts::PI * t_frac).cos()));
+        trainer.set_learning_rate(cos_lr);
         let batch = synth.next_training_batch(cli.batch_size);
         if batch.is_empty() {
             return Err("Le synthétiseur PTGRS n'a pas pu produire de batch".into());
@@ -3398,7 +4129,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>7.3} | phi={:>7.2} (best={:>6.2}) | res={:>4.2} (ema={:>4.2}, R0={}/{}) | |g|={:>5.2}",
+                "  pas {:>4}/{} | diff={} | loss={:>7.3} | phi={:>7.2} (best={:>6.2}) | res={:>4.2} (ema={:>4.2}, R0={}/{}) | |g|={:>5.2} | c_rep={} (b={})",
                 step_num,
                 cli.steps,
                 current_diff,
@@ -3410,6 +4141,8 @@ fn run_train(args: &[String]) -> Result<(), String> {
                 metrics.exact_trajectories,
                 metrics.trajectories_used,
                 metrics.grad_norm,
+                trainer.causal_replay_len(), 
+                trainer.bridge_replay_len(),
             );
         }
         if current_diff < cli.max_difficulty && steps_in_stage >= min_stage_steps {
@@ -4061,36 +4794,34 @@ pub fn extract_rule_pattern_key(h: &HypothesisGraph, rule_id: NodeId) -> Option<
         .ok()?;
     let mut map: BTreeMap<NodeId, NodeId> = BTreeMap::new();
     map.insert(rule_id, 1);
+    let mut lhs_vars = Vec::new();
+    let mut rhs_vars = Vec::new();
     for v in 1..h.node_count() {
-        if h.owner_rule(v) != Some(rule_id) {
-            continue;
-        }
+        let block = match h.membership(v) {
+            Some(Block::RuleLhs(r)) if r == rule_id => Block::RuleLhs(1),
+            Some(Block::RuleRhs(r)) if r == rule_id => Block::RuleRhs(1),
+            _ => continue,
+        };
         let new_id = mini.node_count();
-        match h.nodes()[v] {
-            NodeKind::Conc(sym) => {
-                mini = mini
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
-                    .ok()?;
-            }
+        let symbol = match h.nodes()[v] {
+            NodeKind::Conc(s) => s,
             NodeKind::Var => {
-                mini = mini
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(fallback_sym)))
-                    .ok()?
-                    .apply_forward(&ForwardAction::Abstract(new_id))
-                    .ok()?;
+                match block {
+                    Block::RuleLhs(_) => lhs_vars.push(new_id),
+                    Block::RuleRhs(_) => rhs_vars.push(new_id),
+                    Block::Seed => {}
+                }
+                fallback_sym
             }
-            NodeKind::Seed | NodeKind::Rule => {}
-        }
+            NodeKind::Seed | NodeKind::Rule => continue,
+        };
+        mini = mini
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
+            .ok()?;
         map.insert(v, new_id);
     }
-    for &e in h.edges() {
-        if e.kind.is_membership() {
-            if let (Some(&ns), Some(&nd)) = (map.get(&e.src), map.get(&e.dst)) {
-                mini = mini
-                    .apply_forward(&ForwardAction::Connect(Edge::new(ns, nd, e.kind)))
-                    .ok()?;
-            }
-        }
+    for id in lhs_vars.into_iter().chain(rhs_vars) {
+        mini = mini.apply_forward(&ForwardAction::Abstract(id)).ok()?;
     }
     for &e in h.edges() {
         if !e.kind.is_membership() {
@@ -4193,14 +4924,18 @@ impl NogoodRegistry {
             mask.allow_add_rule = false;
             blocked_count += 1;
         }
-        for (i, allowed) in mask.allow_add_conc.iter_mut().enumerate() {
-            if *allowed
-                && self.is_action_blocked(state, &ForwardAction::AddNode(AddNodeKind::Conc(alphabet[i])))
-            {
-                *allowed = false;
+        let mut kept_add_conc = Vec::with_capacity(mask.add_conc.len());
+        for &(block, symbol) in &mask.add_conc {
+            if self.is_action_blocked(
+                state,
+                &ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }),
+            ) {
                 blocked_count += 1;
+            } else {
+                kept_add_conc.push((block, symbol));
             }
         }
+        mask.add_conc = kept_add_conc;
         let mut kept_edges = Vec::with_capacity(mask.connect_edges.len());
         for &edge in &mask.connect_edges {
             if self.is_action_blocked(state, &ForwardAction::Connect(edge)) {
@@ -4221,7 +4956,7 @@ impl NogoodRegistry {
             blocked_count += 1;
         }
         mask.family_mask = [
-            mask.allow_add_rule || mask.allow_add_conc.iter().any(|&b| b),
+            mask.allow_add_rule || !mask.add_conc.is_empty(),
             !mask.connect_edges.is_empty(),
             mask.abstract_nodes.iter().any(|&b| b),
             mask.allow_stop,
@@ -4500,9 +5235,6 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
         masked: &MaskedForwardView,
     ) -> Vec<f64> {
         let missing_syms: BTreeSet<u8> = residual.missing_nodes.iter().map(|&(_, s)| s).collect();
-        let has_orphan_conc = (1..state.node_count()).any(|v| {
-            matches!(state.nodes()[v], NodeKind::Conc(_)) && state.membership(v).is_none()
-        });
         masked
             .legal_actions
             .iter()
@@ -4516,15 +5248,22 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
                         -2.0
                     }
                 }
-                ForwardAction::AddNode(AddNodeKind::Conc(sym)) => {
-                    if missing_syms.contains(&sym) && !has_orphan_conc {
-                        3.0
-                    } else if missing_syms.contains(&sym) {
-                        1.2
-                    } else {
-                        -0.5
+                ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }) => match block {
+                    Block::Seed => {
+                        if missing_syms.contains(&symbol) {
+                            3.5
+                        } else {
+                            -0.5
+                        }
                     }
-                }
+                    Block::RuleLhs(_) | Block::RuleRhs(_) => {
+                        if missing_syms.contains(&symbol) {
+                            1.2
+                        } else {
+                            0.2
+                        }
+                    }
+                },
                 ForwardAction::AddNode(AddNodeKind::Rule) => {
                     if !residual.is_zero() && state.rule_count() == 0 {
                         1.0
@@ -4533,13 +5272,6 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
                     }
                 }
                 ForwardAction::Connect(edge) => match edge.kind {
-                    EdgeKind::InSeed => {
-                        if !residual.missing_nodes.is_empty() {
-                            3.5
-                        } else {
-                            0.2
-                        }
-                    }
                     EdgeKind::Struct(_) => {
                         if residual.summary.missing_edges > 0 {
                             3.2
@@ -4547,7 +5279,8 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
                             0.0
                         }
                     }
-                    EdgeKind::InLhs | EdgeKind::InRhs | EdgeKind::SameAs => 1.0,
+                    EdgeKind::SameAs => 1.0,
+                    EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => 0.0,
                 },
                 ForwardAction::Abstract(_) => 0.4,
             })
@@ -4659,6 +5392,11 @@ impl AskController {
         let mut state = HypothesisGraph::new(graph_cfg.clone());
         let mut trajectory: Vec<TrajectoryStep> = Vec::new();
         let mut stagnant_cycles = 0usize;
+        let mut anchor_state: Option<HypothesisGraph> = None;
+        let mut anchor_traj: Vec<TrajectoryStep> = Vec::new();
+        let mut anchor_phi = f64::NEG_INFINITY;
+        let mut cycles_on_anchor = 0usize;
+        let mut anchor_fires = false;
         while stats.steps_used < self.cfg.budget_steps {
             let mut forward_in_cycle = 0usize;
             let mut hit_dead_end = false;
@@ -4669,6 +5407,29 @@ impl AskController {
                 let key = state.canonical_key();
                 let (_, residual) =
                     cache.get_or_compute_residual(&state, &key, obs, self.cfg.refutation_cfg);
+                if !state.is_initial()
+                    && residual.is_zero()
+                    && residual.summary.exec_steps > 0
+                    && !residual.summary.exec_warning
+                {
+                    let report = cache.get_or_compute_refutation(
+                        &state,
+                        &key,
+                        obs,
+                        self.cfg.refutation_cfg,
+                    );
+                    if report.log_phi_sharp > 0.0 {
+                        archive.consider(state.clone(), key.clone(), trajectory.clone(), report);
+                        if state.is_legal_forward(&ForwardAction::Stop) {
+                            let stop_action = ForwardAction::Stop;
+                            state = state.apply_forward(&stop_action).expect("STOP légal");
+                            trajectory.push(TrajectoryStep::Forward(stop_action));
+                            stats.steps_used += 1;
+                            stats.forward_steps += 1;
+                            break;
+                        }
+                    }
+                }
                 let raw_mask = state.forward_mask();
                 let masked = nogoods.apply_mask(&state, &raw_mask);
                 stats.actions_masked_by_nogoods += masked.blocked_count;
@@ -4678,7 +5439,12 @@ impl AskController {
                 }
                 let logits = policy.score_forward(&state, obs, &residual, &masked);
                 debug_assert_eq!(logits.len(), masked.legal_actions.len());
-                let chosen_idx = sample_softmax(&logits, self.cfg.forward_temperature, &mut rng);
+                let eff_temp = if anchor_state.is_some() {
+                    (self.cfg.forward_temperature * 0.75).max(0.45)
+                } else {
+                    self.cfg.forward_temperature
+                };
+                let chosen_idx = sample_softmax(&logits, eff_temp, &mut rng);
                 let action = masked.legal_actions[chosen_idx];
                 state = state
                     .apply_forward(&action)
@@ -4691,57 +5457,57 @@ impl AskController {
                     break;
                 }
             }
-            let prev_best_phi = archive
-                .best()
-                .map_or(f64::NEG_INFINITY, |m| m.report.log_phi_sharp);
-            let mut hit_non_generative_exact = false;
-            let eval_residual_norm = if !state.is_initial() {
-                let eval_graph = if state.is_stopped() {
-                    state
-                        .apply_backward(&BackwardAction::UnStop)
-                        .expect("UnStop toujours valide sur un état STOP")
+            let (eval_residual_norm, eval_phi, eval_is_verbatim, eval_graph_opt) =
+                if !state.is_initial() {
+                    let eval_graph = if state.is_stopped() {
+                        state
+                            .apply_backward(&BackwardAction::UnStop)
+                            .expect("UnStop toujours valide sur un état STOP")
+                    } else {
+                        state.clone()
+                    };
+                    let eval_key = eval_graph.canonical_key();
+                    let report = cache.get_or_compute_refutation(
+                        &eval_graph,
+                        &eval_key,
+                        obs,
+                        self.cfg.refutation_cfg,
+                    );
+                    let norm = report.residual.norm;
+                    let phi = report.log_phi_sharp;
+                    let is_verb = report.residual.is_zero() && report.mask_score <= 1e-6;
+                    stats.parasitic_patterns_learned +=
+                        nogoods.record_from_refutation(&eval_graph, &report);
+                    if state.is_stopped() {
+                        nogoods.mark_evaluated_terminal(state.canonical_key());
+                    }
+                    if hit_dead_end {
+                        nogoods.mark_dead_state(eval_key.clone());
+                    }
+                    archive.consider(
+                        eval_graph.clone(),
+                        eval_key,
+                        trajectory.clone(),
+                        report,
+                    );
+                    stats.cycles_completed += 1;
+                    (norm, phi, is_verb, Some(eval_graph))
                 } else {
-                    state.clone()
+                    if hit_dead_end {
+                        break;
+                    }
+                    (
+                        self.cfg.residual_backtrack_scale,
+                        f64::NEG_INFINITY,
+                        false,
+                        None,
+                    )
                 };
-                let eval_key = eval_graph.canonical_key();
-                let report = cache.get_or_compute_refutation(
-                    &eval_graph,
-                    &eval_key,
-                    obs,
-                    self.cfg.refutation_cfg,
-                );
-                let norm = report.residual.norm;
-                hit_non_generative_exact = report.residual.is_zero() && report.mask_score <= 1e-6;
-                stats.parasitic_patterns_learned +=
-                    nogoods.record_from_refutation(&eval_graph, &report);
-                if state.is_stopped() {
-                    nogoods.mark_evaluated_terminal(state.canonical_key());
-                }
-                if hit_dead_end {
-                    nogoods.mark_dead_state(eval_key.clone());
-                }
-                archive.consider(eval_graph, eval_key, trajectory.clone(), report);
-                stats.cycles_completed += 1;
-                norm
-            } else {
-                if hit_dead_end {
-                    break;
-                }
-                self.cfg.residual_backtrack_scale
-            };
-            let new_best_phi = archive
-                .best()
-                .map_or(f64::NEG_INFINITY, |m| m.report.log_phi_sharp);
-            if new_best_phi > prev_best_phi + 1e-9 {
-                stagnant_cycles = 0;
-            } else {
-                stagnant_cycles += 1;
-            }
             if let Some(target_modes) = self.cfg.early_stop_after_modes {
                 let perfect_modes = archive
                     .modes()
                     .iter()
-                    .filter(|m| m.report.residual.is_zero())
+                    .filter(|m| m.report.residual.is_zero() && m.report.log_phi_sharp > 0.0)
                     .count();
                 if perfect_modes >= target_modes {
                     break;
@@ -4750,23 +5516,64 @@ impl AskController {
             if stats.steps_used >= self.cfg.budget_steps {
                 break;
             }
-            let obs_scale = (obs.node_count() + obs.edge_count()).max(1) as f64;
-            let rel_residual = eval_residual_norm / obs_scale;
-            let should_restart = hit_non_generative_exact
-                || stagnant_cycles >= 2
-                || (!hit_dead_end
-                    && rel_residual > 0.85
-                    && state.potential() > self.cfg.max_backtrack_steps);
-            if should_restart {
+            if eval_is_verbatim {
                 state = HypothesisGraph::new(graph_cfg.clone());
                 trajectory.clear();
+                anchor_state = None;
+                anchor_traj.clear();
+                anchor_phi = f64::NEG_INFINITY;
                 stagnant_cycles = 0;
                 stats.full_restarts += 1;
                 continue;
             }
-            let target_back = self
+            if let Some(eg) = eval_graph_opt {
+                let eval_fires = archive
+                    .modes()
+                    .iter()
+                    .find(|m| m.graph == eg)
+                    .is_some_and(|m| m.report.outcome.steps_executed > 0);
+                cycles_on_anchor += 1;
+                if eval_phi > anchor_phi + 1e-9 {
+                    anchor_state = Some(eg);
+                    anchor_traj = trajectory.clone();
+                    if anchor_traj.last() == Some(&TrajectoryStep::Forward(ForwardAction::Stop)) {
+                        anchor_traj.pop();
+                    }
+                    anchor_phi = eval_phi;
+                    anchor_fires = eval_fires;
+                    stagnant_cycles = 0;
+                } else {
+                    stagnant_cycles += 1;
+                }
+                let dead_anchor = !anchor_fires && cycles_on_anchor >= 2;
+                if stagnant_cycles >= 4 || dead_anchor {
+                    state = HypothesisGraph::new(graph_cfg.clone());
+                    trajectory.clear();
+                    anchor_state = None;
+                    anchor_traj.clear();
+                    anchor_phi = f64::NEG_INFINITY;
+                    anchor_fires = false;
+                    stagnant_cycles = 0;
+                    cycles_on_anchor = 0;
+                    stats.full_restarts += 1;
+                    continue;
+                }
+                if stagnant_cycles > 0 {
+                    if let Some(ref anc) = anchor_state {
+                        state = anc.clone();
+                        trajectory = anchor_traj.clone();
+                    }
+                }
+            }
+            let base_back = self
                 .compute_backtrack_depth(eval_residual_norm, &state, hit_dead_end)
                 .min(self.cfg.max_backtrack_steps.max(1));
+            let target_back = match stagnant_cycles {
+                0 => base_back.min(3).max(2),
+                1 => base_back.min(5).max(3),
+                _ => base_back.max(4),
+            }
+            .min(state.potential().saturating_sub(1).max(1));
             let mut stepped_back = 0usize;
             while stepped_back < target_back
                 && stats.steps_used < self.cfg.budget_steps
@@ -4800,13 +5607,25 @@ impl AskController {
             if state.is_initial() {
                 stats.full_restarts += 1;
                 trajectory.clear();
+                anchor_state = None;
+                anchor_traj.clear();
+                anchor_phi = f64::NEG_INFINITY;
+                stagnant_cycles = 0;
+                cycles_on_anchor = 0;
+                anchor_fires = false;
             } else if hit_dead_end {
                 let cur_mask = nogoods.apply_mask(&state, &state.forward_mask());
                 if cur_mask.legal_actions.is_empty() {
                     nogoods.mark_dead_state(state.canonical_key());
                     state = HypothesisGraph::new(graph_cfg.clone());
                     trajectory.clear();
+                    anchor_state = None;
+                    anchor_traj.clear();
+                    anchor_phi = f64::NEG_INFINITY;
+                    stagnant_cycles = 0;
                     stats.full_restarts += 1;
+                    cycles_on_anchor = 0;
+                    anchor_fires = false;
                 }
             }
         }
@@ -5255,7 +6074,34 @@ fn compute_boundary_nodes(n: usize, edges: &[ObsEdge]) -> (Vec<usize>, Vec<usize
     let exits: Vec<usize> = (0..n).filter(|&i| out_deg[i] == min_out).collect();
     (entries, exits)
 }
+fn is_pattern_connected(num_nodes: usize, edges: &[ObsEdge]) -> bool {
+    if num_nodes <= 1 {
+        return true;
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); num_nodes];
+    for e in edges {
+        adj[e.src].push(e.dst);
+        adj[e.dst].push(e.src);
+    }
+    let mut seen = vec![false; num_nodes];
+    let mut stack = vec![0usize];
+    seen[0] = true;
+    let mut visited = 1usize;
+    while let Some(u) = stack.pop() {
+        for &v in &adj[u] {
+            if !seen[v] {
+                seen[v] = true;
+                visited += 1;
+                stack.push(v);
+            }
+        }
+    }
+    visited == num_nodes
+}
 impl CompiledPtgrs {
+    pub fn has_compiled_rule(&self, rule_id: NodeId) -> bool {
+        self.rules.iter().any(|r| r.rule_node == rule_id)
+    }
     pub fn compile(h: &HypothesisGraph) -> Self {
         let n = h.node_count();
         let memberships: Vec<Option<Block>> = (0..n).map(|v| h.membership(v)).collect();
@@ -5296,7 +6142,7 @@ impl CompiledPtgrs {
                     _ => {}
                 }
             }
-            if lhs_ids.is_empty() {
+            if lhs_ids.is_empty() || rhs_ids.is_empty() {
                 skipped_rules += 1;
                 continue;
             }
@@ -5352,7 +6198,7 @@ impl CompiledPtgrs {
                     NodeKind::Seed | NodeKind::Rule => {}
                 }
             }
-            if has_unbound_var {
+            if has_unbound_var || rhs_var_positions.len() < root_to_class.len() {
                 skipped_rules += 1;
                 continue;
             }
@@ -5370,6 +6216,21 @@ impl CompiledPtgrs {
             }
             lhs_edges.sort_unstable();
             rhs_edges.sort_unstable();
+            if !is_pattern_connected(lhs_atoms.len(), &lhs_edges)
+                || !is_pattern_connected(rhs_atoms.len(), &rhs_edges)
+            {
+                skipped_rules += 1;
+                continue;
+            }
+            let has_rhs_conc = rhs_ids
+                .iter()
+                .any(|&id| matches!(h.nodes()[id], NodeKind::Conc(_)));
+            let expands_structure =
+                rhs_ids.len() > lhs_ids.len() || rhs_edges.len() > lhs_edges.len();
+            if !has_rhs_conc && !expands_structure {
+                skipped_rules += 1;
+                continue;
+            }
             let (lhs_entries, lhs_exits) = compute_boundary_nodes(lhs_atoms.len(), &lhs_edges);
             let (rhs_entries, rhs_exits) = compute_boundary_nodes(rhs_atoms.len(), &rhs_edges);
             rules.push(CompiledRule {
@@ -5481,6 +6342,14 @@ impl CompiledPtgrs {
             skipped_rules: self.skipped_rules,
             termination: TerminationReason::MaxStepsReached,
         }
+    }
+    pub fn rule_diagnostics(&self) -> BTreeMap<NodeId, bool> {
+        let mut out = BTreeMap::new();
+        for rule in &self.rules {
+            let matches_seed = find_first_match(&self.seed, &rule.lhs).is_some();
+            out.insert(rule.rule_node, matches_seed);
+        }
+        out
     }
 }
 pub fn project(h: &HypothesisGraph, cfg: ProjectorConfig) -> ProjectionOutcome {
@@ -5742,6 +6611,10 @@ pub struct ResidualSummary {
     pub missing_edges: usize,
     pub excess_edges: usize,
     pub conflict_edges: usize,
+    pub exec_steps: usize,
+    pub rule_generated_nodes: usize,
+    pub predicted_nodes: usize,
+    pub exec_warning: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResidualGraph {
@@ -5778,7 +6651,13 @@ pub fn project_and_residual(
     weights: ResidualWeights,
 ) -> (ProjectionOutcome, ResidualGraph) {
     let outcome = project(h, proj_cfg);
-    let residual = compute_residual(obs, &outcome.predicted, weights);
+    let mut residual = compute_residual(obs, &outcome.predicted, weights);
+    residual.summary.exec_steps = outcome.steps_executed;
+    residual.summary.rule_generated_nodes =
+        outcome.node_origin_from_rule.iter().filter(|&&b| b).count();
+    residual.summary.predicted_nodes = outcome.predicted.node_count();
+    residual.summary.exec_warning =
+        outcome.skipped_rules > 0 || outcome.termination != TerminationReason::NormalForm;
     (outcome, residual)
 }
 fn build_residual_from_mapping(
@@ -6038,14 +6917,14 @@ fn align_graphs(
     if best_cost == 0.0 {
         return best_map;
     }
-    if n_obs <= 9 && n_pred <= 9 {
+    if n_obs <= 6 && n_pred <= 6 {
         let mut ctx = ExactAlignCtx {
             obs: &i_obs,
             pred: &i_pred,
             w,
             best_cost,
             best_map: best_map.clone(),
-            budget_left: 60_000,
+            budget_left: 12_000,
         };
         let mut current = vec![None; n_obs];
         let mut pred_used = vec![false; n_pred];
@@ -6432,7 +7311,7 @@ File: ./src/ptgrs_synth.rs
 use std::collections::{BTreeMap, BTreeSet};
 use crate::hypothesis_graph::{
     AddNodeKind, Edge, EdgeKind, ForwardAction, GraphConfig, HypothesisGraph, NodeId, NodeKind,
-    RelId, SymbolId,
+    RelId, SymbolId, Block
 };
 use crate::projector::{
     ObservationGraph, TerminationReason, project,
@@ -6578,28 +7457,27 @@ impl GraphBuilder {
             .ok()?;
         Some(id)
     }
-    fn add_seed_conc(&mut self, sym: SymbolId) -> Option<NodeId> {
+    fn add_seed_conc(&mut self, symbol: SymbolId) -> Option<NodeId> {
         let id = self.graph.node_count();
         self.graph = self
             .graph
-            .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
-            .ok()?
-            .apply_forward(&ForwardAction::Connect(Edge::new(0, id, EdgeKind::InSeed)))
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn {
+                block: Block::Seed,
+                symbol,
+            }))
             .ok()?;
         Some(id)
     }
-    fn add_rule_conc(&mut self, rule: NodeId, in_lhs: bool, sym: SymbolId) -> Option<NodeId> {
+    fn add_rule_conc(&mut self, rule: NodeId, in_lhs: bool, symbol: SymbolId) -> Option<NodeId> {
         let id = self.graph.node_count();
-        let kind = if in_lhs {
-            EdgeKind::InLhs
+        let block = if in_lhs {
+            Block::RuleLhs(rule)
         } else {
-            EdgeKind::InRhs
+            Block::RuleRhs(rule)
         };
         self.graph = self
             .graph
-            .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
-            .ok()?
-            .apply_forward(&ForwardAction::Connect(Edge::new(rule, id, kind)))
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
             .ok()?;
         Some(id)
     }
@@ -6890,28 +7768,7 @@ impl PtgrsSynthesizer {
     }
     fn build_concrete_expansion(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
-        if !self.cfg.require_self_specified && self.cfg.alphabet_pool.len() >= 4 {
-            let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 4)?;
-            let (m, s0, s1, s2) = (syms[0], syms[1], syms[2], syms[3]);
-            let max_k = (self.cfg.max_effect_nodes / 3).clamp(1, 4);
-            let min_k = (self.cfg.min_effect_nodes.div_ceil(3)).clamp(1, max_k);
-            let k = self.rng.range_usize(min_k, max_k);
-            let mut seed_ids = Vec::with_capacity(k);
-            for _ in 0..k {
-                seed_ids.push(b.add_seed_conc(m)?);
-            }
-            b.connect_chain(&seed_ids, 0)?;
-            let rule = b.add_rule()?;
-            let _lhs = b.add_rule_conc(rule, true, m)?;
-            let r0 = b.add_rule_conc(rule, false, s0)?;
-            let r1 = b.add_rule_conc(rule, false, s1)?;
-            let r2 = b.add_rule_conc(rule, false, s2)?;
-            b.connect_chain(&[r0, r1, r2], 0)?;
-            return Some(b.finish());
-        }
-        if self.cfg.alphabet_pool.len() < 3
-            || (self.cfg.difficulty == 0 && self.rng.next_bool(1, 2))
-        {
+        if self.cfg.alphabet_pool.len() < 3 || self.cfg.difficulty == 0 {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
             let (sym_a, sym_b) = (syms[0], syms[1]);
             let max_k = ((self.cfg.max_effect_nodes + 1) / 4).clamp(1, 3);
@@ -6936,6 +7793,25 @@ impl PtgrsSynthesizer {
             let r0 = b.add_rule_conc(rule, false, sym_a)?;
             let r1 = b.add_rule_conc(rule, false, sym_b)?;
             let r2 = b.add_rule_conc(rule, false, sym_a)?;
+            b.connect_chain(&[r0, r1, r2], 0)?;
+            return Some(b.finish());
+        }
+        if self.cfg.alphabet_pool.len() >= 4 && self.rng.next_bool(1, 2) {
+            let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 4)?;
+            let (m, s0, s1, s2) = (syms[0], syms[1], syms[2], syms[3]);
+            let max_k = (self.cfg.max_effect_nodes / 3).clamp(1, 4);
+            let min_k = (self.cfg.min_effect_nodes.div_ceil(3)).clamp(1, max_k);
+            let k = self.rng.range_usize(min_k, max_k);
+            let mut seed_ids = Vec::with_capacity(k);
+            for _ in 0..k {
+                seed_ids.push(b.add_seed_conc(m)?);
+            }
+            b.connect_chain(&seed_ids, 0)?;
+            let rule = b.add_rule()?;
+            let _lhs = b.add_rule_conc(rule, true, m)?;
+            let r0 = b.add_rule_conc(rule, false, s0)?;
+            let r1 = b.add_rule_conc(rule, false, s1)?;
+            let r2 = b.add_rule_conc(rule, false, s2)?;
             b.connect_chain(&[r0, r1, r2], 0)?;
             return Some(b.finish());
         }
@@ -7355,36 +8231,56 @@ fn collect_concrete_symbols(h: &HypothesisGraph) -> BTreeSet<SymbolId> {
 fn rebuild_with_config(h: &HypothesisGraph, target_cfg: GraphConfig) -> Option<HypothesisGraph> {
     let fallback = target_cfg.alphabet[0];
     let mut out = HypothesisGraph::new(target_cfg);
+    let mut old_to_new: Vec<Option<NodeId>> = vec![None; h.node_count()];
+    old_to_new[0] = Some(0);
     for v in 1..h.node_count() {
-        match h.nodes()[v] {
-            NodeKind::Rule => {
-                out = out
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Rule))
-                    .ok()?;
-            }
-            NodeKind::Conc(sym) => {
-                out = out
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
-                    .ok()?;
-            }
-            NodeKind::Var => {
-                out = out
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(fallback)))
-                    .ok()?
-                    .apply_forward(&ForwardAction::Abstract(v))
-                    .ok()?;
-            }
-            NodeKind::Seed => return None,
+        if h.nodes()[v] == NodeKind::Rule {
+            let new_id = out.node_count();
+            out = out
+                .apply_forward(&ForwardAction::AddNode(AddNodeKind::Rule))
+                .ok()?;
+            old_to_new[v] = Some(new_id);
         }
     }
-    for &e in h.edges() {
-        if e.kind.is_membership() {
-            out = out.apply_forward(&ForwardAction::Connect(e)).ok()?;
+    let mut lhs_vars = Vec::new();
+    let mut rhs_vars = Vec::new();
+    for v in 1..h.node_count() {
+        if h.nodes()[v] == NodeKind::Rule {
+            continue;
         }
+        let block = match h.membership(v)? {
+            Block::Seed => Block::Seed,
+            Block::RuleLhs(r) => Block::RuleLhs(old_to_new[r]?),
+            Block::RuleRhs(r) => Block::RuleRhs(old_to_new[r]?),
+        };
+        let new_id = out.node_count();
+        let symbol = match h.nodes()[v] {
+            NodeKind::Conc(s) => s,
+            NodeKind::Var => {
+                match block {
+                    Block::RuleLhs(_) => lhs_vars.push(new_id),
+                    Block::RuleRhs(_) => rhs_vars.push(new_id),
+                    Block::Seed => return None,
+                }
+                fallback
+            }
+            NodeKind::Seed | NodeKind::Rule => return None,
+        };
+        out = out
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
+            .ok()?;
+        old_to_new[v] = Some(new_id);
+    }
+    for id in lhs_vars.into_iter().chain(rhs_vars) {
+        out = out.apply_forward(&ForwardAction::Abstract(id)).ok()?;
     }
     for &e in h.edges() {
         if !e.kind.is_membership() {
-            out = out.apply_forward(&ForwardAction::Connect(e)).ok()?;
+            let ns = old_to_new[e.src]?;
+            let nd = old_to_new[e.dst]?;
+            out = out
+                .apply_forward(&ForwardAction::Connect(Edge::new(ns, nd, e.kind)))
+                .ok()?;
         }
     }
     Some(out)
@@ -7414,8 +8310,8 @@ use crate::hypothesis_graph::{
     AddNodeKind, Block, Edge, EdgeKind, ForwardAction, HypothesisGraph, NodeId, NodeKind, RelId,
 };
 use crate::projector::{
-    ObsEdge, ObservationGraph, ProjectionOutcome, ProjectorConfig, ResidualGraph, ResidualWeights,
-    TerminationReason, compute_residual, project_and_residual,
+    CompiledPtgrs, ObsEdge, ObservationGraph, ProjectionOutcome, ProjectorConfig, ResidualGraph,
+    ResidualWeights, TerminationReason, compute_residual, project_and_residual,
 };
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParsimonyWeights {
@@ -7458,12 +8354,13 @@ pub struct RefutationConfig {
     pub parsimony: ParsimonyWeights,
     pub projector_cfg: ProjectorConfig,
     pub residual_weights: ResidualWeights,
+    pub non_generative_penalty: f64,
 }
 impl Default for RefutationConfig {
     fn default() -> Self {
         Self {
-            alpha: 2.0,
-            beta: 10.0,
+            alpha: 2.5,
+            beta: 9.0,
             lambda: 0.15,
             mask_weight: 0.55,
             ablation_weight: 0.45,
@@ -7479,6 +8376,7 @@ impl Default for RefutationConfig {
                 conflict_node: 2.2,
                 ..ResidualWeights::default()
             },
+            non_generative_penalty: 9.0,
         }
     }
 }
@@ -7572,16 +8470,52 @@ pub fn evaluate_phi_sharp(
     } else {
         cfg.non_normal_penalty
     };
-    let stab_ref = cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score
+    let seed_nodes = (1..h.node_count())
+        .filter(|&v| h.membership(v) == Some(Block::Seed))
+        .count();
+    let seed_edges = h
+        .edges()
+        .iter()
+        .filter(|e| {
+            matches!(e.kind, EdgeKind::Struct(_))
+                && h.membership(e.src) == Some(Block::Seed)
+                && h.membership(e.dst) == Some(Block::Seed)
+        })
+        .count();
+    let seed_bloat = (seed_nodes.saturating_sub(obs.node_count())
+        + seed_edges.saturating_sub(obs.edge_count())) as f64;
+    let necessary_count = rule_reports
+        .iter()
+        .filter(|r| r.status == RuleStatus::Necessary)
+        .count();
+    let is_generative = outcome.steps_executed > 0
+        && seed_nodes <= obs.node_count()
+        && seed_edges <= obs.edge_count()
+        && outcome.termination == TerminationReason::NormalForm
+        && necessary_count > 0;
+    let positive_stab = if is_generative {
+        cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score
+    } else {
+        0.0
+    };
+    let fidelity_gate = 1.0 / (1.0 + residual.norm);
+    let stab_ref = fidelity_gate * positive_stab
         - (parasitic_count as f64) * cfg.parasitic_rule_penalty
         - term_penalty;
     let refuted_elems = count_refuted_elements(h, &rule_reports);
     let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
     let effective_res = residual.norm.min(max_eff_res);
+    let non_gen_pen = if is_generative {
+        0.0
+    } else {
+        cfg.non_generative_penalty
+    };
     let log_phi_sharp = -cfg.alpha * effective_res
         + cfg.beta * stab_ref
         - cfg.lambda * structural_complexity
-        - cfg.dead_element_penalty * (refuted_elems as f64);
+        - cfg.dead_element_penalty * (refuted_elems as f64)
+        - non_gen_pen
+        - 4.0 * seed_bloat;
     let phi_sharp = log_phi_sharp.clamp(-500.0, 500.0).exp();
     RefutationReport {
         outcome,
@@ -7601,11 +8535,56 @@ pub fn compute_structural_complexity(
     skipped_rules: usize,
     w: ParsimonyWeights,
 ) -> f64 {
+    let mut projected_vars: BTreeSet<NodeId> = BTreeSet::new();
+    let mut same_adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for &edge in h.edges() {
+        if edge.kind == EdgeKind::SameAs {
+            same_adj.entry(edge.src).or_default().push(edge.dst);
+            same_adj.entry(edge.dst).or_default().push(edge.src);
+        }
+    }
+    let mut visited_var = vec![false; h.node_count()];
+    for v in 1..h.node_count() {
+        if h.nodes()[v] != NodeKind::Var || visited_var[v] {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut queue = VecDeque::new();
+        let mut in_lhs = false;
+        let mut in_rhs = false;
+        visited_var[v] = true;
+        queue.push_back(v);
+        while let Some(u) = queue.pop_front() {
+            comp.push(u);
+            match h.membership(u) {
+                Some(Block::RuleLhs(_)) => in_lhs = true,
+                Some(Block::RuleRhs(_)) => in_rhs = true,
+                _ => {}
+            }
+            if let Some(nbs) = same_adj.get(&u) {
+                for &nb in nbs {
+                    if !visited_var[nb] {
+                        visited_var[nb] = true;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+        }
+        if in_lhs && in_rhs {
+            projected_vars.extend(comp);
+        }
+    }
     let mut complexity = 0.0;
     for (v, &kind) in h.nodes().iter().enumerate().skip(1) {
         complexity += match kind {
             NodeKind::Conc(_) => w.conc_node,
-            NodeKind::Var => w.var_node,
+            NodeKind::Var => {
+                if projected_vars.contains(&v) {
+                    w.var_node
+                } else {
+                    4.0
+                }
+            }
             NodeKind::Rule => w.rule_hub,
             NodeKind::Seed => 0.0,
         };
@@ -8015,8 +8994,9 @@ fn evaluate_rule_ablations(
     }
     let mut reports = Vec::with_capacity(rule_nodes.len());
     let mut necessity_sum = 0.0;
+    let compiled = CompiledPtgrs::compile(h);
     for rule_id in rule_nodes {
-        if !is_rule_executable(h, rule_id) {
+        if !compiled.has_compiled_rule(rule_id) {
             reports.push(RuleAblationReport {
                 rule_node: rule_id,
                 status: RuleStatus::MalformedOrSkipped,
@@ -8050,98 +9030,56 @@ fn evaluate_rule_ablations(
     let ablation_score = necessity_sum / (reports.len() as f64);
     (ablation_score, reports)
 }
-fn is_rule_executable(h: &HypothesisGraph, rule_id: NodeId) -> bool {
-    let mut lhs_vars = BTreeSet::new();
-    let mut rhs_vars = Vec::new();
-    let mut has_lhs = false;
-    let mut has_rhs = false;
-    for v in 1..h.node_count() {
-        match h.membership(v) {
-            Some(Block::RuleLhs(r)) if r == rule_id => {
-                has_lhs = true;
-                if h.nodes()[v] == NodeKind::Var {
-                    lhs_vars.insert(v);
-                }
-            }
-            Some(Block::RuleRhs(r)) if r == rule_id => {
-                has_rhs = true;
-                if h.nodes()[v] == NodeKind::Var {
-                    rhs_vars.push(v);
-                }
-            }
-            _ => {}
-        }
-    }
-    if !has_lhs || !has_rhs {
-        return false;
-    }
-    if rhs_vars.is_empty() {
-        return true;
-    }
-    let mut same_adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
-    for &e in h.edges() {
-        if e.kind == EdgeKind::SameAs
-            && h.owner_rule(e.src) == Some(rule_id)
-            && h.owner_rule(e.dst) == Some(rule_id)
-        {
-            same_adj.entry(e.src).or_default().push(e.dst);
-            same_adj.entry(e.dst).or_default().push(e.src);
-        }
-    }
-    let mut bound = lhs_vars.clone();
-    let mut queue: VecDeque<NodeId> = lhs_vars.into_iter().collect();
-    while let Some(u) = queue.pop_front() {
-        if let Some(neighbors) = same_adj.get(&u) {
-            for &v in neighbors {
-                if bound.insert(v) {
-                    queue.push_back(v);
-                }
-            }
-        }
-    }
-    rhs_vars.iter().all(|v| bound.contains(v))
-}
 fn build_ablated_hypothesis(h: &HypothesisGraph, drop_rule: NodeId) -> HypothesisGraph {
     let cfg = h.config().clone();
     let fallback_sym = cfg.alphabet[0];
     let mut ablated = HypothesisGraph::new(cfg);
     let mut old_to_new: Vec<Option<NodeId>> = vec![None; h.node_count()];
-    old_to_new[0] = Some(0); 
+    old_to_new[0] = Some(0);
     for v in 1..h.node_count() {
-        if v == drop_rule || h.owner_rule(v) == Some(drop_rule) {
+        if v == drop_rule || h.nodes()[v] != NodeKind::Rule {
             continue;
         }
         let new_id = ablated.node_count();
-        match h.nodes()[v] {
-            NodeKind::Rule => {
-                ablated = ablated
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Rule))
-                    .expect("Ajout RULE valide lors de l'ablation");
-            }
-            NodeKind::Conc(sym) => {
-                ablated = ablated
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(sym)))
-                    .expect("Ajout CONC valide lors de l'ablation");
-            }
-            NodeKind::Var => {
-                ablated = ablated
-                    .apply_forward(&ForwardAction::AddNode(AddNodeKind::Conc(fallback_sym)))
-                    .expect("Ajout CONC temporaire valide")
-                    .apply_forward(&ForwardAction::Abstract(new_id))
-                    .expect("Abstraction VAR valide lors de l'ablation");
-            }
-            NodeKind::Seed => {}
-        }
+        ablated = ablated
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::Rule))
+            .expect("Ajout RULE valide lors de l'ablation");
         old_to_new[v] = Some(new_id);
     }
-    for &e in h.edges() {
-        if e.kind.is_membership() {
-            if let (Some(ns), Some(nd)) = (old_to_new[e.src], old_to_new[e.dst]) {
-                ablated = ablated
-                    .apply_forward(&ForwardAction::Connect(Edge::new(ns, nd, e.kind)))
-                    .expect("Arête d'appartenance valide lors de l'ablation");
-            }
+    let mut lhs_vars_to_abs = Vec::new();
+    let mut rhs_vars_to_abs = Vec::new();
+    for v in 1..h.node_count() {
+        if v == drop_rule || h.owner_rule(v) == Some(drop_rule) || h.nodes()[v] == NodeKind::Rule {
+            continue;
         }
+        let block = match h.membership(v) {
+            Some(Block::Seed) => Block::Seed,
+            Some(Block::RuleLhs(r)) => Block::RuleLhs(old_to_new[r].expect("Rule mappée")),
+            Some(Block::RuleRhs(r)) => Block::RuleRhs(old_to_new[r].expect("Rule mappée")),
+            None => continue,
+        };
+        let new_id = ablated.node_count();
+        let symbol = match h.nodes()[v] {
+            NodeKind::Conc(s) => s,
+            NodeKind::Var => {
+                match block {
+                    Block::RuleLhs(_) => lhs_vars_to_abs.push(new_id),
+                    Block::RuleRhs(_) => rhs_vars_to_abs.push(new_id),
+                    Block::Seed => {}
+                }
+                fallback_sym
+            }
+            NodeKind::Seed | NodeKind::Rule => continue,
+        };
+        ablated = ablated
+            .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
+            .expect("Ajout CONC valide lors de l'ablation");
+        old_to_new[v] = Some(new_id);
+    }
+    for id in lhs_vars_to_abs.into_iter().chain(rhs_vars_to_abs) {
+        ablated = ablated
+            .apply_forward(&ForwardAction::Abstract(id))
+            .expect("Abstraction VAR valide lors de l'ablation");
     }
     for &e in h.edges() {
         if !e.kind.is_membership() {
