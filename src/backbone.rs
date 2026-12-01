@@ -12,7 +12,7 @@ use crate::ptgrs_synth::TrainingSample;
 use crate::refutation::{RefutationConfig, evaluate_phi_sharp};
 pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
-pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 16; // 12 -> 16 (pont relationnel sym->sym)
+pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 18;
 pub const NUM_CONNECT_CATS: usize = 6;
 pub const PAIR_FEAT_DIM: usize = 11;
 const NUM_PAIR_SLOTS: usize = 7;
