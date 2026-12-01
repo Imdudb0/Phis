@@ -2298,11 +2298,27 @@ fn forward_looking_energy(
     let seed_nodes = (1..state.node_count())
         .filter(|&v| state.membership(v) == Some(Block::Seed))
         .count();
-    let seed_bloat = seed_nodes.saturating_sub(obs.node_count()) as f64;
-    let complexity = compute_structural_complexity(state, 0, ref_cfg.parsimony);
+    let seed_edges = state
+        .edges()
+        .iter()
+        .filter(|e| {
+            matches!(e.kind, EdgeKind::Struct(_))
+                && state.membership(e.src) == Some(Block::Seed)
+                && state.membership(e.dst) == Some(Block::Seed)
+        })
+        .count();
+    let seed_bloat = (seed_nodes.saturating_sub(obs.node_count())
+        + seed_edges.saturating_sub(obs.edge_count())) as f64;
+    let total_rules = (1..state.node_count())
+        .filter(|&v| state.nodes()[v] == NodeKind::Rule)
+        .count();
+    let compiled_rules = CompiledPtgrs::compile(state).rule_diagnostics().len();
+    let extra_skipped = total_rules.saturating_sub(compiled_rules).saturating_sub(1);
+    let complexity = compute_structural_complexity(state, extra_skipped, ref_cfg.parsimony);
     let firing_clean = res.summary.exec_steps > 0
         && !res.summary.exec_warning
-        && seed_nodes <= obs.node_count();
+        && seed_nodes <= obs.node_count()
+        && seed_edges <= obs.edge_count();
     let non_gen = if firing_clean {
         0.0
     } else {
@@ -2315,7 +2331,12 @@ fn forward_looking_energy(
     } else {
         0.0
     };
-    -ref_cfg.alpha * eff_res - ref_cfg.lambda * complexity - non_gen - 4.0 * seed_bloat + gen_bonus
+    -ref_cfg.alpha * eff_res
+        - ref_cfg.lambda * complexity
+        - non_gen
+        - 4.0 * seed_bloat
+        - ref_cfg.dead_element_penalty * (extra_skipped as f64)
+        + gen_bonus
 }
 pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
