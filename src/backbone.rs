@@ -1056,10 +1056,36 @@ fn build_tripartite_graph(
             edges.push((obs_offset + u, sym_offset + s_idx, 10));
         }
     }
-    for (v, &kind) in state.nodes().iter().enumerate() {
+    /*for (v, &kind) in state.nodes().iter().enumerate() {
         if let NodeKind::Conc(sym) = kind {
             if let Some(&s_idx) = sym_to_local.get(&sym) {
                 edges.push((hyp_offset + v, sym_offset + s_idx, 11));
+            }
+        }
+    }*/
+    let mut sym_seed_cnt = vec![0usize; n_sym];
+    let mut sym_lhs_cnt = vec![0usize; n_sym];
+    let mut sym_rhs_cnt = vec![0usize; n_sym];
+    for (v, &kind) in state.nodes().iter().enumerate() {
+        if let NodeKind::Conc(sym) = kind {
+            if let Some(&s_idx) = sym_to_local.get(&sym) {
+                match state.membership(v) {
+                    Some(Block::Seed) => {
+                        sym_seed_cnt[s_idx] += 1;
+                        edges.push((hyp_offset + v, sym_offset + s_idx, 11));
+                    }
+                    Some(Block::RuleLhs(_)) => {
+                        sym_lhs_cnt[s_idx] += 1;
+                        edges.push((hyp_offset + v, sym_offset + s_idx, 16));
+                    }
+                    Some(Block::RuleRhs(_)) => {
+                        sym_rhs_cnt[s_idx] += 1;
+                        edges.push((hyp_offset + v, sym_offset + s_idx, 17));
+                    }
+                    None => {
+                        edges.push((hyp_offset + v, sym_offset + s_idx, 11));
+                    }
+                }
             }
         }
     }
@@ -1187,10 +1213,23 @@ fn build_tripartite_graph(
         f[12] = (out_deg[gid] as f64) / ((out_deg[gid] + 1) as f64);
         f[13] = norm_scaled;
     }
+    /*for s in 0..n_sym {
+        let gid = sym_offset + s;
+        let f = &mut node_feats[gid];
+        f[5] = 1.0;
+        f[9] = (sym_missing_cnt[s] as f64) / denom_obs;
+        f[10] = (sym_excess_cnt[s] as f64) / denom_obs;
+        f[11] = (in_deg[gid] as f64) / ((in_deg[gid] + 1) as f64);
+        f[12] = (out_deg[gid] as f64) / ((out_deg[gid] + 1) as f64);
+        f[13] = norm_scaled;
+    }*/
     for s in 0..n_sym {
         let gid = sym_offset + s;
         let f = &mut node_feats[gid];
         f[5] = 1.0;
+        f[6] = (sym_seed_cnt[s] as f64) / denom_obs;
+        f[7] = (sym_lhs_cnt[s] as f64) / denom_obs;
+        f[8] = (sym_rhs_cnt[s] as f64) / denom_obs;
         f[9] = (sym_missing_cnt[s] as f64) / denom_obs;
         f[10] = (sym_excess_cnt[s] as f64) / denom_obs;
         f[11] = (in_deg[gid] as f64) / ((in_deg[gid] + 1) as f64);
@@ -2328,7 +2367,7 @@ pub fn subtb_loss_and_accumulate_grad(
             log_pb.push((eq_b.len() as f64).ln() - (b_actions.len() as f64).ln());
         }
     }
-
+    let inv_beta = 1.0 / reward_beta.max(1e-3);
     let lam = subtb_lambda.clamp(1e-4, 1.0);
     let mut weight_sum = 0.0;
     let mut weighted_terms: Vec<(f64, TapeNode)> = Vec::with_capacity((m * (m + 1)) / 2);
@@ -2339,18 +2378,18 @@ pub fn subtb_loss_and_accumulate_grad(
             let mut terms: Vec<(f64, TapeNode)> = Vec::with_capacity((j - i) + 2);
             terms.push((1.0, log_f_tilde[i]));
             for &lp in &log_pf[i..j] {
-                terms.push((1.0, lp));
+                terms.push((inv_beta, lp));
             }
             let pb_end = j.min(m - 1);
             let pb_sum: f64 = log_pb[i..pb_end].iter().sum();
             let const_bias = if j < m {
                 terms.push((-1.0, log_f_tilde[j]));
-                (energies[i] - energies[j]) - pb_sum
+                (energies[i] - energies[j]) - inv_beta * pb_sum
             } else {
-                (energies[i] - traj.log_phi_sharp) - pb_sum
+                (energies[i] - traj.log_phi_sharp) - inv_beta * pb_sum
             };
             let delta = tape.linear_comb(const_bias, terms);
-            let hub = tape.huber(delta, 25.0);
+            let hub = tape.huber(delta, 12.0);
             weighted_terms.push((w_ij, hub));
         }
     }
@@ -2374,6 +2413,7 @@ pub fn eval_subtb_loss(
         backbone,
         traj,
         subtb_lambda,
+        SubTbTrainConfig::default().reward_beta,
         RefutationConfig::default(),
         1.0,
         &mut scratch,
@@ -2637,6 +2677,7 @@ pub struct SubTbTrainConfig {
     pub ls_proposals_per_iter: usize,
     pub ls_metropolis_temp: f64,
     pub refutation_cfg: RefutationConfig,
+    pub reward_beta: f64,
 }
 
 impl Default for SubTbTrainConfig {
@@ -2654,6 +2695,7 @@ impl Default for SubTbTrainConfig {
             ls_proposals_per_iter: 2,
             ls_metropolis_temp: 1.5,
             refutation_cfg: RefutationConfig::default(),
+            reward_beta: 2.5,
         }
     }
 }
@@ -2715,12 +2757,12 @@ impl SubTbTrainer {
             let c_len_start = self.replay.causal_len();
             let eps_explore = if c_len_start == 0 {
                 0.30
-            } else if c_len_start < 10 {
-                0.18
+            } else if c_len_start < 15 {
+                0.20
             } else {
-                0.10
+                0.14
             };
-            let eps_ls = if c_len_start == 0 { 0.22 } else { 0.06 };
+            let eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
 
             // 2) Trajectoire tempérée off-policy (même réseau P_F, évite le verrouillage verbatim)
             let t_seed = self.rng.next_u64();
@@ -2838,6 +2880,7 @@ impl SubTbTrainer {
                 backbone,
                 traj,
                 self.cfg.subtb_lambda,
+                self.cfg.reward_beta,
                 self.cfg.refutation_cfg,
                 inv_n,
                 &mut grads,
