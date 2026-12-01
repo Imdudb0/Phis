@@ -421,6 +421,14 @@ impl CompiledPtgrs {
             termination: TerminationReason::MaxStepsReached,
         }
     }
+    pub fn rule_diagnostics(&self) -> BTreeMap<NodeId, bool> {
+        let mut out = BTreeMap::new();
+        for rule in &self.rules {
+            let matches_seed = find_first_match(&self.seed, &rule.lhs).is_some();
+            out.insert(rule.rule_node, matches_seed);
+        }
+        out
+    }
 }
 pub fn project(h: &HypothesisGraph, cfg: ProjectorConfig) -> ProjectionOutcome {
     CompiledPtgrs::compile(h).execute(cfg)
