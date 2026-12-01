@@ -71,7 +71,7 @@ impl Default for RefutationConfig {
                 conflict_node: 2.2,
                 ..ResidualWeights::default()
             },
-            non_generative_penalty: 3.5,
+            non_generative_penalty: 10.0,
         }
     }
 }
@@ -169,30 +169,37 @@ pub fn evaluate_phi_sharp(
         .filter(|&v| h.membership(v) == Some(Block::Seed))
         .count();
     let seed_bloat = seed_nodes.saturating_sub(obs.node_count()) as f64;
-    let bloat_gate = if seed_nodes > obs.node_count() {
-        0.0
+    let necessary_count = rule_reports
+        .iter()
+        .filter(|r| r.status == RuleStatus::Necessary)
+        .count();
+    let is_generative = outcome.steps_executed > 0
+        && seed_nodes <= obs.node_count()
+        && outcome.termination == TerminationReason::NormalForm
+        && necessary_count > 0;
+    let positive_stab = if is_generative {
+        cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score
     } else {
-        1.0
+        0.0
     };
-    let positive_stab = cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score;
     let fidelity_gate = 1.0 / (1.0 + residual.norm);
-    let stab_ref = bloat_gate * fidelity_gate * positive_stab
+    let stab_ref = fidelity_gate * positive_stab
         - (parasitic_count as f64) * cfg.parasitic_rule_penalty
         - term_penalty;
     let refuted_elems = count_refuted_elements(h, &rule_reports);
     let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
     let effective_res = residual.norm.min(max_eff_res);
-    let non_gen_pen = if outcome.steps_executed == 0 {
-        cfg.non_generative_penalty
-    } else {
+    let non_gen_pen = if is_generative {
         0.0
+    } else {
+        cfg.non_generative_penalty
     };
     let log_phi_sharp = -cfg.alpha * effective_res
         + cfg.beta * stab_ref
         - cfg.lambda * structural_complexity
         - cfg.dead_element_penalty * (refuted_elems as f64)
         - non_gen_pen
-        - 1.5 * seed_bloat;
+        - 4.0 * seed_bloat;
     let phi_sharp = log_phi_sharp.clamp(-500.0, 500.0).exp();
     RefutationReport {
         outcome,
