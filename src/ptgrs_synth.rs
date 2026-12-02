@@ -594,9 +594,30 @@ impl PtgrsSynthesizer {
         b.connect_chain(&rhs_ids, 0)?;
         Some(b.finish())
     }
-
     fn build_abstract_duplication(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
+        if self.cfg.alphabet_pool.len() >= 3
+            && self.cfg.max_effect_nodes >= 5
+            && self.rng.next_bool(1, 2)
+        {
+            let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 3)?;
+            let (sym_a, p1, p2) = (syms[0], syms[1], syms[2]);
+            let s0 = b.add_seed_conc(sym_a)?;
+            let s1 = b.add_seed_conc(p1)?;
+            let s2 = b.add_seed_conc(p2)?;
+            b.connect_chain(&[s0, s1, s2], 0)?;
+            let rule = b.add_rule()?;
+            let la = b.add_rule_conc(rule, true, sym_a)?;
+            let lx = b.add_rule_var(rule, true)?;
+            b.connect_struct(la, lx, 0)?;
+            let rx1 = b.add_rule_var(rule, false)?;
+            let rx2 = b.add_rule_var(rule, false)?;
+            let ra = b.add_rule_conc(rule, false, sym_a)?;
+            b.connect_chain(&[rx1, rx2, ra], 0)?;
+            b.connect_same_as(lx, rx1)?;
+            b.connect_same_as(rx1, rx2)?;
+            return Some(b.finish());
+        }
         let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
         let (sym_a, sym_b) = (syms[0], syms[1]);
         let payload_candidates: Vec<SymbolId> = self
