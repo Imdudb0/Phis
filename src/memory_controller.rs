@@ -881,7 +881,7 @@ impl AskController {
                     let fires = report.outcome.termination == TerminationReason::NormalForm
                         && report.outcome.steps_executed > 0
                         && report.necessary_rule_count() > 0;
-                    let is_verb = report.residual.is_zero() && !fires;
+                    let is_verb = report.residual.is_zero() && report.generativity <= 1e-6;
                     stats.parasitic_patterns_learned +=
                         nogoods.record_from_refutation(&eval_graph, &report);
                     if state.is_stopped() {
