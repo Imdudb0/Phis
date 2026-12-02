@@ -842,7 +842,7 @@ impl AskController {
                 }
                 let logits = policy.score_forward(&state, obs, &residual, &masked);
                 debug_assert_eq!(logits.len(), masked.legal_actions.len());
-                let eff_temp = if anchor_state.is_some() {
+                let eff_temp = if anchor_phi > 0.5 {
                     (self.cfg.forward_temperature * 0.75).max(0.45)
                 } else {
                     self.cfg.forward_temperature
