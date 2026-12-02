@@ -2200,16 +2200,42 @@ impl AbductivePolicy for RelationalBackbone {
     ) -> Vec<f64> {
         self.forward_log_probs(state, obs, residual, &masked.mask)
     }
-
+    
     fn score_backward(
         &mut self,
-        _state: &HypothesisGraph,
+        state: &HypothesisGraph,
         _obs: &ObservationGraph,
-        _residual: &ResidualGraph,
+        residual: &ResidualGraph,
         _mask: &BackwardMask,
         legal_backward: &[BackwardAction],
     ) -> Vec<f64> {
-        vec![0.0; legal_backward.len()]
+        let excess_syms: BTreeSet<u8> = residual.excess_nodes.iter().map(|&(_, s)| s).collect();
+        let has_excess_nodes = residual.summary.excess_nodes > 0;
+        let has_excess_edges = residual.summary.excess_edges > 0;
+        legal_backward
+            .iter()
+            .map(|action| match *action {
+                BackwardAction::UnStop => 4.0,
+                BackwardAction::DelNode(v) => match state.nodes()[v] {
+                    NodeKind::Conc(s)
+                        if state.membership(v) == Some(Block::Seed) && excess_syms.contains(&s) =>
+                    {
+                        3.2
+                    }
+                    NodeKind::Conc(_) if has_excess_nodes => 1.2,
+                    NodeKind::Rule => 1.5,
+                    _ => 0.0,
+                },
+                BackwardAction::DelEdge(_) => {
+                    if has_excess_edges {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }
+                BackwardAction::UnAbstract { .. } => 0.0,
+            })
+            .collect()
     }
 }
 
