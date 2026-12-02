@@ -4,7 +4,9 @@ use crate::hypothesis_graph::{
     AddNodeKind, BackwardAction, BackwardMask, Block, CanonicalKey, Edge, EdgeKind, ForwardAction,
     ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind,
 };
-use crate::projector::{ObservationGraph, ProjectionOutcome, ResidualGraph, project_and_residual};
+use crate::projector::{
+    ObservationGraph, ProjectionOutcome, ResidualGraph, TerminationReason, project_and_residual,
+};
 use crate::refutation::{RefutationConfig, RefutationReport, RuleStatus, evaluate_phi_sharp};
 
 #[derive(Clone, Debug)]
@@ -631,9 +633,9 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
             .iter()
             .map(|action| match *action {
                 ForwardAction::Stop => {
-                    if residual.is_zero() && residual.summary.generativity > 1e-6 {
+                    if residual.is_zero() && residual.summary.generativity > 0.20 {
                         6.0
-                    } else if residual.norm < 2.0 && residual.summary.generativity > 1e-6 {
+                    } else if residual.norm < 2.0 && residual.summary.generativity > 0.20 {
                         1.5
                     } else {
                         -2.0
@@ -810,7 +812,7 @@ impl AskController {
                     cache.get_or_compute_residual(&state, &key, obs, self.cfg.refutation_cfg);
                 if !state.is_initial()
                     && residual.is_zero()
-                    && residual.summary.generativity > 1e-6
+                    && residual.summary.generativity > 0.20
                     && !residual.summary.exec_warning
                 {
                     let report = cache.get_or_compute_refutation(
@@ -819,7 +821,7 @@ impl AskController {
                         obs,
                         self.cfg.refutation_cfg,
                     );
-                    if report.log_phi_sharp > 0.1 {
+                    if report.log_phi_sharp > 0.5 {
                         archive.consider(state.clone(), key.clone(), trajectory.clone(), report);
                     }
                 }
@@ -868,8 +870,10 @@ impl AskController {
                     );
                     let norm_res = report.normalized_residual;
                     let phi = report.log_phi_sharp;
-                    let is_verb = report.residual.is_zero() && report.integrated_score <= 1e-6;
-                    let fires = report.outcome.steps_executed > 0 && report.generativity > 1e-6;
+                    let fires = report.outcome.termination == TerminationReason::NormalForm
+                        && report.outcome.steps_executed > 0
+                        && report.necessary_rule_count() > 0;
+                    let is_verb = report.residual.is_zero() && !fires;
                     stats.parasitic_patterns_learned +=
                         nogoods.record_from_refutation(&eval_graph, &report);
                     if state.is_stopped() {
@@ -891,7 +895,7 @@ impl AskController {
                 let perfect_modes = archive
                     .modes()
                     .iter()
-                    .filter(|m| m.report.residual.is_zero() && m.report.log_phi_sharp > 0.1)
+                    .filter(|m| m.report.residual.is_zero() && m.report.log_phi_sharp > 0.5)
                     .count();
                 if perfect_modes >= target_modes {
                     break;
