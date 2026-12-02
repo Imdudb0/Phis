@@ -201,12 +201,12 @@ fn run_train(args: &[String]) -> Result<(), String> {
         );
         (bb, 0)
     };
-    let stage_horizon = |diff: u8, cap: usize| (26 + 6 * usize::from(diff)).min(cap.max(18));
+    let stage_horizon = |diff: u8, cap: usize| (24 + 6 * usize::from(diff)).min(cap.max(18));
     let synth_cfg = SynthConfig {
         difficulty: 0,
         num_struct_rels: if cli.max_difficulty == 0 { 1 } else { 2 },
         min_effect_nodes: 3,
-        max_effect_nodes: if cli.max_difficulty == 0 { 7 } else { 10 },
+        max_effect_nodes: if cli.max_difficulty == 0 { 5 } else { 10 },
         ..SynthConfig::default()
     };
     let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
@@ -327,7 +327,7 @@ fn run_offline_validation(
         difficulty,
         num_struct_rels: if difficulty == 0 { 1 } else { 2 },
         min_effect_nodes: 3,
-        max_effect_nodes: if difficulty == 0 { 7 } else { 10 },
+        max_effect_nodes: if difficulty == 0 { 5 } else { 10 },
         ..SynthConfig::default()
     };
     let mut eval_synth = PtgrsSynthesizer::new(eval_synth_cfg, seed).map_err(|e| e.to_string())?;
