@@ -215,7 +215,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let stage_bounds = |diff: u8| -> (u8, usize) {
         match diff {
             0 => (1, 5),
-            1 => (1, 8),
+            1 => (1, 6),
             _ => (2, 10),
         }
     };
@@ -237,7 +237,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 48, 96, cli.seed ^ 0x1234_5678);
     let mut last_loss = 0.0;
     let mut last_log_phi = 0.0;
-    
+
     let mut current_diff = cli.start_difficulty;
     let (init_rels, init_max_nodes) = stage_bounds(current_diff);
     let synth_cfg = SynthConfig {
@@ -367,7 +367,7 @@ fn run_offline_validation(
 ) -> Result<(), String> {
     let (eval_rels, eval_max_nodes) = match difficulty {
         0 => (1, 5),
-        1 => (1, 8),
+        1 => (1, 6),
         _ => (2, 10),
     };
     let eval_synth_cfg = SynthConfig {
