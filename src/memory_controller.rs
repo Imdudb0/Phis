@@ -823,6 +823,14 @@ impl AskController {
                     );
                     if report.log_phi_sharp > 0.5 {
                         archive.consider(state.clone(), key.clone(), trajectory.clone(), report);
+                        if state.is_legal_forward(&ForwardAction::Stop) {
+                            let stop_action = ForwardAction::Stop;
+                            state = state.apply_forward(&stop_action).expect("STOP légal");
+                            trajectory.push(TrajectoryStep::Forward(stop_action));
+                            stats.steps_used += 1;
+                            stats.forward_steps += 1;
+                            break;
+                        }
                     }
                 }
                 let raw_mask = state.forward_mask();
@@ -930,7 +938,7 @@ impl AskController {
                 } else {
                     stagnant_cycles += 1;
                 }
-                let dead_anchor = !anchor_fires && cycles_on_anchor >= 2;
+                let dead_anchor = !anchor_fires && cycles_on_anchor >= 3;
                 if stagnant_cycles >= 4 || dead_anchor {
                     state = HypothesisGraph::new(graph_cfg.clone());
                     trajectory.clear();
