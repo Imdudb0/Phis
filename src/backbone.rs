@@ -73,15 +73,19 @@ impl SplitMix64 {
         (2.0 * self.next_f64() - 1.0) * limit
     }
 }
-
 fn sample_hierarchical_uniform_index(
     state: &HypothesisGraph,
     mask: &ForwardMask,
     legal: &[ForwardAction],
+    abstract_boost: bool,
     rng: &mut SplitMix64,
 ) -> usize {
     debug_assert!(!legal.is_empty());
-    let fam_weights = [0.45_f64, 0.45, 0.10];
+    let fam_weights = if abstract_boost {
+        [0.38_f64, 0.42, 0.20]
+    } else {
+        [0.45_f64, 0.45, 0.10]
+    };
     let active: Vec<(usize, f64)> = (0..3)
         .filter(|&f| mask.family_mask[f])
         .map(|f| (f, fam_weights[f]))
@@ -164,7 +168,7 @@ fn sample_hierarchical_uniform_index(
         bucket[(rng.next_u64() as usize) % bucket.len()]
     }
 }
-
+#[allow(clippy::too_many_arguments)]
 fn sample_forward_action_index(
     state: &HypothesisGraph,
     mask: &ForwardMask,
@@ -172,17 +176,17 @@ fn sample_forward_action_index(
     log_probs: &[f64],
     temperature: f64,
     epsilon_hier: f64,
+    abstract_boost: bool,
     rng: &mut SplitMix64,
 ) -> usize {
     if legal.len() == 1 {
         return 0;
     }
     if epsilon_hier > 0.0 && rng.next_f64() < epsilon_hier {
-        return sample_hierarchical_uniform_index(state, mask, legal, rng);
+        return sample_hierarchical_uniform_index(state, mask, legal, abstract_boost, rng);
     }
     sample_from_log_probs(log_probs, temperature, 0.0, rng)
 }
-
 #[allow(clippy::too_many_arguments)]
 pub fn sample_on_policy_trajectory(
     backbone: &RelationalBackbone,
@@ -192,6 +196,30 @@ pub fn sample_on_policy_trajectory(
     max_steps: usize,
     temperature: f64,
     epsilon_uniform: f64,
+    rng_seed: u64,
+) -> AbductiveTrajectory {
+    sample_on_policy_with_boost(
+        backbone,
+        obs,
+        graph_cfg,
+        ref_cfg,
+        max_steps,
+        temperature,
+        epsilon_uniform,
+        false,
+        rng_seed,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn sample_on_policy_with_boost(
+    backbone: &RelationalBackbone,
+    obs: &ObservationGraph,
+    graph_cfg: GraphConfig,
+    ref_cfg: RefutationConfig,
+    max_steps: usize,
+    temperature: f64,
+    epsilon_uniform: f64,
+    abstract_boost: bool,
     rng_seed: u64,
 ) -> AbductiveTrajectory {
     let mut rng = SplitMix64::new(rng_seed);
@@ -220,6 +248,7 @@ pub fn sample_on_policy_trajectory(
                 &lps,
                 temperature,
                 epsilon_uniform,
+                abstract_boost,
                 &mut rng,
             );
             legal[idx]
@@ -253,6 +282,7 @@ pub fn sample_on_policy_trajectory(
     let fires_necessary = report.outcome.termination == TerminationReason::NormalForm
         && report.outcome.steps_executed > 0
         && report.necessary_rule_count() > 0;
+    let has_transport_var = terminal_h.var_count() > 0 && report.proj_transport > 1e-6;
     let is_clean_causal = fires_necessary
         && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
@@ -267,10 +297,10 @@ pub fn sample_on_policy_trajectory(
         terminal_residual_norm: report.residual.norm,
         generativity: report.generativity,
         fires_necessary,
+        has_transport_var,
         is_clean_causal,
     }
 }
-
 fn fast_find_forward_to_key(
     state: &HypothesisGraph,
     target_key: &CanonicalKey,
@@ -398,6 +428,7 @@ fn sample_back_and_forth_with_rng(
     temperature: f64,
     epsilon_uniform: f64,
     rng: &mut SplitMix64,
+    abstract_boost: bool,
 ) -> Option<AbductiveTrajectory> {
     let start_h = base.states.last()?.clone();
     let cfg = start_h.config().clone();
@@ -473,6 +504,7 @@ fn sample_back_and_forth_with_rng(
                 &lps,
                 temperature,
                 epsilon_uniform,
+                abstract_boost,
                 rng,
             );
             legal[idx]
@@ -509,6 +541,7 @@ fn sample_back_and_forth_with_rng(
         && report.parasitic_rule_count() == 0
         && report.integrated_score > 0.05
         && report.log_phi_sharp > 0.5;
+    let has_transport_var = terminal_h.var_count() > 0 && report.proj_transport > 1e-6;
     Some(AbductiveTrajectory {
         obs: base.obs.clone(),
         states,
@@ -518,6 +551,7 @@ fn sample_back_and_forth_with_rng(
         terminal_residual_norm: report.residual.norm,
         generativity: report.generativity,
         fires_necessary,
+        has_transport_var,
         is_clean_causal,
     })
 }
@@ -543,6 +577,7 @@ pub fn sample_back_and_forth_trajectory(
         temperature,
         epsilon_uniform,
         &mut rng,
+        false
     )
 }
 
@@ -599,6 +634,7 @@ fn run_local_search_gfn(
                 temperature,
                 epsilon_uniform,
                 rng,
+                false,
             ) {
                 if best_prop
                     .as_ref()
@@ -2200,7 +2236,7 @@ impl AbductivePolicy for RelationalBackbone {
     ) -> Vec<f64> {
         self.forward_log_probs(state, obs, residual, &masked.mask)
     }
-    
+
     fn score_backward(
         &mut self,
         state: &HypothesisGraph,
@@ -2238,7 +2274,6 @@ impl AbductivePolicy for RelationalBackbone {
             .collect()
     }
 }
-
 #[derive(Clone, Debug)]
 pub struct AbductiveTrajectory {
     pub obs: ObservationGraph,
@@ -2249,9 +2284,9 @@ pub struct AbductiveTrajectory {
     pub terminal_residual_norm: f64,
     pub generativity: f64,
     pub fires_necessary: bool,
+    pub has_transport_var: bool,
     pub is_clean_causal: bool,
 }
-
 fn canonical_forward_equivalence_indices(
     state: &HypothesisGraph,
     legal_actions: &[ForwardAction],
@@ -2601,6 +2636,7 @@ pub fn sample_trajectory_with_guide(
         && report.parasitic_rule_count() == 0
         && report.integrated_score > 0.05
         && report.log_phi_sharp > 0.5;
+    let has_transport_var = terminal_h.var_count() > 0 && report.proj_transport > 1e-6;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -2610,6 +2646,7 @@ pub fn sample_trajectory_with_guide(
         terminal_residual_norm: report.residual.norm,
         generativity: report.generativity,
         fires_necessary,
+        has_transport_var,
         is_clean_causal,
     }
 }
@@ -2663,11 +2700,31 @@ impl TrajectoryReplayBuffer {
     pub fn is_empty(&self) -> bool {
         self.elite.is_empty() && self.recent.is_empty()
     }
-
-    fn elite_priority(t: &AbductiveTrajectory) -> f64 {
-        t.log_phi_sharp + 0.25 * (t.obs.node_count() as f64)
+    pub fn abstract_causal_len(&self) -> usize {
+        self.causal_elite
+            .iter()
+            .filter(|t| t.has_transport_var)
+            .count()
     }
 
+    fn sample_abstract_causal(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        let abs_indices: Vec<usize> = self
+            .causal_elite
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.has_transport_var.then_some(i))
+            .collect();
+        if abs_indices.is_empty() {
+            return None;
+        }
+        let pick = abs_indices[(rng.next_u64() as usize) % abs_indices.len()];
+        Some(&self.causal_elite[pick])
+    }
+
+    fn elite_priority(t: &AbductiveTrajectory) -> f64 {
+        let abs_bonus = if t.has_transport_var { 1.0 } else { 0.0 };
+        t.log_phi_sharp + 0.25 * (t.obs.node_count() as f64) + abs_bonus
+    }
     pub fn push(&mut self, traj: AbductiveTrajectory) {
         if self.recent.len() >= self.max_recent {
             self.recent.pop_front();
@@ -2870,14 +2927,13 @@ impl Default for SubTbTrainConfig {
         }
     }
 }
-
 pub struct SubTbTrainer {
     cfg: SubTbTrainConfig,
     optimizer: AdamOptimizer,
     replay: TrajectoryReplayBuffer,
     rng: SplitMix64,
+    current_difficulty: u8,
 }
-
 impl SubTbTrainer {
     pub fn new(
         backbone: &RelationalBackbone,
@@ -2892,6 +2948,14 @@ impl SubTbTrainer {
             replay: TrajectoryReplayBuffer::new(replay_elite, replay_recent),
             rng: SplitMix64::new(seed),
         }
+    }
+    
+    pub fn set_difficulty(&mut self, difficulty: u8) {
+        self.current_difficulty = difficulty.min(3);
+    }
+
+    pub fn abstract_causal_replay_len(&self) -> usize {
+        self.replay.abstract_causal_len()
     }
 
     pub fn bridge_replay_len(&self) -> usize {
@@ -2925,9 +2989,10 @@ impl SubTbTrainer {
         );
         let mut trajectories =
             Vec::with_capacity(2 * batch.len() + self.cfg.replay_samples_per_step + 1);
+        let abstract_boost = self.current_difficulty >= 1;
         for sample in batch {
             let s_seed = self.rng.next_u64();
-            let traj = sample_on_policy_trajectory(
+            let traj = sample_on_policy_with_boost(
                 backbone,
                 &sample.effect,
                 sample.recommended_graph_cfg.clone(),
@@ -2935,20 +3000,26 @@ impl SubTbTrainer {
                 self.cfg.max_trajectory_steps,
                 self.cfg.sample_temperature,
                 self.cfg.epsilon_uniform,
+                abstract_boost,
                 s_seed,
             );
             self.replay.push(traj.clone());
             let c_len_start = self.replay.causal_len();
-            let eps_explore = if c_len_start == 0 {
+            let need_abstract = abstract_boost && self.replay.abstract_causal_len() < 12;
+            let mut eps_explore = if c_len_start == 0 {
                 0.35
             } else if c_len_start < 15 {
                 0.20
             } else {
                 0.14
             };
-            let eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
+            let mut eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
+            if need_abstract {
+                eps_explore = eps_explore.max(0.28);
+                eps_ls = eps_ls.max(0.20);
+            }
             let t_seed = self.rng.next_u64();
-            let tempered = sample_on_policy_trajectory(
+            let tempered = sample_on_policy_with_boost(
                 backbone,
                 &sample.effect,
                 sample.recommended_graph_cfg.clone(),
@@ -2956,18 +3027,19 @@ impl SubTbTrainer {
                 self.cfg.max_trajectory_steps,
                 (self.cfg.sample_temperature * 1.65).max(1.75),
                 eps_explore,
+                abstract_boost,
                 t_seed,
             );
             self.replay.push(tempered.clone());
             let traj_is_dead_verbatim =
                 traj.terminal_residual_norm <= 1e-9 && traj.generativity <= 1e-6;
             let seed_for_ls =
-            if traj_is_dead_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
-                &tempered
-            } else {
-                &traj
-            };
-            let ls_iters = if c_len_start == 0 {
+                if traj_is_dead_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
+                    &tempered
+                } else {
+                    &traj
+                };
+            let ls_iters = if c_len_start == 0 || need_abstract {
                 self.cfg.ls_iterations.max(8)
             } else {
                 self.cfg.ls_iterations
@@ -2983,6 +3055,7 @@ impl SubTbTrainer {
                     self.cfg.refutation_cfg,
                     1.35,
                     eps_ls,
+                    abstract_boost,
                     self.cfg.ls_metropolis_temp,
                     &mut self.rng,
                 ) {
@@ -2994,8 +3067,9 @@ impl SubTbTrainer {
             trajectories.push(tempered);
         }
         if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
-            let eps_ls_replay = if self.replay.causal_len() == 0 {
-                0.22
+            let need_abstract = abstract_boost && self.replay.abstract_causal_len() < 12;
+            let eps_ls_replay = if self.replay.causal_len() == 0 || need_abstract {
+                0.20
             } else {
                 0.08
             };
@@ -3016,6 +3090,7 @@ impl SubTbTrainer {
                     self.cfg.refutation_cfg,
                     1.35,
                     eps_ls_replay,
+                    abstract_boost,
                     self.cfg.ls_metropolis_temp,
                     &mut self.rng,
                 ) {
@@ -3025,6 +3100,18 @@ impl SubTbTrainer {
             }
         }
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
+        let a_len = self.replay.abstract_causal_len();
+        if abstract_boost && a_len > 0 {
+            let abs_draws = if a_len >= 4 { 2 } else { 1 };
+            for _ in 0..abs_draws {
+                if let Some(a_traj) = self.replay.sample_abstract_causal(&mut self.rng).cloned() {
+                    if !replay_seen.contains(&a_traj.obs) {
+                        replay_seen.push(a_traj.obs.clone());
+                        trajectories.push(a_traj);
+                    }
+                }
+            }
+        }
         let c_len = self.replay.causal_len();
         let causal_draws = if c_len >= 12 {
             4
@@ -3037,6 +3124,14 @@ impl SubTbTrainer {
         } else {
             0
         };
+        for _ in 0..causal_draws {
+            if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
+                if !replay_seen.contains(&c_traj.obs) {
+                    replay_seen.push(c_traj.obs.clone());
+                    trajectories.push(c_traj);
+                }
+            }
+        }
         for _ in 0..causal_draws {
             if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
                 if !replay_seen.contains(&c_traj.obs) {
