@@ -926,6 +926,7 @@ impl AskController {
             }
             if let Some(eg) = eval_graph_opt {
                 cycles_on_anchor += 1;
+                let meaningful_gain = eval_phi > anchor_phi + 0.15;
                 if eval_phi > anchor_phi + 1e-9 {
                     anchor_state = Some(eg);
                     anchor_traj = trajectory.clone();
@@ -934,12 +935,18 @@ impl AskController {
                     }
                     anchor_phi = eval_phi;
                     anchor_fires = eval_fires;
-                    stagnant_cycles = 0;
+                    if meaningful_gain {
+                        stagnant_cycles = 0;
+                    } else {
+                        stagnant_cycles += 1;
+                    }
                 } else {
                     stagnant_cycles += 1;
                 }
-                let dead_anchor = !anchor_fires && cycles_on_anchor >= 3;
-                if stagnant_cycles >= 4 || dead_anchor {
+                let solved_here = eval_norm_res <= 1e-9 && eval_phi > 0.5;
+                let dead_anchor = (!anchor_fires && cycles_on_anchor >= 3)
+                    || (anchor_phi <= 0.0 && cycles_on_anchor >= 4);
+                if stagnant_cycles >= 3 || dead_anchor || (solved_here && cycles_on_anchor >= 2) {
                     state = HypothesisGraph::new(graph_cfg.clone());
                     trajectory.clear();
                     anchor_state = None;
