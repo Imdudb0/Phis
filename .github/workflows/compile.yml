@@ -27,10 +27,10 @@ jobs:
 
       - name: Run Phisharp
         run: |
-          cargo run --release -- train --out out/sharp_d0_v23.phis --steps 2000 --max-difficulty 0 --lr 0.0022 --eval-samples 8 --eval-budget 300 --log-every 100
+          #cargo run --release -- train --out out/sharp_d0_v23.phis --steps 2000 --max-difficulty 0 --lr 0.0022 --eval-samples 8 --eval-budget 300 --log-every 100
           #cargo run --release -- train --pure-micro --layers 2 --hidden-dim 16 --steps 5000 --lr 2e-3 --log-every 250 --out out/sharp_l2_v3.phis
           #cargo run --release -- inspect --model out/sharp.phis
-          #cargo run --release -- ask --model out/sharp_d0_v23.phis --file perceived.eff --show-trace
+          cargo run --release -- ask --model out/sharp_d0_v23.phis --file perceived.eff --show-trace
         env:
           RUSTFLAGS: "-C target-cpu=native"
 
