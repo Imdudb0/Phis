@@ -2613,12 +2613,15 @@ impl TrajectoryReplayBuffer {
     pub fn bridge_len(&self) -> usize {
         self.bridge_elite.len()
     }
-
     fn sample_bridge(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
         if self.bridge_elite.is_empty() {
             return None;
         }
-        let lps: Vec<f64> = self.bridge_elite.iter().map(|t| t.log_phi_sharp).collect();
+        let lps: Vec<f64> = self
+            .bridge_elite
+            .iter()
+            .map(|t| t.log_phi_sharp + 2.5 * t.generativity)
+            .collect();
         let idx = sample_from_log_probs(&lps, 2.5, 0.25, rng);
         Some(&self.bridge_elite[idx])
     }
@@ -2645,6 +2648,8 @@ impl TrajectoryReplayBuffer {
         }
         self.recent.push_back(traj.clone());
         let causal_cap = self.max_elite.max(128);
+        let is_zero_gen_exact =
+            traj.terminal_residual_norm <= 1e-9 && traj.generativity <= 1e-6;
         if traj.is_clean_causal {
             self.bridge_elite.retain(|b| b.obs != traj.obs);
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
@@ -2663,10 +2668,14 @@ impl TrajectoryReplayBuffer {
                     self.causal_elite[w_idx] = traj.clone();
                 }
             }
-        } else if traj.fires_necessary && !self.causal_elite.iter().any(|c| c.obs == traj.obs) {
+        } else if traj.fires_necessary
+            && !is_zero_gen_exact
+            && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
+        {
             const BRIDGE_CAP: usize = 32;
+            let score = |t: &AbductiveTrajectory| t.log_phi_sharp + 2.5 * t.generativity;
             if let Some(ex) = self.bridge_elite.iter_mut().find(|b| b.obs == traj.obs) {
-                if traj.log_phi_sharp > ex.log_phi_sharp {
+                if score(&traj) > score(ex) {
                     *ex = traj.clone();
                 }
             } else if self.bridge_elite.len() < BRIDGE_CAP {
@@ -2675,9 +2684,9 @@ impl TrajectoryReplayBuffer {
                 .bridge_elite
                 .iter()
                 .enumerate()
-                .min_by(|(_, a), (_, b)| a.log_phi_sharp.total_cmp(&b.log_phi_sharp))
+                .min_by(|(_, a), (_, b)| score(a).total_cmp(&score(b)))
             {
-                if traj.log_phi_sharp > worst.log_phi_sharp {
+                if score(&traj) > score(worst) {
                     self.bridge_elite[w_idx] = traj.clone();
                 }
             }
@@ -2924,8 +2933,10 @@ impl SubTbTrainer {
                 t_seed,
             );
             self.replay.push(tempered.clone());
-            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && !traj.fires_necessary;
-            let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
+            let traj_is_dead_verbatim =
+                traj.terminal_residual_norm <= 1e-9 && traj.generativity <= 1e-6;
+            let seed_for_ls =
+            if traj_is_dead_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
                 &tempered
             } else {
                 &traj
