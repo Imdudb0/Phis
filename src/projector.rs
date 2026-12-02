@@ -71,8 +71,14 @@ impl ObservationGraph {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ElementProvenance {
     Seed,
-    RuleConc { rule_node: NodeId },
-    RuleVar { rule_node: NodeId, var_class: usize },
+    RuleConc {
+        rule_node: NodeId,
+    },
+    RuleVar {
+        rule_node: NodeId,
+        var_class: usize,
+        rhs_copies: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -756,11 +762,13 @@ fn apply_rewrite(
                 });
             }
             PatternAtom::Var(cid) => {
+                let rhs_copies = rule.rhs_var_positions.get(&cid).map_or(1, Vec::len);
                 new_nodes.push(bindings[&cid]);
                 new_origins.push(true);
                 new_node_prov.push(ElementProvenance::RuleVar {
                     rule_node: rule.rule_node,
                     var_class: cid,
+                    rhs_copies,
                 });
             }
         }
@@ -771,9 +779,11 @@ fn apply_rewrite(
         let ne = ObsEdge::new(rhs_offset + e.src, rhs_offset + e.dst, e.rel);
         let prov = match (rule.rhs.atoms[e.src], rule.rhs.atoms[e.dst]) {
             (PatternAtom::Var(cid), _) | (_, PatternAtom::Var(cid)) => {
+                let rhs_copies = rule.rhs_var_positions.get(&cid).map_or(1, Vec::len);
                 ElementProvenance::RuleVar {
                     rule_node: rule.rule_node,
                     var_class: cid,
+                    rhs_copies,
                 }
             }
             _ => ElementProvenance::RuleConc {
@@ -993,6 +1003,7 @@ fn provenance_credit(prov: ElementProvenance, outcome: &ProjectionOutcome) -> f6
         ElementProvenance::RuleVar {
             rule_node,
             var_class,
+            rhs_copies,
         } => {
             let c = outcome.rule_fire_counts.get(&rule_node).copied().unwrap_or(0);
             if c == 0 {
@@ -1006,8 +1017,10 @@ fn provenance_credit(prov: ElementProvenance, outcome: &ProjectionOutcome) -> f6
                 1.0
             } else if c >= 2 {
                 0.85
+            } else if rhs_copies >= 2 {
+                0.55
             } else {
-                0.5
+                0.0
             }
         }
     }
