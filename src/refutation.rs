@@ -207,7 +207,7 @@ pub fn forward_looking_energy(
         .saturating_sub(residual.summary.active_rule_count)
         .saturating_sub(1);
     let extra_dead_pen = 1.0 * (extra_inactive as f64);
-    let unbound_excess = count_unbound_vars(state).saturating_sub(1);
+    let unbound_excess = count_unbound_vars(state).saturating_sub(2);
     let unbound_pen = 0.8 * (unbound_excess as f64);
     let term_pen = if residual.summary.non_normal_term {
         cfg.non_normal_penalty
@@ -393,7 +393,7 @@ fn evaluate_discrimination(
             });
         }
     }
-    
+
     let seed_weight = obs_weight(compiled.seed(), cfg.residual_weights);
     let omega_s = if seed_weight <= r0 {
         1.0
