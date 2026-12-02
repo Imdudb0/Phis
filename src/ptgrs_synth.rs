@@ -275,6 +275,11 @@ impl PtgrsSynthesizer {
     pub fn set_difficulty(&mut self, difficulty: u8) {
         self.cfg.difficulty = difficulty.min(3);
     }
+    pub fn set_stage(&mut self, difficulty: u8, num_struct_rels: u8, max_effect_nodes: usize) {
+        self.cfg.difficulty = difficulty.min(3);
+        self.cfg.num_struct_rels = num_struct_rels.max(1);
+        self.cfg.max_effect_nodes = max_effect_nodes.max(self.cfg.min_effect_nodes);
+    }
 
     pub fn next_training_sample(&mut self) -> Option<TrainingSample> {
         self.next_eval_sample().map(|eval| eval.training)
