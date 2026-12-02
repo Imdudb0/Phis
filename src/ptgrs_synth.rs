@@ -899,23 +899,30 @@ impl PtgrsSynthesizer {
         }
         Some(b.finish())
     }
-
     fn build_primitive_rewrite(&mut self) -> Option<HypothesisGraph> {
-        if self.cfg.max_effect_nodes < 4 {
+        if self.cfg.max_effect_nodes < 3 {
             return None;
         }
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
         let (sym_a, sym_b) = (syms[0], syms[1]);
-        let max_len = self.cfg.max_effect_nodes.clamp(4, 6);
-        let min_len = self.cfg.min_effect_nodes.clamp(4, max_len);
+        let max_len = self.cfg.max_effect_nodes.clamp(3, 6);
+        let min_len = self.cfg.min_effect_nodes.clamp(3, max_len);
         let target_len = self.rng.range_usize(min_len, max_len);
         let mut seed_ids = Vec::with_capacity(target_len);
+        let mut cascade_rhs = false;
         match target_len {
+            3 => {
+                for _ in 0..3 {
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                }
+                cascade_rhs = true;
+            }
             4 => {
                 for _ in 0..4 {
                     seed_ids.push(b.add_seed_conc(sym_a)?);
                 }
+                cascade_rhs = self.rng.next_bool(1, 2);
             }
             5 => {
                 if self.rng.next_bool(1, 2) {
@@ -942,12 +949,16 @@ impl PtgrsSynthesizer {
         let l0 = b.add_rule_conc(rule, true, sym_a)?;
         let l1 = b.add_rule_conc(rule, true, sym_a)?;
         b.connect_struct(l0, l1, 0)?;
-        let r0 = b.add_rule_conc(rule, false, sym_a)?;
-        let r1 = b.add_rule_conc(rule, false, sym_b)?;
+        let (rhs0, rhs1) = if cascade_rhs {
+            (sym_b, sym_a)
+        } else {
+            (sym_a, sym_b)
+        };
+        let r0 = b.add_rule_conc(rule, false, rhs0)?;
+        let r1 = b.add_rule_conc(rule, false, rhs1)?;
         b.connect_struct(r0, r1, 0)?;
         Some(b.finish())
     }
-
     fn build_primitive_abstract(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         let sym_a = *self.rng.pick(&self.cfg.alphabet_pool);
