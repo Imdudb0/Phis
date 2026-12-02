@@ -977,9 +977,9 @@ impl PtgrsSynthesizer {
         let min_len = self.cfg.min_effect_nodes.clamp(2, max_len);
         let target_len = self.rng.range_usize(min_len, max_len);
         let mut seed_ids = Vec::with_capacity(target_len);
+        let picked = self.rng.pick_distinct(&payloads, target_len - 1)?;
         seed_ids.push(b.add_seed_conc(sym_a)?);
-        for _ in 1..target_len {
-            let p = *self.rng.pick(&payloads);
+        for p in picked {
             seed_ids.push(b.add_seed_conc(p)?);
         }
         b.connect_chain(&seed_ids, 0)?;
