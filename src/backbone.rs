@@ -3109,7 +3109,7 @@ impl SubTbTrainer {
             );
             self.replay.push(traj.clone());
             let c_len_start = self.replay.causal_len();
-            let need_abstract = abstract_boost && self.replay.abstract_causal_len() < 12;
+            let need_abstract = abstract_boost && self.replay.abstract_causal_len() < 48;
             let mut eps_explore: f64 = if c_len_start == 0 {
                 0.35
             } else if c_len_start < 15 {
@@ -3171,7 +3171,7 @@ impl SubTbTrainer {
             trajectories.push(tempered);
         }
         if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
-            let need_abstract = abstract_boost && self.replay.abstract_causal_len() < 12;
+            let need_abstract = abstract_boost && self.replay.abstract_causal_len() < 48;
             let eps_ls_replay = if self.replay.causal_len() == 0 || need_abstract {
                 0.20
             } else {
@@ -3206,9 +3206,9 @@ impl SubTbTrainer {
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
         let a_len = self.replay.abstract_causal_len();
         if abstract_boost && a_len > 0 {
-            let abs_draws = if a_len >= 8 {
+            let abs_draws = if a_len >= 6 {
                 3
-            } else if a_len >= 3 {
+            } else if a_len >= 2 {
                 2
             } else {
                 1
@@ -3223,9 +3223,7 @@ impl SubTbTrainer {
             }
         }
         let c_len = self.replay.causal_len();
-        let causal_draws = if abstract_boost && a_len == 0 {
-            usize::from(c_len >= 1)
-        } else if abstract_boost && a_len < 6 {
+        let causal_draws = if abstract_boost && a_len < 32 {
             2.min(c_len)
         } else if c_len >= 12 {
             4
