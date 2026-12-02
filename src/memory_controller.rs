@@ -968,10 +968,15 @@ impl AskController {
             let base_back = self
                 .compute_backtrack_depth(eval_norm_res, &state, hit_dead_end)
                 .min(self.cfg.max_backtrack_steps.max(1));
-            let target_back = match stagnant_cycles {
-                0 => base_back.min(3).max(2),
-                1 => base_back.min(5).max(3),
-                _ => base_back.max(4),
+            let target_back = if eval_norm_res > 0.0 && eval_norm_res <= 0.25 && stagnant_cycles == 0
+            {
+                if state.is_stopped() { 2 } else { 1 }
+            } else {
+                match stagnant_cycles {
+                    0 => base_back.min(3).max(2),
+                    1 => base_back.min(5).max(3),
+                    _ => base_back.max(4),
+                }
             }
             .min(state.potential().saturating_sub(1).max(1));
             let mut stepped_back = 0usize;
@@ -1003,6 +1008,14 @@ impl AskController {
                 stats.steps_used += 1;
                 stats.backward_steps += 1;
                 stepped_back += 1;
+                if !state.is_stopped() && !state.is_initial() && !matches!(action, BackwardAction::UnStop) {
+                    let key = state.canonical_key();
+                    let (_, res) =
+                        cache.get_or_compute_residual(&state, &key, obs, self.cfg.refutation_cfg);
+                    if res.is_zero() && res.summary.generativity > 0.20 && !res.summary.exec_warning {
+                        break;
+                    }
+                }
             }
             if state.is_initial() {
                 stats.full_restarts += 1;
