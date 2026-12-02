@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::hypothesis_graph::{Block, EdgeKind, HypothesisGraph, NodeId, NodeKind};
 use crate::projector::{
     CompiledPtgrs, ElementProvenance, ObsEdge, ObservationGraph, ProjectionOutcome,
@@ -16,6 +16,8 @@ pub struct RefutationConfig {
     pub fidelity_slope: f64,
     pub non_normal_penalty: f64,
     pub dead_structure_penalty: f64,
+    pub unbound_var_penalty: f64,
+    pub skipped_rule_penalty: f64,
     pub seed_bloat_penalty: f64,
     pub max_proj_tests: usize,
     pub ablation_epsilon: f64,
@@ -33,6 +35,8 @@ impl Default for RefutationConfig {
             fidelity_slope: 3.0,
             non_normal_penalty: 3.0,
             dead_structure_penalty: 2.0,
+            unbound_var_penalty: 1.5,
+            skipped_rule_penalty: 1.0,
             seed_bloat_penalty: 2.0,
             max_proj_tests: 8,
             ablation_epsilon: 1e-6,
@@ -101,6 +105,50 @@ impl RefutationReport {
     }
 }
 
+pub fn count_unbound_vars(h: &HypothesisGraph) -> usize {
+    let n = h.node_count();
+    let mut same_adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for &edge in h.edges() {
+        if edge.kind == EdgeKind::SameAs {
+            same_adj.entry(edge.src).or_default().push(edge.dst);
+            same_adj.entry(edge.dst).or_default().push(edge.src);
+        }
+    }
+    let mut visited = vec![false; n];
+    let mut unbound = 0usize;
+    for v in 1..n {
+        if h.nodes()[v] != NodeKind::Var || visited[v] {
+            continue;
+        }
+        let mut comp_size = 0usize;
+        let mut in_lhs = false;
+        let mut in_rhs = false;
+        let mut queue = VecDeque::new();
+        visited[v] = true;
+        queue.push_back(v);
+        while let Some(u) = queue.pop_front() {
+            comp_size += 1;
+            match h.membership(u) {
+                Some(Block::RuleLhs(_)) => in_lhs = true,
+                Some(Block::RuleRhs(_)) => in_rhs = true,
+                _ => {}
+            }
+            if let Some(nbs) = same_adj.get(&u) {
+                for &nb in nbs {
+                    if !visited[nb] {
+                        visited[nb] = true;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+        }
+        if !(in_lhs && in_rhs) {
+            unbound += comp_size;
+        }
+    }
+    unbound
+}
+
 pub fn compute_active_purity(h: &HypothesisGraph, active_rules: &BTreeSet<NodeId>) -> f64 {
     let n = h.node_count();
     let total_elems = n.saturating_sub(1) + h.edges().len();
@@ -158,7 +206,9 @@ pub fn forward_looking_energy(
         .rule_count()
         .saturating_sub(residual.summary.active_rule_count)
         .saturating_sub(1);
-    let extra_dead_pen = 0.5 * (extra_inactive as f64);
+    let extra_dead_pen = 1.0 * (extra_inactive as f64);
+    let unbound_excess = count_unbound_vars(state).saturating_sub(1);
+    let unbound_pen = 0.8 * (unbound_excess as f64);
     let term_pen = if residual.summary.non_normal_term {
         cfg.non_normal_penalty
     } else {
@@ -175,6 +225,7 @@ pub fn forward_looking_energy(
         - non_gen_pen
         - term_pen
         - extra_dead_pen
+        - unbound_pen
         - bloat_pen
 }
 
@@ -230,11 +281,13 @@ pub fn evaluate_phi_sharp(
     } else {
         cfg.non_normal_penalty
     };
-    let dead_pen = if has_necessary_firing {
+    let dead_pen = if h.node_count() > 1 {
         cfg.dead_structure_penalty * (1.0 - active_purity)
     } else {
         0.0
     };
+    let unbound_pen = cfg.unbound_var_penalty * (count_unbound_vars(h) as f64);
+    let skipped_pen = cfg.skipped_rule_penalty * (outcome.skipped_rules as f64);
     let seed_weight = residual.summary.seed_weight;
     let omega_s = if seed_weight <= r0 {
         1.0
@@ -248,6 +301,8 @@ pub fn evaluate_phi_sharp(
         - non_gen_pen
         - term_pen
         - dead_pen
+        - unbound_pen
+        - skipped_pen
         - bloat_pen;
     let phi_sharp = log_phi_sharp.clamp(-500.0, 500.0).exp();
 
