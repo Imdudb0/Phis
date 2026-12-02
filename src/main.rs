@@ -92,7 +92,6 @@ fn parse_val<T: std::str::FromStr>(raw: &str, flag: &str) -> Result<T, String> {
     raw.parse::<T>()
         .map_err(|_| format!("Valeur invalide pour {flag} : '{raw}'"))
 }
-
 struct TrainCliArgs {
     out_path: PathBuf,
     resume_path: Option<PathBuf>,
@@ -102,13 +101,13 @@ struct TrainCliArgs {
     num_layers: usize,
     lr: f64,
     max_traj_steps: usize,
+    start_difficulty: u8,
     max_difficulty: u8,
     eval_samples: usize,
     eval_budget: usize,
     log_every: usize,
     seed: u64,
 }
-
 impl Default for TrainCliArgs {
     fn default() -> Self {
         Self {
@@ -120,6 +119,7 @@ impl Default for TrainCliArgs {
             num_layers: 3,
             lr: 3e-3,
             max_traj_steps: 44,
+            start_difficulty: 0,
             max_difficulty: 3,
             eval_samples: 6,
             eval_budget: 240,
@@ -145,6 +145,13 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
             "--max-traj-steps" => {
                 cli.max_traj_steps = parse_val(next_val(args, &mut i, flag)?, flag)?
             }
+            "--start-difficulty" => {
+                let d: u8 = parse_val(next_val(args, &mut i, flag)?, flag)?;
+                if d > 3 {
+                    return Err("--start-difficulty doit être compris entre 0 et 3".into());
+                }
+                cli.start_difficulty = d;
+            }
             "--max-difficulty" => {
                 let d: u8 = parse_val(next_val(args, &mut i, flag)?, flag)?;
                 if d > 3 {
@@ -166,6 +173,9 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
     }
     if cli.steps == 0 || cli.batch_size == 0 {
         return Err("--steps et --batch-size doivent être >= 1".into());
+    }
+    if cli.start_difficulty > cli.max_difficulty {
+        return Err("--start-difficulty ne peut pas dépasser --max-difficulty".into());
     }
     Ok(cli)
 }
@@ -227,17 +237,38 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 48, 96, cli.seed ^ 0x1234_5678);
     let mut last_loss = 0.0;
     let mut last_log_phi = 0.0;
-    let mut current_diff = 0u8;
-    let stages = usize::from(cli.max_difficulty) + 1;
+    
+    let mut current_diff = cli.start_difficulty;
+    let (init_rels, init_max_nodes) = stage_bounds(current_diff);
+    let synth_cfg = SynthConfig {
+        difficulty: current_diff,
+        num_struct_rels: init_rels,
+        min_effect_nodes: 3,
+        max_effect_nodes: init_max_nodes,
+        ..SynthConfig::default()
+    };
+    let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
+        .map_err(|e| e.to_string())?;
+    let train_cfg = SubTbTrainConfig {
+        learning_rate: cli.lr,
+        max_trajectory_steps: stage_horizon(current_diff, cli.max_traj_steps),
+        ..SubTbTrainConfig::default()
+    };
+    let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 48, 96, cli.seed ^ 0x1234_5678);
+    trainer.set_difficulty(current_diff);
+    let mut last_loss = 0.0;
+    let mut last_log_phi = 0.0;
+    let stages = usize::from(cli.max_difficulty - cli.start_difficulty) + 1;
     let min_stage_steps = (cli.steps / (stages * 2)).max(20);
     let max_stage_steps = (cli.steps / stages).max(30);
     let mut steps_in_stage = 0usize;
     let mut ema_res: Option<f64> = None;
     println!(
-        "Démarrage training FL-SubTB + LS-GFN (phi# G^D^P) : {} pas, batch={}, H_0={}, curriculum 0..={}",
+        "Démarrage training FL-SubTB + LS-GFN (phi# G^D^P) : {} pas, batch={}, H_0={}, curriculum {}..={}",
         cli.steps,
         cli.batch_size,
-        stage_horizon(0, cli.max_traj_steps),
+        stage_horizon(current_diff, cli.max_traj_steps),
+        cli.start_difficulty,
         cli.max_difficulty
     );
     for step in 0..cli.steps {
@@ -263,7 +294,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>7.3} | phi={:>7.2} (best={:>6.2}) | res={:>4.2} (ema={:>4.2}, R0={}/{}) | |g|={:>5.2} | c_rep={} (b={})",
+                "  pas {:>4}/{} | diff={} | loss={:>7.3} | phi={:>7.2} (best={:>6.2}) | res={:>4.2} (ema={:>4.2}, R0={}/{}) | |g|={:>5.2} | c_rep={} (a={}, b={})",
                 step_num,
                 cli.steps,
                 current_diff,
@@ -276,6 +307,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
                 metrics.trajectories_used,
                 metrics.grad_norm,
                 trainer.causal_replay_len(),
+                trainer.abstract_causal_replay_len(),
                 trainer.bridge_replay_len(),
             );
         }
@@ -288,6 +320,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
                     "patience maximale"
                 };
                 current_diff += 1;
+                trainer.set_difficulty(current_diff);
                 let (next_rels, next_max_nodes) = stage_bounds(current_diff);
                 synth.set_stage(current_diff, next_rels, next_max_nodes);
                 let next_h = stage_horizon(current_diff, cli.max_traj_steps);
