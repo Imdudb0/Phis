@@ -37,7 +37,7 @@ impl Default for RefutationConfig {
             dead_structure_penalty: 2.0,
             unbound_var_penalty: 1.5,
             skipped_rule_penalty: 1.0,
-            seed_bloat_penalty: 2.0,
+            seed_bloat_penalty: 3.5,
             max_proj_tests: 8,
             ablation_epsilon: 1e-6,
             projector_cfg: ProjectorConfig::default(),
@@ -219,7 +219,9 @@ pub fn forward_looking_energy(
     } else {
         (r0 / residual.summary.seed_weight).clamp(0.0, 1.0)
     };
-    let bloat_pen = cfg.seed_bloat_penalty * (1.0 - omega_s);
+    let seed_excess = ((residual.summary.seed_weight - r0).max(0.0) / r0).min(2.5);
+    let bloat_pen = cfg.seed_bloat_penalty * seed_excess;
+
     -cfg.alpha * norm_res.min(cfg.max_norm_residual)
         + 0.5 * cfg.beta * fidelity_gate * generativity
         - non_gen_pen
@@ -294,7 +296,9 @@ pub fn evaluate_phi_sharp(
     } else {
         (r0 / seed_weight).clamp(0.0, 1.0)
     };
-    let bloat_pen = cfg.seed_bloat_penalty * (1.0 - omega_s);
+    let seed_weight = residual.summary.seed_weight;
+    let seed_excess = ((seed_weight - r0).max(0.0) / r0).min(2.5);
+    let bloat_pen = cfg.seed_bloat_penalty * seed_excess;
 
     let log_phi_sharp = -cfg.alpha * normalized_residual.min(cfg.max_norm_residual)
         + cfg.beta * fidelity_gate * integrated_score
@@ -389,8 +393,14 @@ fn evaluate_discrimination(
             });
         }
     }
-
-    let discrimination = (delta_mech * min_rho * active_purity).clamp(0.0, 1.0);
+    
+    let seed_weight = obs_weight(compiled.seed(), cfg.residual_weights);
+    let omega_s = if seed_weight <= r0 {
+        1.0
+    } else {
+        (r0 / seed_weight).clamp(0.0, 1.0)
+    };
+    let discrimination = (omega_s * delta_mech * min_rho * active_purity).clamp(0.0, 1.0);
     (discrimination, reports)
 }
 
