@@ -202,11 +202,19 @@ fn run_train(args: &[String]) -> Result<(), String> {
         (bb, 0)
     };
     let stage_horizon = |diff: u8, cap: usize| (24 + 6 * usize::from(diff)).min(cap.max(18));
+    let stage_bounds = |diff: u8| -> (u8, usize) {
+        match diff {
+            0 => (1, 5),
+            1 => (1, 8),
+            _ => (2, 10),
+        }
+    };
+    let (init_rels, init_max_nodes) = stage_bounds(0);
     let synth_cfg = SynthConfig {
         difficulty: 0,
-        num_struct_rels: if cli.max_difficulty == 0 { 1 } else { 2 },
+        num_struct_rels: init_rels,
         min_effect_nodes: 3,
-        max_effect_nodes: if cli.max_difficulty == 0 { 5 } else { 10 },
+        max_effect_nodes: init_max_nodes,
         ..SynthConfig::default()
     };
     let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
@@ -280,7 +288,8 @@ fn run_train(args: &[String]) -> Result<(), String> {
                     "patience maximale"
                 };
                 current_diff += 1;
-                synth.set_difficulty(current_diff);
+                let (next_rels, next_max_nodes) = stage_bounds(current_diff);
+                synth.set_stage(current_diff, next_rels, next_max_nodes);
                 let next_h = stage_horizon(current_diff, cli.max_traj_steps);
                 trainer.set_max_trajectory_steps(next_h);
                 steps_in_stage = 0;
@@ -323,11 +332,16 @@ fn run_offline_validation(
     eval_budget: usize,
     seed: u64,
 ) -> Result<(), String> {
+    let (eval_rels, eval_max_nodes) = match difficulty {
+        0 => (1, 5),
+        1 => (1, 8),
+        _ => (2, 10),
+    };
     let eval_synth_cfg = SynthConfig {
         difficulty,
-        num_struct_rels: if difficulty == 0 { 1 } else { 2 },
+        num_struct_rels: eval_rels,
         min_effect_nodes: 3,
-        max_effect_nodes: if difficulty == 0 { 5 } else { 10 },
+        max_effect_nodes: eval_max_nodes,
         ..SynthConfig::default()
     };
     let mut eval_synth = PtgrsSynthesizer::new(eval_synth_cfg, seed).map_err(|e| e.to_string())?;
