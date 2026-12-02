@@ -610,11 +610,7 @@ impl PtgrsSynthesizer {
             return None;
         }
         let max_k = (self.cfg.max_effect_nodes / 4).clamp(1, 3);
-        let min_k = if max_k >= 2 && self.cfg.difficulty >= 1 {
-            2
-        } else {
-            1
-        };
+        let min_k = 1;
         let k = self.rng.range_usize(min_k, max_k);
         let payloads = if k <= payload_candidates.len() {
             self.rng.pick_distinct(&payload_candidates, k)?
