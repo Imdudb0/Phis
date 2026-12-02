@@ -2831,7 +2831,7 @@ impl Default for SubTbTrainConfig {
             ls_proposals_per_iter: 2,
             ls_metropolis_temp: 1.5,
             refutation_cfg: RefutationConfig::default(),
-            reward_beta: 1.6,
+            reward_beta: 3.8,
         }
     }
 }
@@ -2989,11 +2989,11 @@ impl SubTbTrainer {
         }
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
         let c_len = self.replay.causal_len();
-        let causal_draws = if c_len >= 20 {
+        let causal_draws = if c_len >= 12 {
             4
-        } else if c_len >= 8 {
+        } else if c_len >= 5 {
             3
-        } else if c_len >= 3 {
+        } else if c_len >= 2 {
             2
         } else if c_len >= 1 {
             1
@@ -3048,10 +3048,10 @@ impl SubTbTrainer {
         let mut exact_trajectories = 0;
         let c_len = self.replay.causal_len();
         let eff_beta = if c_len == 0 {
-            0.85
+            2.0
         } else {
-            let frac = ((c_len as f64) / 16.0).min(1.0);
-            1.0 + frac * (self.cfg.reward_beta - 1.0)
+            let frac = ((c_len as f64) / 8.0).min(1.0);
+            2.2 + frac * (self.cfg.reward_beta - 2.2)
         };
         for traj in trajectories {
             let loss = subtb_loss_and_accumulate_grad(
