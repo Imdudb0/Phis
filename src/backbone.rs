@@ -73,6 +73,51 @@ impl SplitMix64 {
         (2.0 * self.next_f64() - 1.0) * limit
     }
 }
+fn compute_bound_vars(state: &HypothesisGraph) -> Vec<bool> {
+    let n = state.node_count();
+    let mut same_adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for &edge in state.edges() {
+        if edge.kind == EdgeKind::SameAs {
+            same_adj.entry(edge.src).or_default().push(edge.dst);
+            same_adj.entry(edge.dst).or_default().push(edge.src);
+        }
+    }
+    let mut visited = vec![false; n];
+    let mut bound = vec![false; n];
+    for v in 1..n {
+        if state.nodes()[v] != NodeKind::Var || visited[v] {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut in_lhs = false;
+        let mut in_rhs = false;
+        let mut queue = VecDeque::new();
+        visited[v] = true;
+        queue.push_back(v);
+        while let Some(u) = queue.pop_front() {
+            comp.push(u);
+            match state.membership(u) {
+                Some(Block::RuleLhs(_)) => in_lhs = true,
+                Some(Block::RuleRhs(_)) => in_rhs = true,
+                _ => {}
+            }
+            if let Some(nbs) = same_adj.get(&u) {
+                for &nb in nbs {
+                    if !visited[nb] {
+                        visited[nb] = true;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+        }
+        if in_lhs && in_rhs {
+            for u in comp {
+                bound[u] = true;
+            }
+        }
+    }
+    bound
+}
 fn sample_hierarchical_uniform_index(
     state: &HypothesisGraph,
     mask: &ForwardMask,
@@ -82,7 +127,7 @@ fn sample_hierarchical_uniform_index(
 ) -> usize {
     debug_assert!(!legal.is_empty());
     let fam_weights = if abstract_boost {
-        [0.38_f64, 0.42, 0.20]
+        [0.35, 0.40, 0.25]
     } else {
         [0.45_f64, 0.45, 0.10]
     };
@@ -181,6 +226,52 @@ fn sample_forward_action_index(
 ) -> usize {
     if legal.len() == 1 {
         return 0;
+    }
+    if abstract_boost && epsilon_hier > 0.05 && state.var_count() > 0 {
+        let bound = compute_bound_vars(state);
+        let binding_same_as: Vec<usize> = legal
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, a)| match *a {
+                ForwardAction::Connect(e) if e.kind == EdgeKind::SameAs => {
+                    let cross = matches!(
+                        (state.membership(e.src), state.membership(e.dst)),
+                        (Some(Block::RuleLhs(_)), Some(Block::RuleRhs(_)))
+                            | (Some(Block::RuleRhs(_)), Some(Block::RuleLhs(_)))
+                    );
+                    (cross && (!bound[e.src] || !bound[e.dst])).then_some(idx)
+                }
+                _ => None,
+            })
+            .collect();
+        if !binding_same_as.is_empty() && rng.next_f64() < 0.65 {
+            return binding_same_as[(rng.next_u64() as usize) % binding_same_as.len()];
+        }
+
+        let mut rules_needing_rhs_var: BTreeSet<NodeId> = BTreeSet::new();
+        for v in 1..state.node_count() {
+            if state.nodes()[v] == NodeKind::Var && !bound[v] {
+                if let Some(Block::RuleLhs(r)) = state.membership(v) {
+                    rules_needing_rhs_var.insert(r);
+                }
+            }
+        }
+        if !rules_needing_rhs_var.is_empty() {
+            let rhs_abs: Vec<usize> = legal
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, a)| match *a {
+                    ForwardAction::Abstract(v) => match state.membership(v) {
+                        Some(Block::RuleRhs(r)) if rules_needing_rhs_var.contains(&r) => Some(idx),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            if !rhs_abs.is_empty() && rng.next_f64() < 0.55 {
+                return rhs_abs[(rng.next_u64() as usize) % rhs_abs.len()];
+            }
+        }
     }
     if epsilon_hier > 0.0 && rng.next_f64() < epsilon_hier {
         return sample_hierarchical_uniform_index(state, mask, legal, abstract_boost, rng);
@@ -1284,6 +1375,7 @@ fn build_tripartite_graph(
         }
     }
     let rule_diag = CompiledPtgrs::compile(state).rule_diagnostics();
+    let bound_vars = compute_bound_vars(state);
     for (v, &kind) in state.nodes().iter().enumerate() {
         let gid = hyp_offset + v;
         let f = &mut node_feats[gid];
@@ -1320,7 +1412,11 @@ fn build_tripartite_graph(
                     Some(Block::RuleRhs(_)) => f[8] = 1.0,
                     None => {}
                 }
-                f[9] = f64::from(u8::from(mem.is_some()));
+                f[9] = if kind == NodeKind::Var {
+                    f64::from(u8::from(bound_vars[v]))
+                } else {
+                    f64::from(u8::from(mem.is_some()))
+                };
             }
         }
         let deg_h = state.total_degree(v) as f64;
@@ -1555,6 +1651,7 @@ struct PairRelationContext {
     struct_out_deg: Vec<usize>,
     struct_in_deg: Vec<usize>,
     weak_comp: Vec<usize>,
+    var_is_bound: Vec<bool>,
 }
 
 impl PairRelationContext {
@@ -1627,6 +1724,7 @@ impl PairRelationContext {
             }
             next_comp += 1;
         }
+        let var_is_bound = compute_bound_vars(state);
         Self {
             obs_rel_counts,
             missing_rel_set,
@@ -1636,6 +1734,7 @@ impl PairRelationContext {
             struct_out_deg,
             struct_in_deg,
             weak_comp,
+            var_is_bound,
         }
     }
 
@@ -1677,8 +1776,11 @@ impl PairRelationContext {
                     (Some(Block::RuleLhs(_)), Some(Block::RuleRhs(_)))
                         | (Some(Block::RuleRhs(_)), Some(Block::RuleLhs(_)))
                 );
-                f[9] = f64::from(u8::from(cross));
+                let needs_bind =
+                    !self.var_is_bound[edge.src] || !self.var_is_bound[edge.dst];
+                f[7] = f64::from(u8::from(needs_bind));
                 f[8] = f64::from(u8::from(!cross));
+                f[9] = f64::from(u8::from(cross));
             }
             EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => {}
         }
@@ -3104,7 +3206,13 @@ impl SubTbTrainer {
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
         let a_len = self.replay.abstract_causal_len();
         if abstract_boost && a_len > 0 {
-            let abs_draws = if a_len >= 4 { 2 } else { 1 };
+            let abs_draws = if a_len >= 8 {
+                3
+            } else if a_len >= 3 {
+                2
+            } else {
+                1
+            };
             for _ in 0..abs_draws {
                 if let Some(a_traj) = self.replay.sample_abstract_causal(&mut self.rng).cloned() {
                     if !replay_seen.contains(&a_traj.obs) {
@@ -3115,7 +3223,11 @@ impl SubTbTrainer {
             }
         }
         let c_len = self.replay.causal_len();
-        let causal_draws = if c_len >= 12 {
+        let causal_draws = if abstract_boost && a_len == 0 {
+            usize::from(c_len >= 1)
+        } else if abstract_boost && a_len < 6 {
+            2.min(c_len)
+        } else if c_len >= 12 {
             4
         } else if c_len >= 5 {
             3
@@ -3134,15 +3246,7 @@ impl SubTbTrainer {
                 }
             }
         }
-        for _ in 0..causal_draws {
-            if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
-                if !replay_seen.contains(&c_traj.obs) {
-                    replay_seen.push(c_traj.obs.clone());
-                    trajectories.push(c_traj);
-                }
-            }
-        }
-        if c_len < 6 {
+        if c_len < 6 || (abstract_boost && a_len < 6) {
             for _ in 0..2 {
                 if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
                     if !replay_seen.contains(&b_traj.obs) {
