@@ -592,6 +592,7 @@ fn run_local_search_gfn(
     ref_cfg: RefutationConfig,
     temperature: f64,
     epsilon_uniform: f64,
+    abstract_boost: bool,
     metropolis_temp: f64,
     rng: &mut SplitMix64,
 ) -> Option<AbductiveTrajectory> {
@@ -634,7 +635,7 @@ fn run_local_search_gfn(
                 temperature,
                 epsilon_uniform,
                 rng,
-                false,
+                abstract_boost,
             ) {
                 if best_prop
                     .as_ref()
@@ -2947,9 +2948,10 @@ impl SubTbTrainer {
             optimizer: AdamOptimizer::new(backbone.param_count(), cfg.learning_rate),
             replay: TrajectoryReplayBuffer::new(replay_elite, replay_recent),
             rng: SplitMix64::new(seed),
+            current_difficulty: 0,
         }
     }
-    
+
     pub fn set_difficulty(&mut self, difficulty: u8) {
         self.current_difficulty = difficulty.min(3);
     }
@@ -3006,14 +3008,14 @@ impl SubTbTrainer {
             self.replay.push(traj.clone());
             let c_len_start = self.replay.causal_len();
             let need_abstract = abstract_boost && self.replay.abstract_causal_len() < 12;
-            let mut eps_explore = if c_len_start == 0 {
+            let mut eps_explore: f64 = if c_len_start == 0 {
                 0.35
             } else if c_len_start < 15 {
                 0.20
             } else {
                 0.14
             };
-            let mut eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
+            let mut eps_ls: f64 = if c_len_start == 0 { 0.22 } else { 0.12 };
             if need_abstract {
                 eps_explore = eps_explore.max(0.28);
                 eps_ls = eps_ls.max(0.20);
