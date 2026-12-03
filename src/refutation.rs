@@ -37,7 +37,7 @@ impl Default for RefutationConfig {
             dead_structure_penalty: 2.0,
             unbound_var_penalty: 1.5,
             skipped_rule_penalty: 1.0,
-            seed_bloat_penalty: 3.5,
+            seed_bloat_penalty: 8.0,
             max_proj_tests: 8,
             ablation_epsilon: 1e-6,
             projector_cfg: ProjectorConfig::default(),
@@ -185,6 +185,83 @@ pub fn compute_active_purity(h: &HypothesisGraph, active_rules: &BTreeSet<NodeId
     (active_count as f64 / total_elems as f64).clamp(0.0, 1.0)
 }
 
+fn evaluate_discrimination(
+    h: &HypothesisGraph,
+    compiled: &CompiledPtgrs,
+    obs: &ObservationGraph,
+    base_residual_norm: f64,
+    r0: f64,
+    active_purity: f64,
+    cfg: RefutationConfig,
+) -> (f64, Vec<RuleAblationReport>) {
+    let rule_nodes: Vec<NodeId> = h
+        .nodes()
+        .iter()
+        .enumerate()
+        .filter_map(|(id, &k)| (k == NodeKind::Rule).then_some(id))
+        .collect();
+    if rule_nodes.is_empty() {
+        return (0.0, Vec::new());
+    }
+
+    let seed_weight = obs_weight(compiled.seed(), cfg.residual_weights);
+    let self_bloat = (seed_weight - r0).max(0.0);
+    let omega_s = if seed_weight <= r0 {
+        1.0
+    } else {
+        (r0 / seed_weight).clamp(0.0, 1.0)
+    };
+
+    let base_capped = base_residual_norm.min(r0);
+    let seed_res_norm = compute_residual(obs, compiled.seed(), cfg.residual_weights)
+        .norm
+        .min(r0);
+    let genuine_delta = (seed_res_norm - base_capped - self_bloat).max(0.0);
+    let delta_mech = (genuine_delta / r0).clamp(0.0, 1.0);
+
+    let m = rule_nodes.len() as f64;
+    let mut reports = Vec::with_capacity(rule_nodes.len());
+    let mut min_rho = 1.0_f64;
+
+    for rule_id in rule_nodes {
+        if !compiled.has_compiled_rule(rule_id) {
+            min_rho = 0.0;
+            reports.push(RuleAblationReport {
+                rule_node: rule_id,
+                status: RuleStatus::MalformedOrSkipped,
+                delta_residual: 0.0,
+                necessity_score: 0.0,
+            });
+            continue;
+        }
+        let ablated_out = compiled.execute_without_rule(rule_id, cfg.projector_cfg);
+        let ablated_res = compute_residual(obs, &ablated_out.predicted, cfg.residual_weights);
+        let ablated_capped = ablated_res.norm.min(r0);
+        let delta = (ablated_capped - base_capped).max(0.0);
+        if delta > cfg.ablation_epsilon {
+            let rho = (m * (delta / r0) / (delta_mech + 1e-9)).clamp(0.0, 1.0);
+            min_rho = min_rho.min(rho);
+            reports.push(RuleAblationReport {
+                rule_node: rule_id,
+                status: RuleStatus::Necessary,
+                delta_residual: delta,
+                necessity_score: rho,
+            });
+        } else {
+            min_rho = 0.0;
+            reports.push(RuleAblationReport {
+                rule_node: rule_id,
+                status: RuleStatus::Parasitic,
+                delta_residual: ablated_capped - base_capped,
+                necessity_score: 0.0,
+            });
+        }
+    }
+
+    let discrimination = (omega_s * delta_mech * min_rho * active_purity).clamp(0.0, 1.0);
+    (discrimination, reports)
+}
+
 pub fn forward_looking_energy(
     state: &HypothesisGraph,
     residual: &ResidualGraph,
@@ -193,7 +270,13 @@ pub fn forward_looking_energy(
     let r0 = residual.summary.r0.max(1e-9);
     let norm_res = residual.norm / r0;
     let fidelity_gate = (-cfg.fidelity_slope * norm_res).exp();
-    let generativity = residual.summary.generativity;
+    let seed_weight = residual.summary.seed_weight;
+    let seed_compression = if seed_weight <= r0 {
+        1.0
+    } else {
+        (r0 / seed_weight).powi(3)
+    };
+    let generativity = (residual.summary.generativity * seed_compression).clamp(0.0, 1.0);
     let firing_clean = residual.summary.exec_steps > 0
         && !residual.summary.non_normal_term
         && residual.norm < r0 - 1e-9;
@@ -214,12 +297,7 @@ pub fn forward_looking_energy(
     } else {
         0.0
     };
-    let omega_s = if residual.summary.seed_weight <= r0 {
-        1.0
-    } else {
-        (r0 / residual.summary.seed_weight).clamp(0.0, 1.0)
-    };
-    let seed_excess = ((residual.summary.seed_weight - r0).max(0.0) / r0).min(2.5);
+    let seed_excess = ((seed_weight - r0).max(0.0) / r0).min(2.5);
     let bloat_pen = cfg.seed_bloat_penalty * seed_excess;
 
     -cfg.alpha * norm_res.min(cfg.max_norm_residual)
@@ -244,7 +322,13 @@ pub fn evaluate_phi_sharp(
     let r0 = residual.summary.r0.max(1e-9);
     let normalized_residual = residual.norm / r0;
     let fidelity_gate = (-cfg.fidelity_slope * normalized_residual).exp();
-    let generativity = residual.summary.generativity;
+    let seed_weight = residual.summary.seed_weight;
+    let seed_compression = if seed_weight <= r0 {
+        1.0
+    } else {
+        (r0 / seed_weight).powi(3)
+    };
+    let generativity = (residual.summary.generativity * seed_compression).clamp(0.0, 1.0);
     let active_purity = compute_active_purity(h, &outcome.active_rule_nodes);
 
     let (discrimination, rule_reports) =
@@ -290,13 +374,6 @@ pub fn evaluate_phi_sharp(
     };
     let unbound_pen = cfg.unbound_var_penalty * (count_unbound_vars(h) as f64);
     let skipped_pen = cfg.skipped_rule_penalty * (outcome.skipped_rules as f64);
-    let seed_weight = residual.summary.seed_weight;
-    let omega_s = if seed_weight <= r0 {
-        1.0
-    } else {
-        (r0 / seed_weight).clamp(0.0, 1.0)
-    };
-    let seed_weight = residual.summary.seed_weight;
     let seed_excess = ((seed_weight - r0).max(0.0) / r0).min(2.5);
     let bloat_pen = cfg.seed_bloat_penalty * seed_excess;
 
@@ -329,81 +406,6 @@ pub fn evaluate_phi_sharp(
         phi_sharp,
     }
 }
-
-fn evaluate_discrimination(
-    h: &HypothesisGraph,
-    compiled: &CompiledPtgrs,
-    obs: &ObservationGraph,
-    base_residual_norm: f64,
-    r0: f64,
-    active_purity: f64,
-    cfg: RefutationConfig,
-) -> (f64, Vec<RuleAblationReport>) {
-    let rule_nodes: Vec<NodeId> = h
-        .nodes()
-        .iter()
-        .enumerate()
-        .filter_map(|(id, &k)| (k == NodeKind::Rule).then_some(id))
-        .collect();
-    if rule_nodes.is_empty() {
-        return (0.0, Vec::new());
-    }
-
-    let base_capped = base_residual_norm.min(r0);
-    let seed_res_norm = compute_residual(obs, compiled.seed(), cfg.residual_weights)
-        .norm
-        .min(r0);
-    let delta_mech = ((seed_res_norm - base_capped).max(0.0) / r0).clamp(0.0, 1.0);
-
-    let m = rule_nodes.len() as f64;
-    let mut reports = Vec::with_capacity(rule_nodes.len());
-    let mut min_rho = 1.0_f64;
-
-    for rule_id in rule_nodes {
-        if !compiled.has_compiled_rule(rule_id) {
-            min_rho = 0.0;
-            reports.push(RuleAblationReport {
-                rule_node: rule_id,
-                status: RuleStatus::MalformedOrSkipped,
-                delta_residual: 0.0,
-                necessity_score: 0.0,
-            });
-            continue;
-        }
-        let ablated_out = compiled.execute_without_rule(rule_id, cfg.projector_cfg);
-        let ablated_res = compute_residual(obs, &ablated_out.predicted, cfg.residual_weights);
-        let ablated_capped = ablated_res.norm.min(r0);
-        let delta = (ablated_capped - base_capped).max(0.0);
-        if delta > cfg.ablation_epsilon {
-            let rho = (m * (delta / r0) / (delta_mech + 1e-9)).clamp(0.0, 1.0);
-            min_rho = min_rho.min(rho);
-            reports.push(RuleAblationReport {
-                rule_node: rule_id,
-                status: RuleStatus::Necessary,
-                delta_residual: delta,
-                necessity_score: rho,
-            });
-        } else {
-            min_rho = 0.0;
-            reports.push(RuleAblationReport {
-                rule_node: rule_id,
-                status: RuleStatus::Parasitic,
-                delta_residual: ablated_capped - base_capped,
-                necessity_score: 0.0,
-            });
-        }
-    }
-
-    let seed_weight = obs_weight(compiled.seed(), cfg.residual_weights);
-    let omega_s = if seed_weight <= r0 {
-        1.0
-    } else {
-        (r0 / seed_weight).clamp(0.0, 1.0)
-    };
-    let discrimination = (omega_s * delta_mech * min_rho * active_purity).clamp(0.0, 1.0);
-    (discrimination, reports)
-}
-
 fn remove_seed_node(seed: &ObservationGraph, drop_v: NodeId) -> ObservationGraph {
     let n = seed.node_count();
     let mut nodes = Vec::with_capacity(n.saturating_sub(1));
