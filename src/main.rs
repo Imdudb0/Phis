@@ -538,10 +538,12 @@ fn run_ask(args: &[String]) -> Result<(), String> {
     }
     let obs = ObservationGraph::from_bytes(&raw_bytes);
     let alphabet = obs.alphabet();
-    let max_nodes = cli.max_nodes.unwrap_or_else(|| (obs.node_count() + 6).max(12));
+    let max_nodes = cli
+        .max_nodes
+        .unwrap_or_else(|| (obs.node_count() * 2 + 6).max(14));
     let max_edges = cli
         .max_edges
-        .unwrap_or_else(|| (obs.edge_count() + obs.node_count() + 14).max(20));
+        .unwrap_or_else(|| (obs.edge_count() * 2 + obs.node_count() + 16).max(24));
     let graph_cfg = GraphConfig::new(
         alphabet.clone(),
         cli.num_struct_rels.max(1),
