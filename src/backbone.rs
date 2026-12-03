@@ -3115,7 +3115,7 @@ impl SubTbTrainer {
             current_difficulty: 0,
         }
     }
-    
+
     pub fn poly_causal_replay_len(&self) -> usize {
         self.replay.poly_causal_len()
     }
@@ -3147,7 +3147,7 @@ impl SubTbTrainer {
     pub fn set_learning_rate(&mut self, lr: f64) {
         self.optimizer.lr = lr.max(1e-6);
     }
-    
+
     pub fn train_step(
         &mut self,
         backbone: &mut RelationalBackbone,
@@ -3179,14 +3179,14 @@ impl SubTbTrainer {
             let c_len_start = self.replay.causal_len();
             let p_len_start = self.replay.poly_causal_len();
             let need_poly = abstract_boost && p_len_start < 24;
-            let mut eps_explore = if c_len_start == 0 {
+            let mut eps_explore: f64 = if c_len_start == 0 {
                 0.35
             } else if c_len_start < 15 {
                 0.20
             } else {
                 0.14
             };
-            let mut eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
+            let mut eps_ls: f64 = if c_len_start == 0 { 0.22 } else { 0.12 };
             let mut temp_explore = (self.cfg.sample_temperature * 1.65).max(1.75);
             if need_poly {
                 if p_len_start == 0 {
