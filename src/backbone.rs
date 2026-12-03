@@ -174,7 +174,11 @@ fn sample_hierarchical_uniform_index(
                     _ => {}
                 }
             }
-            if abstract_boost && chosen_slot == Some(Block::Seed) && bucket.len() > 1 {
+            if abstract_boost
+                && state.config().alphabet.len() >= 3
+                && chosen_slot == Some(Block::Seed)
+                && bucket.len() > 1
+            {
                 let mut in_seed: BTreeSet<SymbolId> = BTreeSet::new();
                 for v in 1..state.node_count() {
                     if state.membership(v) == Some(Block::Seed) {
@@ -2858,7 +2862,7 @@ impl TrajectoryReplayBuffer {
         let lps: Vec<f64> = self
             .multi_sym_bridge
             .iter()
-            .map(Self::bridge_score)
+            .map(Self::multi_bridge_score)
             .collect();
         let idx = sample_from_log_probs(&lps, 2.5, 0.25, rng);
         Some(&self.multi_sym_bridge[idx])
@@ -2931,17 +2935,41 @@ impl TrajectoryReplayBuffer {
         let pick = poly_indices[(rng.next_u64() as usize) % poly_indices.len()];
         Some(&self.causal_elite[pick])
     }
+    pub fn concrete_causal_len(&self) -> usize {
+        self.causal_elite
+            .iter()
+            .filter(|t| !t.has_bound_var)
+            .count()
+    }
+
+    fn sample_concrete_causal(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        let conc_indices: Vec<usize> = self
+            .causal_elite
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (!t.has_bound_var).then_some(i))
+            .collect();
+        if conc_indices.is_empty() {
+            return None;
+        }
+        let pick = conc_indices[(rng.next_u64() as usize) % conc_indices.len()];
+        Some(&self.causal_elite[pick])
+    }
+
     fn bridge_score(t: &AbductiveTrajectory) -> f64 {
+        t.log_phi_sharp + 2.5 * t.generativity
+    }
+
+    fn multi_bridge_score(t: &AbductiveTrajectory) -> f64 {
         let var_bonus = if t.has_bound_var { 2.5 } else { 0.0 };
-        let multi_sym_bonus = if t.obs.alphabet().len() >= 3 { 1.5 } else { 0.0 };
-        t.log_phi_sharp + 2.5 * t.generativity + var_bonus + multi_sym_bonus
+        t.log_phi_sharp + 2.5 * t.generativity + var_bonus
     }
 
     fn elite_priority(t: &AbductiveTrajectory) -> f64 {
         let abs_bonus = if t.is_poly_abstract {
-            2.5
+            0.5
         } else if t.has_transport_var {
-            0.8
+            0.2
         } else {
             0.0
         };
@@ -3004,8 +3032,9 @@ impl TrajectoryReplayBuffer {
             && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
         {
             const MULTI_BRIDGE_CAP: usize = 24;
+            let mscore = Self::multi_bridge_score;
             if let Some(ex) = self.multi_sym_bridge.iter_mut().find(|b| b.obs == traj.obs) {
-                if Self::bridge_score(&traj) > Self::bridge_score(ex) {
+                if mscore(&traj) > mscore(ex) {
                     *ex = traj.clone();
                 }
             } else if self.multi_sym_bridge.len() < MULTI_BRIDGE_CAP {
@@ -3014,9 +3043,9 @@ impl TrajectoryReplayBuffer {
                 .multi_sym_bridge
                 .iter()
                 .enumerate()
-                .min_by(|(_, a), (_, b)| Self::bridge_score(a).total_cmp(&Self::bridge_score(b)))
+                .min_by(|(_, a), (_, b)| mscore(a).total_cmp(&mscore(b)))
             {
-                if Self::bridge_score(&traj) > Self::bridge_score(worst) {
+                if mscore(&traj) > mscore(worst) {
                     self.multi_sym_bridge[w_idx] = traj.clone();
                 }
             }
@@ -3197,6 +3226,10 @@ impl SubTbTrainer {
             current_difficulty: 0,
         }
     }
+    
+    pub fn concrete_causal_replay_len(&self) -> usize {
+        self.replay.concrete_causal_len()
+    }
 
     pub fn poly_causal_replay_len(&self) -> usize {
         self.replay.poly_causal_len()
@@ -3229,7 +3262,7 @@ impl SubTbTrainer {
     pub fn set_learning_rate(&mut self, lr: f64) {
         self.optimizer.lr = lr.max(1e-6);
     }
-
+    
     pub fn train_step(
         &mut self,
         backbone: &mut RelationalBackbone,
@@ -3244,6 +3277,18 @@ impl SubTbTrainer {
         let abstract_boost = self.current_difficulty >= 1;
 
         for sample in batch {
+            let is_multi_sym = sample.effect.alphabet().len() >= 3;
+            let c_len_start = self.replay.causal_len();
+            let p_len_start = self.replay.poly_causal_len();
+            let conc_len_start = self.replay.concrete_causal_len();
+            let need_poly = abstract_boost && p_len_start < 24;
+            let need_conc = conc_len_start < 24;
+            let sample_abs_boost = if !is_multi_sym && need_conc {
+                false
+            } else {
+                abstract_boost
+            };
+
             let s_seed = self.rng.next_u64();
             let traj = sample_on_policy_with_boost(
                 backbone,
@@ -3253,15 +3298,11 @@ impl SubTbTrainer {
                 self.cfg.max_trajectory_steps,
                 self.cfg.sample_temperature,
                 self.cfg.epsilon_uniform,
-                abstract_boost,
+                sample_abs_boost,
                 s_seed,
             );
             self.replay.push(traj.clone());
 
-            let c_len_start = self.replay.causal_len();
-            let p_len_start = self.replay.poly_causal_len();
-            let is_multi_sym = sample.effect.alphabet().len() >= 3;
-            let need_poly = abstract_boost && p_len_start < 24;
             let mut eps_explore = if c_len_start == 0 {
                 0.35
             } else if c_len_start < 15 {
@@ -3285,7 +3326,22 @@ impl SubTbTrainer {
                     eps_ls = 0.14;
                     temp_explore = 1.65;
                 }
+            } else if need_conc && !is_multi_sym {
+                if conc_len_start == 0 {
+                    eps_explore = 0.35;
+                    eps_ls = 0.24;
+                    temp_explore = 2.0;
+                } else if conc_len_start < 12 {
+                    eps_explore = 0.24;
+                    eps_ls = 0.16;
+                    temp_explore = 1.75;
+                } else {
+                    eps_explore = 0.16;
+                    eps_ls = 0.12;
+                    temp_explore = 1.6;
+                }
             }
+
             let t_seed = self.rng.next_u64();
             let tempered = sample_on_policy_with_boost(
                 backbone,
@@ -3295,7 +3351,7 @@ impl SubTbTrainer {
                 self.cfg.max_trajectory_steps,
                 temp_explore,
                 eps_explore,
-                abstract_boost,
+                sample_abs_boost,
                 t_seed,
             );
             self.replay.push(tempered.clone());
@@ -3309,13 +3365,12 @@ impl SubTbTrainer {
                 } else {
                     &traj
                 };
-            let ls_iters = if c_len_start == 0 || (need_poly && is_multi_sym) {
-                self.cfg.ls_iterations.max(8)
-            } else if abstract_boost && !is_multi_sym && c_len_start >= 16 {
-                3
-            } else {
-                self.cfg.ls_iterations
-            };
+            let ls_iters =
+                if c_len_start == 0 || (need_poly && is_multi_sym) || (need_conc && !is_multi_sym) {
+                    self.cfg.ls_iterations.max(8)
+                } else {
+                    self.cfg.ls_iterations
+                };
             if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
                 if let Some(ls_best) = run_local_search_gfn(
                     backbone,
@@ -3327,7 +3382,7 @@ impl SubTbTrainer {
                     self.cfg.refutation_cfg,
                     1.35,
                     eps_ls,
-                    abstract_boost,
+                    sample_abs_boost,
                     self.cfg.ls_metropolis_temp,
                     &mut self.rng,
                 ) {
@@ -3341,24 +3396,34 @@ impl SubTbTrainer {
 
         if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
             let p_now = self.replay.poly_causal_len();
-            let need_poly = abstract_boost && p_now < 24;
-            let eps_ls_replay = if self.replay.causal_len() == 0 || need_poly {
-                0.28
-            } else {
-                0.08
-            };
-            let use_multi_bridge =
-                abstract_boost && p_now < 16 && self.replay.multi_sym_bridge_len() > 0;
+            let conc_now = self.replay.concrete_causal_len();
+            let use_multi_bridge = abstract_boost
+                && p_now < 20
+                && p_now <= conc_now
+                && self.replay.multi_sym_bridge_len() > 0;
             let use_bridge = self.replay.bridge_len() > 0 && self.rng.next_f64() < 0.75;
-            let (base_opt, iters) = if use_multi_bridge {
+            let (base_opt, iters, replay_abs_boost, eps_ls_replay) = if use_multi_bridge {
                 (
                     self.replay.sample_multi_sym_bridge(&mut self.rng).cloned(),
                     6usize,
+                    true,
+                    0.22,
                 )
             } else if use_bridge {
-                (self.replay.sample_bridge(&mut self.rng).cloned(), 4usize)
+                let want_conc = conc_now < 20 && conc_now <= p_now;
+                (
+                    self.replay.sample_bridge(&mut self.rng).cloned(),
+                    if want_conc { 6usize } else { 4usize },
+                    !want_conc && abstract_boost,
+                    if want_conc { 0.22 } else { 0.12 },
+                )
             } else {
-                (self.replay.sample(&mut self.rng).cloned(), 2usize)
+                (
+                    self.replay.sample(&mut self.rng).cloned(),
+                    2usize,
+                    abstract_boost,
+                    0.10,
+                )
             };
             if let Some(base) = base_opt {
                 if let Some(bf_traj) = run_local_search_gfn(
@@ -3371,7 +3436,7 @@ impl SubTbTrainer {
                     self.cfg.refutation_cfg,
                     1.35,
                     eps_ls_replay,
-                    abstract_boost,
+                    replay_abs_boost,
                     self.cfg.ls_metropolis_temp,
                     &mut self.rng,
                 ) {
@@ -3383,14 +3448,10 @@ impl SubTbTrainer {
 
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
         let p_len = self.replay.poly_causal_len();
+        let conc_len = self.replay.concrete_causal_len();
+
         if abstract_boost && p_len > 0 {
-            let poly_draws = if p_len >= 6 {
-                3
-            } else if p_len >= 2 {
-                2
-            } else {
-                1
-            };
+            let poly_draws = if p_len >= 4 { 2 } else { 1 };
             for _ in 0..poly_draws {
                 if let Some(p_traj) = self.replay.sample_poly_causal(&mut self.rng).cloned() {
                     if !replay_seen.contains(&p_traj.obs) {
@@ -3400,36 +3461,21 @@ impl SubTbTrainer {
                 }
             }
         }
-              let a_len = self.replay.abstract_causal_len();
-      if abstract_boost && a_len > 0 {
-          let abs_draws = if p_len >= 6 {
-              1
-          } else if p_len > 0 && a_len >= 2 {
-              2
-          } else {
-              1
-          };
-          for _ in 0..abs_draws {
-              if let Some(a_traj) = self.replay.sample_abstract_causal(&mut self.rng).cloned() {
-                  if !replay_seen.contains(&a_traj.obs) {
-                      replay_seen.push(a_traj.obs.clone());
-                      trajectories.push(a_traj);
-                  }
-              }
-          }
-      }
 
-      let c_len = self.replay.causal_len();
-      let causal_draws = if abstract_boost && p_len < 16 {
-          2.min(c_len)
-      } else if c_len >= 12 {
-          3
-      } else if c_len >= 5 {
-          2
-      } else {
-          usize::from(c_len >= 1)
-      };
-        for _ in 0..causal_draws {
+        if conc_len > 0 {
+            let conc_draws = if conc_len >= 4 { 2 } else { 1 };
+            for _ in 0..conc_draws {
+                if let Some(k_traj) = self.replay.sample_concrete_causal(&mut self.rng).cloned() {
+                    if !replay_seen.contains(&k_traj.obs) {
+                        replay_seen.push(k_traj.obs.clone());
+                        trajectories.push(k_traj);
+                    }
+                }
+            }
+        }
+
+        let c_len = self.replay.causal_len();
+        if c_len > 0 {
             if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
                 if !replay_seen.contains(&c_traj.obs) {
                     replay_seen.push(c_traj.obs.clone());
@@ -3437,11 +3483,15 @@ impl SubTbTrainer {
                 }
             }
         }
-        if c_len < 6 || (abstract_boost && p_len < 8) {
-            if let Some(mb_traj) = self.replay.sample_multi_sym_bridge(&mut self.rng).cloned() {
-                if !replay_seen.contains(&mb_traj.obs) {
-                    replay_seen.push(mb_traj.obs.clone());
-                    trajectories.push(mb_traj);
+
+        if conc_len < 6 || (abstract_boost && p_len < 6) {
+            if p_len <= conc_len {
+                if let Some(mb_traj) = self.replay.sample_multi_sym_bridge(&mut self.rng).cloned()
+                {
+                    if !replay_seen.contains(&mb_traj.obs) {
+                        replay_seen.push(mb_traj.obs.clone());
+                        trajectories.push(mb_traj);
+                    }
                 }
             }
             if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
@@ -3451,6 +3501,7 @@ impl SubTbTrainer {
                 }
             }
         }
+
         for _ in 0..self.cfg.replay_samples_per_step {
             for _attempt in 0..4 {
                 if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
