@@ -901,8 +901,13 @@ fn continuous_relational_residual(
             }
         }
     }
-
-    let covered: f64 = link_support.iter().map(|&s| f_sat(s)).sum();
+    
+    // Saturation lisse C^inf sans plateau mort : 0 exact en 0 (H_pavage = 1.000),
+    // asymptote 1 sans sur-récompenser la redondance, dérivée > 0 partout.
+    let covered: f64 = link_support
+        .iter()
+        .map(|&s| 1.0 - (-2.0 * s).exp())
+        .sum();
     (1.0 - covered / ((l - 1) as f64)).clamp(0.0, 1.0)
 }
 
@@ -2165,19 +2170,19 @@ mod tests {
         g_minus.k[4][0] -= h;
         let dj_dk = (evaluate_graph(&g_plus, &ep).j_v2 - evaluate_graph(&g_minus, &ep).j_v2) / (2.0 * h);
         assert!(dj_dk.is_finite() && dj_dk.abs() > 1e-5, "Gradient dJ/dK dégénéré : {}", dj_dk);
-
-        // 2) Dérivée finie par rapport à un ancrage continu S_obs (perturbation sur une position)
+        
+        // 2) Dérivée finie par rapport à un ancrage continu S_obs (nœud 'b' en (1,1), actif sous T_abs)
         let mut s_plus = cands[0].1.clone();
         let mut s_minus = cands[0].1.clone();
-        s_plus.nodes[0].s_init.set(0, 0, 0.85 + h);
-        s_minus.nodes[0].s_init.set(0, 0, 0.85 - h);
+        s_plus.nodes[1].s_init.set(1, 1, 0.85 + h);
+        s_minus.nodes[1].s_init.set(1, 1, 0.85 - h);
         let r_p = evaluate_graph(&s_plus, &ep);
         let r_m = evaluate_graph(&s_minus, &ep);
         let dr_ds = (r_p.r_rel - r_m.r_rel) / (2.0 * h);
         let dj_ds = (r_p.j_v2 - r_m.j_v2) / (2.0 * h);
         assert!(
-            dr_ds.is_finite() && dj_ds.is_finite() && dr_ds.abs() > 1e-4,
-            "Gradient dR_rel/dS dégénéré : dr={:.6}, dj={:.6}",
+            dr_ds.is_finite() && dj_ds.is_finite() && dr_ds.abs() > 1e-4 && dj_ds.abs() > 1e-4,
+            "Gradient dégénéré : dr={:.6}, dj={:.6}",
             dr_ds,
             dj_ds
         );
