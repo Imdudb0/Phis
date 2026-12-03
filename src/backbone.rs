@@ -322,7 +322,15 @@ fn classify_var_abstraction(
         .var_distinct_bindings
         .values()
         .any(|syms| syms.len() >= 2);
-    let is_poly_abstract = has_transport_var && has_poly_binding;
+    let has_dup_var = report.outcome.node_provenance.iter().any(|p| {
+        matches!(
+            p,
+            crate::projector::ElementProvenance::RuleVar { rhs_copies, .. } if *rhs_copies >= 2
+        )
+    });
+    let is_poly_abstract = has_transport_var
+        && terminal_h.config().alphabet.len() >= 3
+        && (has_poly_binding || has_dup_var);
     (has_bound_var, has_transport_var, is_poly_abstract)
 }
 #[allow(clippy::too_many_arguments)]
@@ -2929,8 +2937,8 @@ impl TrajectoryReplayBuffer {
         }
         self.recent.push_back(traj.clone());
         let causal_cap = self.max_elite.max(128);
-        let is_zero_gen_exact =
-            traj.terminal_residual_norm <= 1e-9 && traj.generativity <= 1e-6;
+        let is_concrete_verbatim =
+            traj.terminal_residual_norm <= 1e-9 && traj.generativity <= 1e-6 && !traj.has_bound_var;
         if traj.is_clean_causal {
             self.bridge_elite.retain(|b| b.obs != traj.obs);
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
@@ -2950,7 +2958,7 @@ impl TrajectoryReplayBuffer {
                 }
             }
         } else if traj.fires_necessary
-            && !is_zero_gen_exact
+            && !is_concrete_verbatim
             && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
         {
             const BRIDGE_CAP: usize = 32;
@@ -3193,7 +3201,7 @@ impl SubTbTrainer {
         let mut trajectories =
             Vec::with_capacity(2 * batch.len() + self.cfg.replay_samples_per_step + 8);
         let abstract_boost = self.current_difficulty >= 1;
-
+        
         for sample in batch {
             let s_seed = self.rng.next_u64();
             let traj = sample_on_policy_with_boost(
@@ -3211,25 +3219,30 @@ impl SubTbTrainer {
 
             let c_len_start = self.replay.causal_len();
             let p_len_start = self.replay.poly_causal_len();
+            let is_multi_sym = sample.effect.alphabet().len() >= 3;
             let need_poly = abstract_boost && p_len_start < 24;
-            let mut eps_explore: f64 = if c_len_start == 0 {
+            let mut eps_explore = if c_len_start == 0 {
                 0.35
             } else if c_len_start < 15 {
                 0.20
             } else {
                 0.14
             };
-            let mut eps_ls: f64 = if c_len_start == 0 { 0.22 } else { 0.12 };
+            let mut eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
             let mut temp_explore = (self.cfg.sample_temperature * 1.65).max(1.75);
-            if need_poly {
-                if p_len_start < 16 {
-                    eps_explore = eps_explore.max(0.38);
-                    eps_ls = eps_ls.max(0.24);
-                    temp_explore = temp_explore.max(2.2);
+            if need_poly && is_multi_sym {
+                if p_len_start == 0 {
+                    eps_explore = 0.60;
+                    eps_ls = 0.35;
+                    temp_explore = 2.8;
+                } else if p_len_start < 12 {
+                    eps_explore = 0.42;
+                    eps_ls = 0.26;
+                    temp_explore = 2.3;
                 } else {
-                    eps_explore = eps_explore.max(0.28);
-                    eps_ls = eps_ls.max(0.18);
-                    temp_explore = temp_explore.max(1.9);
+                    eps_explore = 0.28;
+                    eps_ls = 0.18;
+                    temp_explore = 1.9;
                 }
             }
 
@@ -3247,16 +3260,19 @@ impl SubTbTrainer {
             );
             self.replay.push(tempered.clone());
 
-            let traj_is_dead_verbatim =
-                traj.terminal_residual_norm <= 1e-9 && traj.generativity <= 1e-6;
+            let traj_is_dead_verbatim = traj.terminal_residual_norm <= 1e-9
+                && traj.generativity <= 1e-6
+                && !traj.has_bound_var;
             let seed_for_ls =
                 if traj_is_dead_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
                     &tempered
                 } else {
                     &traj
                 };
-            let ls_iters = if c_len_start == 0 || need_poly {
+            let ls_iters = if c_len_start == 0 || (need_poly && is_multi_sym) {
                 self.cfg.ls_iterations.max(8)
+            } else if abstract_boost && !is_multi_sym && c_len_start >= 16 {
+                3
             } else {
                 self.cfg.ls_iterations
             };
