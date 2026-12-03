@@ -1,5 +1,6 @@
 mod grounding;
 mod iit;
+mod projection;
 mod ptgrs;
 mod researcher;
 mod train;
@@ -356,5 +357,72 @@ mod tests {
             out.best_val.mean_bloc_j,
             out.best_val.mean_j
         );
+    }
+
+        #[test]
+    fn projection_unfolding_is_strictly_byte_equivariant() {
+        let mut rng = Rng::new(777);
+        let params = ResearcherParams::init_weak(&mut rng);
+        let mut perm = [0u8; 256];
+        for b in 0..256usize {
+            perm[b] = ((b * 179 + 43) & 0xFF) as u8;
+        }
+
+        for case in projection::projection_zero_shot_cases() {
+            let ep_p = permute_episode(&case.episode, &perm);
+            let u1 = projection::unfold_projection(&params, &case.episode, 12)
+                .expect("unfold_projection a échoué sur l'épisode original");
+            let u2 = projection::unfold_projection(&params, &ep_p, 12)
+                .expect("unfold_projection a échoué sur l'épisode permuté");
+
+            let expected_y_perm: Vec<u8> = u1.y_bytes.iter().map(|&b| perm[b as usize]).collect();
+            assert_eq!(
+                u2.y_bytes, expected_y_perm,
+                "Violation d'équivariance bit-à-bit du dépliement Y sur {}",
+                case.episode.name
+            );
+
+            let r1 = u1.ctx.evaluate_candidate(&u1.y_bytes);
+            let r2 = u2.ctx.evaluate_candidate(&u2.y_bytes);
+            assert!(
+                (r1.p_gain - r2.p_gain).abs() < 1e-11,
+                "Violation d'invariance P_proj sur {} : {:.8} vs {:.8}",
+                case.episode.name,
+                r1.p_gain,
+                r2.p_gain
+            );
+        }
+    }
+
+    #[test]
+    fn projection_zero_shot_beats_copy_ngram_and_fakes() {
+        let ptgrs_cfg = PtgrsConfig::default();
+        let mut train_cfg = TrainConfig::default();
+        train_cfg.epochs = 12;
+        train_cfg.val_size = 6;
+        let out = train_on_blind_ptgrs(&ptgrs_cfg, &train_cfg, 12345, false);
+
+        for case in projection::projection_zero_shot_cases() {
+            let u = projection::unfold_projection(&out.best_params, &case.episode, train_cfg.steps)
+                .expect("Dépliement None");
+            let r_model = u.ctx.evaluate_candidate(&u.y_bytes);
+            assert!(
+                r_model.p_gain > 1e-2,
+                "Gain nul sur {} : {:+.4}",
+                case.episode.name,
+                r_model.p_gain
+            );
+            for (rname, rbytes) in &case.rivals {
+                let rr = u.ctx.evaluate_candidate(rbytes);
+                assert!(
+                    r_model.p_gain > rr.p_gain,
+                    "Faille sur {} : Y_F_Theta* ({:+.4}) <= {} ({:+.4})",
+                    case.episode.name,
+                    r_model.p_gain,
+                    rname,
+                    rr.p_gain
+                );
+            }
+        }
     }
 }
