@@ -247,15 +247,24 @@ fn sample_forward_action_index(
         if !binding_same_as.is_empty() && rng.next_f64() < 0.65 {
             return binding_same_as[(rng.next_u64() as usize) % binding_same_as.len()];
         }
-
+        
         let mut rules_needing_rhs_var: BTreeSet<NodeId> = BTreeSet::new();
+        let mut rules_with_unbound_rhs_var: BTreeSet<NodeId> = BTreeSet::new();
         for v in 1..state.node_count() {
             if state.nodes()[v] == NodeKind::Var && !bound[v] {
-                if let Some(Block::RuleLhs(r)) = state.membership(v) {
-                    rules_needing_rhs_var.insert(r);
+                match state.membership(v) {
+                    Some(Block::RuleLhs(r)) => {
+                        rules_needing_rhs_var.insert(r);
+                    }
+                    Some(Block::RuleRhs(r)) => {
+                        rules_with_unbound_rhs_var.insert(r);
+                    }
+                    _ => {}
                 }
             }
         }
+        rules_needing_rhs_var.retain(|r| !rules_with_unbound_rhs_var.contains(r));
+        
         if !rules_needing_rhs_var.is_empty() {
             let rhs_abs: Vec<usize> = legal
                 .iter()
@@ -282,20 +291,15 @@ fn classify_var_abstraction(
     terminal_h: &HypothesisGraph,
     report: &crate::refutation::RefutationReport,
 ) -> (bool, bool, bool) {
-    let has_bound_var = terminal_h.var_count() > 0 && compute_bound_vars(terminal_h).iter().any(|&b| b);
+    let has_bound_var =
+        terminal_h.var_count() > 0 && compute_bound_vars(terminal_h).iter().any(|&b| b);
     let has_transport_var = terminal_h.var_count() > 0 && report.proj_transport > 1e-6;
     let has_poly_binding = report
         .outcome
         .var_distinct_bindings
         .values()
         .any(|syms| syms.len() >= 2);
-    let has_dup_var = report.outcome.node_provenance.iter().any(|p| {
-        matches!(
-            p,
-            crate::projector::ElementProvenance::RuleVar { rhs_copies, .. } if *rhs_copies >= 2
-        )
-    });
-    let is_poly_abstract = has_transport_var && (has_poly_binding || has_dup_var);
+    let is_poly_abstract = has_transport_var && has_poly_binding;
     (has_bound_var, has_transport_var, is_poly_abstract)
 }
 #[allow(clippy::too_many_arguments)]
@@ -2874,10 +2878,10 @@ impl TrajectoryReplayBuffer {
         let pick = poly_indices[(rng.next_u64() as usize) % poly_indices.len()];
         Some(&self.causal_elite[pick])
     }
-
     fn bridge_score(t: &AbductiveTrajectory) -> f64 {
         let var_bonus = if t.has_bound_var { 2.5 } else { 0.0 };
-        t.log_phi_sharp + 2.5 * t.generativity + var_bonus
+        let multi_sym_bonus = if t.obs.alphabet().len() >= 3 { 1.5 } else { 0.0 };
+        t.log_phi_sharp + 2.5 * t.generativity + var_bonus + multi_sym_bonus
     }
 
     fn elite_priority(t: &AbductiveTrajectory) -> f64 {
