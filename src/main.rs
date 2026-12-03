@@ -142,6 +142,23 @@ fn intrinsic_loss(p: f64, q: f64) -> f64 {
     }
 }
 
+#[inline]
+fn intrinsic_info(p: f64, q: f64) -> f64 {
+    if p <= 1e-15 {
+        return 0.0;
+    }
+    let ratio = p / q.max(1e-30);
+    if ratio <= 1.0 { 0.0 } else { p * ratio.log2() }
+}
+
+#[inline]
+fn partition_diff(p: f64, q: f64) -> f64 {
+    if p <= 1e-15 {
+        return 0.0;
+    }
+    p * (p / q.max(1e-30)).log2().abs()
+}
+
 /// Trouve toutes les occurrences inclusives [start, end] d'un motif d'octets dans E.
 fn find_spans(bytes: &[u8], pat: &[u8]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
@@ -502,13 +519,12 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
                 // ou relation paire (adjacence / égalité entre dérivations distinctes).
                 let is_child_of_eff = pos_children[eff].contains(&cause);
                 let is_child_of_cause = pos_children[cause].contains(&eff);
-
+                
                 if is_child_of_eff {
-                    // cause (enfant) -> eff (parent)
+                    // cause (enfant) -> eff (parent) : vrai si tout span parent contient bien l'enfant
                     let rec = rec_factor(se);
                     let cov = span_contains(se, sc).max(span_inside(sc, se));
-                    let participation = 0.5 + 0.5 * span_inside(sc, se);
-                    tau[eff][cause] = (cov * participation * rec).clamp(0.0, 1.0);
+                    tau[eff][cause] = (cov * rec).clamp(0.0, 1.0);
                 } else if is_child_of_cause {
                     // cause (parent) -> eff (enfant)
                     let rec = rec_factor(sc);
@@ -659,7 +675,8 @@ impl Tpm {
     }
 }
 
-/// Sélectionne s*_H uniquement par argmax de la fidélité sur V_E dans la TPM (zéro readout externe).
+/// Sélectionne s*_H par vraisemblance auto-cohérente de la fenêtre entière dans la TPM
+/// (avec s_E fixé à s_obs), puis évalue G_E+ strictement sur les nœuds observables V_E.
 fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
     let obs_indices: Vec<usize> = (0..tpm.n).filter(|&i| win.is_obs[i]).collect();
     let lat_indices: Vec<usize> = (0..tpm.n).filter(|&i| !win.is_obs[i]).collect();
@@ -673,7 +690,7 @@ fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
     }
 
     let mut best_state = base_obs_state;
-    let mut best_geo_prob = -1.0f64;
+    let mut best_self_prob = -1.0f64;
 
     let num_lat = 1usize << lat_indices.len();
     for h_bits in 0..num_lat {
@@ -683,19 +700,21 @@ fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
                 s |= 1 << node_i;
             }
         }
-        let mut prod = 1.0;
-        for &i in &obs_indices {
-            let target = usize::from(win.obs_target[i]);
-            prod *= tpm.node_prob(s, i, target);
-        }
-        let geo = prod.powf(1.0 / (obs_indices.len() as f64));
-        if geo > best_geo_prob {
-            best_geo_prob = geo;
+        let self_prob = tpm.state_prob(s, s);
+        if self_prob > best_self_prob {
+            best_self_prob = self_prob;
             best_state = s;
         }
     }
 
-    let g_excess = ((best_geo_prob - 0.5).max(0.0) * 2.0).clamp(0.0, 1.0);
+    // G_E+ reste mesuré EXCLUSIVEMENT sur les nœuds observables V_E
+    let mut prod = 1.0;
+    for &i in &obs_indices {
+        let target = usize::from(win.obs_target[i]);
+        prod *= tpm.node_prob(best_state, i, target);
+    }
+    let geo = prod.powf(1.0 / (obs_indices.len() as f64));
+    let g_excess = ((geo - 0.5).max(0.0) * 2.0).clamp(0.0, 1.0);
     (best_state, g_excess)
 }
 
@@ -708,7 +727,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     let num_states = 1usize << n;
     let full_mask = num_states - 1;
 
-    // 1) Répertoire d'effet et état effet maximal s'_e
+    // 1) Répertoire d'effet et état effet maximal s'_e (sélection signée via intrinsic_info)
     let mut pe_unc = vec![0.0; num_states];
     for s in 0..num_states {
         for sp in 0..num_states {
@@ -725,7 +744,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     let mut pe_star_best = 0.0f64;
     for sp in 0..num_states {
         let p = tpm.state_prob(s_star, sp);
-        let ii = intrinsic_loss(p, pe_unc[sp]);
+        let ii = intrinsic_info(p, pe_unc[sp]);
         if ii > best_ii_e {
             best_ii_e = ii;
             best_se = sp;
@@ -733,7 +752,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         }
     }
 
-    // 2) Répertoire de cause et état cause maximal s'_c
+    // 2) Répertoire de cause et état cause maximal s'_c (sélection signée via intrinsic_info)
     let mut col_star = vec![0.0; num_states];
     let mut col_sum = 0.0;
     for s_past in 0..num_states {
@@ -741,14 +760,12 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         col_star[s_past] = p;
         col_sum += p;
     }
-    let mut pc_star = vec![0.0; num_states];
     let mut best_sc = 0usize;
     let mut best_ii_c = -1.0f64;
     let mut pc_star_best = 0.0f64;
     for s_past in 0..num_states {
         let pc = col_star[s_past] / col_sum.max(1e-30);
-        pc_star[s_past] = pc;
-        let ii = intrinsic_loss(pc, inv_n);
+        let ii = intrinsic_info(pc, inv_n);
         if ii > best_ii_c {
             best_ii_c = ii;
             best_sc = s_past;
@@ -766,7 +783,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         }
     }
 
-    // Fonction auxiliaire : marginalise les entrées venant de `cut_src_mask` pour un nœud `i`
+    // Marginalise les entrées venant de `cut_src_mask` pour un nœud `i`
     let marg_table = |src_mask: usize, table: &[Vec<f64>], i: usize| -> Vec<f64> {
         let keep_mask = full_mask ^ src_mask;
         let mut sums = vec![0.0; num_states];
@@ -784,7 +801,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         out
     };
 
-    // 3) Parcours exact des 3 * (2^(N-1) - 1) bipartitions directionnelles
+    // 3) Parcours exact des 3 * (2^(N-1) - 1) bipartitions directionnelles (différence via partition_diff)
     let mut min_phi_norm = f64::INFINITY;
     let mut cut_count = 0usize;
 
@@ -796,7 +813,6 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         let cap_uni = size_a.min(size_b) as f64;
         let cap_bi = 2.0 * cap_uni;
 
-        // Précalcule les tables marginalisées pour A -/-> B (nœuds i in B) et B -/-> A (nœuds i in A)
         let mut marg_se_b: Vec<Option<Vec<f64>>> = vec![None; n];
         let mut marg_st_b: Vec<Option<Vec<f64>>> = vec![None; n];
         let mut marg_se_a: Vec<Option<Vec<f64>>> = vec![None; n];
@@ -812,7 +828,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
             }
         }
 
-        // Évalue les 3 coupures directionnelles : 0 = A-/->B, 1 = B-/->A, 2 = A<-/->B
+        // 0 = A-/->B, 1 = B-/->A, 2 = A<-/->B
         for cut_type in 0..3 {
             cut_count += 1;
             let cap = if cut_type == 2 { cap_bi } else { cap_uni };
@@ -835,7 +851,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                 };
                 pe_cut *= p;
             }
-            let phi_e = intrinsic_loss(pe_star_best, pe_cut);
+            let phi_e = partition_diff(pe_star_best, pe_cut);
 
             // Cause partitionnée p_c^theta(s'_c | s*)
             let mut denom = 0.0;
@@ -864,7 +880,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                 }
             }
             let pc_cut = num_sc / denom.max(1e-30);
-            let phi_c = intrinsic_loss(pc_star_best, pc_cut);
+            let phi_c = partition_diff(pc_star_best, pc_cut);
 
             let phi_norm = phi_e.min(phi_c) / cap;
             if phi_norm < min_phi_norm {
@@ -954,7 +970,6 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         pm_given_z.push(table);
     }
 
-    // Helper : index d'un singleton u dans `subsets` est simplement `u`
     let pe_dist = |mi_opt: Option<usize>, z: &[usize]| -> Vec<f64> {
         let z_states = 1usize << z.len();
         let mut dist = vec![1.0; z_states];
@@ -1008,7 +1023,7 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
             let mut ze_star = 0usize;
             let mut best_ii = -1.0;
             for zv in 0..z_states {
-                let ii = intrinsic_loss(pe[zv], pe_u[zv]);
+                let ii = intrinsic_info(pe[zv], pe_u[zv]);
                 if ii > best_ii {
                     best_ii = ii;
                     ze_star = zv;
@@ -1017,7 +1032,7 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
             let pe_star = pe[ze_star];
 
             let phi_e_mz = match (mech.len(), z.len()) {
-                (1, 1) => intrinsic_loss(pe_star, pe_u[ze_star]) / 1.0,
+                (1, 1) => partition_diff(pe_star, pe_u[ze_star]) / 1.0,
                 (1, 2) => {
                     let b0 = ze_star & 1;
                     let b1 = (ze_star >> 1) & 1;
@@ -1025,17 +1040,17 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                     let p_m_z1 = pe_dist(Some(mi), &[z[1]])[b1];
                     let p_u_z0 = pe_dist(None, &[z[0]])[b0];
                     let p_u_z1 = pe_dist(None, &[z[1]])[b1];
-                    let c1 = intrinsic_loss(pe_star, p_u_z0 * p_u_z1) / 2.0;
-                    let c2 = intrinsic_loss(pe_star, p_m_z0 * p_u_z1) / 1.0;
-                    let c3 = intrinsic_loss(pe_star, p_u_z0 * p_m_z1) / 1.0;
+                    let c1 = partition_diff(pe_star, p_u_z0 * p_u_z1) / 2.0;
+                    let c2 = partition_diff(pe_star, p_m_z0 * p_u_z1) / 1.0;
+                    let c3 = partition_diff(pe_star, p_u_z0 * p_m_z1) / 1.0;
                     c1.min(c2).min(c3)
                 }
                 (2, 1) => {
                     let p_m0 = pe_dist(Some(mech[0]), z)[ze_star];
                     let p_m1 = pe_dist(Some(mech[1]), z)[ze_star];
-                    let c1 = intrinsic_loss(pe_star, pe_u[ze_star]) / 1.0;
-                    let c2 = intrinsic_loss(pe_star, p_m0) / 1.0;
-                    let c3 = intrinsic_loss(pe_star, p_m1) / 1.0;
+                    let c1 = partition_diff(pe_star, pe_u[ze_star]) / 1.0;
+                    let c2 = partition_diff(pe_star, p_m0) / 1.0;
+                    let c3 = partition_diff(pe_star, p_m1) / 1.0;
                     c1.min(c2).min(c3)
                 }
                 (2, 2) => {
@@ -1055,7 +1070,7 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                         (pe_dist(None, &[z0])[b0] * pe_dist(Some(mi), &[z1])[b1], 1.0),
                     ];
                     cuts.iter()
-                        .map(|&(q, cap)| intrinsic_loss(pe_star, q) / cap)
+                        .map(|&(q, cap)| partition_diff(pe_star, q) / cap)
                         .fold(f64::INFINITY, f64::min)
                 }
                 _ => unreachable!(),
@@ -1070,7 +1085,7 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
             let mut zc_star = 0usize;
             let mut best_ii_c = -1.0;
             for zv in 0..z_states {
-                let ii = intrinsic_loss(pc[zv], pc_u);
+                let ii = intrinsic_info(pc[zv], pc_u);
                 if ii > best_ii_c {
                     best_ii_c = ii;
                     zc_star = zv;
@@ -1079,23 +1094,23 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
             let pc_star = pc[zc_star];
 
             let phi_c_mz = match (mech.len(), z.len()) {
-                (1, 1) => intrinsic_loss(pc_star, pc_u) / 1.0,
+                (1, 1) => partition_diff(pc_star, pc_u) / 1.0,
                 (1, 2) => {
                     let b0 = zc_star & 1;
                     let b1 = (zc_star >> 1) & 1;
                     let p_m_z0 = pc_dist(mech, z[0])[b0];
                     let p_m_z1 = pc_dist(mech, z[1])[b1];
-                    let c1 = intrinsic_loss(pc_star, 0.25) / 2.0;
-                    let c2 = intrinsic_loss(pc_star, p_m_z0 * 0.5) / 1.0;
-                    let c3 = intrinsic_loss(pc_star, 0.5 * p_m_z1) / 1.0;
+                    let c1 = partition_diff(pc_star, 0.25) / 2.0;
+                    let c2 = partition_diff(pc_star, p_m_z0 * 0.5) / 1.0;
+                    let c3 = partition_diff(pc_star, 0.5 * p_m_z1) / 1.0;
                     c1.min(c2).min(c3)
                 }
                 (2, 1) => {
                     let p_m0 = pc_dist(&[mech[0]], zi)[zc_star];
                     let p_m1 = pc_dist(&[mech[1]], zi)[zc_star];
-                    let c1 = intrinsic_loss(pc_star, 0.5) / 1.0;
-                    let c2 = intrinsic_loss(pc_star, p_m0) / 1.0;
-                    let c3 = intrinsic_loss(pc_star, p_m1) / 1.0;
+                    let c1 = partition_diff(pc_star, 0.5) / 1.0;
+                    let c2 = partition_diff(pc_star, p_m0) / 1.0;
+                    let c3 = partition_diff(pc_star, p_m1) / 1.0;
                     c1.min(c2).min(c3)
                 }
                 (2, 2) => {
@@ -1115,7 +1130,7 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                         (0.5 * pc_dist(mech, z1)[b1], 1.0),
                     ];
                     cuts.iter()
-                        .map(|&(q, cap)| intrinsic_loss(pc_star, q) / cap)
+                        .map(|&(q, cap)| partition_diff(pc_star, q) / cap)
                         .fold(f64::INFINITY, f64::min)
                 }
                 _ => unreachable!(),
@@ -1131,20 +1146,21 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     (total_phi_2_2, k_sub)
 }
 
-/// Détecteur de fourche (non-injectivité OU vs synergie ET) par suffisance individuelle.
+/// Détecteur de fourche (non-injectivité OU vs synergie ET) sur les nœuds latents V_H.
 fn max_fork_score(win: &Window, s_star: usize) -> f64 {
     let n = win.nodes.len();
     let mut max_fork = 0.0f64;
 
     for m in 0..n {
-        // Ne cherche une fourche que parmi les parents actifs à poids positif
+        if win.is_obs[m] {
+            continue; // b_E == 0 interdit toute porte ET sur V_E
+        }
         let active_pos_parents: Vec<usize> = (0..n)
             .filter(|&p| p != m && ((s_star >> p) & 1) == 1 && win.k_s[m][p] > 0.0)
             .collect();
         if active_pos_parents.len() < 2 {
             continue;
         }
-        // Suffisance individuelle de chaque parent seul (+ biais propre b_m)
         let suff: Vec<f64> = active_pos_parents
             .iter()
             .map(|&p| sigmoid((win.k_s[m][p] + win.b_s[m]) / TAU))
@@ -1152,10 +1168,7 @@ fn max_fork_score(win: &Window, s_star: usize) -> f64 {
 
         for i in 0..suff.len() {
             for j in (i + 1)..suff.len() {
-                let f = suff[i].min(suff[j]);
-                if f > max_fork {
-                    max_fork = f;
-                }
+                max_fork = max_fork.max(suff[i].min(suff[j]));
             }
         }
     }
@@ -1292,7 +1305,11 @@ fn apply_transform(win: &Window, tr: Transform) -> Window {
                 nodes[ni] = win.nodes[oi];
                 is_obs[ni] = win.is_obs[oi];
                 obs_target[ni] = win.obs_target[oi];
-                b_s[ni] = win.b_s[oi];
+                b_s[ni] = if is_obs[ni] {
+                    0.0
+                } else {
+                    win.b_s[oi] + 0.5 * win.k_s[oi][drop_i]
+                };
                 for (nj, &oj) in keep.iter().enumerate() {
                     k_s[ni][nj] = win.k_s[oi][oj];
                     tau_s[ni][nj] = win.tau_s[oi][oj];
