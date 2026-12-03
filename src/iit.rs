@@ -1974,7 +1974,7 @@ pub fn make_bloc_baseline(graph: &CausalGraph) -> CausalGraph {
 // Évaluateur exact sur fenêtre projective brute (réutilise Tpm, phi_s~, Phi2,2)
 // ============================================================================
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RawWindow {
     pub is_obs: Vec<bool>,
     pub k_s: Vec<Vec<f64>>,
