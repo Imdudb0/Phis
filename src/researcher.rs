@@ -190,15 +190,12 @@ fn compute_recruitment(
             .filter(|&c| c != h)
             .map(|c| f_sat(0.5 * (relu(graph.k[h][c]) + relu(graph.k[c][h]))))
             .sum();
-
         if gr.g_node[h] >= 0.25 {
             bound_slots.push(h);
-        } else if pos_deg >= 0.15 && pos_deg < 1.95 {
+        } else if pos_deg >= 0.15 {
             warming_slots.push(h);
-        } else if pos_deg < 0.15 {
-            free_slots.push(h);
         } else {
-            bound_slots.push(h);
+            free_slots.push(h);
         }
     }
 
@@ -342,6 +339,9 @@ fn compute_recruitment(
             ctx_hint[h] = 1.0;
         }
         assigned_tuples.push(tuple.clone());
+        if kind != 0 {
+            break;
+        }
     }
 
     RecruitSignal {
