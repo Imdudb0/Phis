@@ -32,7 +32,7 @@ impl Default for RefutationConfig {
             beta: 10.0,
             non_generative_penalty: 4.0,
             max_norm_residual: 2.5,
-            fidelity_slope: 3.0,
+            fidelity_slope: 5.0,
             non_normal_penalty: 3.0,
             dead_structure_penalty: 2.0,
             unbound_var_penalty: 1.5,
@@ -192,7 +192,7 @@ pub fn forward_looking_energy(
 ) -> f64 {
     let r0 = residual.summary.r0.max(1e-9);
     let norm_res = residual.norm / r0;
-    let fidelity_gate = 1.0 / (1.0 + cfg.fidelity_slope * norm_res);
+    let fidelity_gate = (-cfg.fidelity_slope * norm_res).exp();
     let generativity = residual.summary.generativity;
     let firing_clean = residual.summary.exec_steps > 0
         && !residual.summary.non_normal_term
@@ -243,7 +243,7 @@ pub fn evaluate_phi_sharp(
 
     let r0 = residual.summary.r0.max(1e-9);
     let normalized_residual = residual.norm / r0;
-    let fidelity_gate = 1.0 / (1.0 + cfg.fidelity_slope * normalized_residual);
+    let fidelity_gate = (-cfg.fidelity_slope * normalized_residual).exp();
     let generativity = residual.summary.generativity;
     let active_purity = compute_active_purity(h, &outcome.active_rule_nodes);
 
