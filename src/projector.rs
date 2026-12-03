@@ -1015,10 +1015,10 @@ fn provenance_credit(prov: ElementProvenance, outcome: &ProjectionOutcome) -> f6
                 .map_or(0, BTreeSet::len);
             if u >= 2 {
                 1.0
-            } else if c >= 2 {
-                0.85
             } else if rhs_copies >= 2 {
                 0.55
+            } else if c >= 2 {
+                1.0 - 1.0 / (c as f64)
             } else {
                 0.0
             }
