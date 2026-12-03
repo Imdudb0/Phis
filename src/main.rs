@@ -294,7 +294,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>7.3} | phi={:>7.2} (best={:>6.2}) | res={:>4.2} (ema={:>4.2}, R0={}/{}) | |g|={:>5.2} | c_rep={} (a={}, b={})",
+                "  pas {:>4}/{} | diff={} | loss={:>7.3} | phi={:>7.2} (best={:>6.2}) | res={:>4.2} (ema={:>4.2}, R0={}/{}) | |g|={:>5.2} | c_rep={} (a={}, p={}, b={})",
                 step_num,
                 cli.steps,
                 current_diff,
@@ -308,6 +308,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
                 metrics.grad_norm,
                 trainer.causal_replay_len(),
                 trainer.abstract_causal_replay_len(),
+                trainer.poly_causal_replay_len(),
                 trainer.bridge_replay_len(),
             );
         }
