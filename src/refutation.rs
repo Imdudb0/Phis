@@ -32,7 +32,7 @@ impl Default for RefutationConfig {
             beta: 10.0,
             non_generative_penalty: 4.0,
             max_norm_residual: 2.5,
-            fidelity_slope: 5.0,
+            fidelity_slope: 3.5,
             non_normal_penalty: 3.0,
             dead_structure_penalty: 2.0,
             unbound_var_penalty: 1.5,
