@@ -160,6 +160,8 @@ fn main() {
         outcome.init_val.mean_j,
         outcome.best_val.mean_j
     );
+    
+    projection::run_zero_shot_projection_suite(&outcome.best_params, train_cfg.steps);
 }
 
 #[cfg(test)]
