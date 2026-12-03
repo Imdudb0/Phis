@@ -609,12 +609,6 @@ pub fn compute_continuous_grounding(graph: &CausalGraph, ep: &Episode) -> Contin
             if arity_gate < 1e-12 {
                 continue;
             }
-            let d_h: f64 = wc.iter().sum();
-            let arity_gate = f_sat(relu(d_h - 1.5) / 0.5);
-            if arity_gate < 1e-12 {
-                continue;
-            }
-
             let mut a_h = SpanMatrix::zeros(l);
             for c in 0..m {
                 if wc[c] > 0.0 {
