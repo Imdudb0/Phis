@@ -4,15 +4,16 @@ File: ./src/backbone.rs
 #![forbid(unsafe_code)]
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::hypothesis_graph::{
-    AddNodeKind, BackwardAction, BackwardMask, CanonicalKey, Edge, EdgeKind, ForwardAction,
-    ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind, SymbolId, Block
+    AddNodeKind, BackwardAction, BackwardMask, Block, CanonicalKey, Edge, EdgeKind, ForwardAction,
+    ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind, SymbolId,
 };
 use crate::memory_controller::{AbductivePolicy, MaskedForwardView, ResidualGuidedHeuristicPolicy};
 use crate::projector::{
-    NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph, project_and_residual, CompiledPtgrs,
+    CompiledPtgrs, NodeAlignmentStatus, ObservationGraph, ResidualEdgeKind, ResidualGraph,
+    TerminationReason, project_and_residual,
 };
 use crate::ptgrs_synth::TrainingSample;
-use crate::refutation::{RefutationConfig, compute_structural_complexity, evaluate_phi_sharp};
+use crate::refutation::{RefutationConfig, evaluate_phi_sharp, forward_looking_energy};
 pub const NODE_FEAT_DIM: usize = 14;
 pub const GLOBAL_RES_DIM: usize = 5;
 pub const NUM_TRIPARTITE_EDGE_TYPES: usize = 18;
@@ -67,18 +68,64 @@ impl SplitMix64 {
         (2.0 * self.next_f64() - 1.0) * limit
     }
 }
+fn compute_bound_vars(state: &HypothesisGraph) -> Vec<bool> {
+    let n = state.node_count();
+    let mut same_adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
+    for &edge in state.edges() {
+        if edge.kind == EdgeKind::SameAs {
+            same_adj.entry(edge.src).or_default().push(edge.dst);
+            same_adj.entry(edge.dst).or_default().push(edge.src);
+        }
+    }
+    let mut visited = vec![false; n];
+    let mut bound = vec![false; n];
+    for v in 1..n {
+        if state.nodes()[v] != NodeKind::Var || visited[v] {
+            continue;
+        }
+        let mut comp = Vec::new();
+        let mut in_lhs = false;
+        let mut in_rhs = false;
+        let mut queue = VecDeque::new();
+        visited[v] = true;
+        queue.push_back(v);
+        while let Some(u) = queue.pop_front() {
+            comp.push(u);
+            match state.membership(u) {
+                Some(Block::RuleLhs(_)) => in_lhs = true,
+                Some(Block::RuleRhs(_)) => in_rhs = true,
+                _ => {}
+            }
+            if let Some(nbs) = same_adj.get(&u) {
+                for &nb in nbs {
+                    if !visited[nb] {
+                        visited[nb] = true;
+                        queue.push_back(nb);
+                    }
+                }
+            }
+        }
+        if in_lhs && in_rhs {
+            for u in comp {
+                bound[u] = true;
+            }
+        }
+    }
+    bound
+}
 fn sample_hierarchical_uniform_index(
     state: &HypothesisGraph,
     mask: &ForwardMask,
     legal: &[ForwardAction],
+    abstract_boost: bool,
     rng: &mut SplitMix64,
 ) -> usize {
     debug_assert!(!legal.is_empty());
-    let mut fams: Vec<usize> = (0..3).filter(|&f| mask.family_mask[f]).collect();
-    if fams.is_empty() && mask.family_mask[3] {
-        fams.push(3);
-    }
-    let fam_weights = [0.45_f64, 0.45, 0.10];
+    let fam_weights = if abstract_boost {
+        [0.35, 0.40, 0.25]
+    } else {
+        [0.45_f64, 0.45, 0.10]
+    };
     let active: Vec<(usize, f64)> = (0..3)
         .filter(|&f| mask.family_mask[f])
         .map(|f| (f, fam_weights[f]))
@@ -122,6 +169,33 @@ fn sample_hierarchical_uniform_index(
                     _ => {}
                 }
             }
+            if abstract_boost
+                && state.config().alphabet.len() >= 3
+                && chosen_slot == Some(Block::Seed)
+                && bucket.len() > 1
+            {
+                let mut in_seed: BTreeSet<SymbolId> = BTreeSet::new();
+                for v in 1..state.node_count() {
+                    if state.membership(v) == Some(Block::Seed) {
+                        if let NodeKind::Conc(s) = state.nodes()[v] {
+                            in_seed.insert(s);
+                        }
+                    }
+                }
+                let novel: Vec<usize> = bucket
+                    .iter()
+                    .copied()
+                    .filter(|&idx| match legal[idx] {
+                        ForwardAction::AddNode(AddNodeKind::ConcIn { symbol, .. }) => {
+                            !in_seed.contains(&symbol)
+                        }
+                        _ => false,
+                    })
+                    .collect();
+                if !novel.is_empty() && rng.next_f64() < 0.70 {
+                    return novel[(rng.next_u64() as usize) % novel.len()];
+                }
+            }
         }
         1 => {
             let mut active_slots: Vec<usize> = Vec::new();
@@ -161,6 +235,7 @@ fn sample_hierarchical_uniform_index(
         bucket[(rng.next_u64() as usize) % bucket.len()]
     }
 }
+#[allow(clippy::too_many_arguments)]
 fn sample_forward_action_index(
     state: &HypothesisGraph,
     mask: &ForwardMask,
@@ -168,16 +243,94 @@ fn sample_forward_action_index(
     log_probs: &[f64],
     temperature: f64,
     epsilon_hier: f64,
+    abstract_boost: bool,
     rng: &mut SplitMix64,
 ) -> usize {
     if legal.len() == 1 {
         return 0;
     }
+    if abstract_boost && epsilon_hier > 0.05 && state.var_count() > 0 {
+        let bound = compute_bound_vars(state);
+        let binding_same_as: Vec<usize> = legal
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, a)| match *a {
+                ForwardAction::Connect(e) if e.kind == EdgeKind::SameAs => {
+                    let cross = matches!(
+                        (state.membership(e.src), state.membership(e.dst)),
+                        (Some(Block::RuleLhs(_)), Some(Block::RuleRhs(_)))
+                            | (Some(Block::RuleRhs(_)), Some(Block::RuleLhs(_)))
+                    );
+                    (cross && (!bound[e.src] || !bound[e.dst])).then_some(idx)
+                }
+                _ => None,
+            })
+            .collect();
+        if !binding_same_as.is_empty() && rng.next_f64() < 0.65 {
+            return binding_same_as[(rng.next_u64() as usize) % binding_same_as.len()];
+        }
+        let mut rules_needing_rhs_var: BTreeSet<NodeId> = BTreeSet::new();
+        let mut rules_with_unbound_rhs_var: BTreeSet<NodeId> = BTreeSet::new();
+        for v in 1..state.node_count() {
+            if state.nodes()[v] == NodeKind::Var && !bound[v] {
+                match state.membership(v) {
+                    Some(Block::RuleLhs(r)) => {
+                        rules_needing_rhs_var.insert(r);
+                    }
+                    Some(Block::RuleRhs(r)) => {
+                        rules_with_unbound_rhs_var.insert(r);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        rules_needing_rhs_var.retain(|r| !rules_with_unbound_rhs_var.contains(r));
+        if !rules_needing_rhs_var.is_empty() {
+            let rhs_abs: Vec<usize> = legal
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, a)| match *a {
+                    ForwardAction::Abstract(v) => match state.membership(v) {
+                        Some(Block::RuleRhs(r)) if rules_needing_rhs_var.contains(&r) => Some(idx),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            if !rhs_abs.is_empty() && rng.next_f64() < 0.55 {
+                return rhs_abs[(rng.next_u64() as usize) % rhs_abs.len()];
+            }
+        }
+    }
     if epsilon_hier > 0.0 && rng.next_f64() < epsilon_hier {
-        return sample_hierarchical_uniform_index(state, mask, legal, rng);
+        return sample_hierarchical_uniform_index(state, mask, legal, abstract_boost, rng);
     }
     sample_from_log_probs(log_probs, temperature, 0.0, rng)
 }
+fn classify_var_abstraction(
+    terminal_h: &HypothesisGraph,
+    report: &crate::refutation::RefutationReport,
+) -> (bool, bool, bool) {
+    let has_bound_var =
+        terminal_h.var_count() > 0 && compute_bound_vars(terminal_h).iter().any(|&b| b);
+    let has_transport_var = terminal_h.var_count() > 0 && report.proj_transport > 1e-6;
+    let has_poly_binding = report
+        .outcome
+        .var_distinct_bindings
+        .values()
+        .any(|syms| syms.len() >= 2);
+    let has_dup_var = report.outcome.node_provenance.iter().any(|p| {
+        matches!(
+            p,
+            crate::projector::ElementProvenance::RuleVar { rhs_copies, .. } if *rhs_copies >= 2
+        )
+    });
+    let is_poly_abstract = has_transport_var
+        && terminal_h.config().alphabet.len() >= 3
+        && (has_poly_binding || has_dup_var);
+    (has_bound_var, has_transport_var, is_poly_abstract)
+}
+#[allow(clippy::too_many_arguments)]
 pub fn sample_on_policy_trajectory(
     backbone: &RelationalBackbone,
     obs: &ObservationGraph,
@@ -186,6 +339,30 @@ pub fn sample_on_policy_trajectory(
     max_steps: usize,
     temperature: f64,
     epsilon_uniform: f64,
+    rng_seed: u64,
+) -> AbductiveTrajectory {
+    sample_on_policy_with_boost(
+        backbone,
+        obs,
+        graph_cfg,
+        ref_cfg,
+        max_steps,
+        temperature,
+        epsilon_uniform,
+        false,
+        rng_seed,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+fn sample_on_policy_with_boost(
+    backbone: &RelationalBackbone,
+    obs: &ObservationGraph,
+    graph_cfg: GraphConfig,
+    ref_cfg: RefutationConfig,
+    max_steps: usize,
+    temperature: f64,
+    epsilon_uniform: f64,
+    abstract_boost: bool,
     rng_seed: u64,
 ) -> AbductiveTrajectory {
     let mut rng = SplitMix64::new(rng_seed);
@@ -201,13 +378,22 @@ pub fn sample_on_policy_trajectory(
         let legal = mask.to_actions(&state.config().alphabet);
         let hit_exact_causal = mask.allow_stop
             && residual.is_zero()
-            && residual.summary.exec_steps > 0
+            && residual.summary.generativity > 0.20
             && !residual.summary.exec_warning;
         let chosen = if (step + 1 == step_limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
             let lps = backbone.forward_log_probs(&state, obs, &residual, &mask);
-            let idx = sample_forward_action_index(&state, &mask, &legal, &lps, temperature, epsilon_uniform, &mut rng);
+            let idx = sample_forward_action_index(
+                &state,
+                &mask,
+                &legal,
+                &lps,
+                temperature,
+                epsilon_uniform,
+                abstract_boost,
+                &mut rng,
+            );
             legal[idx]
         };
         states.push(state.clone());
@@ -236,10 +422,16 @@ pub fn sample_on_policy_trajectory(
     }
     let terminal_h = states.last().expect("Au moins H_1 présent");
     let report = evaluate_phi_sharp(terminal_h, obs, ref_cfg);
-    let is_clean_causal = report.residual.is_zero()
+    let fires_necessary = report.outcome.termination == TerminationReason::NormalForm
         && report.outcome.steps_executed > 0
+        && report.necessary_rule_count() > 0;
+    let (has_bound_var, has_transport_var, is_poly_abstract) =
+        classify_var_abstraction(terminal_h, &report);
+    let is_clean_causal = fires_necessary
+        && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
-        && report.log_phi_sharp > 0.0;
+        && report.integrated_score > 0.05
+        && report.log_phi_sharp > 2.5;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -247,6 +439,11 @@ pub fn sample_on_policy_trajectory(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        generativity: report.generativity,
+        fires_necessary,
+        has_bound_var,
+        has_transport_var,
+        is_poly_abstract,
         is_clean_causal,
     }
 }
@@ -376,6 +573,7 @@ fn sample_back_and_forth_with_rng(
     temperature: f64,
     epsilon_uniform: f64,
     rng: &mut SplitMix64,
+    abstract_boost: bool,
 ) -> Option<AbductiveTrajectory> {
     let start_h = base.states.last()?.clone();
     let cfg = start_h.config().clone();
@@ -432,14 +630,15 @@ fn sample_back_and_forth_with_rng(
         }
         let hit_exact_causal = mask.allow_stop
             && res.is_zero()
-            && res.summary.exec_steps > 0
+            && res.summary.generativity > 0.20
             && !res.summary.exec_warning;
         let chosen = if (states.len() + 1 == limit && mask.allow_stop) || hit_exact_causal {
             ForwardAction::Stop
         } else {
             let mut lps = backbone.forward_log_probs(&state, &base.obs, &res, &mask);
             if back_steps == 0 && states.len() == prefix_len && legal.len() > 1 {
-                if let Some(stop_pos) = legal.iter().position(|a| matches!(a, ForwardAction::Stop)) {
+                if let Some(stop_pos) = legal.iter().position(|a| matches!(a, ForwardAction::Stop))
+                {
                     lps[stop_pos] = -1e9;
                 }
             }
@@ -450,6 +649,7 @@ fn sample_back_and_forth_with_rng(
                 &lps,
                 temperature,
                 epsilon_uniform,
+                abstract_boost,
                 rng,
             );
             legal[idx]
@@ -478,10 +678,16 @@ fn sample_back_and_forth_with_rng(
     }
     let terminal_h = states.last()?;
     let report = evaluate_phi_sharp(terminal_h, &base.obs, ref_cfg);
-    let is_clean_causal = report.residual.is_zero()
+    let fires_necessary = report.outcome.termination == TerminationReason::NormalForm
         && report.outcome.steps_executed > 0
+        && report.necessary_rule_count() > 0;
+    let is_clean_causal = fires_necessary
+        && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
-        && report.log_phi_sharp > 0.0;
+        && report.integrated_score > 0.05
+        && report.log_phi_sharp > 2.5;
+    let (has_bound_var, has_transport_var, is_poly_abstract) =
+        classify_var_abstraction(terminal_h, &report);
     Some(AbductiveTrajectory {
         obs: base.obs.clone(),
         states,
@@ -489,9 +695,15 @@ fn sample_back_and_forth_with_rng(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        generativity: report.generativity,
+        fires_necessary,
+        has_bound_var,
+        has_transport_var,
+        is_poly_abstract,
         is_clean_causal,
     })
 }
+#[allow(clippy::too_many_arguments)]
 pub fn sample_back_and_forth_trajectory(
     backbone: &RelationalBackbone,
     base: &AbductiveTrajectory,
@@ -512,6 +724,7 @@ pub fn sample_back_and_forth_trajectory(
         temperature,
         epsilon_uniform,
         &mut rng,
+        false
     )
 }
 #[allow(clippy::too_many_arguments)]
@@ -525,6 +738,7 @@ fn run_local_search_gfn(
     ref_cfg: RefutationConfig,
     temperature: f64,
     epsilon_uniform: f64,
+    abstract_boost: bool,
     metropolis_temp: f64,
     rng: &mut SplitMix64,
 ) -> Option<AbductiveTrajectory> {
@@ -542,24 +756,22 @@ fn run_local_search_gfn(
         }
         let mut best_prop: Option<AbductiveTrajectory> = None;
         for p in 0..proposals_per_iter.max(1) {
-            let eff_back = if current.terminal_residual_norm > 1e-9
-                && current.log_phi_sharp > -8.5
-                && p == 0
-            {
-                0
-            } else {
-                let deep = match iter % 3 {
-                    0 => 1 + ((rng.next_u64() as usize) % cur_pot.min(3).max(1)),
-                    1 => 1 + ((rng.next_u64() as usize) % max_back_steps.min(cur_pot).max(1)),
-                    _ => {
-                        let lo = (cur_pot / 3).max(1);
-                        let hi = cur_pot.max(lo);
-                        lo + ((rng.next_u64() as usize) % (hi - lo + 1))
-                    }
+            let eff_back =
+                if current.terminal_residual_norm > 1e-9 && current.fires_necessary && p == 0 {
+                    0
+                } else {
+                    let deep = match iter % 3 {
+                        0 => 1 + ((rng.next_u64() as usize) % cur_pot.min(3).max(1)),
+                        1 => 1 + ((rng.next_u64() as usize) % max_back_steps.min(cur_pot).max(1)),
+                        _ => {
+                            let lo = (cur_pot / 3).max(1);
+                            let hi = cur_pot.max(lo);
+                            lo + ((rng.next_u64() as usize) % (hi - lo + 1))
+                        }
+                    };
+                    let radii = [1usize, 2.min(cur_pot).max(1), 3.min(cur_pot).max(1), deep];
+                    radii[(rng.next_u64() as usize) % radii.len()]
                 };
-                let radii = [1usize, 2.min(cur_pot).max(1), 3.min(cur_pot).max(1), deep];
-                radii[(rng.next_u64() as usize) % radii.len()]
-            };
             if let Some(cand) = sample_back_and_forth_with_rng(
                 backbone,
                 &current,
@@ -569,6 +781,7 @@ fn run_local_search_gfn(
                 temperature,
                 epsilon_uniform,
                 rng,
+                abstract_boost,
             ) {
                 if best_prop
                     .as_ref()
@@ -678,7 +891,6 @@ enum TapeOp {
         const_bias: f64,
         terms: Vec<(f64, TapeNode)>,
     },
-    Square(TapeNode),
     Huber {
         x: TapeNode,
         delta: f64,
@@ -840,10 +1052,6 @@ impl TensorTape {
         }
         self.push(vec![acc], TapeOp::LinearComb { const_bias, terms })
     }
-    fn square(&mut self, x: TapeNode) -> TapeNode {
-        let v = self.values[x][0];
-        self.push(vec![v * v], TapeOp::Square(x))
-    }
     fn huber(&mut self, x: TapeNode, delta: f64) -> TapeNode {
         let v = self.values[x][0];
         let av = v.abs();
@@ -857,11 +1065,7 @@ impl TensorTape {
     fn backward(&self, loss_node: TapeNode, params: &[f64], param_grads: &mut [f64]) {
         debug_assert_eq!(self.values[loss_node].len(), 1);
         debug_assert_eq!(params.len(), param_grads.len());
-        let mut grads: Vec<Vec<f64>> = self
-            .values
-            .iter()
-            .map(|v| vec![0.0; v.len()])
-            .collect();
+        let mut grads: Vec<Vec<f64>> = self.values.iter().map(|v| vec![0.0; v.len()]).collect();
         grads[loss_node][0] = 1.0;
         for node_id in (0..=loss_node).rev() {
             let gy = grads[node_id].clone();
@@ -979,15 +1183,14 @@ impl TensorTape {
                         grads[nid][0] += g * p;
                     }
                 }
-                TapeOp::LinearComb { const_bias: _, terms } => {
+                TapeOp::LinearComb {
+                    const_bias: _,
+                    terms,
+                } => {
                     let g = gy[0];
                     for &(c, nid) in terms {
                         grads[nid][0] += g * c;
                     }
-                }
-                TapeOp::Square(x) => {
-                    let vx = self.values[*x][0];
-                    grads[*x][0] += 2.0 * vx * gy[0];
                 }
                 TapeOp::Huber { x, delta } => {
                     let vx = self.values[*x][0];
@@ -1170,7 +1373,9 @@ fn build_tripartite_graph(
         out_deg[u] += 1;
         in_deg[v] += 1;
     }
-    let norm_scaled = residual.norm / (residual.norm + 4.0);
+    let r0 = residual.summary.r0.max(1.0);
+    let norm_res = residual.norm / r0;
+    let norm_scaled = norm_res / (norm_res + 1.0);
     let denom_obs = (n_obs.max(1)) as f64;
     let mut node_feats = vec![vec![0.0; NODE_FEAT_DIM]; total_nodes];
     for u in 0..n_obs {
@@ -1195,6 +1400,7 @@ fn build_tripartite_graph(
         }
     }
     let rule_diag = CompiledPtgrs::compile(state).rule_diagnostics();
+    let bound_vars = compute_bound_vars(state);
     for (v, &kind) in state.nodes().iter().enumerate() {
         let gid = hyp_offset + v;
         let f = &mut node_feats[gid];
@@ -1205,6 +1411,7 @@ fn build_tripartite_graph(
                 f[7] = (residual.summary.rule_generated_nodes as f64)
                     / (residual.summary.predicted_nodes.max(1) as f64);
                 f[8] = f64::from(u8::from(residual.summary.exec_warning));
+                f[9] = residual.summary.generativity;
             }
             NodeKind::Rule => {
                 f[2] = 1.0;
@@ -1223,16 +1430,20 @@ fn build_tripartite_graph(
                 } else {
                     f[3] = 1.0;
                 }
-                match state.membership(v) {
+                let mem = state.membership(v);
+                match mem {
                     Some(Block::Seed) => f[6] = 1.0,
                     Some(Block::RuleLhs(_)) => f[7] = 1.0,
                     Some(Block::RuleRhs(_)) => f[8] = 1.0,
                     None => {}
                 }
+                f[9] = if kind == NodeKind::Var {
+                    f64::from(u8::from(bound_vars[v]))
+                } else {
+                    f64::from(u8::from(mem.is_some()))
+                };
             }
         }
-        let has_mem = state.membership(v).is_some();
-        f[9] = f64::from(u8::from(has_mem));
         let deg_h = state.total_degree(v) as f64;
         f[10] = deg_h / (deg_h + 1.0);
         f[11] = (in_deg[gid] as f64) / ((in_deg[gid] + 1) as f64);
@@ -1307,7 +1518,6 @@ struct ParamLayout {
     pf_add_rule_w: ParamSlice,
     pf_add_rule_b: ParamSlice,
     pf_add_sym_w: [ParamSlice; 3],
-    pf_add_conc_ctx_w: ParamSlice,
     pf_add_conc_b: ParamSlice,
     pf_add_slot_w: [ParamSlice; 3],
     pf_add_slot_ctx_w: ParamMat,
@@ -1387,7 +1597,6 @@ impl ParamLayout {
         let pf_add_rule_w = a.slice(d);
         let pf_add_rule_b = a.slice(1);
         let pf_add_sym_w = std::array::from_fn(|_| a.slice(d));
-        let pf_add_conc_ctx_w = a.slice(d);
         let pf_add_conc_b = a.slice(1);
         let pf_add_slot_w = std::array::from_fn(|_| a.slice(d));
         let pf_add_slot_ctx_w = a.mat(3, d);
@@ -1424,7 +1633,6 @@ impl ParamLayout {
             pf_add_rule_w,
             pf_add_rule_b,
             pf_add_sym_w,
-            pf_add_conc_ctx_w,
             pf_add_conc_b,
             pf_add_slot_w,
             pf_add_slot_ctx_w,
@@ -1458,6 +1666,7 @@ struct PairRelationContext {
     struct_out_deg: Vec<usize>,
     struct_in_deg: Vec<usize>,
     weak_comp: Vec<usize>,
+    var_is_bound: Vec<bool>,
 }
 impl PairRelationContext {
     fn build(state: &HypothesisGraph, obs: &ObservationGraph, residual: &ResidualGraph) -> Self {
@@ -1529,6 +1738,7 @@ impl PairRelationContext {
             }
             next_comp += 1;
         }
+        let var_is_bound = compute_bound_vars(state);
         Self {
             obs_rel_counts,
             missing_rel_set,
@@ -1538,6 +1748,7 @@ impl PairRelationContext {
             struct_out_deg,
             struct_in_deg,
             weak_comp,
+            var_is_bound,
         }
     }
     fn edge_pair_features(&self, state: &HypothesisGraph, edge: Edge) -> Vec<f64> {
@@ -1578,8 +1789,11 @@ impl PairRelationContext {
                     (Some(Block::RuleLhs(_)), Some(Block::RuleRhs(_)))
                         | (Some(Block::RuleRhs(_)), Some(Block::RuleLhs(_)))
                 );
-                f[9] = f64::from(u8::from(cross));
+                let needs_bind =
+                    !self.var_is_bound[edge.src] || !self.var_is_bound[edge.dst];
+                f[7] = f64::from(u8::from(needs_bind));
                 f[8] = f64::from(u8::from(!cross));
+                f[9] = f64::from(u8::from(cross));
             }
             EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => {}
         }
@@ -1637,7 +1851,6 @@ impl RelationalBackbone {
         init_vec(&mut params, layout.flow_w2, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_fam_w, &mut rng, 0.5);
         init_vec(&mut params, layout.pf_add_rule_w, &mut rng, 0.5);
-        init_vec(&mut params, layout.pf_add_conc_ctx_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_conn_type_w, &mut rng, 0.5);
         init_mat(&mut params, layout.pf_add_slot_ctx_w, &mut rng, 0.5);
         for &m in &layout.pf_conn_bilin {
@@ -1667,7 +1880,7 @@ impl RelationalBackbone {
             init_vec(&mut params, s, &mut rng, 0.5);
         }
         params[layout.pf_fam_b.offset + 3] = -2.2;
-        params[layout.pf_fam_b.offset + 2] = -2.0;
+        params[layout.pf_fam_b.offset + 2] = -1.1;
         params[layout.flow_b2.offset] = 0.0;
         Ok(Self {
             cfg,
@@ -1911,7 +2124,6 @@ impl RelationalBackbone {
             for (cat_pos, &cat) in active_cats.iter().enumerate() {
                 let lp_cat = tape.index(cat_lps, cat_pos);
                 let lp_prefix = tape.add(lp_fam1, lp_cat);
-                let w_pair = tape.param(&self.params, self.layout.pf_conn_pair_w[cat]);
                 let pair_scores: Vec<TapeNode> = by_cat[cat]
                     .iter()
                     .map(|&(_, edge)| {
@@ -2007,8 +2219,10 @@ impl RelationalBackbone {
                 action_log_probs.push(tape.add(lp_fam0, lp_i));
             }
         }
-        let pair_ws: [TapeNode; NUM_PAIR_SLOTS] = std::array::from_fn(|i| tape.param(&self.params, self.layout.pb_del_edge_pair_w[i]));
         if let Some(lp_fam1) = fam_lp[1] {
+            let pair_ws: [TapeNode; NUM_PAIR_SLOTS] = std::array::from_fn(|i| {
+                tape.param(&self.params, self.layout.pb_del_edge_pair_w[i])
+            });
             let b_all = tape.param(&self.params, self.layout.pb_del_edge_b);
             let mut scores = Vec::new();
             for (&edge, &allowed) in state.edges().iter().zip(mask.del_edges.iter()) {
@@ -2020,7 +2234,6 @@ impl RelationalBackbone {
                         enc.hyp_nodes[edge.src],
                         enc.hyp_nodes[edge.dst],
                     );
-                    let w_pair = tape.param(&self.params, self.layout.pb_del_edge_pair_w[cat]);
                     let pf = tape.const_vec(enc.pair_ctx.edge_pair_features(state, edge));
                     let pair_term = tape.dot(pair_ws[pair_slot(state, edge)], pf);
                     let bil_pair = tape.add(bil, pair_term);
@@ -2125,13 +2338,45 @@ impl AbductivePolicy for RelationalBackbone {
     }
     fn score_backward(
         &mut self,
-        _state: &HypothesisGraph,
+        state: &HypothesisGraph,
         _obs: &ObservationGraph,
-        _residual: &ResidualGraph,
+        residual: &ResidualGraph,
         _mask: &BackwardMask,
         legal_backward: &[BackwardAction],
     ) -> Vec<f64> {
-        vec![0.0; legal_backward.len()]
+        let excess_syms: BTreeSet<u8> = residual.excess_nodes.iter().map(|&(_, s)| s).collect();
+        let has_excess_nodes = residual.summary.excess_nodes > 0;
+        let has_excess_edges = residual.summary.excess_edges > 0;
+        legal_backward
+            .iter()
+            .map(|action| match *action {
+                BackwardAction::UnStop => 4.0,
+                BackwardAction::DelNode(v) => match state.nodes()[v] {
+                    NodeKind::Conc(s)
+                        if state.membership(v) == Some(Block::Seed) && excess_syms.contains(&s) =>
+                    {
+                        3.2
+                    }
+                    NodeKind::Conc(_) if has_excess_nodes => 1.2,
+                    NodeKind::Rule => 1.5,
+                    _ => 0.0,
+                },
+                BackwardAction::DelEdge(edge) => {
+                    if has_excess_edges {
+                        if matches!(edge.kind, EdgeKind::Struct(_))
+                            && state.membership(edge.src) == Some(Block::Seed)
+                        {
+                            1.8
+                        } else {
+                            0.3
+                        }
+                    } else {
+                        0.0
+                    }
+                }
+                BackwardAction::UnAbstract { .. } => 0.0,
+            })
+            .collect()
     }
 }
 #[derive(Clone, Debug)]
@@ -2142,6 +2387,11 @@ pub struct AbductiveTrajectory {
     pub actions: Vec<ForwardAction>,
     pub log_phi_sharp: f64,
     pub terminal_residual_norm: f64,
+    pub generativity: f64,
+    pub fires_necessary: bool,
+    pub has_bound_var: bool,
+    pub has_transport_var: bool,
+    pub is_poly_abstract: bool,
     pub is_clean_causal: bool,
 }
 fn canonical_forward_equivalence_indices(
@@ -2291,57 +2541,6 @@ fn canonical_backward_equivalence_indices(
     }
     indices
 }
-fn forward_looking_energy(
-    state: &HypothesisGraph,
-    obs: &ObservationGraph,
-    res: &ResidualGraph,
-    ref_cfg: RefutationConfig,
-) -> f64 {
-    let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
-    let eff_res = res.norm.min(max_eff_res);
-    let seed_nodes = (1..state.node_count())
-        .filter(|&v| state.membership(v) == Some(Block::Seed))
-        .count();
-    let seed_edges = state
-        .edges()
-        .iter()
-        .filter(|e| {
-            matches!(e.kind, EdgeKind::Struct(_))
-                && state.membership(e.src) == Some(Block::Seed)
-                && state.membership(e.dst) == Some(Block::Seed)
-        })
-        .count();
-    let seed_bloat = (seed_nodes.saturating_sub(obs.node_count())
-        + seed_edges.saturating_sub(obs.edge_count())) as f64;
-    let total_rules = (1..state.node_count())
-        .filter(|&v| state.nodes()[v] == NodeKind::Rule)
-        .count();
-    let compiled_rules = CompiledPtgrs::compile(state).rule_diagnostics().len();
-    let extra_skipped = total_rules.saturating_sub(compiled_rules).saturating_sub(1);
-    let complexity = compute_structural_complexity(state, extra_skipped, ref_cfg.parsimony);
-    let firing_clean = res.summary.exec_steps > 0
-        && !res.summary.exec_warning
-        && seed_nodes <= obs.node_count()
-        && seed_edges <= obs.edge_count();
-    let non_gen = if firing_clean {
-        0.0
-    } else {
-        ref_cfg.non_generative_penalty
-    };
-    let gen_bonus = if firing_clean {
-        let gen_frac = (res.summary.rule_generated_nodes as f64)
-            / (res.summary.predicted_nodes.max(1) as f64);
-        (ref_cfg.beta * 0.55) * gen_frac / (1.0 + res.norm)
-    } else {
-        0.0
-    };
-    -ref_cfg.alpha * eff_res
-        - ref_cfg.lambda * complexity
-        - non_gen
-        - 4.0 * seed_bloat
-        - ref_cfg.dead_element_penalty * (extra_skipped as f64)
-        + gen_bonus
-}
 pub fn subtb_loss_and_accumulate_grad(
     backbone: &RelationalBackbone,
     traj: &AbductiveTrajectory,
@@ -2352,7 +2551,10 @@ pub fn subtb_loss_and_accumulate_grad(
     param_grads: &mut [f64],
 ) -> f64 {
     let m = traj.states.len();
-    assert!(m >= 2, "Une trajectoire SubTB doit contenir au moins H_0 et H_1");
+    assert!(
+        m >= 2,
+        "Une trajectoire SubTB doit contenir au moins H_0 et H_1"
+    );
     assert_eq!(traj.residuals.len(), m);
     assert_eq!(traj.actions.len(), m);
     assert_eq!(traj.actions[m - 1], ForwardAction::Stop);
@@ -2360,7 +2562,7 @@ pub fn subtb_loss_and_accumulate_grad(
         .states
         .iter()
         .zip(traj.residuals.iter())
-        .map(|(s, r)| forward_looking_energy(s, &traj.obs, r, ref_cfg))
+        .map(|(s, r)| forward_looking_energy(s, r, ref_cfg))
         .collect();
     let mut tape = TensorTape::new();
     let mut log_f_tilde: Vec<TapeNode> = Vec::with_capacity(m);
@@ -2431,7 +2633,7 @@ pub fn subtb_loss_and_accumulate_grad(
                 (energies[i] - traj.log_phi_sharp) - inv_beta * pb_sum
             };
             let delta = tape.linear_comb(const_bias, terms);
-            let hub = tape.huber(delta, 12.0);
+            let hub = tape.huber(delta, 8.0);
             weighted_terms.push((w_ij, hub));
         }
     }
@@ -2529,10 +2731,16 @@ pub fn sample_trajectory_with_guide(
     }
     let terminal_h = states.last().expect("Au moins H_1 présent");
     let report = evaluate_phi_sharp(terminal_h, obs, ref_cfg);
-    let is_clean_causal = report.residual.is_zero()
+    let fires_necessary = report.outcome.termination == TerminationReason::NormalForm
         && report.outcome.steps_executed > 0
+        && report.necessary_rule_count() > 0;
+    let is_clean_causal = fires_necessary
+        && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
-        && report.log_phi_sharp > 0.0;
+        && report.integrated_score > 0.05
+        && report.log_phi_sharp > 2.5;
+    let (has_bound_var, has_transport_var, is_poly_abstract) =
+        classify_var_abstraction(terminal_h, &report);
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -2540,6 +2748,11 @@ pub fn sample_trajectory_with_guide(
         actions,
         log_phi_sharp: report.log_phi_sharp,
         terminal_residual_norm: report.residual.norm,
+        generativity: report.generativity,
+        fires_necessary,
+        has_bound_var,
+        has_transport_var,
+        is_poly_abstract,
         is_clean_causal,
     }
 }
@@ -2551,6 +2764,7 @@ pub struct TrajectoryReplayBuffer {
     elite: Vec<AbductiveTrajectory>,
     recent: VecDeque<AbductiveTrajectory>,
     bridge_elite: Vec<AbductiveTrajectory>,
+    multi_sym_bridge: Vec<AbductiveTrajectory>,
 }
 impl TrajectoryReplayBuffer {
     pub fn new(max_elite: usize, max_recent: usize) -> Self {
@@ -2561,16 +2775,38 @@ impl TrajectoryReplayBuffer {
             elite: Vec::new(),
             recent: VecDeque::new(),
             bridge_elite: Vec::new(),
+            multi_sym_bridge: Vec::new(),
         }
     }
-    pub fn bridge_len(&self) -> usize { self.bridge_elite.len() }
+    pub fn multi_sym_bridge_len(&self) -> usize {
+        self.multi_sym_bridge.len()
+    }
+    fn sample_multi_sym_bridge(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        if self.multi_sym_bridge.is_empty() {
+            return None;
+        }
+        let lps: Vec<f64> = self
+            .multi_sym_bridge
+            .iter()
+            .map(Self::multi_bridge_score)
+            .collect();
+        let idx = sample_from_log_probs(&lps, 2.5, 0.25, rng);
+        Some(&self.multi_sym_bridge[idx])
+    }
+    pub fn bridge_len(&self) -> usize {
+        self.bridge_elite.len()
+    }
     fn sample_bridge(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
-      if self.bridge_elite.is_empty() {
-          return None;
-      }
-      let lps: Vec<f64> = self.bridge_elite.iter().map(|t| t.log_phi_sharp).collect();
-      let idx = sample_from_log_probs(&lps, 3.0, 0.25, rng);
-      Some(&self.bridge_elite[idx])
+        if self.bridge_elite.is_empty() {
+            return None;
+        }
+        let lps: Vec<f64> = self
+            .bridge_elite
+            .iter()
+            .map(|t| Self::bridge_score(t))
+            .collect();
+        let idx = sample_from_log_probs(&lps, 2.5, 0.25, rng);
+        Some(&self.bridge_elite[idx])
     }
     pub fn len(&self) -> usize {
         self.elite.len() + self.recent.len()
@@ -2581,8 +2817,79 @@ impl TrajectoryReplayBuffer {
     pub fn is_empty(&self) -> bool {
         self.elite.is_empty() && self.recent.is_empty()
     }
+    pub fn abstract_causal_len(&self) -> usize {
+        self.causal_elite
+            .iter()
+            .filter(|t| t.has_transport_var)
+            .count()
+    }
+    fn sample_abstract_causal(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        let abs_indices: Vec<usize> = self
+            .causal_elite
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.has_transport_var.then_some(i))
+            .collect();
+        if abs_indices.is_empty() {
+            return None;
+        }
+        let pick = abs_indices[(rng.next_u64() as usize) % abs_indices.len()];
+        Some(&self.causal_elite[pick])
+    }
+    pub fn poly_causal_len(&self) -> usize {
+        self.causal_elite
+            .iter()
+            .filter(|t| t.is_poly_abstract)
+            .count()
+    }
+    fn sample_poly_causal(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        let poly_indices: Vec<usize> = self
+            .causal_elite
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| t.is_poly_abstract.then_some(i))
+            .collect();
+        if poly_indices.is_empty() {
+            return None;
+        }
+        let pick = poly_indices[(rng.next_u64() as usize) % poly_indices.len()];
+        Some(&self.causal_elite[pick])
+    }
+    pub fn concrete_causal_len(&self) -> usize {
+        self.causal_elite
+            .iter()
+            .filter(|t| !t.has_bound_var)
+            .count()
+    }
+    fn sample_concrete_causal(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        let conc_indices: Vec<usize> = self
+            .causal_elite
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| (!t.has_bound_var).then_some(i))
+            .collect();
+        if conc_indices.is_empty() {
+            return None;
+        }
+        let pick = conc_indices[(rng.next_u64() as usize) % conc_indices.len()];
+        Some(&self.causal_elite[pick])
+    }
+    fn bridge_score(t: &AbductiveTrajectory) -> f64 {
+        t.log_phi_sharp + 2.5 * t.generativity
+    }
+    fn multi_bridge_score(t: &AbductiveTrajectory) -> f64 {
+        let var_bonus = if t.has_bound_var { 2.5 } else { 0.0 };
+        t.log_phi_sharp + 2.5 * t.generativity + var_bonus
+    }
     fn elite_priority(t: &AbductiveTrajectory) -> f64 {
-        t.log_phi_sharp + 0.5 * (t.obs.node_count() as f64)
+        let abs_bonus = if t.is_poly_abstract {
+            0.5
+        } else if t.has_transport_var {
+            0.2
+        } else {
+            0.0
+        };
+        t.log_phi_sharp + 0.25 * (t.obs.node_count() as f64) + abs_bonus
     }
     pub fn push(&mut self, traj: AbductiveTrajectory) {
         if self.recent.len() >= self.max_recent {
@@ -2590,8 +2897,11 @@ impl TrajectoryReplayBuffer {
         }
         self.recent.push_back(traj.clone());
         let causal_cap = self.max_elite.max(128);
+        let is_concrete_verbatim =
+            traj.terminal_residual_norm <= 1e-9 && traj.generativity <= 1e-6 && !traj.has_bound_var;
         if traj.is_clean_causal {
             self.bridge_elite.retain(|b| b.obs != traj.obs);
+            self.multi_sym_bridge.retain(|b| b.obs != traj.obs);
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
                 if traj.log_phi_sharp > ex.log_phi_sharp {
                     *ex = traj.clone();
@@ -2608,12 +2918,14 @@ impl TrajectoryReplayBuffer {
                     self.causal_elite[w_idx] = traj.clone();
                 }
             }
-        } else if traj.log_phi_sharp > -8.5
+        } else if traj.fires_necessary
+            && !is_concrete_verbatim
             && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
         {
             const BRIDGE_CAP: usize = 32;
+            let score = |t: &AbductiveTrajectory| Self::bridge_score(t);
             if let Some(ex) = self.bridge_elite.iter_mut().find(|b| b.obs == traj.obs) {
-                if traj.log_phi_sharp > ex.log_phi_sharp {
+                if score(&traj) > score(ex) {
                     *ex = traj.clone();
                 }
             } else if self.bridge_elite.len() < BRIDGE_CAP {
@@ -2622,10 +2934,35 @@ impl TrajectoryReplayBuffer {
                 .bridge_elite
                 .iter()
                 .enumerate()
-                .min_by(|(_, a), (_, b)| a.log_phi_sharp.total_cmp(&b.log_phi_sharp))
+                .min_by(|(_, a), (_, b)| score(a).total_cmp(&score(b)))
             {
-                if traj.log_phi_sharp > worst.log_phi_sharp {
+                if score(&traj) > score(worst) {
                     self.bridge_elite[w_idx] = traj.clone();
+                }
+            }
+        }
+        if traj.obs.alphabet().len() >= 3
+            && !traj.is_clean_causal
+            && (traj.fires_necessary || traj.has_bound_var)
+            && !is_concrete_verbatim
+            && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
+        {
+            const MULTI_BRIDGE_CAP: usize = 24;
+            let mscore = Self::multi_bridge_score;
+            if let Some(ex) = self.multi_sym_bridge.iter_mut().find(|b| b.obs == traj.obs) {
+                if mscore(&traj) > mscore(ex) {
+                    *ex = traj.clone();
+                }
+            } else if self.multi_sym_bridge.len() < MULTI_BRIDGE_CAP {
+                self.multi_sym_bridge.push(traj.clone());
+            } else if let Some((w_idx, worst)) = self
+                .multi_sym_bridge
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| mscore(a).total_cmp(&mscore(b)))
+            {
+                if mscore(&traj) > mscore(worst) {
+                    self.multi_sym_bridge[w_idx] = traj.clone();
                 }
             }
         }
@@ -2662,10 +2999,11 @@ impl TrajectoryReplayBuffer {
         if self.is_empty() {
             return None;
         }
-        let use_elite = !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.5);
+        let use_elite =
+            !self.elite.is_empty() && (self.recent.is_empty() || rng.next_f64() < 0.5);
         if use_elite {
             let lps: Vec<f64> = self.elite.iter().map(|t| t.log_phi_sharp).collect();
-            let idx = sample_from_log_probs(&lps, 6.0, 0.25, rng);
+            let idx = sample_from_log_probs(&lps, 4.0, 0.25, rng);
             Some(&self.elite[idx])
         } else {
             let idx = (rng.next_u64() as usize) % self.recent.len();
@@ -2721,7 +3059,8 @@ impl AdamOptimizer {
             self.v[i] = self.beta2 * self.v[i] + (1.0 - self.beta2) * g * g;
             let m_hat = self.m[i] / bc1;
             let v_hat = self.v[i] / bc2;
-            params[i] -= self.lr * (m_hat / (v_hat.sqrt() + self.eps) + self.weight_decay * params[i]);
+            params[i] -=
+                self.lr * (m_hat / (v_hat.sqrt() + self.eps) + self.weight_decay * params[i]);
         }
         grad_norm
     }
@@ -2767,7 +3106,7 @@ impl Default for SubTbTrainConfig {
             ls_proposals_per_iter: 2,
             ls_metropolis_temp: 1.5,
             refutation_cfg: RefutationConfig::default(),
-            reward_beta: 2.5,
+            reward_beta: 3.8,
         }
     }
 }
@@ -2776,6 +3115,7 @@ pub struct SubTbTrainer {
     optimizer: AdamOptimizer,
     replay: TrajectoryReplayBuffer,
     rng: SplitMix64,
+    current_difficulty: u8,
 }
 impl SubTbTrainer {
     pub fn new(
@@ -2790,10 +3130,27 @@ impl SubTbTrainer {
             optimizer: AdamOptimizer::new(backbone.param_count(), cfg.learning_rate),
             replay: TrajectoryReplayBuffer::new(replay_elite, replay_recent),
             rng: SplitMix64::new(seed),
+            current_difficulty: 0,
         }
     }
-    pub fn bridge_replay_len(&self) -> usize { self.replay.bridge_len() }
-    pub fn causal_replay_len(&self) -> usize { self.replay.causal_len() }
+    pub fn concrete_causal_replay_len(&self) -> usize {
+        self.replay.concrete_causal_len()
+    }
+    pub fn poly_causal_replay_len(&self) -> usize {
+        self.replay.poly_causal_len()
+    }
+    pub fn set_difficulty(&mut self, difficulty: u8) {
+        self.current_difficulty = difficulty.min(3);
+    }
+    pub fn abstract_causal_replay_len(&self) -> usize {
+        self.replay.abstract_causal_len()
+    }
+    pub fn bridge_replay_len(&self) -> usize {
+        self.replay.bridge_len()
+    }
+    pub fn causal_replay_len(&self) -> usize {
+        self.replay.causal_len()
+    }
     pub fn replay_len(&self) -> usize {
         self.replay.len()
     }
@@ -2808,12 +3165,27 @@ impl SubTbTrainer {
         backbone: &mut RelationalBackbone,
         batch: &[TrainingSample],
     ) -> TrainStepMetrics {
-        assert!(!batch.is_empty(), "Le batch d'entraînement ne peut pas être vide");
+        assert!(
+            !batch.is_empty(),
+            "Le batch d'entraînement ne peut pas être vide"
+        );
         let mut trajectories =
-            Vec::with_capacity(2 * batch.len() + self.cfg.replay_samples_per_step + 1);
+            Vec::with_capacity(2 * batch.len() + self.cfg.replay_samples_per_step + 8);
+        let abstract_boost = self.current_difficulty >= 1;
         for sample in batch {
+            let is_multi_sym = sample.effect.alphabet().len() >= 3;
+            let c_len_start = self.replay.causal_len();
+            let p_len_start = self.replay.poly_causal_len();
+            let conc_len_start = self.replay.concrete_causal_len();
+            let need_poly = abstract_boost && p_len_start < 24;
+            let need_conc = conc_len_start < 24;
+            let sample_abs_boost = if !is_multi_sym && need_conc {
+                false
+            } else {
+                abstract_boost
+            };
             let s_seed = self.rng.next_u64();
-            let traj = sample_on_policy_trajectory(
+            let traj = sample_on_policy_with_boost(
                 backbone,
                 &sample.effect,
                 sample.recommended_graph_cfg.clone(),
@@ -2821,41 +3193,76 @@ impl SubTbTrainer {
                 self.cfg.max_trajectory_steps,
                 self.cfg.sample_temperature,
                 self.cfg.epsilon_uniform,
+                sample_abs_boost,
                 s_seed,
             );
             self.replay.push(traj.clone());
-            let c_len_start = self.replay.causal_len();
-            let eps_explore = if c_len_start == 0 {
+            let mut eps_explore = if c_len_start == 0 {
                 0.35
             } else if c_len_start < 15 {
                 0.20
             } else {
                 0.14
             };
-            let eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
+            let mut eps_ls = if c_len_start == 0 { 0.22 } else { 0.12 };
+            let mut temp_explore = (self.cfg.sample_temperature * 1.65).max(1.75);
+            if need_poly && is_multi_sym {
+                if p_len_start == 0 {
+                    eps_explore = 0.35;
+                    eps_ls = 0.24;
+                    temp_explore = 2.0;
+                } else if p_len_start < 12 {
+                    eps_explore = 0.26;
+                    eps_ls = 0.18;
+                    temp_explore = 1.8;
+                } else {
+                    eps_explore = 0.18;
+                    eps_ls = 0.14;
+                    temp_explore = 1.65;
+                }
+            } else if need_conc && !is_multi_sym {
+                if conc_len_start == 0 {
+                    eps_explore = 0.35;
+                    eps_ls = 0.24;
+                    temp_explore = 2.0;
+                } else if conc_len_start < 12 {
+                    eps_explore = 0.24;
+                    eps_ls = 0.16;
+                    temp_explore = 1.75;
+                } else {
+                    eps_explore = 0.16;
+                    eps_ls = 0.12;
+                    temp_explore = 1.6;
+                }
+            }
             let t_seed = self.rng.next_u64();
-            let tempered = sample_on_policy_trajectory(
+            let tempered = sample_on_policy_with_boost(
                 backbone,
                 &sample.effect,
                 sample.recommended_graph_cfg.clone(),
                 self.cfg.refutation_cfg,
                 self.cfg.max_trajectory_steps,
-                (self.cfg.sample_temperature * 1.65).max(1.75),
+                temp_explore,
                 eps_explore,
+                sample_abs_boost,
                 t_seed,
             );
             self.replay.push(tempered.clone());
-            let traj_is_verbatim = traj.terminal_residual_norm <= 1e-9 && traj.log_phi_sharp < -6.0;
-            let seed_for_ls = if traj_is_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
-                &tempered
-            } else {
-                &traj
-            };
-            let ls_iters = if c_len_start == 0 {
-                self.cfg.ls_iterations.max(8)
-            } else {
-                self.cfg.ls_iterations
-            };
+            let traj_is_dead_verbatim = traj.terminal_residual_norm <= 1e-9
+                && traj.generativity <= 1e-6
+                && !traj.has_bound_var;
+            let seed_for_ls =
+                if traj_is_dead_verbatim || tempered.log_phi_sharp > traj.log_phi_sharp {
+                    &tempered
+                } else {
+                    &traj
+                };
+            let ls_iters =
+                if c_len_start == 0 || (need_poly && is_multi_sym) || (need_conc && !is_multi_sym) {
+                    self.cfg.ls_iterations.max(8)
+                } else {
+                    self.cfg.ls_iterations
+                };
             if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
                 if let Some(ls_best) = run_local_search_gfn(
                     backbone,
@@ -2867,6 +3274,7 @@ impl SubTbTrainer {
                     self.cfg.refutation_cfg,
                     1.35,
                     eps_ls,
+                    sample_abs_boost,
                     self.cfg.ls_metropolis_temp,
                     &mut self.rng,
                 ) {
@@ -2877,47 +3285,84 @@ impl SubTbTrainer {
             trajectories.push(traj);
             trajectories.push(tempered);
         }
-           if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
-       let eps_ls_replay = if self.replay.causal_len() == 0 { 0.22 } else { 0.08 };
-       let use_bridge = self.replay.bridge_len() > 0 && self.rng.next_f64() < 0.75;
-       let (base_opt, iters) = if use_bridge {
-           (self.replay.sample_bridge(&mut self.rng).cloned(), 4usize)
-       } else {
-           (self.replay.sample(&mut self.rng).cloned(), 2usize)
-       };
-       if let Some(base) = base_opt {
-           if let Some(bf_traj) = run_local_search_gfn(
-               backbone,
-               &base,
-               iters,
-               self.cfg.ls_proposals_per_iter,
-               self.cfg.back_and_forth_steps,
-               self.cfg.max_trajectory_steps,
-               self.cfg.refutation_cfg,
-               1.35,
-               eps_ls_replay,
-               self.cfg.ls_metropolis_temp,
-               &mut self.rng,
-           ) {
-               self.replay.push(bf_traj.clone());
-               trajectories.push(bf_traj);
-           }
-       }
-   }
+        if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
+            let p_now = self.replay.poly_causal_len();
+            let conc_now = self.replay.concrete_causal_len();
+            let use_multi_bridge = abstract_boost
+                && p_now < 20
+                && p_now <= conc_now
+                && self.replay.multi_sym_bridge_len() > 0;
+            let use_bridge = self.replay.bridge_len() > 0 && self.rng.next_f64() < 0.75;
+            let (base_opt, iters, replay_abs_boost, eps_ls_replay) = if use_multi_bridge {
+                (
+                    self.replay.sample_multi_sym_bridge(&mut self.rng).cloned(),
+                    6usize,
+                    true,
+                    0.22,
+                )
+            } else if use_bridge {
+                let want_conc = conc_now < 20 && conc_now <= p_now;
+                (
+                    self.replay.sample_bridge(&mut self.rng).cloned(),
+                    if want_conc { 6usize } else { 4usize },
+                    !want_conc && abstract_boost,
+                    if want_conc { 0.22 } else { 0.12 },
+                )
+            } else {
+                (
+                    self.replay.sample(&mut self.rng).cloned(),
+                    2usize,
+                    abstract_boost,
+                    0.10,
+                )
+            };
+            if let Some(base) = base_opt {
+                if let Some(bf_traj) = run_local_search_gfn(
+                    backbone,
+                    &base,
+                    iters,
+                    self.cfg.ls_proposals_per_iter,
+                    self.cfg.back_and_forth_steps,
+                    self.cfg.max_trajectory_steps,
+                    self.cfg.refutation_cfg,
+                    1.35,
+                    eps_ls_replay,
+                    replay_abs_boost,
+                    self.cfg.ls_metropolis_temp,
+                    &mut self.rng,
+                ) {
+                    self.replay.push(bf_traj.clone());
+                    trajectories.push(bf_traj);
+                }
+            }
+        }
         let mut replay_seen: Vec<ObservationGraph> = Vec::new();
+        let p_len = self.replay.poly_causal_len();
+        let conc_len = self.replay.concrete_causal_len();
+        if abstract_boost && p_len > 0 {
+            let poly_draws = if p_len >= 4 { 2 } else { 1 };
+            for _ in 0..poly_draws {
+                if let Some(p_traj) = self.replay.sample_poly_causal(&mut self.rng).cloned() {
+                    if !replay_seen.contains(&p_traj.obs) {
+                        replay_seen.push(p_traj.obs.clone());
+                        trajectories.push(p_traj);
+                    }
+                }
+            }
+        }
+        if conc_len > 0 {
+            let conc_draws = if conc_len >= 4 { 2 } else { 1 };
+            for _ in 0..conc_draws {
+                if let Some(k_traj) = self.replay.sample_concrete_causal(&mut self.rng).cloned() {
+                    if !replay_seen.contains(&k_traj.obs) {
+                        replay_seen.push(k_traj.obs.clone());
+                        trajectories.push(k_traj);
+                    }
+                }
+            }
+        }
         let c_len = self.replay.causal_len();
-        let causal_draws = if c_len >= 20 {
-            4
-        } else if c_len >= 8 {
-            3
-        } else if c_len >= 3 {
-            2
-        } else if c_len >= 1 {
-            1
-        } else {
-            0
-        };
-        for _ in 0..causal_draws {
+        if c_len > 0 {
             if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
                 if !replay_seen.contains(&c_traj.obs) {
                     replay_seen.push(c_traj.obs.clone());
@@ -2925,14 +3370,23 @@ impl SubTbTrainer {
                 }
             }
         }
-           if c_len < 6 {
-       if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
-           if !replay_seen.contains(&b_traj.obs) {
-               replay_seen.push(b_traj.obs.clone());
-               trajectories.push(b_traj);
-           }
-       }
-   }
+        if conc_len < 6 || (abstract_boost && p_len < 6) {
+            if p_len <= conc_len {
+                if let Some(mb_traj) = self.replay.sample_multi_sym_bridge(&mut self.rng).cloned()
+                {
+                    if !replay_seen.contains(&mb_traj.obs) {
+                        replay_seen.push(mb_traj.obs.clone());
+                        trajectories.push(mb_traj);
+                    }
+                }
+            }
+            if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
+                if !replay_seen.contains(&b_traj.obs) {
+                    replay_seen.push(b_traj.obs.clone());
+                    trajectories.push(b_traj);
+                }
+            }
+        }
         for _ in 0..self.cfg.replay_samples_per_step {
             for _attempt in 0..4 {
                 if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
@@ -2960,13 +3414,12 @@ impl SubTbTrainer {
         let mut total_res = 0.0;
         let mut best_log_phi = f64::NEG_INFINITY;
         let mut exact_trajectories = 0;
-        let fl_alpha = self.cfg.refutation_cfg.alpha;
         let c_len = self.replay.causal_len();
         let eff_beta = if c_len == 0 {
-         0.85
+            2.0
         } else {
-            let frac = ((c_len as f64) / 16.0).min(1.0);
-            1.0 + frac * (self.cfg.reward_beta - 1.0)
+            let frac = ((c_len as f64) / 8.0).min(1.0);
+            2.2 + frac * (self.cfg.reward_beta - 2.2)
         };
         for traj in trajectories {
             let loss = subtb_loss_and_accumulate_grad(
@@ -2982,7 +3435,9 @@ impl SubTbTrainer {
             total_log_phi += traj.log_phi_sharp;
             total_res += traj.terminal_residual_norm;
             best_log_phi = best_log_phi.max(traj.log_phi_sharp);
-            if traj.terminal_residual_norm <= 1e-9 { exact_trajectories += 1; }
+            if traj.terminal_residual_norm <= 1e-9 {
+                exact_trajectories += 1;
+            }
         }
         let (f_start, f_end) = backbone.layout.flow_param_range;
         for g in &mut grads[f_start..f_end] {
@@ -3885,9 +4340,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
-use phisharp::backbone::{
-    BackboneConfig, RelationalBackbone, SubTbTrainConfig, SubTbTrainer,
-};
+use phisharp::backbone::{BackboneConfig, RelationalBackbone, SubTbTrainConfig, SubTbTrainer};
 use phisharp::hypothesis_graph::{
     Block, EdgeKind, GraphConfig, HypothesisGraph, NodeId, NodeKind,
 };
@@ -3927,16 +4380,16 @@ fn print_usage() {
                Options :\n\
                  --out <PATH>            Fichier de sortie (défaut : out/sharp.phis)\n\
                  --resume <PATH>         Reprend depuis un checkpoint `.phis` existant\n\
-                 --steps <N>             Pas d'entraînement SubTB (défaut : 120)\n\
+                 --steps <N>             Pas d'entraînement SubTB (défaut : 600)\n\
                  --batch-size <N>        Effets PTGRS par pas (défaut : 2)\n\
                  --hidden-dim <D>        Dimension cachée D (défaut : 24)\n\
-                 --layers <L>            Couches non-réciproques L (défaut : 2)\n\
+                 --layers <L>            Couches non-réciproques L (défaut : 3)\n\
                  --lr <F>                Taux d'apprentissage AdamW (défaut : 0.003)\n\
-                 --max-traj-steps <N>    Profondeur max de trajectoire SubTB (défaut : 14)\n\
+                 --max-traj-steps <N>    Profondeur max de trajectoire SubTB (défaut : 44)\n\
                  --max-difficulty <0..3> Niveau final du curriculum PTGRS (défaut : 3)\n\
-                 --eval-samples <N>      Tâches d'évaluation hors-ligne en fin de run (défaut : 4)\n\
-                 --eval-budget <B>       Budget Back-and-Forth en évaluation (défaut : 60)\n\
-                 --log-every <N>         Fréquence d'affichage des métriques (défaut : 10)\n\
+                 --eval-samples <N>      Tâches d'évaluation hors-ligne en fin de run (défaut : 6)\n\
+                 --eval-budget <B>       Budget Back-and-Forth en évaluation (défaut : 240)\n\
+                 --log-every <N>         Fréquence d'affichage des métriques (défaut : 20)\n\
                  --seed <U64>            Graine déterministe (défaut : 1346914643)\n\
          \n\
            ask --model <PATH> --file <PATH> [OPTIONS]\n\
@@ -3944,8 +4397,8 @@ fn print_usage() {
                Options :\n\
                  --model <PATH>          Modèle binaire `.phis` (ex. out/sharp.phis)\n\
                  --file <PATH>           Fichier d'effet brut en octets (ex. perceived.eff)\n\
-                 --budget <B>            Budget fixe de transitions P_F + P_B (défaut : 120)\n\
-                 --max-forward <N>       Longueur max d'une marche avant (défaut : 24)\n\
+                 --budget <B>            Budget fixe de transitions P_F + P_B (défaut : 240)\n\
+                 --max-forward <N>       Longueur max d'une marche avant (défaut : 40)\n\
                  --max-modes <K>         Nombre max de bassins causaux archivés (défaut : 4)\n\
                  --max-nodes <N>         Borne V_max du graphe d'hypothèse (défaut : auto)\n\
                  --max-rules <N>         Borne R_max sur les règles (défaut : 3)\n\
@@ -3979,6 +4432,7 @@ struct TrainCliArgs {
     num_layers: usize,
     lr: f64,
     max_traj_steps: usize,
+    start_difficulty: u8,
     max_difficulty: u8,
     eval_samples: usize,
     eval_budget: usize,
@@ -3996,6 +4450,7 @@ impl Default for TrainCliArgs {
             num_layers: 3,
             lr: 3e-3,
             max_traj_steps: 44,
+            start_difficulty: 0,
             max_difficulty: 3,
             eval_samples: 6,
             eval_budget: 240,
@@ -4020,6 +4475,13 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
             "--max-traj-steps" => {
                 cli.max_traj_steps = parse_val(next_val(args, &mut i, flag)?, flag)?
             }
+            "--start-difficulty" => {
+                let d: u8 = parse_val(next_val(args, &mut i, flag)?, flag)?;
+                if d > 3 {
+                    return Err("--start-difficulty doit être compris entre 0 et 3".into());
+                }
+                cli.start_difficulty = d;
+            }
             "--max-difficulty" => {
                 let d: u8 = parse_val(next_val(args, &mut i, flag)?, flag)?;
                 if d > 3 {
@@ -4041,6 +4503,9 @@ fn parse_train_args(args: &[String]) -> Result<TrainCliArgs, String> {
     }
     if cli.steps == 0 || cli.batch_size == 0 {
         return Err("--steps et --batch-size doivent être >= 1".into());
+    }
+    if cli.start_difficulty > cli.max_difficulty {
+        return Err("--start-difficulty ne peut pas dépasser --max-difficulty".into());
     }
     Ok(cli)
 }
@@ -4075,12 +4540,20 @@ fn run_train(args: &[String]) -> Result<(), String> {
         );
         (bb, 0)
     };
-    let stage_horizon = |diff: u8, cap: usize| (24 + 6 * usize::from(diff)).min(cap.max(14));
+    let stage_horizon = |diff: u8, cap: usize| (24 + 6 * usize::from(diff)).min(cap.max(18));
+    let stage_bounds = |diff: u8| -> (u8, usize) {
+        match diff {
+            0 => (1, 5),
+            1 => (1, 5),
+            _ => (2, 10),
+        }
+    };
+    let (init_rels, init_max_nodes) = stage_bounds(0);
     let synth_cfg = SynthConfig {
         difficulty: 0,
-        num_struct_rels: if cli.max_difficulty == 0 { 1 } else { 2 },
-        min_effect_nodes: 2,
-        max_effect_nodes: if cli.max_difficulty == 0 { 4 } else { 10 },
+        num_struct_rels: init_rels,
+        min_effect_nodes: 3,
+        max_effect_nodes: init_max_nodes,
         ..SynthConfig::default()
     };
     let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
@@ -4093,17 +4566,37 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 48, 96, cli.seed ^ 0x1234_5678);
     let mut last_loss = 0.0;
     let mut last_log_phi = 0.0;
-    let mut current_diff = 0u8;
-    let stages = usize::from(cli.max_difficulty) + 1;
+    let mut current_diff = cli.start_difficulty;
+    let (init_rels, init_max_nodes) = stage_bounds(current_diff);
+    let synth_cfg = SynthConfig {
+        difficulty: current_diff,
+        num_struct_rels: init_rels,
+        min_effect_nodes: 3,
+        max_effect_nodes: init_max_nodes,
+        ..SynthConfig::default()
+    };
+    let mut synth = PtgrsSynthesizer::new(synth_cfg, cli.seed ^ 0xA5A5_5A5A)
+        .map_err(|e| e.to_string())?;
+    let train_cfg = SubTbTrainConfig {
+        learning_rate: cli.lr,
+        max_trajectory_steps: stage_horizon(current_diff, cli.max_traj_steps),
+        ..SubTbTrainConfig::default()
+    };
+    let mut trainer = SubTbTrainer::new(&backbone, train_cfg, 48, 96, cli.seed ^ 0x1234_5678);
+    trainer.set_difficulty(current_diff);
+    let mut last_loss = 0.0;
+    let mut last_log_phi = 0.0;
+    let stages = usize::from(cli.max_difficulty - cli.start_difficulty) + 1;
     let min_stage_steps = (cli.steps / (stages * 2)).max(20);
     let max_stage_steps = (cli.steps / stages).max(30);
     let mut steps_in_stage = 0usize;
     let mut ema_res: Option<f64> = None;
     println!(
-        "Démarrage training FL-SubTB + LS-GFN pur : {} pas, batch={}, H_0={}, curriculum 0..={}",
+        "Démarrage training FL-SubTB + LS-GFN (phi# G^D^P) : {} pas, batch={}, H_0={}, curriculum {}..={}",
         cli.steps,
         cli.batch_size,
-        stage_horizon(0, cli.max_traj_steps),
+        stage_horizon(current_diff, cli.max_traj_steps),
+        cli.start_difficulty,
         cli.max_difficulty
     );
     for step in 0..cli.steps {
@@ -4129,7 +4622,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
             && (step_num == 1 || step_num % cli.log_every == 0 || step_num == cli.steps)
         {
             println!(
-                "  pas {:>4}/{} | diff={} | loss={:>7.3} | phi={:>7.2} (best={:>6.2}) | res={:>4.2} (ema={:>4.2}, R0={}/{}) | |g|={:>5.2} | c_rep={} (b={})",
+                "  pas {:>4}/{} | diff={} | loss={:>7.3} | phi={:>7.2} (best={:>6.2}) | res={:>4.2} (ema={:>4.2}, R0={}/{}) | |g|={:>5.2} | c_rep={} (conc={}, p={}, b={})",
                 step_num,
                 cli.steps,
                 current_diff,
@@ -4141,7 +4634,9 @@ fn run_train(args: &[String]) -> Result<(), String> {
                 metrics.exact_trajectories,
                 metrics.trajectories_used,
                 metrics.grad_norm,
-                trainer.causal_replay_len(), 
+                trainer.causal_replay_len(),
+                trainer.concrete_causal_replay_len(),
+                trainer.poly_causal_replay_len(),
                 trainer.bridge_replay_len(),
             );
         }
@@ -4154,7 +4649,9 @@ fn run_train(args: &[String]) -> Result<(), String> {
                     "patience maximale"
                 };
                 current_diff += 1;
-                synth.set_difficulty(current_diff);
+                trainer.set_difficulty(current_diff);
+                let (next_rels, next_max_nodes) = stage_bounds(current_diff);
+                synth.set_stage(current_diff, next_rels, next_max_nodes);
                 let next_h = stage_horizon(current_diff, cli.max_traj_steps);
                 trainer.set_max_trajectory_steps(next_h);
                 steps_in_stage = 0;
@@ -4196,11 +4693,16 @@ fn run_offline_validation(
     eval_budget: usize,
     seed: u64,
 ) -> Result<(), String> {
+    let (eval_rels, eval_max_nodes) = match difficulty {
+        0 => (1, 5),
+        1 => (1, 5),
+        _ => (2, 10),
+    };
     let eval_synth_cfg = SynthConfig {
         difficulty,
-        num_struct_rels: if difficulty == 0 { 1 } else { 2 },
-        min_effect_nodes: 2,
-        max_effect_nodes: if difficulty == 0 { 4 } else { 10 },
+        num_struct_rels: eval_rels,
+        min_effect_nodes: 3,
+        max_effect_nodes: eval_max_nodes,
         ..SynthConfig::default()
     };
     let mut eval_synth = PtgrsSynthesizer::new(eval_synth_cfg, seed).map_err(|e| e.to_string())?;
@@ -4215,7 +4717,10 @@ fn run_offline_validation(
     let mut exact_hits = 0usize;
     let mut sum_res_ratio = 0.0;
     let mut sum_phi_gap = 0.0;
-    println!("\nValidation hors-ligne ({} tâches PTGRS inédites) :", eval_batch.len());
+    println!(
+        "\nValidation hors-ligne ({} tâches PTGRS inédites) :",
+        eval_batch.len()
+    );
     for (idx, sample) in eval_batch.iter().enumerate() {
         let base_res = evaluate_phi_sharp(
             &HypothesisGraph::new(sample.training.recommended_graph_cfg.clone()),
@@ -4243,7 +4748,7 @@ fn run_offline_validation(
             sum_res_ratio += ratio;
             sum_phi_gap += phi_gap;
             println!(
-                "  #{:<2} {:<20?} | |E|={:<2} | R_0={:>5.2} -> R*={:>5.2} | log_phi*={:>7.3} (H_true={:>7.3}) | modes={}",
+                "  #{:<2} {:<20?} | |E|={:<2} | R_0={:>5.2} -> R*={:>5.2} | log_phi*={:>7.3} (H_true={:>7.3}) | G={:.2} D={:.2} P={:.2} | modes={}",
                 idx + 1,
                 sample.archetype,
                 sample.training.effect.node_count(),
@@ -4251,6 +4756,9 @@ fn run_offline_validation(
                 best.report.residual.norm,
                 best.report.log_phi_sharp,
                 sample.hidden_report.log_phi_sharp,
+                best.report.generativity,
+                best.report.discrimination,
+                best.report.projection,
                 res.modes.len()
             );
         }
@@ -4347,17 +4855,18 @@ fn run_ask(args: &[String]) -> Result<(), String> {
         .ok_or("Option requise manquante : --file <PATH>")?;
     let mut loaded =
         load_phis(&model_path).map_err(|e| format!("Chargement {:?} : {e}", model_path))?;
-    let raw_bytes =
-        fs::read(&file_path).map_err(|e| format!("Lecture {:?} : {e}", file_path))?;
+    let raw_bytes = fs::read(&file_path).map_err(|e| format!("Lecture {:?} : {e}", file_path))?;
     if raw_bytes.is_empty() {
         return Err(format!("Le fichier {:?} est vide (0 octet)", file_path));
     }
     let obs = ObservationGraph::from_bytes(&raw_bytes);
     let alphabet = obs.alphabet();
-    let max_nodes = cli.max_nodes.unwrap_or_else(|| (obs.node_count() + 6).max(12));
+    let max_nodes = cli
+        .max_nodes
+        .unwrap_or_else(|| (obs.node_count() * 2 + 6).max(14));
     let max_edges = cli
         .max_edges
-        .unwrap_or_else(|| (obs.edge_count() + obs.node_count() + 14).max(20));
+        .unwrap_or_else(|| (obs.edge_count() * 2 + obs.node_count() + 16).max(24));
     let graph_cfg = GraphConfig::new(
         alphabet.clone(),
         cli.num_struct_rels.max(1),
@@ -4495,15 +5004,20 @@ fn print_archived_mode(rank: usize, weight: f64, mode: &ArchivedMode, show_trace
     let rep = &mode.report;
     println!("\n--- Bassin #{rank} (poids={:.1}%) ---", weight * 100.0);
     println!(
-        "  phi_sharp : log={:.3} (val={:.4e}) | résidu ||R||={:.2}{} | mask={:.2} ({} tests) | ablation={:.2} | |H|={:.2}",
+        "  phi_sharp : log={:.3} (val={:.4e}) | résidu ||R||={:.2} (r={:.2}){} | S_int={:.2} [G={:.2}, D={:.2}, P={:.2} (loc={:.2}, tr={:.2}, {} tests)] | pureté={:.2}",
         rep.log_phi_sharp,
         rep.phi_sharp,
         rep.residual.norm,
+        rep.normalized_residual,
         if rep.residual.is_zero() { " [EXACT]" } else { "" },
-        rep.mask_score,
-        rep.masks_tested,
-        rep.ablation_score,
-        rep.structural_complexity
+        rep.integrated_score,
+        rep.generativity,
+        rep.discrimination,
+        rep.projection,
+        rep.proj_local,
+        rep.proj_transport,
+        rep.proj_tests,
+        rep.active_purity
     );
     println!(
         "  Exécution : {:?} en {} pas | E_hat={} nœuds, {} arêtes ({})",
@@ -4654,11 +5168,9 @@ use crate::hypothesis_graph::{
     ForwardMask, GraphConfig, HypothesisGraph, NodeId, NodeKind,
 };
 use crate::projector::{
-    ObservationGraph, ProjectionOutcome, ResidualGraph, project_and_residual,
+    ObservationGraph, ProjectionOutcome, ResidualGraph, TerminationReason, project_and_residual,
 };
-use crate::refutation::{
-    RefutationConfig, RefutationReport, RuleStatus, evaluate_phi_sharp,
-};
+use crate::refutation::{RefutationConfig, RefutationReport, RuleStatus, evaluate_phi_sharp};
 #[derive(Clone, Debug)]
 struct SplitMix64(u64);
 impl SplitMix64 {
@@ -4683,10 +5195,7 @@ fn sample_softmax(logits: &[f64], temperature: f64, rng: &mut SplitMix64) -> usi
         return 0;
     }
     let temp = temperature.max(1e-6);
-    let max_val = logits
-        .iter()
-        .copied()
-        .fold(f64::NEG_INFINITY, f64::max);
+    let max_val = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let mut weights = Vec::with_capacity(logits.len());
     let mut sum = 0.0;
     for &l in logits {
@@ -4768,10 +5277,12 @@ impl CanonicalCache {
         }
         self.stats.refutation_misses += 1;
         let report = evaluate_phi_sharp(h, obs, ref_cfg);
-        self.residuals.entry(key.clone()).or_insert_with(|| CachedResidualEntry {
-            outcome: report.outcome.clone(),
-            residual: report.residual.clone(),
-        });
+        self.residuals
+            .entry(key.clone())
+            .or_insert_with(|| CachedResidualEntry {
+                outcome: report.outcome.clone(),
+                residual: report.residual.clone(),
+            });
         self.refutations.insert(key.clone(), report.clone());
         report
     }
@@ -5240,9 +5751,9 @@ impl AbductivePolicy for ResidualGuidedHeuristicPolicy {
             .iter()
             .map(|action| match *action {
                 ForwardAction::Stop => {
-                    if residual.is_zero() {
+                    if residual.is_zero() && residual.summary.generativity > 0.20 {
                         6.0
-                    } else if residual.norm < 2.0 {
+                    } else if residual.norm < 2.0 && residual.summary.generativity > 0.20 {
                         1.5
                     } else {
                         -2.0
@@ -5332,7 +5843,7 @@ impl Default for AskConfig {
             max_forward_run: 24,
             min_backtrack_steps: 2,
             max_backtrack_steps: 12,
-            residual_backtrack_scale: 4.0,
+            residual_backtrack_scale: 0.5,
             forward_temperature: 1.0,
             backward_temperature: 1.0,
             max_modes: 4,
@@ -5409,7 +5920,7 @@ impl AskController {
                     cache.get_or_compute_residual(&state, &key, obs, self.cfg.refutation_cfg);
                 if !state.is_initial()
                     && residual.is_zero()
-                    && residual.summary.exec_steps > 0
+                    && residual.summary.generativity > 0.20
                     && !residual.summary.exec_warning
                 {
                     let report = cache.get_or_compute_refutation(
@@ -5418,7 +5929,7 @@ impl AskController {
                         obs,
                         self.cfg.refutation_cfg,
                     );
-                    if report.log_phi_sharp > 0.0 {
+                    if report.log_phi_sharp > 0.5 {
                         archive.consider(state.clone(), key.clone(), trajectory.clone(), report);
                         if state.is_legal_forward(&ForwardAction::Stop) {
                             let stop_action = ForwardAction::Stop;
@@ -5439,7 +5950,7 @@ impl AskController {
                 }
                 let logits = policy.score_forward(&state, obs, &residual, &masked);
                 debug_assert_eq!(logits.len(), masked.legal_actions.len());
-                let eff_temp = if anchor_state.is_some() {
+                let eff_temp = if anchor_phi > 0.5 {
                     (self.cfg.forward_temperature * 0.75).max(0.45)
                 } else {
                     self.cfg.forward_temperature
@@ -5457,7 +5968,7 @@ impl AskController {
                     break;
                 }
             }
-            let (eval_residual_norm, eval_phi, eval_is_verbatim, eval_graph_opt) =
+            let (eval_norm_res, eval_phi, eval_is_verbatim, eval_fires, eval_graph_opt) =
                 if !state.is_initial() {
                     let eval_graph = if state.is_stopped() {
                         state
@@ -5473,9 +5984,14 @@ impl AskController {
                         obs,
                         self.cfg.refutation_cfg,
                     );
-                    let norm = report.residual.norm;
+                    let norm_res = report.normalized_residual;
                     let phi = report.log_phi_sharp;
-                    let is_verb = report.residual.is_zero() && report.mask_score <= 1e-6;
+                    let fires = report.outcome.termination == TerminationReason::NormalForm
+                        && report.outcome.steps_executed > 0
+                        && report.necessary_rule_count() > 0;
+                    let is_verb = report.residual.is_zero()
+                        && report.generativity <= 1e-6
+                        && eval_graph.var_count() == 0;
                     stats.parasitic_patterns_learned +=
                         nogoods.record_from_refutation(&eval_graph, &report);
                     if state.is_stopped() {
@@ -5484,30 +6000,20 @@ impl AskController {
                     if hit_dead_end {
                         nogoods.mark_dead_state(eval_key.clone());
                     }
-                    archive.consider(
-                        eval_graph.clone(),
-                        eval_key,
-                        trajectory.clone(),
-                        report,
-                    );
+                    archive.consider(eval_graph.clone(), eval_key, trajectory.clone(), report);
                     stats.cycles_completed += 1;
-                    (norm, phi, is_verb, Some(eval_graph))
+                    (norm_res, phi, is_verb, fires, Some(eval_graph))
                 } else {
                     if hit_dead_end {
                         break;
                     }
-                    (
-                        self.cfg.residual_backtrack_scale,
-                        f64::NEG_INFINITY,
-                        false,
-                        None,
-                    )
+                    (1.0, f64::NEG_INFINITY, false, false, None)
                 };
             if let Some(target_modes) = self.cfg.early_stop_after_modes {
                 let perfect_modes = archive
                     .modes()
                     .iter()
-                    .filter(|m| m.report.residual.is_zero() && m.report.log_phi_sharp > 0.0)
+                    .filter(|m| m.report.residual.is_zero() && m.report.log_phi_sharp > 0.5)
                     .count();
                 if perfect_modes >= target_modes {
                     break;
@@ -5522,17 +6028,15 @@ impl AskController {
                 anchor_state = None;
                 anchor_traj.clear();
                 anchor_phi = f64::NEG_INFINITY;
+                anchor_fires = false;
                 stagnant_cycles = 0;
+                cycles_on_anchor = 0;
                 stats.full_restarts += 1;
                 continue;
             }
             if let Some(eg) = eval_graph_opt {
-                let eval_fires = archive
-                    .modes()
-                    .iter()
-                    .find(|m| m.graph == eg)
-                    .is_some_and(|m| m.report.outcome.steps_executed > 0);
                 cycles_on_anchor += 1;
+                let meaningful_gain = eval_phi > anchor_phi + 0.15;
                 if eval_phi > anchor_phi + 1e-9 {
                     anchor_state = Some(eg);
                     anchor_traj = trajectory.clone();
@@ -5541,12 +6045,18 @@ impl AskController {
                     }
                     anchor_phi = eval_phi;
                     anchor_fires = eval_fires;
-                    stagnant_cycles = 0;
+                    if meaningful_gain {
+                        stagnant_cycles = 0;
+                    } else {
+                        stagnant_cycles += 1;
+                    }
                 } else {
                     stagnant_cycles += 1;
                 }
-                let dead_anchor = !anchor_fires && cycles_on_anchor >= 2;
-                if stagnant_cycles >= 4 || dead_anchor {
+                let solved_here = eval_norm_res <= 1e-9 && eval_phi > 0.5;
+                let dead_anchor = (!anchor_fires && cycles_on_anchor >= 3)
+                    || (anchor_phi <= 0.0 && cycles_on_anchor >= 4);
+                if stagnant_cycles >= 3 || dead_anchor || (solved_here && cycles_on_anchor >= 2) {
                     state = HypothesisGraph::new(graph_cfg.clone());
                     trajectory.clear();
                     anchor_state = None;
@@ -5566,12 +6076,17 @@ impl AskController {
                 }
             }
             let base_back = self
-                .compute_backtrack_depth(eval_residual_norm, &state, hit_dead_end)
+                .compute_backtrack_depth(eval_norm_res, &state, hit_dead_end)
                 .min(self.cfg.max_backtrack_steps.max(1));
-            let target_back = match stagnant_cycles {
-                0 => base_back.min(3).max(2),
-                1 => base_back.min(5).max(3),
-                _ => base_back.max(4),
+            let target_back = if eval_norm_res > 0.0 && eval_norm_res <= 0.25 && stagnant_cycles == 0
+            {
+                if state.is_stopped() { 2 } else { 1 }
+            } else {
+                match stagnant_cycles {
+                    0 => base_back.min(3).max(2),
+                    1 => base_back.min(5).max(3),
+                    _ => base_back.max(4),
+                }
             }
             .min(state.potential().saturating_sub(1).max(1));
             let mut stepped_back = 0usize;
@@ -5603,6 +6118,14 @@ impl AskController {
                 stats.steps_used += 1;
                 stats.backward_steps += 1;
                 stepped_back += 1;
+                if !state.is_stopped() && !state.is_initial() && !matches!(action, BackwardAction::UnStop) {
+                    let key = state.canonical_key();
+                    let (_, res) =
+                        cache.get_or_compute_residual(&state, &key, obs, self.cfg.refutation_cfg);
+                    if res.is_zero() && res.summary.generativity > 0.20 && !res.summary.exec_warning {
+                        break;
+                    }
+                }
             }
             if state.is_initial() {
                 stats.full_restarts += 1;
@@ -5640,7 +6163,7 @@ impl AskController {
     }
     fn compute_backtrack_depth(
         &self,
-        residual_norm: f64,
+        normalized_residual: f64,
         state: &HypothesisGraph,
         hit_dead_end: bool,
     ) -> usize {
@@ -5652,7 +6175,7 @@ impl AskController {
             return self.cfg.max_backtrack_steps.min(max_possible).max(1);
         }
         let scale = self.cfg.residual_backtrack_scale.max(1e-6);
-        let ratio = (residual_norm / (residual_norm + scale)).clamp(0.0, 1.0);
+        let ratio = (normalized_residual / (normalized_residual + scale)).clamp(0.0, 1.0);
         let span = self
             .cfg
             .max_backtrack_steps
@@ -5972,6 +6495,18 @@ impl ObservationGraph {
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ElementProvenance {
+    Seed,
+    RuleConc {
+        rule_node: NodeId,
+    },
+    RuleVar {
+        rule_node: NodeId,
+        var_class: usize,
+        rhs_copies: usize,
+    },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum PatternAtom {
     Conc(SymbolId),
     Var(usize),
@@ -6025,6 +6560,11 @@ pub enum TerminationReason {
 pub struct ProjectionOutcome {
     pub predicted: ObservationGraph,
     pub node_origin_from_rule: Vec<bool>,
+    pub node_provenance: Vec<ElementProvenance>,
+    pub edge_provenance: BTreeMap<ObsEdge, ElementProvenance>,
+    pub rule_fire_counts: BTreeMap<NodeId, usize>,
+    pub var_distinct_bindings: BTreeMap<(NodeId, usize), BTreeSet<SymbolId>>,
+    pub active_rule_nodes: BTreeSet<NodeId>,
     pub steps_executed: usize,
     pub skipped_rules: usize,
     pub termination: TerminationReason,
@@ -6099,8 +6639,33 @@ fn is_pattern_connected(num_nodes: usize, edges: &[ObsEdge]) -> bool {
     visited == num_nodes
 }
 impl CompiledPtgrs {
+    #[inline]
+    pub fn seed(&self) -> &ObservationGraph {
+        &self.seed
+    }
     pub fn has_compiled_rule(&self, rule_id: NodeId) -> bool {
         self.rules.iter().any(|r| r.rule_node == rule_id)
+    }
+    #[inline]
+    pub fn compiled_rule_count(&self) -> usize {
+        self.rules.len()
+    }
+    pub fn has_any_var_rule(&self) -> bool {
+        self.rules.iter().any(|r| !r.rhs_var_positions.is_empty())
+    }
+    pub fn concrete_symbols(&self) -> BTreeSet<SymbolId> {
+        let mut syms = BTreeSet::new();
+        for &s in &self.seed.nodes {
+            syms.insert(s);
+        }
+        for rule in &self.rules {
+            for &atom in rule.lhs.atoms.iter().chain(rule.rhs.atoms.iter()) {
+                if let PatternAtom::Conc(c) = atom {
+                    syms.insert(c);
+                }
+            }
+        }
+        syms
     }
     pub fn compile(h: &HypothesisGraph) -> Self {
         let n = h.node_count();
@@ -6267,12 +6832,69 @@ impl CompiledPtgrs {
         }
     }
     pub fn execute(&self, cfg: ProjectorConfig) -> ProjectionOutcome {
-        let mut host = self.seed.clone();
+        self.execute_internal(&self.seed, None, cfg)
+    }
+    pub fn execute_with_seed(
+        &self,
+        custom_seed: &ObservationGraph,
+        cfg: ProjectorConfig,
+    ) -> ProjectionOutcome {
+        self.execute_internal(custom_seed, None, cfg)
+    }
+    pub fn execute_without_rule(
+        &self,
+        drop_rule: NodeId,
+        cfg: ProjectorConfig,
+    ) -> ProjectionOutcome {
+        self.execute_internal(&self.seed, Some(drop_rule), cfg)
+    }
+    pub fn execute_seed_only(&self) -> ProjectionOutcome {
+        let n = self.seed.node_count();
+        let edge_provenance = self
+            .seed
+            .edges
+            .iter()
+            .map(|&e| (e, ElementProvenance::Seed))
+            .collect();
+        ProjectionOutcome {
+            predicted: self.seed.clone(),
+            node_origin_from_rule: vec![false; n],
+            node_provenance: vec![ElementProvenance::Seed; n],
+            edge_provenance,
+            rule_fire_counts: BTreeMap::new(),
+            var_distinct_bindings: BTreeMap::new(),
+            active_rule_nodes: BTreeSet::new(),
+            steps_executed: 0,
+            skipped_rules: self.skipped_rules,
+            termination: TerminationReason::NormalForm,
+        }
+    }
+    fn execute_internal(
+        &self,
+        custom_seed: &ObservationGraph,
+        drop_rule: Option<NodeId>,
+        cfg: ProjectorConfig,
+    ) -> ProjectionOutcome {
+        let mut host = custom_seed.clone();
         let mut node_origin_from_rule = vec![false; host.node_count()];
+        let mut node_provenance = vec![ElementProvenance::Seed; host.node_count()];
+        let mut edge_provenance: BTreeMap<ObsEdge, ElementProvenance> = host
+            .edges
+            .iter()
+            .map(|&e| (e, ElementProvenance::Seed))
+            .collect();
+        let mut rule_fire_counts: BTreeMap<NodeId, usize> = BTreeMap::new();
+        let mut var_distinct_bindings: BTreeMap<(NodeId, usize), BTreeSet<SymbolId>> =
+            BTreeMap::new();
         if host.node_count() > cfg.max_nodes {
             return ProjectionOutcome {
                 predicted: host,
                 node_origin_from_rule,
+                node_provenance,
+                edge_provenance,
+                rule_fire_counts,
+                var_distinct_bindings,
+                active_rule_nodes: BTreeSet::new(),
                 steps_executed: 0,
                 skipped_rules: self.skipped_rules,
                 termination: TerminationReason::MaxNodesReached,
@@ -6286,37 +6908,74 @@ impl CompiledPtgrs {
         while steps < cfg.max_steps {
             let mut applied = false;
             for rule in &self.rules {
+                if drop_rule == Some(rule.rule_node) {
+                    continue;
+                }
                 if let Some((mapping, bindings)) = find_first_match(&host, &rule.lhs) {
                     let projected_size =
                         host.node_count() - rule.lhs.atoms.len() + rule.rhs.atoms.len();
                     if projected_size > cfg.max_nodes {
+                        let active_rule_nodes = rule_fire_counts.keys().copied().collect();
                         return ProjectionOutcome {
                             predicted: host,
                             node_origin_from_rule,
+                            node_provenance,
+                            edge_provenance,
+                            rule_fire_counts,
+                            var_distinct_bindings,
+                            active_rule_nodes,
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::MaxNodesReached,
                         };
                     }
-                    let (next_host, next_origins) =
-                        apply_rewrite(&host, &node_origin_from_rule, rule, &mapping, &bindings);
+                    let (next_host, next_origins, next_node_prov, next_edge_prov) = apply_rewrite(
+                        &host,
+                        &node_origin_from_rule,
+                        &node_provenance,
+                        &edge_provenance,
+                        rule,
+                        &mapping,
+                        &bindings,
+                    );
                     if next_host.edge_count() > cfg.max_edges {
+                        let active_rule_nodes = rule_fire_counts.keys().copied().collect();
                         return ProjectionOutcome {
                             predicted: host,
                             node_origin_from_rule,
+                            node_provenance,
+                            edge_provenance,
+                            rule_fire_counts,
+                            var_distinct_bindings,
+                            active_rule_nodes,
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::MaxEdgesReached,
                         };
                     }
+                    *rule_fire_counts.entry(rule.rule_node).or_insert(0) += 1;
+                    for (&cid, &sym) in &bindings {
+                        var_distinct_bindings
+                            .entry((rule.rule_node, cid))
+                            .or_default()
+                            .insert(sym);
+                    }
                     host = next_host;
                     node_origin_from_rule = next_origins;
+                    node_provenance = next_node_prov;
+                    edge_provenance = next_edge_prov;
                     steps += 1;
                     applied = true;
                     if cfg.stop_on_cycle && !visited.insert(host.clone()) {
+                        let active_rule_nodes = rule_fire_counts.keys().copied().collect();
                         return ProjectionOutcome {
                             predicted: host,
                             node_origin_from_rule,
+                            node_provenance,
+                            edge_provenance,
+                            rule_fire_counts,
+                            var_distinct_bindings,
+                            active_rule_nodes,
                             steps_executed: steps,
                             skipped_rules: self.skipped_rules,
                             termination: TerminationReason::CycleDetected,
@@ -6326,18 +6985,30 @@ impl CompiledPtgrs {
                 }
             }
             if !applied {
+                let active_rule_nodes = rule_fire_counts.keys().copied().collect();
                 return ProjectionOutcome {
                     predicted: host,
                     node_origin_from_rule,
+                    node_provenance,
+                    edge_provenance,
+                    rule_fire_counts,
+                    var_distinct_bindings,
+                    active_rule_nodes,
                     steps_executed: steps,
                     skipped_rules: self.skipped_rules,
                     termination: TerminationReason::NormalForm,
                 };
             }
         }
+        let active_rule_nodes = rule_fire_counts.keys().copied().collect();
         ProjectionOutcome {
             predicted: host,
             node_origin_from_rule,
+            node_provenance,
+            edge_provenance,
+            rule_fire_counts,
+            var_distinct_bindings,
+            active_rule_nodes,
             steps_executed: steps,
             skipped_rules: self.skipped_rules,
             termination: TerminationReason::MaxStepsReached,
@@ -6440,13 +7111,21 @@ fn backtrack_match(
     }
     false
 }
+#[allow(clippy::type_complexity)]
 fn apply_rewrite(
     host: &ObservationGraph,
     origins: &[bool],
+    node_prov: &[ElementProvenance],
+    edge_prov: &BTreeMap<ObsEdge, ElementProvenance>,
     rule: &CompiledRule,
     mapping: &[NodeId],
     bindings: &BTreeMap<usize, SymbolId>,
-) -> (ObservationGraph, Vec<bool>) {
+) -> (
+    ObservationGraph,
+    Vec<bool>,
+    Vec<ElementProvenance>,
+    BTreeMap<ObsEdge, ElementProvenance>,
+) {
     let n = host.node_count();
     let mut host_to_lhs: Vec<Option<usize>> = vec![None; n];
     for (lhs_idx, &h_node) in mapping.iter().enumerate() {
@@ -6455,35 +7134,72 @@ fn apply_rewrite(
     let cap = n - mapping.len() + rule.rhs.atoms.len();
     let mut new_nodes: Vec<SymbolId> = Vec::with_capacity(cap);
     let mut new_origins: Vec<bool> = Vec::with_capacity(cap);
+    let mut new_node_prov: Vec<ElementProvenance> = Vec::with_capacity(cap);
     let mut old_to_new: Vec<Option<NodeId>> = vec![None; n];
     for (h_node, &sym) in host.nodes.iter().enumerate() {
         if host_to_lhs[h_node].is_none() {
             old_to_new[h_node] = Some(new_nodes.len());
             new_nodes.push(sym);
             new_origins.push(origins[h_node]);
+            new_node_prov.push(node_prov[h_node]);
         }
     }
     let rhs_offset = new_nodes.len();
     for atom in &rule.rhs.atoms {
-        let sym = match *atom {
-            PatternAtom::Conc(c) => c,
-            PatternAtom::Var(cid) => bindings[&cid],
-        };
-        new_nodes.push(sym);
-        new_origins.push(true);
+        match *atom {
+            PatternAtom::Conc(c) => {
+                new_nodes.push(c);
+                new_origins.push(true);
+                new_node_prov.push(ElementProvenance::RuleConc {
+                    rule_node: rule.rule_node,
+                });
+            }
+            PatternAtom::Var(cid) => {
+                let rhs_copies = rule.rhs_var_positions.get(&cid).map_or(1, Vec::len);
+                new_nodes.push(bindings[&cid]);
+                new_origins.push(true);
+                new_node_prov.push(ElementProvenance::RuleVar {
+                    rule_node: rule.rule_node,
+                    var_class: cid,
+                    rhs_copies,
+                });
+            }
+        }
     }
     let mut new_edges: BTreeSet<ObsEdge> = BTreeSet::new();
+    let mut new_edge_prov: BTreeMap<ObsEdge, ElementProvenance> = BTreeMap::new();
     for e in &rule.rhs.edges {
-        new_edges.insert(ObsEdge::new(rhs_offset + e.src, rhs_offset + e.dst, e.rel));
+        let ne = ObsEdge::new(rhs_offset + e.src, rhs_offset + e.dst, e.rel);
+        let prov = match (rule.rhs.atoms[e.src], rule.rhs.atoms[e.dst]) {
+            (PatternAtom::Var(cid), _) | (_, PatternAtom::Var(cid)) => {
+                let rhs_copies = rule.rhs_var_positions.get(&cid).map_or(1, Vec::len);
+                ElementProvenance::RuleVar {
+                    rule_node: rule.rule_node,
+                    var_class: cid,
+                    rhs_copies,
+                }
+            }
+            _ => ElementProvenance::RuleConc {
+                rule_node: rule.rule_node,
+            },
+        };
+        new_edges.insert(ne);
+        new_edge_prov.insert(ne, prov);
     }
     let lhs_entry_set: BTreeSet<usize> = rule.lhs.entries.iter().copied().collect();
     let lhs_exit_set: BTreeSet<usize> = rule.lhs.exits.iter().copied().collect();
     for &e in &host.edges {
+        let old_p = edge_prov
+            .get(&e)
+            .copied()
+            .unwrap_or(ElementProvenance::Seed);
         match (host_to_lhs[e.src], host_to_lhs[e.dst]) {
             (None, None) => {
                 let ns = old_to_new[e.src].unwrap();
                 let nd = old_to_new[e.dst].unwrap();
-                new_edges.insert(ObsEdge::new(ns, nd, e.rel));
+                let ne = ObsEdge::new(ns, nd, e.rel);
+                new_edges.insert(ne);
+                new_edge_prov.entry(ne).or_insert(old_p);
             }
             (Some(_), Some(_)) => {}
             (None, Some(lhs_idx)) => {
@@ -6493,7 +7209,9 @@ fn apply_rewrite(
                 let ns = old_to_new[e.src].unwrap();
                 let targets = resolve_incoming_targets(rule, lhs_idx, &lhs_entry_set);
                 for &rhs_idx in targets {
-                    new_edges.insert(ObsEdge::new(ns, rhs_offset + rhs_idx, e.rel));
+                    let ne = ObsEdge::new(ns, rhs_offset + rhs_idx, e.rel);
+                    new_edges.insert(ne);
+                    new_edge_prov.entry(ne).or_insert(old_p);
                 }
             }
             (Some(lhs_idx), None) => {
@@ -6503,7 +7221,9 @@ fn apply_rewrite(
                 let nd = old_to_new[e.dst].unwrap();
                 let sources = resolve_outgoing_sources(rule, lhs_idx, &lhs_exit_set);
                 for &rhs_idx in sources {
-                    new_edges.insert(ObsEdge::new(rhs_offset + rhs_idx, nd, e.rel));
+                    let ne = ObsEdge::new(rhs_offset + rhs_idx, nd, e.rel);
+                    new_edges.insert(ne);
+                    new_edge_prov.entry(ne).or_insert(old_p);
                 }
             }
         }
@@ -6514,6 +7234,8 @@ fn apply_rewrite(
             edges: new_edges,
         },
         new_origins,
+        new_node_prov,
+        new_edge_prov,
     )
 }
 fn resolve_incoming_targets<'a>(
@@ -6601,7 +7323,7 @@ pub struct ResidualEdge {
     pub obs_endpoints: Option<(NodeId, NodeId)>,
     pub pred_endpoints: Option<(NodeId, NodeId)>,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ResidualSummary {
     pub matched_nodes: usize,
     pub missing_nodes: usize,
@@ -6615,6 +7337,12 @@ pub struct ResidualSummary {
     pub rule_generated_nodes: usize,
     pub predicted_nodes: usize,
     pub exec_warning: bool,
+    pub non_normal_term: bool,
+    pub active_rule_count: usize,
+    pub compiled_rule_count: usize,
+    pub r0: f64,
+    pub seed_weight: f64,
+    pub generativity: f64,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResidualGraph {
@@ -6636,6 +7364,102 @@ impl ResidualGraph {
             && self.summary.conflict_edges == 0
     }
 }
+#[inline]
+pub fn obs_weight(obs: &ObservationGraph, weights: ResidualWeights) -> f64 {
+    obs.node_count() as f64 * weights.missing_node + obs.edge_count() as f64 * weights.missing_edge
+}
+#[inline]
+fn provenance_credit(prov: ElementProvenance, outcome: &ProjectionOutcome) -> f64 {
+    match prov {
+        ElementProvenance::Seed => 0.0,
+        ElementProvenance::RuleConc { rule_node } => {
+            let c = outcome.rule_fire_counts.get(&rule_node).copied().unwrap_or(0);
+            if c <= 1 {
+                0.0
+            } else {
+                1.0 - 1.0 / (c as f64)
+            }
+        }
+        ElementProvenance::RuleVar {
+            rule_node,
+            var_class,
+            rhs_copies,
+        } => {
+            let c = outcome.rule_fire_counts.get(&rule_node).copied().unwrap_or(0);
+            if c == 0 {
+                return 0.0;
+            }
+            let u = outcome
+                .var_distinct_bindings
+                .get(&(rule_node, var_class))
+                .map_or(0, BTreeSet::len);
+            if u >= 2 {
+                1.0
+            } else if rhs_copies >= 2 {
+                0.55
+            } else if c >= 2 {
+                1.0 - 1.0 / (c as f64)
+            } else {
+                0.0
+            }
+        }
+    }
+}
+pub fn compute_generativity(
+    outcome: &ProjectionOutcome,
+    residual: &ResidualGraph,
+    r0: f64,
+    seed_weight: f64,
+    weights: ResidualWeights,
+) -> f64 {
+    if r0 <= 1e-12 || outcome.steps_executed == 0 {
+        return 0.0;
+    }
+    let omega_s = if seed_weight <= r0 {
+        1.0
+    } else {
+        (r0 / seed_weight).clamp(0.0, 1.0)
+    };
+    let mut credit_sum = 0.0;
+    for al in &residual.aligned_nodes {
+        if matches!(al.status, NodeAlignmentStatus::Matched(_)) {
+            if let Some(&prov) = outcome.node_provenance.get(al.pred_node) {
+                credit_sum += weights.missing_node * provenance_credit(prov, outcome);
+            }
+        }
+    }
+    for re in &residual.edges {
+        if let (ResidualEdgeKind::Matched(rel), Some((pu, pv))) = (re.kind, re.pred_endpoints) {
+            if let Some(&prov) = outcome.edge_provenance.get(&ObsEdge::new(pu, pv, rel)) {
+                credit_sum += weights.missing_edge * provenance_credit(prov, outcome);
+            }
+        }
+    }
+    (omega_s * (credit_sum / r0)).clamp(0.0, 1.0)
+}
+pub fn populate_residual_summary(
+    residual: &mut ResidualGraph,
+    compiled: &CompiledPtgrs,
+    outcome: &ProjectionOutcome,
+    obs: &ObservationGraph,
+    weights: ResidualWeights,
+) {
+    let r0 = obs_weight(obs, weights);
+    let seed_weight = obs_weight(compiled.seed(), weights);
+    let generativity = compute_generativity(outcome, residual, r0, seed_weight, weights);
+    let non_normal_term = outcome.termination != TerminationReason::NormalForm;
+    residual.summary.exec_steps = outcome.steps_executed;
+    residual.summary.rule_generated_nodes =
+        outcome.node_origin_from_rule.iter().filter(|&&b| b).count();
+    residual.summary.predicted_nodes = outcome.predicted.node_count();
+    residual.summary.exec_warning = outcome.skipped_rules > 0 || non_normal_term;
+    residual.summary.non_normal_term = non_normal_term;
+    residual.summary.active_rule_count = outcome.active_rule_nodes.len();
+    residual.summary.compiled_rule_count = compiled.compiled_rule_count();
+    residual.summary.r0 = r0;
+    residual.summary.seed_weight = seed_weight;
+    residual.summary.generativity = generativity;
+}
 pub fn compute_residual(
     obs: &ObservationGraph,
     pred: &ObservationGraph,
@@ -6650,14 +7474,10 @@ pub fn project_and_residual(
     proj_cfg: ProjectorConfig,
     weights: ResidualWeights,
 ) -> (ProjectionOutcome, ResidualGraph) {
-    let outcome = project(h, proj_cfg);
+    let compiled = CompiledPtgrs::compile(h);
+    let outcome = compiled.execute(proj_cfg);
     let mut residual = compute_residual(obs, &outcome.predicted, weights);
-    residual.summary.exec_steps = outcome.steps_executed;
-    residual.summary.rule_generated_nodes =
-        outcome.node_origin_from_rule.iter().filter(|&&b| b).count();
-    residual.summary.predicted_nodes = outcome.predicted.node_count();
-    residual.summary.exec_warning =
-        outcome.skipped_rules > 0 || outcome.termination != TerminationReason::NormalForm;
+    populate_residual_summary(&mut residual, &compiled, &outcome, obs, weights);
     (outcome, residual)
 }
 fn build_residual_from_mapping(
@@ -7310,15 +8130,11 @@ File: ./src/ptgrs_synth.rs
 #![forbid(unsafe_code)]
 use std::collections::{BTreeMap, BTreeSet};
 use crate::hypothesis_graph::{
-    AddNodeKind, Edge, EdgeKind, ForwardAction, GraphConfig, HypothesisGraph, NodeId, NodeKind,
-    RelId, SymbolId, Block
+    AddNodeKind, Block, Edge, EdgeKind, ForwardAction, GraphConfig, HypothesisGraph, NodeId,
+    NodeKind, RelId, SymbolId,
 };
-use crate::projector::{
-    ObservationGraph, TerminationReason, project,
-};
-use crate::refutation::{
-    RefutationConfig, RefutationReport, RuleStatus, evaluate_phi_sharp,
-};
+use crate::projector::{ObservationGraph, TerminationReason, project};
+use crate::refutation::{RefutationConfig, RefutationReport, RuleStatus, evaluate_phi_sharp};
 #[derive(Clone, Debug)]
 struct SplitMix64(u64);
 impl SplitMix64 {
@@ -7395,7 +8211,7 @@ impl Default for SynthConfig {
         Self {
             alphabet_pool: b"abcdefgh".to_vec(),
             num_struct_rels: 2,
-            min_effect_nodes: 2,
+            min_effect_nodes: 3,
             max_effect_nodes: 12,
             min_rewrite_steps: 1,
             difficulty: 3,
@@ -7559,6 +8375,11 @@ impl PtgrsSynthesizer {
     pub fn set_difficulty(&mut self, difficulty: u8) {
         self.cfg.difficulty = difficulty.min(3);
     }
+    pub fn set_stage(&mut self, difficulty: u8, num_struct_rels: u8, max_effect_nodes: usize) {
+        self.cfg.difficulty = difficulty.min(3);
+        self.cfg.num_struct_rels = num_struct_rels.max(1);
+        self.cfg.max_effect_nodes = max_effect_nodes.max(self.cfg.min_effect_nodes);
+    }
     pub fn next_training_sample(&mut self) -> Option<TrainingSample> {
         self.next_eval_sample().map(|eval| eval.training)
     }
@@ -7705,10 +8526,8 @@ impl PtgrsSynthesizer {
             merged.extend(cause_symbols);
             merged.into_iter().collect()
         };
-        let max_nodes = raw_cause
-            .node_count()
-            .max(effect.node_count() + 1)
-            + self.cfg.headroom_nodes;
+        let max_nodes =
+            raw_cause.node_count().max(effect.node_count() + 1) + self.cfg.headroom_nodes;
         let max_rules = raw_cause.rule_count().max(1) + self.cfg.headroom_rules;
         let max_edges = raw_cause
             .edges()
@@ -7743,7 +8562,7 @@ impl PtgrsSynthesizer {
         if self.cfg.require_beats_verbatim {
             let verbatim = build_verbatim_copy(&effect, recommended_graph_cfg.clone())?;
             let verbatim_report = evaluate_phi_sharp(&verbatim, &effect, self.cfg.refutation_cfg);
-            if hidden_report.log_phi_sharp <= verbatim_report.log_phi_sharp + 1e-6 {
+            if hidden_report.log_phi_sharp <= verbatim_report.log_phi_sharp + 0.1 {
                 self.stats.rejected_not_beating_verbatim += 1;
                 return None;
             }
@@ -7768,22 +8587,38 @@ impl PtgrsSynthesizer {
     }
     fn build_concrete_expansion(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
-        if self.cfg.alphabet_pool.len() < 3 || self.cfg.difficulty == 0 {
+        if self.cfg.alphabet_pool.len() < 3
+            || self.cfg.difficulty == 0
+            || self.cfg.max_effect_nodes < 6
+        {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
             let (sym_a, sym_b) = (syms[0], syms[1]);
-            let max_k = ((self.cfg.max_effect_nodes + 1) / 4).clamp(1, 3);
-            let k = if self.cfg.difficulty == 0 {
-                self.rng.range_usize(1, max_k.min(2))
-            } else {
-                self.rng.range_usize(1, max_k)
-            };
+            let use_separated = self.cfg.max_effect_nodes >= 7 && self.rng.next_bool(1, 2);
             let mut seed_ids = Vec::new();
-            for block in 0..k {
-                if block > 0 {
-                    seed_ids.push(b.add_seed_conc(sym_b)?);
+            if use_separated {
+                let max_k = ((self.cfg.max_effect_nodes + 1) / 4).clamp(2, 3);
+                let k = if self.cfg.difficulty == 0 {
+                    2
+                } else {
+                    self.rng.range_usize(2, max_k)
+                };
+                for block in 0..k {
+                    if block > 0 {
+                        seed_ids.push(b.add_seed_conc(sym_b)?);
+                    }
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
                 }
-                seed_ids.push(b.add_seed_conc(sym_a)?);
-                seed_ids.push(b.add_seed_conc(sym_a)?);
+            } else {
+                let max_seed = ((self.cfg.max_effect_nodes + 1) / 2).clamp(3, 5);
+                let seed_len = if self.cfg.difficulty == 0 {
+                    self.rng.range_usize(3, max_seed.min(4))
+                } else {
+                    self.rng.range_usize(3, max_seed)
+                };
+                for _ in 0..seed_len {
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                }
             }
             b.connect_chain(&seed_ids, 0)?;
             let rule = b.add_rule()?;
@@ -7796,11 +8631,14 @@ impl PtgrsSynthesizer {
             b.connect_chain(&[r0, r1, r2], 0)?;
             return Some(b.finish());
         }
-        if self.cfg.alphabet_pool.len() >= 4 && self.rng.next_bool(1, 2) {
+        if self.cfg.alphabet_pool.len() >= 4
+            && self.cfg.max_effect_nodes >= 6
+            && self.rng.next_bool(1, 2)
+        {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 4)?;
             let (m, s0, s1, s2) = (syms[0], syms[1], syms[2], syms[3]);
-            let max_k = (self.cfg.max_effect_nodes / 3).clamp(1, 4);
-            let min_k = (self.cfg.min_effect_nodes.div_ceil(3)).clamp(1, max_k);
+            let max_k = (self.cfg.max_effect_nodes / 3).clamp(2, 4);
+            let min_k = self.cfg.min_effect_nodes.div_ceil(3).clamp(2, max_k);
             let k = self.rng.range_usize(min_k, max_k);
             let mut seed_ids = Vec::with_capacity(k);
             for _ in 0..k {
@@ -7824,8 +8662,8 @@ impl PtgrsSynthesizer {
             .pick_distinct(&self.cfg.alphabet_pool, if use_len4 { 4 } else { 3 })?;
         let (sym_a, sym_b, sym_c) = (syms[0], syms[1], syms[2]);
         let rhs_len = if use_len4 { 4 } else { 3 };
-        let max_k = (self.cfg.max_effect_nodes / rhs_len).clamp(1, 3);
-        let min_k = self.cfg.min_effect_nodes.div_ceil(rhs_len).clamp(1, max_k);
+        let max_k = (self.cfg.max_effect_nodes / rhs_len).clamp(2, 3);
+        let min_k = self.cfg.min_effect_nodes.div_ceil(rhs_len).clamp(2, max_k);
         let k = self.rng.range_usize(min_k, max_k);
         let mut seed_ids = Vec::with_capacity(2 * k);
         for _ in 0..k {
@@ -7849,6 +8687,28 @@ impl PtgrsSynthesizer {
     }
     fn build_abstract_duplication(&mut self) -> Option<HypothesisGraph> {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
+        if self.cfg.alphabet_pool.len() >= 3
+            && self.cfg.max_effect_nodes >= 5
+            && self.rng.next_bool(3, 4)
+        {
+            let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 3)?;
+            let (sym_a, p1, p2) = (syms[0], syms[1], syms[2]);
+            let s0 = b.add_seed_conc(sym_a)?;
+            let s1 = b.add_seed_conc(p1)?;
+            let s2 = b.add_seed_conc(p2)?;
+            b.connect_chain(&[s0, s1, s2], 0)?;
+            let rule = b.add_rule()?;
+            let la = b.add_rule_conc(rule, true, sym_a)?;
+            let lx = b.add_rule_var(rule, true)?;
+            b.connect_struct(la, lx, 0)?;
+            let rx1 = b.add_rule_var(rule, false)?;
+            let rx2 = b.add_rule_var(rule, false)?;
+            let ra = b.add_rule_conc(rule, false, sym_a)?;
+            b.connect_chain(&[rx1, rx2, ra], 0)?;
+            b.connect_same_as(lx, rx1)?;
+            b.connect_same_as(rx1, rx2)?;
+            return Some(b.finish());
+        }
         let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
         let (sym_a, sym_b) = (syms[0], syms[1]);
         let payload_candidates: Vec<SymbolId> = self
@@ -7856,17 +8716,13 @@ impl PtgrsSynthesizer {
             .alphabet_pool
             .iter()
             .copied()
-            .filter(|&s| s != sym_b)
+            .filter(|&s| s != sym_a && s != sym_b)
             .collect();
         if payload_candidates.is_empty() {
             return None;
         }
         let max_k = (self.cfg.max_effect_nodes / 4).clamp(1, 3);
-        let min_k = if max_k >= 2 && self.cfg.difficulty >= 1 {
-            2
-        } else {
-            1
-        };
+        let min_k = 1;
         let k = self.rng.range_usize(min_k, max_k);
         let payloads = if k <= payload_candidates.len() {
             self.rng.pick_distinct(&payload_candidates, k)?
@@ -8152,25 +9008,46 @@ impl PtgrsSynthesizer {
         Some(b.finish())
     }
     fn build_primitive_rewrite(&mut self) -> Option<HypothesisGraph> {
+        if self.cfg.max_effect_nodes < 3 {
+            return None;
+        }
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 2)?;
         let (sym_a, sym_b) = (syms[0], syms[1]);
-        let max_len = self.cfg.max_effect_nodes.clamp(2, 4);
-        let min_len = self.cfg.min_effect_nodes.clamp(2, max_len);
+        let max_len = self.cfg.max_effect_nodes.clamp(3, 6);
+        let min_len = self.cfg.min_effect_nodes.clamp(3, max_len);
         let target_len = self.rng.range_usize(min_len, max_len);
         let mut seed_ids = Vec::with_capacity(target_len);
+        let mut cascade_rhs = false;
         match target_len {
-            2 => {
-                seed_ids.push(b.add_seed_conc(sym_a)?);
-                seed_ids.push(b.add_seed_conc(sym_a)?);
-            }
             3 => {
-                seed_ids.push(b.add_seed_conc(sym_b)?);
-                seed_ids.push(b.add_seed_conc(sym_a)?);
-                seed_ids.push(b.add_seed_conc(sym_a)?);
+                for _ in 0..3 {
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                }
+                cascade_rhs = true;
+            }
+            4 => {
+                for _ in 0..4 {
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                }
+                cascade_rhs = self.rng.next_bool(1, 2);
+            }
+            5 => {
+                if self.rng.next_bool(1, 2) {
+                    seed_ids.push(b.add_seed_conc(sym_b)?);
+                    for _ in 0..4 {
+                        seed_ids.push(b.add_seed_conc(sym_a)?);
+                    }
+                } else {
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                    seed_ids.push(b.add_seed_conc(sym_b)?);
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                    seed_ids.push(b.add_seed_conc(sym_a)?);
+                }
             }
             _ => {
-                for _ in 0..4 {
+                for _ in 0..6 {
                     seed_ids.push(b.add_seed_conc(sym_a)?);
                 }
             }
@@ -8180,8 +9057,13 @@ impl PtgrsSynthesizer {
         let l0 = b.add_rule_conc(rule, true, sym_a)?;
         let l1 = b.add_rule_conc(rule, true, sym_a)?;
         b.connect_struct(l0, l1, 0)?;
-        let r0 = b.add_rule_conc(rule, false, sym_a)?;
-        let r1 = b.add_rule_conc(rule, false, sym_b)?;
+        let (rhs0, rhs1) = if cascade_rhs {
+            (sym_b, sym_a)
+        } else {
+            (sym_a, sym_b)
+        };
+        let r0 = b.add_rule_conc(rule, false, rhs0)?;
+        let r1 = b.add_rule_conc(rule, false, rhs1)?;
         b.connect_struct(r0, r1, 0)?;
         Some(b.finish())
     }
@@ -8202,9 +9084,9 @@ impl PtgrsSynthesizer {
         let min_len = self.cfg.min_effect_nodes.clamp(2, max_len);
         let target_len = self.rng.range_usize(min_len, max_len);
         let mut seed_ids = Vec::with_capacity(target_len);
+        let picked = self.rng.pick_distinct(&payloads, target_len - 1)?;
         seed_ids.push(b.add_seed_conc(sym_a)?);
-        for _ in 1..target_len {
-            let p = *self.rng.pick(&payloads);
+        for p in picked {
             seed_ids.push(b.add_seed_conc(p)?);
         }
         b.connect_chain(&seed_ids, 0)?;
@@ -8306,102 +9188,48 @@ File: ./src/refutation.rs
 ========================================
 #![forbid(unsafe_code)]
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use crate::hypothesis_graph::{
-    AddNodeKind, Block, Edge, EdgeKind, ForwardAction, HypothesisGraph, NodeId, NodeKind, RelId,
-};
+use crate::hypothesis_graph::{Block, EdgeKind, HypothesisGraph, NodeId, NodeKind};
 use crate::projector::{
-    CompiledPtgrs, ObsEdge, ObservationGraph, ProjectionOutcome, ProjectorConfig, ResidualGraph,
-    ResidualWeights, TerminationReason, compute_residual, project_and_residual,
+    CompiledPtgrs, ElementProvenance, ObsEdge, ObservationGraph, ProjectionOutcome,
+    ProjectorConfig, ResidualGraph, ResidualWeights, TerminationReason, compute_residual,
+    obs_weight, populate_residual_summary,
 };
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ParsimonyWeights {
-    pub conc_node: f64,
-    pub var_node: f64,
-    pub rule_hub: f64,
-    pub membership_edge: f64,
-    pub struct_edge: f64,
-    pub same_as_edge: f64,
-    pub orphan_node: f64,
-    pub skipped_rule: f64,
-}
-impl Default for ParsimonyWeights {
-    fn default() -> Self {
-        Self {
-            conc_node: 1.0,
-            var_node: 0.45,
-            rule_hub: 0.5,
-            membership_edge: 0.2,
-            struct_edge: 0.35,
-            same_as_edge: 0.15,
-            orphan_node: 1.5,
-            skipped_rule: 1.5,
-        }
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RefutationConfig {
     pub alpha: f64,
     pub beta: f64,
-    pub lambda: f64,
-    pub mask_weight: f64,
-    pub ablation_weight: f64,
-    pub parasitic_rule_penalty: f64,
-    pub dead_element_penalty: f64,
+    pub non_generative_penalty: f64,
+    pub max_norm_residual: f64,
+    pub fidelity_slope: f64,
     pub non_normal_penalty: f64,
-    pub max_masks: usize,
-    pub mask_radius: usize,
+    pub dead_structure_penalty: f64,
+    pub unbound_var_penalty: f64,
+    pub skipped_rule_penalty: f64,
+    pub seed_bloat_penalty: f64,
+    pub max_proj_tests: usize,
     pub ablation_epsilon: f64,
-    pub parsimony: ParsimonyWeights,
     pub projector_cfg: ProjectorConfig,
     pub residual_weights: ResidualWeights,
-    pub non_generative_penalty: f64,
 }
 impl Default for RefutationConfig {
     fn default() -> Self {
         Self {
-            alpha: 2.5,
-            beta: 9.0,
-            lambda: 0.15,
-            mask_weight: 0.55,
-            ablation_weight: 0.45,
-            parasitic_rule_penalty: 0.15, 
-            dead_element_penalty: 0.5,    
-            non_normal_penalty: 0.3,      
-            max_masks: 8,
-            mask_radius: 0,
+            alpha: 5.0,
+            beta: 10.0,
+            non_generative_penalty: 4.0,
+            max_norm_residual: 2.5,
+            fidelity_slope: 3.5,
+            non_normal_penalty: 3.0,
+            dead_structure_penalty: 2.0,
+            unbound_var_penalty: 1.5,
+            skipped_rule_penalty: 1.0,
+            seed_bloat_penalty: 8.0,
+            max_proj_tests: 8,
             ablation_epsilon: 1e-6,
-            parsimony: ParsimonyWeights::default(),
             projector_cfg: ProjectorConfig::default(),
-            residual_weights: ResidualWeights {
-                conflict_node: 2.2,
-                ..ResidualWeights::default()
-            },
-            non_generative_penalty: 9.0,
+            residual_weights: ResidualWeights::default(),
         }
     }
-}
-fn count_refuted_elements(h: &HypothesisGraph, rule_reports: &[RuleAblationReport]) -> usize {
-    let bad_rules: BTreeSet<NodeId> = rule_reports
-        .iter()
-        .filter(|r| r.status != RuleStatus::Necessary)
-        .map(|r| r.rule_node)
-        .collect();
-    let mut bad_nodes: BTreeSet<NodeId> = bad_rules.clone();
-    for v in 1..h.node_count() {
-        if let Some(r) = h.owner_rule(v) {
-            if bad_rules.contains(&r) {
-                bad_nodes.insert(v);
-            }
-        } else if h.total_degree(v) == 0 {
-            bad_nodes.insert(v);
-        }
-    }
-    let bad_edges = h
-        .edges()
-        .iter()
-        .filter(|e| bad_nodes.contains(&e.src) || bad_nodes.contains(&e.dst))
-        .count();
-    bad_nodes.len() + bad_edges
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleStatus {
@@ -8420,12 +9248,18 @@ pub struct RuleAblationReport {
 pub struct RefutationReport {
     pub outcome: ProjectionOutcome,
     pub residual: ResidualGraph,
-    pub mask_score: f64,
-    pub masks_tested: usize,
-    pub ablation_score: f64,
+    pub r0: f64,
+    pub normalized_residual: f64,
+    pub fidelity_gate: f64,
+    pub generativity: f64,
+    pub discrimination: f64,
+    pub projection: f64,
+    pub proj_local: f64,
+    pub proj_transport: f64,
+    pub proj_tests: usize,
+    pub active_purity: f64,
+    pub integrated_score: f64,
     pub rule_reports: Vec<RuleAblationReport>,
-    pub structural_complexity: f64,
-    pub stab_ref: f64,
     pub log_phi_sharp: f64,
     pub phi_sharp: f64,
 }
@@ -8450,92 +9284,8 @@ impl RefutationReport {
             .count()
     }
 }
-pub fn evaluate_phi_sharp(
-    h: &HypothesisGraph,
-    obs: &ObservationGraph,
-    cfg: RefutationConfig,
-) -> RefutationReport {
-    let (outcome, residual) =
-        project_and_residual(h, obs, cfg.projector_cfg, cfg.residual_weights);
-    let (mask_score, masks_tested) = evaluate_masked_reconstruction(obs, &outcome, cfg);
-    let (ablation_score, rule_reports) = evaluate_rule_ablations(h, obs, residual.norm, cfg);
-    let structural_complexity =
-        compute_structural_complexity(h, outcome.skipped_rules, cfg.parsimony);
-    let parasitic_count = rule_reports
-        .iter()
-        .filter(|r| r.status != RuleStatus::Necessary)
-        .count();
-    let term_penalty = if outcome.termination == TerminationReason::NormalForm {
-        0.0
-    } else {
-        cfg.non_normal_penalty
-    };
-    let seed_nodes = (1..h.node_count())
-        .filter(|&v| h.membership(v) == Some(Block::Seed))
-        .count();
-    let seed_edges = h
-        .edges()
-        .iter()
-        .filter(|e| {
-            matches!(e.kind, EdgeKind::Struct(_))
-                && h.membership(e.src) == Some(Block::Seed)
-                && h.membership(e.dst) == Some(Block::Seed)
-        })
-        .count();
-    let seed_bloat = (seed_nodes.saturating_sub(obs.node_count())
-        + seed_edges.saturating_sub(obs.edge_count())) as f64;
-    let necessary_count = rule_reports
-        .iter()
-        .filter(|r| r.status == RuleStatus::Necessary)
-        .count();
-    let is_generative = outcome.steps_executed > 0
-        && seed_nodes <= obs.node_count()
-        && seed_edges <= obs.edge_count()
-        && outcome.termination == TerminationReason::NormalForm
-        && necessary_count > 0;
-    let positive_stab = if is_generative {
-        cfg.mask_weight * mask_score + cfg.ablation_weight * ablation_score
-    } else {
-        0.0
-    };
-    let fidelity_gate = 1.0 / (1.0 + residual.norm);
-    let stab_ref = fidelity_gate * positive_stab
-        - (parasitic_count as f64) * cfg.parasitic_rule_penalty
-        - term_penalty;
-    let refuted_elems = count_refuted_elements(h, &rule_reports);
-    let max_eff_res = 2.0 * (obs.node_count() + obs.edge_count()).max(1) as f64 + 4.0;
-    let effective_res = residual.norm.min(max_eff_res);
-    let non_gen_pen = if is_generative {
-        0.0
-    } else {
-        cfg.non_generative_penalty
-    };
-    let log_phi_sharp = -cfg.alpha * effective_res
-        + cfg.beta * stab_ref
-        - cfg.lambda * structural_complexity
-        - cfg.dead_element_penalty * (refuted_elems as f64)
-        - non_gen_pen
-        - 4.0 * seed_bloat;
-    let phi_sharp = log_phi_sharp.clamp(-500.0, 500.0).exp();
-    RefutationReport {
-        outcome,
-        residual,
-        mask_score,
-        masks_tested,
-        ablation_score,
-        rule_reports,
-        structural_complexity,
-        stab_ref,
-        log_phi_sharp,
-        phi_sharp,
-    }
-}
-pub fn compute_structural_complexity(
-    h: &HypothesisGraph,
-    skipped_rules: usize,
-    w: ParsimonyWeights,
-) -> f64 {
-    let mut projected_vars: BTreeSet<NodeId> = BTreeSet::new();
+pub fn count_unbound_vars(h: &HypothesisGraph) -> usize {
+    let n = h.node_count();
     let mut same_adj: BTreeMap<NodeId, Vec<NodeId>> = BTreeMap::new();
     for &edge in h.edges() {
         if edge.kind == EdgeKind::SameAs {
@@ -8543,19 +9293,20 @@ pub fn compute_structural_complexity(
             same_adj.entry(edge.dst).or_default().push(edge.src);
         }
     }
-    let mut visited_var = vec![false; h.node_count()];
-    for v in 1..h.node_count() {
-        if h.nodes()[v] != NodeKind::Var || visited_var[v] {
+    let mut visited = vec![false; n];
+    let mut unbound = 0usize;
+    for v in 1..n {
+        if h.nodes()[v] != NodeKind::Var || visited[v] {
             continue;
         }
-        let mut comp = Vec::new();
-        let mut queue = VecDeque::new();
+        let mut comp_size = 0usize;
         let mut in_lhs = false;
         let mut in_rhs = false;
-        visited_var[v] = true;
+        let mut queue = VecDeque::new();
+        visited[v] = true;
         queue.push_back(v);
         while let Some(u) = queue.pop_front() {
-            comp.push(u);
+            comp_size += 1;
             match h.membership(u) {
                 Some(Block::RuleLhs(_)) => in_lhs = true,
                 Some(Block::RuleRhs(_)) => in_rhs = true,
@@ -8563,424 +9314,61 @@ pub fn compute_structural_complexity(
             }
             if let Some(nbs) = same_adj.get(&u) {
                 for &nb in nbs {
-                    if !visited_var[nb] {
-                        visited_var[nb] = true;
+                    if !visited[nb] {
+                        visited[nb] = true;
                         queue.push_back(nb);
                     }
                 }
             }
         }
-        if in_lhs && in_rhs {
-            projected_vars.extend(comp);
+        if !(in_lhs && in_rhs) {
+            unbound += comp_size;
         }
     }
-    let mut complexity = 0.0;
-    for (v, &kind) in h.nodes().iter().enumerate().skip(1) {
-        complexity += match kind {
-            NodeKind::Conc(_) => w.conc_node,
-            NodeKind::Var => {
-                if projected_vars.contains(&v) {
-                    w.var_node
-                } else {
-                    4.0
-                }
-            }
-            NodeKind::Rule => w.rule_hub,
-            NodeKind::Seed => 0.0,
+    unbound
+}
+pub fn compute_active_purity(h: &HypothesisGraph, active_rules: &BTreeSet<NodeId>) -> f64 {
+    let n = h.node_count();
+    let total_elems = n.saturating_sub(1) + h.edges().len();
+    if total_elems == 0 {
+        return 1.0;
+    }
+    let mut active_nodes = vec![false; n];
+    active_nodes[0] = true;
+    let mut active_count = 0usize;
+    for v in 1..n {
+        let is_active = match h.nodes()[v] {
+            NodeKind::Seed => true,
+            NodeKind::Rule => active_rules.contains(&v),
+            NodeKind::Conc(_) | NodeKind::Var => match h.membership(v) {
+                Some(Block::Seed) => true,
+                Some(Block::RuleLhs(r) | Block::RuleRhs(r)) => active_rules.contains(&r),
+                None => false,
+            },
         };
-        if h.total_degree(v) == 0 {
-            complexity += w.orphan_node;
+        if is_active {
+            active_nodes[v] = true;
+            active_count += 1;
         }
     }
-    for &edge in h.edges() {
-        complexity += match edge.kind {
-            EdgeKind::InSeed | EdgeKind::InLhs | EdgeKind::InRhs => w.membership_edge,
-            EdgeKind::Struct(_) => w.struct_edge,
-            EdgeKind::SameAs => w.same_as_edge,
+    for &e in h.edges() {
+        let is_active = match e.kind {
+            EdgeKind::InSeed => true,
+            _ => active_nodes[e.src] && active_nodes[e.dst],
         };
+        if is_active {
+            active_count += 1;
+        }
     }
-    complexity += (skipped_rules as f64) * w.skipped_rule;
-    complexity
+    (active_count as f64 / total_elems as f64).clamp(0.0, 1.0)
 }
-fn evaluate_masked_reconstruction(
-    obs: &ObservationGraph,
-    outcome: &ProjectionOutcome,
-    cfg: RefutationConfig,
-) -> (f64, usize) {
-    let pred = &outcome.predicted;
-    let from_rule = &outcome.node_origin_from_rule;
-    let n_obs = obs.node_count();
-    if n_obs == 0 {
-        let score = if pred.node_count() == 0 { 1.0 } else { 0.0 };
-        return (score, 0);
-    }
-    if outcome.steps_executed == 0 || !from_rule.iter().any(|&b| b) {
-        return (0.0, 0);
-    }
-    if n_obs == 1 || cfg.max_masks == 0 {
-        let res = compute_residual(obs, pred, cfg.residual_weights);
-        let score = if res.is_zero() { 1.0 } else { 0.0 };
-        return (score, 0);
-    }
-    if pred.node_count() == 0 {
-        return (0.0, n_obs.min(cfg.max_masks));
-    }
-    let mut obs_out: Vec<Vec<(NodeId, RelId)>> = vec![Vec::new(); n_obs];
-    let mut obs_in: Vec<Vec<(NodeId, RelId)>> = vec![Vec::new(); n_obs];
-    for &e in &obs.edges {
-        obs_out[e.src].push((e.dst, e.rel));
-        obs_in[e.dst].push((e.src, e.rel));
-    }
-    let mask_count = n_obs.min(cfg.max_masks);
-    let mut centers = Vec::with_capacity(mask_count);
-    for k in 0..mask_count {
-        centers.push((k * n_obs) / mask_count);
-    }
-    let mut total_score = 0.0;
-    let mut tested = 0usize;
-    for center in centers {
-        let masked = collect_masked_region(center, n_obs, &obs_out, &obs_in, cfg.mask_radius);
-        if masked.is_empty() || masked.len() >= n_obs {
-            continue;
-        }
-        let score = score_single_mask(
-            obs,
-            pred,
-            from_rule,
-            center,
-            &masked,
-            &obs_out,
-            &obs_in,
-            cfg.residual_weights,
-        );
-        total_score += score;
-        tested += 1;
-    }
-    if tested == 0 {
-        (0.0, 0)
-    } else {
-        (total_score / (tested as f64), tested)
-    }
-}
-#[allow(clippy::too_many_arguments)]
-fn score_single_mask(
-    obs: &ObservationGraph,
-    pred: &ObservationGraph,
-    from_rule: &[bool],
-    center: NodeId,
-    masked: &BTreeSet<NodeId>,
-    obs_out: &[Vec<(NodeId, RelId)>],
-    obs_in: &[Vec<(NodeId, RelId)>],
-    weights: ResidualWeights,
-) -> f64 {
-    let n_obs = obs.node_count();
-    let n_pred = pred.node_count();
-    let mut pred_out: Vec<Vec<(NodeId, RelId)>> = vec![Vec::new(); n_pred];
-    let mut pred_in: Vec<Vec<(NodeId, RelId)>> = vec![Vec::new(); n_pred];
-    for &e in &pred.edges {
-        pred_out[e.src].push((e.dst, e.rel));
-        pred_in[e.dst].push((e.src, e.rel));
-    }
-    let mut best_map = align_visible_fallback(obs, pred, masked, obs_out, obs_in, weights);
-    let mut best_blind_cost = blind_alignment_cost(obs, pred, masked, &best_map, weights);
-    if (!obs_out[center].is_empty() || !obs_in[center].is_empty()) && best_blind_cost > 0.0 {
-        for cand in 0..n_pred {
-            let map = propagate_blind_from_hole(
-                obs, pred, center, cand, masked, obs_out, obs_in, &pred_out, &pred_in,
-            );
-            let cost = blind_alignment_cost(obs, pred, masked, &map, weights);
-            if cost < best_blind_cost - 1e-12 {
-                best_blind_cost = cost;
-                best_map = map;
-                if best_blind_cost == 0.0 {
-                    break;
-                }
-            }
-        }
-    }
-    let mut total_items = 0usize;
-    let mut correct_items = 0usize;
-    for &w in masked {
-        total_items += 1;
-        if let Some(pw) = best_map[w] {
-            if pred.nodes[pw] == obs.nodes[w] && from_rule.get(pw).copied().unwrap_or(false) {
-                correct_items += 1;
-            }
-        }
-    }
-    for &e in &obs.edges {
-        if masked.contains(&e.src) || masked.contains(&e.dst) {
-            total_items += 1;
-            if let (Some(ps), Some(pd)) = (best_map[e.src], best_map[e.dst]) {
-                let rule_backed = from_rule.get(ps).copied().unwrap_or(false)
-                    || from_rule.get(pd).copied().unwrap_or(false);
-                if rule_backed && pred.edges.contains(&ObsEdge::new(ps, pd, e.rel)) {
-                    correct_items += 1;
-                }
-            }
-        }
-    }
-    if total_items == 0 {
-        1.0
-    } else {
-        (correct_items as f64) / (total_items as f64)
-    }
-}
-fn collect_masked_region(
-    center: NodeId,
-    n_obs: usize,
-    obs_out: &[Vec<(NodeId, RelId)>],
-    obs_in: &[Vec<(NodeId, RelId)>],
-    radius: usize,
-) -> BTreeSet<NodeId> {
-    let mut masked = BTreeSet::new();
-    let mut queue = VecDeque::new();
-    masked.insert(center);
-    queue.push_back((center, 0usize));
-    while let Some((u, dist)) = queue.pop_front() {
-        if dist >= radius || masked.len() + 1 >= n_obs {
-            continue;
-        }
-        let neighbors = obs_out[u]
-            .iter()
-            .chain(obs_in[u].iter())
-            .map(|&(v, _)| v);
-        for v in neighbors {
-            if masked.len() + 1 >= n_obs {
-                break;
-            }
-            if masked.insert(v) {
-                queue.push_back((v, dist + 1));
-            }
-        }
-    }
-    masked
-}
-fn align_visible_fallback(
-    obs: &ObservationGraph,
-    pred: &ObservationGraph,
-    masked: &BTreeSet<NodeId>,
-    obs_out: &[Vec<(NodeId, RelId)>],
-    obs_in: &[Vec<(NodeId, RelId)>],
-    weights: ResidualWeights,
-) -> Vec<Option<NodeId>> {
-    let n_obs = obs.node_count();
-    let n_pred = pred.node_count();
-    let mut obs_to_vis: Vec<Option<NodeId>> = vec![None; n_obs];
-    let mut vis_to_obs: Vec<NodeId> = Vec::with_capacity(n_obs - masked.len());
-    let mut vis_nodes = Vec::with_capacity(n_obs - masked.len());
-    for (u, &sym) in obs.nodes.iter().enumerate() {
-        if !masked.contains(&u) {
-            obs_to_vis[u] = Some(vis_nodes.len());
-            vis_to_obs.push(u);
-            vis_nodes.push(sym);
-        }
-    }
-    let mut vis_edges = Vec::new();
-    for &e in &obs.edges {
-        if let (Some(vs), Some(vd)) = (obs_to_vis[e.src], obs_to_vis[e.dst]) {
-            vis_edges.push(ObsEdge::new(vs, vd, e.rel));
-        }
-    }
-    let visible_obs = ObservationGraph::new(vis_nodes, vis_edges);
-    let vis_residual = compute_residual(&visible_obs, pred, weights);
-    let mut obs_to_pred: Vec<Option<NodeId>> = vec![None; n_obs];
-    let mut pred_used = vec![false; n_pred];
-    for aligned in &vis_residual.aligned_nodes {
-        let orig_u = vis_to_obs[aligned.obs_node];
-        obs_to_pred[orig_u] = Some(aligned.pred_node);
-        pred_used[aligned.pred_node] = true;
-    }
-    let mut unpredicted: BTreeSet<NodeId> = masked.clone();
-    loop {
-        let mut best_choice: Option<(usize, NodeId, NodeId)> = None;
-        for &w in &unpredicted {
-            for cand in 0..n_pred {
-                if pred_used[cand] {
-                    continue;
-                }
-                let mut matches = 0usize;
-                for &(u, rel) in &obs_in[w] {
-                    if let Some(pu) = obs_to_pred[u] {
-                        if pred.edges.contains(&ObsEdge::new(pu, cand, rel)) {
-                            matches += 1;
-                        }
-                    }
-                }
-                for &(v, rel) in &obs_out[w] {
-                    if let Some(pv) = obs_to_pred[v] {
-                        if pred.edges.contains(&ObsEdge::new(cand, pv, rel)) {
-                            matches += 1;
-                        }
-                    }
-                }
-                if matches == 0 {
-                    continue;
-                }
-                let is_better = match best_choice {
-                    None => true,
-                    Some((bm, bw, bc)) => matches > bm || (matches == bm && (w, cand) < (bw, bc)),
-                };
-                if is_better {
-                    best_choice = Some((matches, w, cand));
-                }
-            }
-        }
-        match best_choice {
-            Some((_, w, cand)) => {
-                obs_to_pred[w] = Some(cand);
-                pred_used[cand] = true;
-                unpredicted.remove(&w);
-            }
-            None => break,
-        }
-    }
-    obs_to_pred
-}
-#[allow(clippy::too_many_arguments)]
-fn propagate_blind_from_hole(
-    obs: &ObservationGraph,
-    pred: &ObservationGraph,
-    center: NodeId,
-    center_cand: NodeId,
-    masked: &BTreeSet<NodeId>,
-    obs_out: &[Vec<(NodeId, RelId)>],
-    obs_in: &[Vec<(NodeId, RelId)>],
-    pred_out: &[Vec<(NodeId, RelId)>],
-    pred_in: &[Vec<(NodeId, RelId)>],
-) -> Vec<Option<NodeId>> {
-    let n_obs = obs.node_count();
-    let n_pred = pred.node_count();
-    let mut map: Vec<Option<NodeId>> = vec![None; n_obs];
-    let mut pred_used = vec![false; n_pred];
-    let mut queue = VecDeque::new();
-    map[center] = Some(center_cand);
-    pred_used[center_cand] = true;
-    queue.push_back(center);
-    while let Some(u) = queue.pop_front() {
-        let pu = map[u].unwrap();
-        for &(v, rel) in &obs_out[u] {
-            if map[v].is_some() {
-                continue;
-            }
-            let best_pv = pred_out[pu]
-                .iter()
-                .filter(|&&(pv, pr)| pr == rel && !pred_used[pv])
-                .max_by_key(|&&(pv, _)| {
-                    let sym_hit = usize::from(!masked.contains(&v) && pred.nodes[pv] == obs.nodes[v]);
-                    let edge_hits = count_anchored_edge_hits(v, pv, obs_out, obs_in, &map, pred);
-                    (sym_hit, edge_hits, usize::MAX - pv)
-                })
-                .map(|&(pv, _)| pv);
-            if let Some(pv) = best_pv {
-                map[v] = Some(pv);
-                pred_used[pv] = true;
-                queue.push_back(v);
-            }
-        }
-        for &(v, rel) in &obs_in[u] {
-            if map[v].is_some() {
-                continue;
-            }
-            let best_pv = pred_in[pu]
-                .iter()
-                .filter(|&&(pv, pr)| pr == rel && !pred_used[pv])
-                .max_by_key(|&&(pv, _)| {
-                    let sym_hit = usize::from(!masked.contains(&v) && pred.nodes[pv] == obs.nodes[v]);
-                    let edge_hits = count_anchored_edge_hits(v, pv, obs_out, obs_in, &map, pred);
-                    (sym_hit, edge_hits, usize::MAX - pv)
-                })
-                .map(|&(pv, _)| pv);
-            if let Some(pv) = best_pv {
-                map[v] = Some(pv);
-                pred_used[pv] = true;
-                queue.push_back(v);
-            }
-        }
-    }
-    for u in 0..n_obs {
-        if map[u].is_some() || masked.contains(&u) {
-            continue;
-        }
-        if let Some(pv) = (0..n_pred).find(|&p| !pred_used[p] && pred.nodes[p] == obs.nodes[u]) {
-            map[u] = Some(pv);
-            pred_used[pv] = true;
-        }
-    }
-    map
-}
-fn count_anchored_edge_hits(
-    v: NodeId,
-    pv: NodeId,
-    obs_out: &[Vec<(NodeId, RelId)>],
-    obs_in: &[Vec<(NodeId, RelId)>],
-    map: &[Option<NodeId>],
-    pred: &ObservationGraph,
-) -> usize {
-    let mut hits = 0usize;
-    for &(nb, rel) in &obs_out[v] {
-        if let Some(pnb) = map[nb] {
-            if pred.edges.contains(&ObsEdge::new(pv, pnb, rel)) {
-                hits += 1;
-            }
-        }
-    }
-    for &(nb, rel) in &obs_in[v] {
-        if let Some(pnb) = map[nb] {
-            if pred.edges.contains(&ObsEdge::new(pnb, pv, rel)) {
-                hits += 1;
-            }
-        }
-    }
-    hits
-}
-fn blind_alignment_cost(
-    obs: &ObservationGraph,
-    pred: &ObservationGraph,
-    masked: &BTreeSet<NodeId>,
-    obs_to_pred: &[Option<NodeId>],
-    w: ResidualWeights,
-) -> f64 {
-    let mut pred_used = vec![false; pred.node_count()];
-    let mut cost = 0.0;
-    for (u, &mapped) in obs_to_pred.iter().enumerate() {
-        match mapped {
-            Some(pu) => {
-                pred_used[pu] = true;
-                if !masked.contains(&u) && obs.nodes[u] != pred.nodes[pu] {
-                    cost += w.conflict_node;
-                }
-            }
-            None => cost += w.missing_node,
-        }
-    }
-    for &used in &pred_used {
-        if !used {
-            cost += w.excess_node;
-        }
-    }
-    let mut matched_pred_edges: BTreeSet<ObsEdge> = BTreeSet::new();
-    for &e in &obs.edges {
-        match (obs_to_pred[e.src], obs_to_pred[e.dst]) {
-            (Some(ps), Some(pd)) => {
-                let pe = ObsEdge::new(ps, pd, e.rel);
-                if pred.edges.contains(&pe) {
-                    matched_pred_edges.insert(pe);
-                } else {
-                    cost += w.missing_edge;
-                }
-            }
-            _ => cost += w.missing_edge,
-        }
-    }
-    let excess_edges = pred.edges.len().saturating_sub(matched_pred_edges.len());
-    cost += (excess_edges as f64) * w.excess_edge;
-    cost
-}
-fn evaluate_rule_ablations(
+fn evaluate_discrimination(
     h: &HypothesisGraph,
+    compiled: &CompiledPtgrs,
     obs: &ObservationGraph,
     base_residual_norm: f64,
+    r0: f64,
+    active_purity: f64,
     cfg: RefutationConfig,
 ) -> (f64, Vec<RuleAblationReport>) {
     let rule_nodes: Vec<NodeId> = h
@@ -8992,11 +9380,25 @@ fn evaluate_rule_ablations(
     if rule_nodes.is_empty() {
         return (0.0, Vec::new());
     }
+    let seed_weight = obs_weight(compiled.seed(), cfg.residual_weights);
+    let self_bloat = (seed_weight - r0).max(0.0);
+    let omega_s = if seed_weight <= r0 {
+        1.0
+    } else {
+        (r0 / seed_weight).clamp(0.0, 1.0)
+    };
+    let base_capped = base_residual_norm.min(r0);
+    let seed_res_norm = compute_residual(obs, compiled.seed(), cfg.residual_weights)
+        .norm
+        .min(r0);
+    let genuine_delta = (seed_res_norm - base_capped - self_bloat).max(0.0);
+    let delta_mech = (genuine_delta / r0).clamp(0.0, 1.0);
+    let m = rule_nodes.len() as f64;
     let mut reports = Vec::with_capacity(rule_nodes.len());
-    let mut necessity_sum = 0.0;
-    let compiled = CompiledPtgrs::compile(h);
+    let mut min_rho = 1.0_f64;
     for rule_id in rule_nodes {
         if !compiled.has_compiled_rule(rule_id) {
+            min_rho = 0.0;
             reports.push(RuleAblationReport {
                 rule_node: rule_id,
                 status: RuleStatus::MalformedOrSkipped,
@@ -9005,92 +9407,265 @@ fn evaluate_rule_ablations(
             });
             continue;
         }
-        let ablated = build_ablated_hypothesis(h, rule_id);
-        let (_, ablated_res) =
-            project_and_residual(&ablated, obs, cfg.projector_cfg, cfg.residual_weights);
-        let delta = ablated_res.norm - base_residual_norm;
+        let ablated_out = compiled.execute_without_rule(rule_id, cfg.projector_cfg);
+        let ablated_res = compute_residual(obs, &ablated_out.predicted, cfg.residual_weights);
+        let ablated_capped = ablated_res.norm.min(r0);
+        let delta = (ablated_capped - base_capped).max(0.0);
         if delta > cfg.ablation_epsilon {
-            let score = delta / (delta + 1.0);
-            necessity_sum += score;
+            let rho = (m * (delta / r0) / (delta_mech + 1e-9)).clamp(0.0, 1.0);
+            min_rho = min_rho.min(rho);
             reports.push(RuleAblationReport {
                 rule_node: rule_id,
                 status: RuleStatus::Necessary,
                 delta_residual: delta,
-                necessity_score: score,
+                necessity_score: rho,
             });
         } else {
+            min_rho = 0.0;
             reports.push(RuleAblationReport {
                 rule_node: rule_id,
                 status: RuleStatus::Parasitic,
-                delta_residual: delta,
+                delta_residual: ablated_capped - base_capped,
                 necessity_score: 0.0,
             });
         }
     }
-    let ablation_score = necessity_sum / (reports.len() as f64);
-    (ablation_score, reports)
+    let discrimination = (omega_s * delta_mech * min_rho * active_purity).clamp(0.0, 1.0);
+    (discrimination, reports)
 }
-fn build_ablated_hypothesis(h: &HypothesisGraph, drop_rule: NodeId) -> HypothesisGraph {
-    let cfg = h.config().clone();
-    let fallback_sym = cfg.alphabet[0];
-    let mut ablated = HypothesisGraph::new(cfg);
-    let mut old_to_new: Vec<Option<NodeId>> = vec![None; h.node_count()];
-    old_to_new[0] = Some(0);
-    for v in 1..h.node_count() {
-        if v == drop_rule || h.nodes()[v] != NodeKind::Rule {
+pub fn forward_looking_energy(
+    state: &HypothesisGraph,
+    residual: &ResidualGraph,
+    cfg: RefutationConfig,
+) -> f64 {
+    let r0 = residual.summary.r0.max(1e-9);
+    let norm_res = residual.norm / r0;
+    let fidelity_gate = (-cfg.fidelity_slope * norm_res).exp();
+    let seed_weight = residual.summary.seed_weight;
+    let seed_compression = if seed_weight <= r0 {
+        1.0
+    } else {
+        (r0 / seed_weight).powi(3)
+    };
+    let generativity = (residual.summary.generativity * seed_compression).clamp(0.0, 1.0);
+    let firing_clean = residual.summary.exec_steps > 0
+        && !residual.summary.non_normal_term
+        && residual.norm < r0 - 1e-9;
+    let non_gen_pen = if firing_clean {
+        0.0
+    } else {
+        cfg.non_generative_penalty
+    };
+    let extra_inactive = state
+        .rule_count()
+        .saturating_sub(residual.summary.active_rule_count)
+        .saturating_sub(1);
+    let extra_dead_pen = 1.0 * (extra_inactive as f64);
+    let unbound_excess = count_unbound_vars(state).saturating_sub(2);
+    let unbound_pen = 0.8 * (unbound_excess as f64);
+    let term_pen = if residual.summary.non_normal_term {
+        cfg.non_normal_penalty
+    } else {
+        0.0
+    };
+    let seed_excess = ((seed_weight - r0).max(0.0) / r0).min(2.5);
+    let bloat_pen = cfg.seed_bloat_penalty * seed_excess;
+    -cfg.alpha * norm_res.min(cfg.max_norm_residual)
+        + 0.5 * cfg.beta * fidelity_gate * generativity
+        - non_gen_pen
+        - term_pen
+        - extra_dead_pen
+        - unbound_pen
+        - bloat_pen
+}
+pub fn evaluate_phi_sharp(
+    h: &HypothesisGraph,
+    obs: &ObservationGraph,
+    cfg: RefutationConfig,
+) -> RefutationReport {
+    let compiled = CompiledPtgrs::compile(h);
+    let outcome = compiled.execute(cfg.projector_cfg);
+    let mut residual = compute_residual(obs, &outcome.predicted, cfg.residual_weights);
+    populate_residual_summary(&mut residual, &compiled, &outcome, obs, cfg.residual_weights);
+    let r0 = residual.summary.r0.max(1e-9);
+    let normalized_residual = residual.norm / r0;
+    let fidelity_gate = (-cfg.fidelity_slope * normalized_residual).exp();
+    let seed_weight = residual.summary.seed_weight;
+    let seed_compression = if seed_weight <= r0 {
+        1.0
+    } else {
+        (r0 / seed_weight).powi(3)
+    };
+    let generativity = (residual.summary.generativity * seed_compression).clamp(0.0, 1.0);
+    let active_purity = compute_active_purity(h, &outcome.active_rule_nodes);
+    let (discrimination, rule_reports) =
+        evaluate_discrimination(h, &compiled, obs, residual.norm, r0, active_purity, cfg);
+    let necessary_count = rule_reports
+        .iter()
+        .filter(|r| r.status == RuleStatus::Necessary)
+        .count();
+    let is_normal = outcome.termination == TerminationReason::NormalForm;
+    let has_necessary_firing = is_normal && outcome.steps_executed > 0 && necessary_count > 0;
+    let (projection, proj_local, proj_transport, proj_tests) =
+        if has_necessary_firing && generativity > 1e-9 && discrimination > 1e-9 {
+            let (p_loc, n_loc) = eval_local_projection(&compiled, obs, cfg);
+            let (p_trans, n_trans) = eval_transport_projection(&compiled, obs, cfg);
+            let combined = (1.0 - (1.0 - p_loc) * (1.0 - p_trans)).clamp(0.0, 1.0);
+            (combined, p_loc, p_trans, n_loc + n_trans)
+        } else {
+            (0.0, 0.0, 0.0, 0)
+        };
+    let integrated_score = if has_necessary_firing {
+        (generativity * discrimination * projection).max(0.0).cbrt()
+    } else {
+        0.0
+    };
+    let non_gen_pen = if has_necessary_firing {
+        0.0
+    } else {
+        cfg.non_generative_penalty
+    };
+    let term_pen = if is_normal {
+        0.0
+    } else {
+        cfg.non_normal_penalty
+    };
+    let dead_pen = if h.node_count() > 1 {
+        cfg.dead_structure_penalty * (1.0 - active_purity)
+    } else {
+        0.0
+    };
+    let unbound_pen = cfg.unbound_var_penalty * (count_unbound_vars(h) as f64);
+    let skipped_pen = cfg.skipped_rule_penalty * (outcome.skipped_rules as f64);
+    let seed_excess = ((seed_weight - r0).max(0.0) / r0).min(2.5);
+    let bloat_pen = cfg.seed_bloat_penalty * seed_excess;
+    let log_phi_sharp = -cfg.alpha * normalized_residual.min(cfg.max_norm_residual)
+        + cfg.beta * fidelity_gate * integrated_score
+        - non_gen_pen
+        - term_pen
+        - dead_pen
+        - unbound_pen
+        - skipped_pen
+        - bloat_pen;
+    let phi_sharp = log_phi_sharp.clamp(-500.0, 500.0).exp();
+    RefutationReport {
+        outcome,
+        residual,
+        r0,
+        normalized_residual,
+        fidelity_gate,
+        generativity,
+        discrimination,
+        projection,
+        proj_local,
+        proj_transport,
+        proj_tests,
+        active_purity,
+        integrated_score,
+        rule_reports,
+        log_phi_sharp,
+        phi_sharp,
+    }
+}
+fn remove_seed_node(seed: &ObservationGraph, drop_v: NodeId) -> ObservationGraph {
+    let n = seed.node_count();
+    let mut nodes = Vec::with_capacity(n.saturating_sub(1));
+    for (u, &sym) in seed.nodes.iter().enumerate() {
+        if u != drop_v {
+            nodes.push(sym);
+        }
+    }
+    let remap = |u: NodeId| if u > drop_v { u - 1 } else { u };
+    let edges = seed
+        .edges
+        .iter()
+        .filter(|e| e.src != drop_v && e.dst != drop_v)
+        .map(|e| ObsEdge::new(remap(e.src), remap(e.dst), e.rel));
+    ObservationGraph::new(nodes, edges)
+}
+fn eval_local_projection(
+    compiled: &CompiledPtgrs,
+    obs: &ObservationGraph,
+    cfg: RefutationConfig,
+) -> (f64, usize) {
+    let seed = compiled.seed();
+    let n_seed = seed.node_count();
+    if n_seed <= 1 || cfg.max_proj_tests == 0 {
+        return (0.0, 0);
+    }
+    let k = n_seed.min(cfg.max_proj_tests);
+    let mut score_sum = 0.0;
+    for i in 0..k {
+        let drop_v = (i * n_seed) / k;
+        let sub_seed = remove_seed_node(seed, drop_v);
+        let sub_out = compiled.execute_with_seed(&sub_seed, cfg.projector_cfg);
+        if sub_out.steps_executed == 0
+            || sub_out.termination != TerminationReason::NormalForm
+            || sub_out.predicted.node_count() == 0
+        {
             continue;
         }
-        let new_id = ablated.node_count();
-        ablated = ablated
-            .apply_forward(&ForwardAction::AddNode(AddNodeKind::Rule))
-            .expect("Ajout RULE valide lors de l'ablation");
-        old_to_new[v] = Some(new_id);
+        let sub_res = compute_residual(obs, &sub_out.predicted, cfg.residual_weights);
+        let matched_w = sub_res.summary.matched_nodes as f64 * cfg.residual_weights.missing_node
+            + sub_res.summary.matched_edges as f64 * cfg.residual_weights.missing_edge;
+        let pred_w = obs_weight(&sub_out.predicted, cfg.residual_weights);
+        if pred_w > 0.0 {
+            score_sum += (matched_w / pred_w).clamp(0.0, 1.0);
+        }
     }
-    let mut lhs_vars_to_abs = Vec::new();
-    let mut rhs_vars_to_abs = Vec::new();
-    for v in 1..h.node_count() {
-        if v == drop_rule || h.owner_rule(v) == Some(drop_rule) || h.nodes()[v] == NodeKind::Rule {
+    ((score_sum / k as f64).clamp(0.0, 1.0), k)
+}
+fn eval_transport_projection(
+    compiled: &CompiledPtgrs,
+    obs: &ObservationGraph,
+    cfg: RefutationConfig,
+) -> (f64, usize) {
+    let seed = compiled.seed();
+    let n_seed = seed.node_count();
+    if !compiled.has_any_var_rule() || n_seed == 0 || cfg.max_proj_tests == 0 {
+        return (0.0, 0);
+    }
+    let mut used = [false; 256];
+    for &s in &obs.nodes {
+        used[usize::from(s)] = true;
+    }
+    for s in compiled.concrete_symbols() {
+        used[usize::from(s)] = true;
+    }
+    let Some(star) = (0u8..=255u8).find(|&b| !used[usize::from(b)]) else {
+        return (0.0, 0);
+    };
+    let k = n_seed.min(cfg.max_proj_tests);
+    let mut hits = 0.0;
+    for i in 0..k {
+        let v = (i * n_seed) / k;
+        let orig_sym = seed.nodes[v];
+        let mut mod_seed = seed.clone();
+        mod_seed.nodes[v] = star;
+        let mod_out = compiled.execute_with_seed(&mod_seed, cfg.projector_cfg);
+        if mod_out.steps_executed == 0 || mod_out.termination != TerminationReason::NormalForm {
             continue;
         }
-        let block = match h.membership(v) {
-            Some(Block::Seed) => Block::Seed,
-            Some(Block::RuleLhs(r)) => Block::RuleLhs(old_to_new[r].expect("Rule mappée")),
-            Some(Block::RuleRhs(r)) => Block::RuleRhs(old_to_new[r].expect("Rule mappée")),
-            None => continue,
-        };
-        let new_id = ablated.node_count();
-        let symbol = match h.nodes()[v] {
-            NodeKind::Conc(s) => s,
-            NodeKind::Var => {
-                match block {
-                    Block::RuleLhs(_) => lhs_vars_to_abs.push(new_id),
-                    Block::RuleRhs(_) => rhs_vars_to_abs.push(new_id),
-                    Block::Seed => {}
-                }
-                fallback_sym
-            }
-            NodeKind::Seed | NodeKind::Rule => continue,
-        };
-        ablated = ablated
-            .apply_forward(&ForwardAction::AddNode(AddNodeKind::ConcIn { block, symbol }))
-            .expect("Ajout CONC valide lors de l'ablation");
-        old_to_new[v] = Some(new_id);
-    }
-    for id in lhs_vars_to_abs.into_iter().chain(rhs_vars_to_abs) {
-        ablated = ablated
-            .apply_forward(&ForwardAction::Abstract(id))
-            .expect("Abstraction VAR valide lors de l'ablation");
-    }
-    for &e in h.edges() {
-        if !e.kind.is_membership() {
-            if let (Some(ns), Some(nd)) = (old_to_new[e.src], old_to_new[e.dst]) {
-                ablated = ablated
-                    .apply_forward(&ForwardAction::Connect(Edge::new(ns, nd, e.kind)))
-                    .expect("Arête interne valide lors de l'ablation");
+        let transported_by_var = mod_out
+            .predicted
+            .nodes
+            .iter()
+            .zip(mod_out.node_provenance.iter())
+            .any(|(&sym, &prov)| sym == star && matches!(prov, ElementProvenance::RuleVar { .. }));
+        if !transported_by_var {
+            continue;
+        }
+        let mut reverted = mod_out.predicted;
+        for sym in &mut reverted.nodes {
+            if *sym == star {
+                *sym = orig_sym;
             }
         }
+        if compute_residual(obs, &reverted, cfg.residual_weights).is_zero() {
+            hits += 1.0;
+        }
     }
-    ablated
+    ((hits / k as f64).clamp(0.0, 1.0), k)
 }
 
 
