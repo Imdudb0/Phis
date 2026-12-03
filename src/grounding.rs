@@ -602,6 +602,14 @@ pub fn compute_continuous_grounding(graph: &CausalGraph, ep: &Episode) -> Contin
             }
             let wc: Vec<f64> = (0..m).map(|c| alpha[h][c] * prev_g[c]).collect();
             let d_h: f64 = wc.iter().sum();
+            let d_h_count: f64 = (0..m)
+                .map(|c| f_sat(alpha[h][c] / 0.35) * prev_g[c])
+                .sum();
+            let arity_gate = f_sat(relu(d_h_count - 1.5) / 0.5);
+            if arity_gate < 1e-12 {
+                continue;
+            }
+            let d_h: f64 = wc.iter().sum();
             let arity_gate = f_sat(relu(d_h - 1.5) / 0.5);
             if arity_gate < 1e-12 {
                 continue;
@@ -629,7 +637,7 @@ pub fn compute_continuous_grounding(graph: &CausalGraph, ep: &Episode) -> Contin
             }
             let mut s_chain = SpanMatrix::zeros(l);
             for k_len in 2..=5usize {
-                let w_len = (-12.0 * (d_h - k_len as f64).powi(2)).exp();
+                let w_len = (-12.0 * (d_h_count - k_len as f64).powi(2)).exp();
                 if w_len > 1e-9 {
                     for idx in 0..s_chain.data.len() {
                         s_chain.data[idx] += w_len * c_k.data[idx];
@@ -642,7 +650,7 @@ pub fn compute_continuous_grounding(graph: &CausalGraph, ep: &Episode) -> Contin
 
             // Opérateur B : non-injectivité
             let mut s_eq = SpanMatrix::zeros(l);
-            let w_eq_arity = (-12.0 * (d_h - 2.0).powi(2)).exp();
+            let w_eq_arity = (-12.0 * (d_h_count - 2.0).powi(2)).exp();
             if w_eq_arity > 1e-9 {
                 for c1 in 0..m {
                     if wc[c1] == 0.0 {
@@ -717,7 +725,7 @@ pub fn compute_continuous_grounding(graph: &CausalGraph, ep: &Episode) -> Contin
                     .sum();
                 let mut e_null_chain = 0.0;
                 for k_len in 2..=5usize {
-                    let w_len = (-12.0 * (d_h - k_len as f64).powi(2)).exp();
+                    let w_len = (-12.0 * (d_h_count - k_len as f64).powi(2)).exp();
                     if w_len > 1e-9 {
                         let e_k = if k_len == 2 {
                             relu(a_mass * a_mass - self_sq) / (2.0 * (l as f64).max(1.0))
@@ -953,8 +961,9 @@ pub fn compute_node_residuals(
             miss_den += inc;
         }
         r_miss[i] = if miss_den > EPS {
-            (miss_num / (miss_den + EPS)).clamp(0.0, 1.0)
-        } else if !graph.nodes[i].is_obs {
+            (miss_num / miss_den).clamp(0.0, 1.0)
+        }
+        else if !graph.nodes[i].is_obs {
             // Un slot latent encore vierge voit la pression globale du résidu non couvert
             let global_uncov: f64 = link_support.iter().map(|&s| (-2.0 * s).exp()).sum();
             (global_uncov / (l_links.max(1) as f64)).clamp(0.0, 1.0)
