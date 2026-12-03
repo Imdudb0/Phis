@@ -276,7 +276,7 @@ impl ByteMorphism {
         let mut perm: [u8; 256] = std::array::from_fn(|i| i as u8);
         rng.shuffle_u8(&mut perm);
 
-        let alpha_size = rng.range(6, 18);
+        let alpha_size = rng.range(8, 20);
         let alpha = &perm[..alpha_size];
 
         let mut sym_tokens: Vec<Vec<u8>> = Vec::with_capacity(sig.arities.len());
@@ -287,10 +287,9 @@ impl ByteMorphism {
                 sym_tokens.push(sym_tokens[donor].clone());
                 continue;
             }
-            // Les feuilles (arité 0) émettent 1..=3 octets ; les opérateurs peuvent parfois être muets (0 octet)
             let tok_len = if arity == 0 {
-                rng.weighted_pick(&[0.50, 0.35, 0.15]) + 1
-            } else if rng.bernoulli(0.20) {
+                rng.weighted_pick(&[0.45, 0.40, 0.15]) + 1
+            } else if rng.bernoulli(0.10) {
                 0
             } else {
                 rng.weighted_pick(&[0.65, 0.25, 0.10]) + 1
@@ -492,9 +491,7 @@ fn sample_signature(rng: &mut Rng) -> Signature {
 fn sample_rule(sig: &Signature, lhs_sym: usize, rng: &mut Rng) -> Rule {
     let lhs_arity = sig.arities[lhs_sym];
     let mut nodes: Vec<RhsNode> = (0..lhs_arity).map(RhsNode::Var).collect();
-
-    // Mélange formel de règles : effacement/projection (15%), préservation (40%), expansion/partage (45%)
-    let do_collapse = lhs_arity >= 1 && rng.bernoulli(0.15);
+    let do_collapse = lhs_arity >= 1 && rng.bernoulli(0.06);
     if do_collapse {
         let pick = rng.range(0, lhs_arity);
         return Rule {
@@ -528,11 +525,9 @@ fn sample_rule(sig: &Signature, lhs_sym: usize, rng: &mut Rng) -> Rule {
         let arity = sig.arities[sym];
         let mut args = Vec::with_capacity(arity);
         for k in 0..arity {
-            // Partage DAG naturel : un argument peut pointer vers le même nœud qu'un argument précédent
-            if k > 0 && rng.bernoulli(0.32) {
+            if k > 0 && rng.bernoulli(0.16) {
                 args.push(args[rng.range(0, k)]);
-            } else if avail > lhs_arity && rng.bernoulli(0.55) {
-                // Favorise la composition hiérarchique sur les sous-termes nouvellement construits
+            } else if avail > lhs_arity && rng.bernoulli(0.60) {
                 args.push(rng.range(lhs_arity, avail));
             } else {
                 args.push(rng.range(0, avail));
@@ -584,18 +579,16 @@ fn sample_seed_graph(sys: &PtgrsSystem, rng: &mut Rng) -> TermGraph {
     let op_syms: Vec<usize> = (0..n_sym).filter(|&s| sys.sig.arities[s] >= 1).collect();
 
     let mut nodes: Vec<TgNode> = Vec::new();
-    // 2..=4 feuilles initiales (partageables par plusieurs parents dans le DAG)
-    let n_leaves = rng.range(2, 5);
+    let n_leaves = rng.range(3, 6);
     for _ in 0..n_leaves {
         let sym = const_syms[rng.range(0, const_syms.len())];
         nodes.push(TgNode { sym, args: Vec::new() });
     }
 
-    // 4..=9 nœuds opérateurs construits par-dessus avec partage d'arêtes
-    let n_ops = rng.range(4, 10);
+    // 7..=12 nœuds opérateurs chaînés pour garantir que la majorité du germe est atteignable
+    let n_ops = rng.range(7, 13);
     for step in 0..n_ops {
         let sym = if step + 1 == n_ops {
-            // Assure un opérateur de top-level d'arité >= 2 si disponible pour rassembler le graphe
             let binary: Vec<usize> = op_syms
                 .iter()
                 .copied()
@@ -614,11 +607,12 @@ fn sample_seed_graph(sys: &PtgrsSystem, rng: &mut Rng) -> TermGraph {
         let avail = nodes.len();
         let mut args = Vec::with_capacity(arity);
         for k in 0..arity {
-            if k > 0 && rng.bernoulli(0.35) {
-                // Partage DAG explicite dès le graphe germe
-                args.push(args[rng.range(0, k)]);
-            } else if step + 1 == n_ops && k == 0 {
+            if k == 0 && step > 0 && rng.bernoulli(0.75) {
+                // Rattache le nœud précédent pour limiter les branches mortes inatteignables
                 args.push(avail - 1);
+            } else if k > 0 && rng.bernoulli(0.16) {
+                // Partage DAG modéré (~1.6x - 2.3x au lieu de 4x)
+                args.push(args[rng.range(0, k)]);
             } else {
                 args.push(rng.range(0, avail));
             }
@@ -1059,35 +1053,49 @@ mod tests {
             assert!(e1.e_bytes.len() >= cfg.min_bytes && e1.e_bytes.len() <= cfg.max_bytes);
         }
     }
-
+    
     #[test]
     fn zero_alphabet_bias_across_256_bytes() {
         let cfg = PtgrsConfig::default();
         let mut rng = Rng::new(0xDEAD_BEEF_CAFE_BABE);
-        let mut hist = [0usize; 256];
-        let mut total = 0usize;
-        for _ in 0..600 {
+        let mut hist_bytes = [0usize; 256];
+        let mut hist_presence = [0usize; 256];
+        let mut total_bytes = 0usize;
+        let mut total_presence = 0usize;
+
+        for _ in 0..2000 {
             let (ep, _) = generate_episode(&cfg, &mut rng);
+            let mut seen_ep = [false; 256];
             for &b in &ep.e_bytes {
-                hist[b as usize] += 1;
-                total += 1;
+                hist_bytes[b as usize] += 1;
+                total_bytes += 1;
+                seen_ep[b as usize] = true;
+            }
+            for b in 0..256 {
+                if seen_ep[b] {
+                    hist_presence[b] += 1;
+                    total_presence += 1;
+                }
             }
         }
-        let seen = hist.iter().filter(|&&c| c > 0).count();
-        let h_global: f64 = hist
-            .iter()
-            .filter(|&&c| c > 0)
-            .map(|&c| {
-                let p = c as f64 / total as f64;
-                -p * p.log2()
-            })
-            .sum();
+
+        let entropy = |hist: &[usize; 256], tot: usize| -> f64 {
+            hist.iter()
+                .filter(|&&c| c > 0)
+                .map(|&c| {
+                    let p = c as f64 / tot as f64;
+                    -p * p.log2()
+                })
+                .sum()
+        };
+
+        let seen = hist_bytes.iter().filter(|&&c| c > 0).count();
+        let h_bytes = entropy(&hist_bytes, total_bytes);
+        let h_pres = entropy(&hist_presence, total_presence);
+
         assert_eq!(seen, 256, "Tous les 256 octets doivent apparaître");
-        assert!(
-            h_global > 7.90,
-            "Biais d'alphabet détecté : H_global = {:.4} < 7.90 bits",
-            h_global
-        );
+        assert!(h_bytes > 7.93, "Biais sur occurrences : H_bytes = {:.4}", h_bytes);
+        assert!(h_pres > 7.97, "Biais sur présence par épisode : H_pres = {:.4}", h_pres);
     }
 
     #[test]
