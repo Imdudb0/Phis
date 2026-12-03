@@ -2825,7 +2825,6 @@ pub fn sample_trajectory_with_guide(
         is_clean_causal,
     }
 }
-
 #[derive(Clone, Debug)]
 pub struct TrajectoryReplayBuffer {
     max_elite: usize,
@@ -2834,8 +2833,8 @@ pub struct TrajectoryReplayBuffer {
     elite: Vec<AbductiveTrajectory>,
     recent: VecDeque<AbductiveTrajectory>,
     bridge_elite: Vec<AbductiveTrajectory>,
+    multi_sym_bridge: Vec<AbductiveTrajectory>,
 }
-
 impl TrajectoryReplayBuffer {
     pub fn new(max_elite: usize, max_recent: usize) -> Self {
         Self {
@@ -2845,7 +2844,24 @@ impl TrajectoryReplayBuffer {
             elite: Vec::new(),
             recent: VecDeque::new(),
             bridge_elite: Vec::new(),
+            multi_sym_bridge: Vec::new(),
         }
+    }
+    pub fn multi_sym_bridge_len(&self) -> usize {
+        self.multi_sym_bridge.len()
+    }
+
+    fn sample_multi_sym_bridge(&self, rng: &mut SplitMix64) -> Option<&AbductiveTrajectory> {
+        if self.multi_sym_bridge.is_empty() {
+            return None;
+        }
+        let lps: Vec<f64> = self
+            .multi_sym_bridge
+            .iter()
+            .map(Self::bridge_score)
+            .collect();
+        let idx = sample_from_log_probs(&lps, 2.5, 0.25, rng);
+        Some(&self.multi_sym_bridge[idx])
     }
 
     pub fn bridge_len(&self) -> usize {
@@ -2941,6 +2957,7 @@ impl TrajectoryReplayBuffer {
             traj.terminal_residual_norm <= 1e-9 && traj.generativity <= 1e-6 && !traj.has_bound_var;
         if traj.is_clean_causal {
             self.bridge_elite.retain(|b| b.obs != traj.obs);
+            self.multi_sym_bridge.retain(|b| b.obs != traj.obs);
             if let Some(ex) = self.causal_elite.iter_mut().find(|e| e.obs == traj.obs) {
                 if traj.log_phi_sharp > ex.log_phi_sharp {
                     *ex = traj.clone();
@@ -2977,6 +2994,30 @@ impl TrajectoryReplayBuffer {
             {
                 if score(&traj) > score(worst) {
                     self.bridge_elite[w_idx] = traj.clone();
+                }
+            }
+        }
+        if traj.obs.alphabet().len() >= 3
+            && !traj.is_clean_causal
+            && (traj.fires_necessary || traj.has_bound_var)
+            && !is_concrete_verbatim
+            && !self.causal_elite.iter().any(|c| c.obs == traj.obs)
+        {
+            const MULTI_BRIDGE_CAP: usize = 24;
+            if let Some(ex) = self.multi_sym_bridge.iter_mut().find(|b| b.obs == traj.obs) {
+                if Self::bridge_score(&traj) > Self::bridge_score(ex) {
+                    *ex = traj.clone();
+                }
+            } else if self.multi_sym_bridge.len() < MULTI_BRIDGE_CAP {
+                self.multi_sym_bridge.push(traj.clone());
+            } else if let Some((w_idx, worst)) = self
+                .multi_sym_bridge
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| Self::bridge_score(a).total_cmp(&Self::bridge_score(b)))
+            {
+                if Self::bridge_score(&traj) > Self::bridge_score(worst) {
+                    self.multi_sym_bridge[w_idx] = traj.clone();
                 }
             }
         }
@@ -3201,7 +3242,7 @@ impl SubTbTrainer {
         let mut trajectories =
             Vec::with_capacity(2 * batch.len() + self.cfg.replay_samples_per_step + 8);
         let abstract_boost = self.current_difficulty >= 1;
-        
+
         for sample in batch {
             let s_seed = self.rng.next_u64();
             let traj = sample_on_policy_with_boost(
@@ -3298,16 +3339,24 @@ impl SubTbTrainer {
             trajectories.push(traj);
             trajectories.push(tempered);
         }
-
+        
         if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
-            let need_poly = abstract_boost && self.replay.poly_causal_len() < 24;
+            let p_now = self.replay.poly_causal_len();
+            let need_poly = abstract_boost && p_now < 24;
             let eps_ls_replay = if self.replay.causal_len() == 0 || need_poly {
-                0.22
+                0.28
             } else {
                 0.08
             };
+            let use_multi_bridge =
+                abstract_boost && p_now < 16 && self.replay.multi_sym_bridge_len() > 0;
             let use_bridge = self.replay.bridge_len() > 0 && self.rng.next_f64() < 0.75;
-            let (base_opt, iters) = if use_bridge {
+            let (base_opt, iters) = if use_multi_bridge {
+                (
+                    self.replay.sample_multi_sym_bridge(&mut self.rng).cloned(),
+                    6usize,
+                )
+            } else if use_bridge {
                 (self.replay.sample_bridge(&mut self.rng).cloned(), 4usize)
             } else {
                 (self.replay.sample(&mut self.rng).cloned(), 2usize)
@@ -3354,7 +3403,7 @@ impl SubTbTrainer {
         }
 
         let a_len = self.replay.abstract_causal_len();
-        if abstract_boost && a_len > 0 {
+        if abstract_boost && a_len > 0 && p_len > 0 {
             let abs_draws = if p_len >= 6 {
                 1
             } else if a_len >= 2 {
@@ -3390,18 +3439,20 @@ impl SubTbTrainer {
                 }
             }
         }
-
         if c_len < 6 || (abstract_boost && p_len < 8) {
-            for _ in 0..2 {
-                if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
-                    if !replay_seen.contains(&b_traj.obs) {
-                        replay_seen.push(b_traj.obs.clone());
-                        trajectories.push(b_traj);
-                    }
+            if let Some(mb_traj) = self.replay.sample_multi_sym_bridge(&mut self.rng).cloned() {
+                if !replay_seen.contains(&mb_traj.obs) {
+                    replay_seen.push(mb_traj.obs.clone());
+                    trajectories.push(mb_traj);
+                }
+            }
+            if let Some(b_traj) = self.replay.sample_bridge(&mut self.rng).cloned() {
+                if !replay_seen.contains(&b_traj.obs) {
+                    replay_seen.push(b_traj.obs.clone());
+                    trajectories.push(b_traj);
                 }
             }
         }
-
         for _ in 0..self.cfg.replay_samples_per_step {
             for _attempt in 0..4 {
                 if let Some(t) = self.replay.sample(&mut self.rng).cloned() {
