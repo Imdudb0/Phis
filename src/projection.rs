@@ -513,7 +513,7 @@ pub struct ProjReport {
     pub worst_tr: &'static str,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ProjectionContext {
     pub conn: u8,
     pub term: u8,
