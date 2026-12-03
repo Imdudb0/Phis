@@ -38,9 +38,9 @@ jobs:
         env:
           RUSTFLAGS: "-C target-cpu=native"
 
-      #- name: Run test
-        #run: |
-          #cargo test --no-capture
+      - name: Run test
+        run: |
+          cargo test --no-capture
           #cargo clippy --workspace --all-targets
 
       - name: Debug - Show files and Git status
