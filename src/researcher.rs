@@ -178,9 +178,10 @@ fn compute_recruitment(
     let mut eq_hint = vec![0.0; m];
     let mut ctx_hint = vec![0.0; m];
 
-    // Slots latents libres (non encore ancrés et sans couplage établi)
     let mut free_slots: Vec<usize> = Vec::new();
+    let mut warming_slots: Vec<usize> = Vec::new();
     let mut bound_slots: Vec<usize> = Vec::new();
+
     for h in 0..m {
         if graph.nodes[h].is_obs {
             continue;
@@ -189,14 +190,29 @@ fn compute_recruitment(
             .filter(|&c| c != h)
             .map(|c| f_sat(0.5 * (relu(graph.k[h][c]) + relu(graph.k[c][h]))))
             .sum();
-       if gr.g_node[h] < 0.25 && pos_deg < 1.95 {
+
+        if gr.g_node[h] >= 0.25 {
+            bound_slots.push(h);
+        } else if pos_deg >= 0.15 && pos_deg < 1.95 {
+            warming_slots.push(h);
+        } else if pos_deg < 0.15 {
             free_slots.push(h);
         } else {
             bound_slots.push(h);
         }
     }
 
-    if free_slots.is_empty() {
+    // 1) Tout slot en cours de chauffage continue de renforcer ses propres constituants engagés
+    for &h in &warming_slots {
+        for c in 0..m {
+            if c != h && 0.5 * (relu(graph.k[h][c]) + relu(graph.k[c][h])) > 0.10 {
+                matrix[h][c] = 1.0;
+            }
+        }
+    }
+
+    // Synchronisation par vagues : attend que la vague en chauffage s'ancre avant d'en ouvrir une autre
+    if free_slots.is_empty() || !warming_slots.is_empty() {
         return RecruitSignal {
             matrix,
             eq_hint,
@@ -204,12 +220,10 @@ fn compute_recruitment(
         };
     }
 
-    // Nœuds déjà ancrés pouvant servir de constituants
     let grounded: Vec<usize> = (0..m)
         .filter(|&i| gr.g_node[i] > 0.75 && gr.rho[i] > 0.60)
         .collect();
 
-    // Vérifie si un tuple de constituants est déjà pris en charge par un slot latent existant
     let is_tuple_taken = |tuple: &[usize], extra_taken: &[Vec<usize>]| -> bool {
         for &h in &bound_slots {
             let covered_all = tuple.iter().all(|&c| {
@@ -232,46 +246,57 @@ fn compute_recruitment(
             let inv12 = &gr.pair_inv[c2][c1];
             let distinct = 1.0 - cosine_vec(&gr.pi_profile[c1], &gr.pi_profile[c2]);
             let miss_boost = 0.55 + 0.45 * (r_miss[c1] + r_miss[c2]) * 0.5;
+            let lat_bonus = if !graph.nodes[c1].is_obs || !graph.nodes[c2].is_obs {
+                1.08
+            } else {
+                1.00
+            };
 
             // 1) Non-injectivité (deux dérivations distinctes sur le même span exact)
             if inv12.exact_eq > 0.65 && distinct > 0.30 {
-                let sc = 1.65 * inv12.exact_eq * distinct;
+                let sc = 1.75 * inv12.exact_eq * distinct;
                 candidates.push((sc, 1, vec![c1, c2]));
             }
 
             // 2) Classe d'équivalence contextuelle bilatérale (disjointe, même contexte gauche+droit)
             if inv12.ctx_sim > 0.80 && inv12.overlap < 0.05 && distinct > 0.30 {
-                let sc = 1.35 * inv12.ctx_sim * distinct * miss_boost;
+                let sc = 1.45 * inv12.ctx_sim * distinct * miss_boost;
                 candidates.push((sc, 2, vec![c1, c2]));
             }
 
-            // 3) Composition par chaîne adjacente (vérifiée par SpanMatrix::compose_adj >= 1.5)
+            // 3) Composition par chaîne adjacente (score par adjacence mutuelle symétrique)
             let af_12 = inv12.adj_fwd;
             let af_21 = gr.pair_inv[c1][c2].adj_fwd;
             let best_adj = af_12.max(af_21);
             if best_adj > 0.35 && inv12.overlap < 0.15 {
                 let (left, right) = if af_12 >= af_21 { (c1, c2) } else { (c2, c1) };
+                let mutual_adj = 0.5 * (gr.pair_inv[right][left].adj_fwd + gr.pair_inv[left][right].adj_bwd);
                 let comp = SpanMatrix::compose_adj(&gr.spans[left], &gr.spans[right]);
                 let cnt = comp.l1_norm();
                 if cnt >= 1.5 {
                     let rec = f_sat(cnt * cnt / 4.0);
-                    let sc = (0.45 + 0.55 * best_adj) * rec * miss_boost;
+                    let sc = (0.35 + 0.65 * mutual_adj) * rec * miss_boost * lat_bonus;
                     candidates.push((sc, 0, vec![c1, c2]));
 
-                    // Extension ternaire (arité 3 du PTGRS, ex: ( + h_fill + ) )
-                    for &c3 in &grounded {
-                        if c3 == c1 || c3 == c2 {
-                            continue;
-                        }
-                        if gr.pair_inv[c3][right].adj_fwd > 0.70 {
-                            let comp3 = SpanMatrix::compose_adj(&comp, &gr.spans[c3]);
-                            let cnt3 = comp3.l1_norm();
-                            if cnt3 >= 1.5 {
-                                let mut tri = vec![c1, c2, c3];
-                                tri.sort_unstable();
-                                let rec3 = f_sat(cnt3 * cnt3 / 4.0);
-                                let sc3 = 1.25 * rec3 * miss_boost;
-                                candidates.push((sc3, 0, tri));
+                    // Extension ternaire autorisée dès qu'un constituant est déjà latent (évite les 3-grammes plats)
+                    if !graph.nodes[left].is_obs || !graph.nodes[right].is_obs {
+                        for &c3 in &grounded {
+                            if c3 == c1 || c3 == c2 {
+                                continue;
+                            }
+                            let m3 = 0.5
+                                * (gr.pair_inv[c3][right].adj_fwd
+                                    + gr.pair_inv[right][c3].adj_bwd);
+                            if m3 > 0.75 {
+                                let comp3 = SpanMatrix::compose_adj(&comp, &gr.spans[c3]);
+                                let cnt3 = comp3.l1_norm();
+                                if cnt3 >= 1.5 {
+                                    let mut tri = vec![c1, c2, c3];
+                                    tri.sort_unstable();
+                                    let rec3 = f_sat(cnt3 * cnt3 / 4.0);
+                                    let sc3 = 1.35 * mutual_adj.min(m3) * rec3 * miss_boost;
+                                    candidates.push((sc3, 0, tri));
+                                }
                             }
                         }
                     }
@@ -280,46 +305,43 @@ fn compute_recruitment(
         }
     }
 
-    // Tri déterministe strictement invariant aux octets (score DESC, arité DESC, indices ASC)
+    // Tri purement par score DESC puis indices ASC (aucun biais arity DESC)
     candidates.sort_by(|a, b| {
         b.0.partial_cmp(&a.0)
             .unwrap()
-            .then_with(|| b.2.len().cmp(&a.2.len()))
             .then_with(|| a.2.cmp(&b.2))
     });
 
     let mut assigned_tuples: Vec<Vec<usize>> = Vec::new();
-    let mut used_in_step: Vec<usize> = vec![0; m];
-    let mut slot_cursor = 0usize;
+    let mut used_in_wave: Vec<usize> = vec![0; m];
+    let max_new_per_wave = 2usize;
+    let mut recruited_in_wave = 0usize;
 
-    // Passe 1 : favorise la couverture disjointe (ex: (a,b) puis (c,d) plutôt que (a,b) puis (b,c))
-    for pass in 0..2 {
-        for &(sc, kind, ref tuple) in &candidates {
-            if slot_cursor >= free_slots.len() {
-                break;
-            }
-            if is_tuple_taken(tuple, &assigned_tuples) {
-                continue;
-            }
-            let overlap_cur = tuple.iter().any(|&c| used_in_step[c] > 0);
-            if pass == 0 && overlap_cur && kind == 0 {
-                continue;
-            }
-
-            let h = free_slots[slot_cursor];
-            slot_cursor += 1;
-            let strength = sc.clamp(0.25, 1.0);
-            for &c in tuple {
-                matrix[h][c] = strength;
-                used_in_step[c] += 1;
-            }
-            if kind == 1 {
-                eq_hint[h] = 1.0;
-            } else if kind == 2 {
-                ctx_hint[h] = 1.0;
-            }
-            assigned_tuples.push(tuple.clone());
+    // Passe disjointe uniquement : au plus 2 nouveaux slots par vague pour construire couche par couche
+    for &(sc, kind, ref tuple) in &candidates {
+        if recruited_in_wave >= max_new_per_wave || recruited_in_wave >= free_slots.len() {
+            break;
         }
+        if is_tuple_taken(tuple, &assigned_tuples) {
+            continue;
+        }
+        if tuple.iter().any(|&c| used_in_wave[c] > 0) {
+            continue;
+        }
+
+        let h = free_slots[recruited_in_wave];
+        recruited_in_wave += 1;
+        let strength = sc.clamp(0.45, 1.0);
+        for &c in tuple {
+            matrix[h][c] = strength;
+            used_in_wave[c] += 1;
+        }
+        if kind == 1 {
+            eq_hint[h] = 1.0;
+        } else if kind == 2 {
+            ctx_hint[h] = 1.0;
+        }
+        assigned_tuples.push(tuple.clone());
     }
 
     RecruitSignal {
