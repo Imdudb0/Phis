@@ -174,6 +174,29 @@ fn sample_hierarchical_uniform_index(
                     _ => {}
                 }
             }
+            if abstract_boost && chosen_slot == Some(Block::Seed) && bucket.len() > 1 {
+                let mut in_seed: BTreeSet<SymbolId> = BTreeSet::new();
+                for v in 1..state.node_count() {
+                    if state.membership(v) == Some(Block::Seed) {
+                        if let NodeKind::Conc(s) = state.nodes()[v] {
+                            in_seed.insert(s);
+                        }
+                    }
+                }
+                let novel: Vec<usize> = bucket
+                    .iter()
+                    .copied()
+                    .filter(|&idx| match legal[idx] {
+                        ForwardAction::AddNode(AddNodeKind::ConcIn { symbol, .. }) => {
+                            !in_seed.contains(&symbol)
+                        }
+                        _ => false,
+                    })
+                    .collect();
+                if !novel.is_empty() && rng.next_f64() < 0.70 {
+                    return novel[(rng.next_u64() as usize) % novel.len()];
+                }
+            }
         }
         1 => {
             let mut active_slots: Vec<usize> = Vec::new();
@@ -247,7 +270,7 @@ fn sample_forward_action_index(
         if !binding_same_as.is_empty() && rng.next_f64() < 0.65 {
             return binding_same_as[(rng.next_u64() as usize) % binding_same_as.len()];
         }
-        
+
         let mut rules_needing_rhs_var: BTreeSet<NodeId> = BTreeSet::new();
         let mut rules_with_unbound_rhs_var: BTreeSet<NodeId> = BTreeSet::new();
         for v in 1..state.node_count() {
@@ -264,7 +287,7 @@ fn sample_forward_action_index(
             }
         }
         rules_needing_rhs_var.retain(|r| !rules_with_unbound_rhs_var.contains(r));
-        
+
         if !rules_needing_rhs_var.is_empty() {
             let rhs_abs: Vec<usize> = legal
                 .iter()
@@ -2395,9 +2418,15 @@ impl AbductivePolicy for RelationalBackbone {
                     NodeKind::Rule => 1.5,
                     _ => 0.0,
                 },
-                BackwardAction::DelEdge(_) => {
+                BackwardAction::DelEdge(edge) => {
                     if has_excess_edges {
-                        1.0
+                        if matches!(edge.kind, EdgeKind::Struct(_))
+                            && state.membership(edge.src) == Some(Block::Seed)
+                        {
+                            1.8
+                        } else {
+                            0.3
+                        }
                     } else {
                         0.0
                     }
@@ -3193,14 +3222,14 @@ impl SubTbTrainer {
             let mut eps_ls: f64 = if c_len_start == 0 { 0.22 } else { 0.12 };
             let mut temp_explore = (self.cfg.sample_temperature * 1.65).max(1.75);
             if need_poly {
-                if p_len_start == 0 {
-                    eps_explore = eps_explore.max(0.42);
-                    eps_ls = eps_ls.max(0.28);
-                    temp_explore = temp_explore.max(2.4);
+                if p_len_start < 16 {
+                    eps_explore = eps_explore.max(0.38);
+                    eps_ls = eps_ls.max(0.24);
+                    temp_explore = temp_explore.max(2.2);
                 } else {
-                    eps_explore = eps_explore.max(0.30);
-                    eps_ls = eps_ls.max(0.20);
-                    temp_explore = temp_explore.max(2.0);
+                    eps_explore = eps_explore.max(0.28);
+                    eps_ls = eps_ls.max(0.18);
+                    temp_explore = temp_explore.max(1.9);
                 }
             }
 
