@@ -1931,7 +1931,7 @@ impl RelationalBackbone {
             init_vec(&mut params, s, &mut rng, 0.5);
         }
         params[layout.pf_fam_b.offset + 3] = -2.2;
-        params[layout.pf_fam_b.offset + 2] = -2.0;
+        params[layout.pf_fam_b.offset + 2] = -1.1;
         params[layout.flow_b2.offset] = 0.0;
         Ok(Self {
             cfg,
@@ -3273,20 +3273,19 @@ impl SubTbTrainer {
             let mut temp_explore = (self.cfg.sample_temperature * 1.65).max(1.75);
             if need_poly && is_multi_sym {
                 if p_len_start == 0 {
-                    eps_explore = 0.60;
-                    eps_ls = 0.35;
-                    temp_explore = 2.8;
+                    eps_explore = 0.35;
+                    eps_ls = 0.24;
+                    temp_explore = 2.0;
                 } else if p_len_start < 12 {
-                    eps_explore = 0.42;
-                    eps_ls = 0.26;
-                    temp_explore = 2.3;
-                } else {
-                    eps_explore = 0.28;
+                    eps_explore = 0.26;
                     eps_ls = 0.18;
-                    temp_explore = 1.9;
+                    temp_explore = 1.8;
+                } else {
+                    eps_explore = 0.18;
+                    eps_ls = 0.14;
+                    temp_explore = 1.65;
                 }
             }
-
             let t_seed = self.rng.next_u64();
             let tempered = sample_on_policy_with_boost(
                 backbone,
@@ -3339,7 +3338,7 @@ impl SubTbTrainer {
             trajectories.push(traj);
             trajectories.push(tempered);
         }
-        
+
         if self.cfg.use_back_and_forth && self.cfg.ls_iterations > 0 {
             let p_now = self.replay.poly_causal_len();
             let need_poly = abstract_boost && p_now < 24;
@@ -3401,36 +3400,35 @@ impl SubTbTrainer {
                 }
             }
         }
+              let a_len = self.replay.abstract_causal_len();
+      if abstract_boost && a_len > 0 {
+          let abs_draws = if p_len >= 6 {
+              1
+          } else if p_len > 0 && a_len >= 2 {
+              2
+          } else {
+              1
+          };
+          for _ in 0..abs_draws {
+              if let Some(a_traj) = self.replay.sample_abstract_causal(&mut self.rng).cloned() {
+                  if !replay_seen.contains(&a_traj.obs) {
+                      replay_seen.push(a_traj.obs.clone());
+                      trajectories.push(a_traj);
+                  }
+              }
+          }
+      }
 
-        let a_len = self.replay.abstract_causal_len();
-        if abstract_boost && a_len > 0 && p_len > 0 {
-            let abs_draws = if p_len >= 6 {
-                1
-            } else if a_len >= 2 {
-                2
-            } else {
-                1
-            };
-            for _ in 0..abs_draws {
-                if let Some(a_traj) = self.replay.sample_abstract_causal(&mut self.rng).cloned() {
-                    if !replay_seen.contains(&a_traj.obs) {
-                        replay_seen.push(a_traj.obs.clone());
-                        trajectories.push(a_traj);
-                    }
-                }
-            }
-        }
-
-        let c_len = self.replay.causal_len();
-        let causal_draws = if abstract_boost && p_len < 16 {
-            1.min(c_len)
-        } else if c_len >= 12 {
-            3
-        } else if c_len >= 5 {
-            2
-        } else {
-            usize::from(c_len >= 1)
-        };
+      let c_len = self.replay.causal_len();
+      let causal_draws = if abstract_boost && p_len < 16 {
+          2.min(c_len)
+      } else if c_len >= 12 {
+          3
+      } else if c_len >= 5 {
+          2
+      } else {
+          usize::from(c_len >= 1)
+      };
         for _ in 0..causal_draws {
             if let Some(c_traj) = self.replay.sample_causal(&mut self.rng).cloned() {
                 if !replay_seen.contains(&c_traj.obs) {
