@@ -598,7 +598,7 @@ impl PtgrsSynthesizer {
         let mut b = GraphBuilder::new(self.internal_graph_cfg());
         if self.cfg.alphabet_pool.len() >= 3
             && self.cfg.max_effect_nodes >= 5
-            && self.rng.next_bool(1, 2)
+            && self.rng.next_bool(3, 4)
         {
             let syms = self.rng.pick_distinct(&self.cfg.alphabet_pool, 3)?;
             let (sym_a, p1, p2) = (syms[0], syms[1], syms[2]);
