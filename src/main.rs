@@ -731,7 +731,7 @@ struct Episode {
 }
 
 fn build_even_contexts(l: usize) -> Vec<(usize, usize)> {
-    let w = (l / 3).clamp(8, 24).min(l);
+    let w = (l / 2).clamp(16, 48).min(l);
     let mid = l.saturating_sub(w) / 2;
     let end = l.saturating_sub(w);
     let mut ctxs = vec![(0, w - 1)];
@@ -1173,6 +1173,7 @@ fn compute_continuous_grounding(graph: &CausalGraph, ep: &Episode) -> Continuous
         .map(|n| if n.is_obs { n.s_init.clone() } else { SpanMatrix::zeros(l) })
         .collect();
     let mut pi_profile: Vec<Vec<f64>> = vec![vec![0.0; m]; m];
+    let mut null_exp: Vec<f64> = vec![0.0; m];
     for i in 0..m {
         if graph.nodes[i].is_obs {
             pi_profile[i][i] = 1.0;
@@ -1307,6 +1308,32 @@ fn compute_continuous_grounding(graph: &CausalGraph, ep: &Episode) -> Continuous
             }
             let cand_mass = f_sat(s_cand.l1_norm());
             if cand_mass > 1e-12 {
+                // Espérance nulle i.i.d. continue des chaînes (0 pour s_eq et s_ctx)
+                let a_mass = a_h.l1_norm();
+                let self_sq: f64 = (0..m)
+                    .map(|c| {
+                        let x = wc[c] * prev_spans[c].l1_norm();
+                        x * x
+                    })
+                    .sum();
+                let mut e_null_chain = 0.0;
+                for k_len in 2..=6usize {
+                    let w_len = (-12.0 * (d_h - k_len as f64).powi(2)).exp();
+                    if w_len > 1e-9 {
+                        let e_k = if k_len == 2 {
+                            relu(a_mass * a_mass - self_sq) / (2.0 * (l as f64).max(1.0))
+                        } else {
+                            let p_avg = (a_mass / (d_h.max(1.0) * (l as f64).max(1.0))).clamp(0.0, 1.0);
+                            (l as f64) * p_avg.powi(k_len as i32)
+                        };
+                        e_null_chain += w_len * e_k;
+                    }
+                }
+                let m_ch = s_chain.l1_norm();
+                let m_tot = m_ch + s_eq.l1_norm() + s_ctx.l1_norm();
+                let chain_frac = if m_tot > EPS { m_ch / (m_tot + EPS) } else { 0.0 };
+                null_exp[h] += open_gate * cand_mass * chain_frac * e_null_chain;
+
                 for idx in 0..spans[h].data.len() {
                     spans[h].data[idx] = f_sat(spans[h].data[idx] + open_gate * s_cand.data[idx]);
                 }
@@ -1329,7 +1356,9 @@ fn compute_continuous_grounding(graph: &CausalGraph, ep: &Episode) -> Continuous
                 1.0
             } else {
                 let cnt = spans[i].l1_norm();
-                f_sat(cnt * cnt / 4.0)
+                let base_rec = f_sat(cnt * cnt / 4.0);
+                let lift = f_sat(relu(cnt - null_exp[i]) / (0.55 * cnt + EPS));
+                base_rec * lift
             }
         })
         .collect();
@@ -1426,7 +1455,7 @@ fn continuous_relational_residual(
             if !graph.nodes[cause].is_obs || cause == eff {
                 continue;
             }
-            let w_eff = f_sat(relu(graph.k[eff][cause])) * gr.tau_pos[eff][cause];
+            let w_eff = f_sat(relu(graph.k[eff][cause])) * gr.tau_pos[eff][cause].powi(3);
             if w_eff > 0.0 {
                 for p in 0..(l - 1) {
                     link_support[p] += w_eff * gr.p_end[cause][p] * gr.p_start[eff][p + 1];
@@ -1452,7 +1481,7 @@ fn continuous_relational_residual(
             w_tau_sum += whc * gr.tau_pos[h][c] + wch * gr.tau_pos[c][h];
         }
         let avg_tau = if w_sum > EPS { w_tau_sum / (w_sum + EPS) } else { 0.0 };
-        let lat_ver = gr.rho[h] * avg_tau * f_sat(w_sum / 2.0);
+        let lat_ver = gr.rho[h] * avg_tau.powi(3) * f_sat(w_sum / 2.0);
         if lat_ver > 0.0 {
             let plinks = gr.spans[h].p_links();
             for p in 0..(l - 1) {
@@ -2170,7 +2199,7 @@ fn evaluate_graph(graph: &CausalGraph, ep: &Episode) -> EvalReport {
     let denom = ep.contexts.len().max(1) as f64;
     let phi_sharp = sum_phi_sharp / denom;
     let r_rel = continuous_relational_residual(graph, &gr, ep);
-    let j_v2 = phi_sharp - LAMBDA_REL * r_rel;
+    let j_v2 = (1.0 - r_rel) * phi_sharp - LAMBDA_REL * r_rel;
 
     EvalReport {
         n_nodes: m,
