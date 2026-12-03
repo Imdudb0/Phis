@@ -55,7 +55,7 @@ fn inspect_zero_shot_episode(
     }
 
     // Trajectoire t = 0 -> T du chercheur entraîné
-    let traj_pts = [0usize, 2, 4, 7, steps];
+    let traj_pts = [0usize, 3, 6, 9, steps];
     print!("Trajectoire J_v2(t) [trained] : ");
     for (idx, &t) in traj_pts.iter().enumerate() {
         let rt = evaluate_graph(&st_tr[t].graph, ep);
