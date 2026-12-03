@@ -215,7 +215,7 @@ fn run_train(args: &[String]) -> Result<(), String> {
     let stage_bounds = |diff: u8| -> (u8, usize) {
         match diff {
             0 => (1, 5),
-            1 => (1, 6),
+            1 => (1, 5),
             _ => (2, 10),
         }
     };
@@ -368,7 +368,7 @@ fn run_offline_validation(
 ) -> Result<(), String> {
     let (eval_rels, eval_max_nodes) = match difficulty {
         0 => (1, 5),
-        1 => (1, 6),
+        1 => (1, 5),
         _ => (2, 10),
     };
     let eval_synth_cfg = SynthConfig {
