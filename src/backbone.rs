@@ -438,7 +438,7 @@ fn sample_on_policy_with_boost(
         && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
         && report.integrated_score > 0.05
-        && report.log_phi_sharp > 0.5;
+        && report.log_phi_sharp > 2.5;
     AbductiveTrajectory {
         obs: obs.clone(),
         states,
@@ -693,7 +693,7 @@ fn sample_back_and_forth_with_rng(
         && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
         && report.integrated_score > 0.05
-        && report.log_phi_sharp > 0.5;
+        && report.log_phi_sharp > 2.5;
     let (has_bound_var, has_transport_var, is_poly_abstract) =
         classify_var_abstraction(terminal_h, &report);
     Some(AbductiveTrajectory {
@@ -2811,7 +2811,7 @@ pub fn sample_trajectory_with_guide(
         && report.residual.is_zero()
         && report.parasitic_rule_count() == 0
         && report.integrated_score > 0.05
-        && report.log_phi_sharp > 0.5;
+        && report.log_phi_sharp > 2.5;
     let (has_bound_var, has_transport_var, is_poly_abstract) =
         classify_var_abstraction(terminal_h, &report);
     AbductiveTrajectory {
@@ -3226,7 +3226,7 @@ impl SubTbTrainer {
             current_difficulty: 0,
         }
     }
-    
+
     pub fn concrete_causal_replay_len(&self) -> usize {
         self.replay.concrete_causal_len()
     }
@@ -3262,7 +3262,7 @@ impl SubTbTrainer {
     pub fn set_learning_rate(&mut self, lr: f64) {
         self.optimizer.lr = lr.max(1e-6);
     }
-    
+
     pub fn train_step(
         &mut self,
         backbone: &mut RelationalBackbone,
