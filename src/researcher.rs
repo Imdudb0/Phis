@@ -189,7 +189,7 @@ fn compute_recruitment(
             .filter(|&c| c != h)
             .map(|c| f_sat(0.5 * (relu(graph.k[h][c]) + relu(graph.k[c][h]))))
             .sum();
-        if gr.g_node[h] < 0.25 && pos_deg < 1.2 {
+       if gr.g_node[h] < 0.25 && pos_deg < 1.95 {
             free_slots.push(h);
         } else {
             bound_slots.push(h);
