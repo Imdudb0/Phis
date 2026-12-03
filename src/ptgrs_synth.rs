@@ -625,7 +625,7 @@ impl PtgrsSynthesizer {
             .alphabet_pool
             .iter()
             .copied()
-            .filter(|&s| s != sym_b)
+            .filter(|&s| s != sym_a && s != sym_b)
             .collect();
         if payload_candidates.is_empty() {
             return None;
