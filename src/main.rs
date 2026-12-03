@@ -677,7 +677,8 @@ impl Tpm {
 }
 
 /// Sélectionne s*_H par vraisemblance auto-cohérente de la fenêtre entière dans la TPM
-/// (avec s_E fixé à s_obs), puis évalue G_E+ strictement sur les nœuds observables V_E.
+/// (avec s_E fixé à s_obs), puis évalue G_E+ strictement sur la régénération active (bit = 1)
+/// des nœuds observables vérifiés.
 fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
     let obs_indices: Vec<usize> = (0..tpm.n).filter(|&i| win.is_obs[i]).collect();
     let lat_indices: Vec<usize> = (0..tpm.n).filter(|&i| !win.is_obs[i]).collect();
@@ -708,18 +709,37 @@ fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
         }
     }
 
-    // G_E+ reste mesuré EXCLUSIVEMENT sur les nœuds observables V_E
+    // G_E+ exige que chaque nœud observable soit justifié (obs_target == true)
+    // ET régénéré activement (bit 1) au-dessus du hasard.
     let mut prod = 1.0;
     for &i in &obs_indices {
-        let target = usize::from(win.obs_target[i]);
-        prod *= tpm.node_prob(best_state, i, target);
+        let p_i = if win.obs_target[i] {
+            tpm.node_prob(best_state, i, 1)
+        } else {
+            0.0
+        };
+        prod *= p_i;
     }
     let geo = prod.powf(1.0 / (obs_indices.len() as f64));
     let g_excess = ((geo - 0.5).max(0.0) * 2.0).clamp(0.0, 1.0);
     (best_state, g_excess)
 }
 
-/// Calcule phi_s normalisé EXACT sur les 3*(2^(N-1) - 1) bipartitions directionnelles.
+#[inline]
+fn bernoulli_kl(p: f64, q: f64) -> f64 {
+    let mut kl = 0.0;
+    if p > 1e-15 {
+        kl += p * (p / q.max(1e-300)).log2();
+    }
+    let p0 = 1.0 - p;
+    let q0 = 1.0 - q;
+    if p0 > 1e-15 {
+        kl += p0 * (p0 / q0.max(1e-300)).log2();
+    }
+    kl.max(0.0)
+}
+
+/// Calcule phi_s normalisé EXACT par D_KL directionnel sur les 3*(2^(N-1) - 1) bipartitions.
 fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     let n = tpm.n;
     if n < 2 {
@@ -728,32 +748,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     let num_states = 1usize << n;
     let full_mask = num_states - 1;
 
-    // 1) Répertoire d'effet et état effet maximal s'_e (sélection signée via intrinsic_info)
-    let mut pe_unc = vec![0.0; num_states];
-    for s in 0..num_states {
-        for sp in 0..num_states {
-            pe_unc[sp] += tpm.state_prob(s, sp);
-        }
-    }
-    let inv_n = 1.0 / (num_states as f64);
-    for v in &mut pe_unc {
-        *v *= inv_n;
-    }
-
-    let mut best_se = 0usize;
-    let mut best_ii_e = -1.0f64;
-    let mut pe_star_best = 0.0f64;
-    for sp in 0..num_states {
-        let p = tpm.state_prob(s_star, sp);
-        let ii = intrinsic_info(p, pe_unc[sp]);
-        if ii > best_ii_e {
-            best_ii_e = ii;
-            best_se = sp;
-            pe_star_best = p;
-        }
-    }
-
-    // 2) Répertoire de cause et état cause maximal s'_c (sélection signée via intrinsic_info)
+    // 1) Répertoire de cause intact p_c(s_past | s*)
     let mut col_star = vec![0.0; num_states];
     let mut col_sum = 0.0;
     for s_past in 0..num_states {
@@ -761,30 +756,20 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         col_star[s_past] = p;
         col_sum += p;
     }
-    let mut best_sc = 0usize;
-    let mut best_ii_c = -1.0f64;
-    let mut pc_star_best = 0.0f64;
-    for s_past in 0..num_states {
-        let pc = col_star[s_past] / col_sum.max(1e-30);
-        let ii = intrinsic_info(pc, inv_n);
-        if ii > best_ii_c {
-            best_ii_c = ii;
-            best_sc = s_past;
-            pc_star_best = pc;
-        }
-    }
+    let pc_star: Vec<f64> = col_star
+        .iter()
+        .map(|&p| p / col_sum.max(1e-300))
+        .collect();
 
-    // Précalculs pour la boucle des coupures : probabilité d'atteindre s*_i et s'_e,i
+    // Précalcul : probabilité par nœud d'atteindre s*_i depuis s_past
     let mut p_hit_star = vec![vec![0.0; n]; num_states];
-    let mut p_hit_se = vec![vec![0.0; n]; num_states];
     for s in 0..num_states {
         for i in 0..n {
             p_hit_star[s][i] = tpm.node_prob(s, i, (s_star >> i) & 1);
-            p_hit_se[s][i] = tpm.node_prob(s, i, (best_se >> i) & 1);
         }
     }
 
-    // Marginalise les entrées venant de `cut_src_mask` pour un nœud `i`
+    // Marginalise les entrées venant de `src_mask` pour le nœud `i`
     let marg_table = |src_mask: usize, table: &[Vec<f64>], i: usize| -> Vec<f64> {
         let keep_mask = full_mask ^ src_mask;
         let mut sums = vec![0.0; num_states];
@@ -802,11 +787,24 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         out
     };
 
-    // 3) Parcours exact des 3 * (2^(N-1) - 1) bipartitions directionnelles (différence via partition_diff)
+    // Marginalise uniquement la ligne s_star de p_on (coût O(2^|src|) pour phi_e)
+    let marg_on_star = |src_mask: usize, i: usize| -> f64 {
+        let keep_mask = full_mask ^ src_mask;
+        let fixed_bits = s_star & keep_mask;
+        let mut sum = 0.0;
+        let mut cnt = 0u32;
+        for s in 0..num_states {
+            if (s & keep_mask) == fixed_bits {
+                sum += tpm.p_on[s][i];
+                cnt += 1;
+            }
+        }
+        sum / (cnt as f64)
+    };
+
     let mut min_phi_norm = f64::INFINITY;
     let mut cut_count = 0usize;
 
-    // Canonique : le nœud 0 appartient toujours à A (masques impairs strictement < full_mask)
     for mask_a in (1..full_mask).step_by(2) {
         let mask_b = full_mask ^ mask_a;
         let size_a = mask_a.count_ones() as usize;
@@ -814,17 +812,17 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         let cap_uni = size_a.min(size_b) as f64;
         let cap_bi = 2.0 * cap_uni;
 
-        let mut marg_se_b: Vec<Option<Vec<f64>>> = vec![None; n];
+        let mut marg_on_b = vec![0.0; n];
+        let mut marg_on_a = vec![0.0; n];
         let mut marg_st_b: Vec<Option<Vec<f64>>> = vec![None; n];
-        let mut marg_se_a: Vec<Option<Vec<f64>>> = vec![None; n];
         let mut marg_st_a: Vec<Option<Vec<f64>>> = vec![None; n];
 
         for i in 0..n {
             if ((mask_b >> i) & 1) == 1 {
-                marg_se_b[i] = Some(marg_table(mask_a, &p_hit_se, i));
+                marg_on_b[i] = marg_on_star(mask_a, i);
                 marg_st_b[i] = Some(marg_table(mask_a, &p_hit_star, i));
             } else {
-                marg_se_a[i] = Some(marg_table(mask_b, &p_hit_se, i));
+                marg_on_a[i] = marg_on_star(mask_b, i);
                 marg_st_a[i] = Some(marg_table(mask_b, &p_hit_star, i));
             }
         }
@@ -834,29 +832,23 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
             cut_count += 1;
             let cap = if cut_type == 2 { cap_bi } else { cap_uni };
 
-            // Effet partitionné p_e^theta(s'_e | s*)
-            let mut pe_cut = 1.0;
+            // Côté Effet : D_KL(p_e(.|s*) || p_e^theta(.|s*)) = somme des KL Bernoulli (O(N))
+            let mut phi_e = 0.0;
             for i in 0..n {
                 let in_b = ((mask_b >> i) & 1) == 1;
                 let use_marg = (cut_type == 0 && in_b)
                     || (cut_type == 1 && !in_b)
                     || (cut_type == 2);
-                let p = if use_marg {
-                    if in_b {
-                        marg_se_b[i].as_ref().unwrap()[s_star]
-                    } else {
-                        marg_se_a[i].as_ref().unwrap()[s_star]
-                    }
-                } else {
-                    p_hit_se[s_star][i]
-                };
-                pe_cut *= p;
+                if use_marg {
+                    let q = if in_b { marg_on_b[i] } else { marg_on_a[i] };
+                    phi_e += bernoulli_kl(tpm.p_on[s_star][i], q);
+                }
             }
-            let phi_e = partition_diff(pe_star_best, pe_cut);
 
-            // Cause partitionnée p_c^theta(s'_c | s*)
+            // Côté Cause : D_KL(p_c(.|s*) || p_c^theta(.|s*)) en une passe exacte
+            // Identité : sum p_c log2(p_c / (u / Z)) = log2(Z) + sum p_c log2(p_c / u)
             let mut denom = 0.0;
-            let mut num_sc = 0.0;
+            let mut cross = 0.0;
             for s_past in 0..num_states {
                 let mut prod = 1.0;
                 for i in 0..n {
@@ -876,12 +868,12 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                     prod *= p;
                 }
                 denom += prod;
-                if s_past == best_sc {
-                    num_sc = prod;
+                let pc = pc_star[s_past];
+                if pc > 1e-15 {
+                    cross += pc * (pc / prod.max(1e-300)).log2();
                 }
             }
-            let pc_cut = num_sc / denom.max(1e-30);
-            let phi_c = partition_diff(pc_star_best, pc_cut);
+            let phi_c = (cross + denom.max(1e-300).log2()).max(0.0);
 
             let phi_norm = phi_e.min(phi_c) / cap;
             if phi_norm < min_phi_norm {
