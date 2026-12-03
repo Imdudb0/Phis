@@ -40,7 +40,7 @@ jobs:
 
       - name: Run test
         run: |
-          cargo test -- --nocapture
+          cargo test --release -- --nocapture
           #cargo clippy --workspace --all-targets
 
       - name: Debug - Show files and Git status
