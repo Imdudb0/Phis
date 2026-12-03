@@ -4,7 +4,9 @@ use std::collections::{BTreeSet, HashSet};
 // Constantes d'évaluation de J_v2
 // ============================================================================
 const TAU: f64 = 0.50;        // Température de la TPM binaire
-const B_OBS_BASE: f64 = 0.50; // Seuil de repos minimal non-apprenable sur V_E
+const B_OBS_COEFF: f64 = 0.35;// Coefficient homéostatique figé sur V_E
+const B_OBS_BASE: f64 = 0.35; // Seuil de repos minimal non-apprenable sur V_E
+const KAPPA_PHI: f64 = 0.02;  // Demi-saturation de la porte g(phi_s~) = phi / (phi + kappa)
 const BETA_VER: f64 = 0.65;   // Pénalité de véracité d'arêtes fausses
 const LAMBDA_REL: f64 = 0.25; // Poids du résidu relationnel global R_rel
 const EPS_REF: f64 = 0.20;    // Atténuation des poids sous T_ref
@@ -13,21 +15,21 @@ const MAX_WIN: usize = 10;    // Taille maximale d'une fenêtre exacte
 const EPS: f64 = 1e-12;
 
 // ============================================================================
-// Structures : Épisode PTGRS et Graphe Causal H = (P, K, b)
+// Structures : Épisode PTGRS (avec contextes locaux) et Graphe Causal H
 // ============================================================================
 
 #[derive(Clone, Debug)]
 struct Episode {
     name: &'static str,
     bytes: Vec<u8>,
+    /// Contextes locaux d'occurrence [start, end] inclusifs sur `bytes`.
+    contexts: Vec<(usize, usize)>,
 }
 
 #[derive(Clone, Debug)]
 struct Node {
     name: String,
     is_obs: bool,
-    /// Intervalles inclusifs [start, end] sur episode.bytes.
-    /// Explicites pour V_E ; dérivés automatiquement pour V_H.
     spans: Vec<(usize, usize)>,
 }
 
@@ -50,18 +52,15 @@ impl CausalGraph {
         }
     }
 
-    /// Ajoute une arête dirigée cause -> effet (k[effet][cause] = w).
     fn edge(&mut self, cause: usize, effect: usize, w: f64) {
         self.k[effect][cause] = w;
     }
 
-    /// Ajoute une paire asymétrique cause <-> effet.
     fn bidir(&mut self, a: usize, b: usize, w_ab: f64, w_ba: f64) {
         self.edge(a, b, w_ab);
         self.edge(b, a, w_ba);
     }
 
-    /// Fixe le biais d'un nœud latent (panique si appelé sur un nœud V_E).
     fn set_latent_bias(&mut self, idx: usize, bias: f64) {
         assert!(
             !self.nodes[idx].is_obs,
@@ -88,6 +87,7 @@ struct EvalReport {
     veracity: f64,
     gen_excess: f64,
     phi_s_norm: f64,
+    gate_phi: f64,
     phi_2_2: f64,
     phi_sharp: f64,
     worst_transform: &'static str,
@@ -131,15 +131,11 @@ fn sigmoid(x: f64) -> f64 {
 }
 
 #[inline]
-fn intrinsic_loss(p: f64, q: f64) -> f64 {
-    if p <= 1e-15 {
-        return 0.0;
-    }
-    let ratio = p / q.max(1e-30);
-    if ratio <= 1.0 {
+fn phi_gate(phi_s_norm: f64) -> f64 {
+    if phi_s_norm <= 0.0 {
         0.0
     } else {
-        p * ratio.log2()
+        phi_s_norm / (phi_s_norm + KAPPA_PHI)
     }
 }
 
@@ -160,7 +156,20 @@ fn partition_diff(p: f64, q: f64) -> f64 {
     p * (p / q.max(1e-30)).log2().abs()
 }
 
-/// Trouve toutes les occurrences inclusives [start, end] d'un motif d'octets dans E.
+#[inline]
+fn bernoulli_kl(p: f64, q: f64) -> f64 {
+    let mut kl = 0.0;
+    if p > 1e-15 {
+        kl += p * (p / q.max(1e-300)).log2();
+    }
+    let p0 = 1.0 - p;
+    let q0 = 1.0 - q;
+    if p0 > 1e-15 {
+        kl += p0 * (p0 / q0.max(1e-300)).log2();
+    }
+    kl.max(0.0)
+}
+
 fn find_spans(bytes: &[u8], pat: &[u8]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     if pat.is_empty() || pat.len() > bytes.len() {
@@ -174,7 +183,6 @@ fn find_spans(bytes: &[u8], pat: &[u8]) -> Vec<(usize, usize)> {
     out
 }
 
-/// Pureté d'un nœud ancré : 1.0 si toutes ses occurrences portent exactement la même tranche d'octets.
 fn span_purity(bytes: &[u8], spans: &[(usize, usize)]) -> f64 {
     if spans.is_empty() {
         return 0.0;
@@ -190,7 +198,6 @@ fn span_purity(bytes: &[u8], spans: &[(usize, usize)]) -> f64 {
     matches as f64 / spans.len() as f64
 }
 
-/// Fraction des spans de `a` immédiatement suivis d'un span de `b` (a.end + 1 == b.start).
 fn adj_fwd(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -200,7 +207,6 @@ fn adj_fwd(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     hits as f64 / a.len() as f64
 }
 
-/// Fraction des spans de `a` immédiatement précédés d'un span de `b` (b.end + 1 == a.start).
 fn adj_bwd(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -213,7 +219,6 @@ fn adj_bwd(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     hits as f64 / a.len() as f64
 }
 
-/// Fraction des spans de `parent` contenant au moins un span de `child`.
 fn span_contains(parent: &[(usize, usize)], child: &[(usize, usize)]) -> f64 {
     if parent.is_empty() || child.is_empty() {
         return 0.0;
@@ -225,7 +230,6 @@ fn span_contains(parent: &[(usize, usize)], child: &[(usize, usize)]) -> f64 {
     hits as f64 / parent.len() as f64
 }
 
-/// Fraction des spans de `child` contenus dans au moins un span de `parent`.
 fn span_inside(child: &[(usize, usize)], parent: &[(usize, usize)]) -> f64 {
     if child.is_empty() || parent.is_empty() {
         return 0.0;
@@ -237,7 +241,6 @@ fn span_inside(child: &[(usize, usize)], parent: &[(usize, usize)]) -> f64 {
     hits as f64 / child.len() as f64
 }
 
-/// Recouvrement de positions entre deux ensembles de spans.
 fn span_overlap(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -249,7 +252,6 @@ fn span_overlap(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     hits as f64 / a.len() as f64
 }
 
-/// Similarité exacte d'ensembles de spans (Jaccard sur les intervalles).
 fn span_exact_eq(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -261,7 +263,6 @@ fn span_exact_eq(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     inter as f64 / union.max(1) as f64
 }
 
-/// Égalité de surface d'octets entre deux nœuds distincts (A_eq sur tranches).
 fn byte_slice_eq(bytes: &[u8], a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -276,7 +277,6 @@ fn byte_slice_eq(bytes: &[u8], a: &[(usize, usize)], b: &[(usize, usize)]) -> f6
     hits as f64 / a.len() as f64
 }
 
-/// Similarité cosinus des contextes immédiats (octet gauche ET octet droit, purement A_eq + A_adj).
 fn context_cosine(bytes: &[u8], a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -306,7 +306,6 @@ fn context_cosine(bytes: &[u8], a: &[(usize, usize)], b: &[(usize, usize)]) -> f
         if nu < EPS || nv < EPS { 0.0 } else { dot / (nu * nv) }
     };
 
-    // Les DEUX côtés (gauche et droit) doivent correspondre pour une vraie classe contextuelle.
     cos(&left_a, &left_b).min(cos(&right_a, &right_b))
 }
 
@@ -317,14 +316,11 @@ fn context_cosine(bytes: &[u8], a: &[(usize, usize)], b: &[(usize, usize)]) -> f
 #[derive(Clone, Debug)]
 struct Grounding {
     spans: Vec<Vec<(usize, usize)>>,
-    layer: Vec<usize>,
     pos_children: Vec<Vec<usize>>,
     /// Matrice de véracité tau[m][n] pour l'arête n -> m (k[m][n]).
     tau: Vec<Vec<f64>>,
 }
 
-/// Dérive bottom-up (par vagues depuis V_E) les spans des nœuds latents V_H
-/// uniquement via A_adj, égalité de spans et équivalence contextuelle (A_eq + A_adj).
 fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
     let m = graph.nodes.len();
     let mut spans: Vec<Vec<(usize, usize)>> = graph
@@ -348,7 +344,6 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
             if graph.nodes[h].is_obs || layer[h] != usize::MAX {
                 continue;
             }
-            // Voisins couplés positivement qui possèdent déjà un ancrage dans une couche < pass
             let mut kids: Vec<usize> = (0..m)
                 .filter(|&c| {
                     c != h
@@ -362,19 +357,16 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
                 continue;
             }
 
-            // 1) Composition par chaîne adjacente (ex: a + b -> ab, ou ( + fill + ) -> (fill))
+            // 1) Composition par chaîne adjacente stricte
             let mut derived_set: BTreeSet<(usize, usize)> = BTreeSet::new();
             if kids.len() <= 5 {
-                // Cherche toutes les chaînes maximales d'au moins 2 enfants distincts adjacents
-                let mut adj_chains: Vec<(usize, usize, usize)> = Vec::new(); // (start, end, mask)
+                let mut frontier: Vec<(usize, usize, usize)> = Vec::new();
                 for (ki, &c) in kids.iter().enumerate() {
                     for &(s, e) in &snapshot_spans[c] {
-                        adj_chains.push((s, e, 1usize << ki));
+                        frontier.push((s, e, 1usize << ki));
                     }
                 }
-                // Étend les chaînes par adjacence stricte jusqu'à couvrir tous les enfants de `kids`
                 let full_mask = (1usize << kids.len()) - 1;
-                let mut frontier = adj_chains;
                 for _step in 1..kids.len() {
                     let mut next = Vec::new();
                     for &(s, e, mask) in &frontier {
@@ -401,11 +393,10 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
                 }
             }
 
-            // 2) Égalité exacte de spans entre dérivations distinctes (non-injectivité, ex: h_amb)
+            // 2) Égalité exacte de spans entre dérivations distinctes (non-injectivité)
             if derived_set.is_empty() && kids.len() == 2 {
                 let c0 = kids[0];
                 let c1 = kids[1];
-                // Interdit les clones triviaux (deux latents avec exactement les mêmes enfants)
                 let distinct_decomp = graph.nodes[c0].is_obs
                     || graph.nodes[c1].is_obs
                     || pos_children[c0] != pos_children[c1];
@@ -422,7 +413,7 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
                 }
             }
 
-            // 3) Équivalence contextuelle stricte (disjonction / classe, ex: h_fill = h_ab U h_cd)
+            // 3) Équivalence contextuelle stricte (classe disjonctive)
             if derived_set.is_empty() && kids.len() >= 2 && kids.len() <= 4 {
                 let mut all_ctx_equiv = true;
                 for i in 0..kids.len() {
@@ -472,7 +463,6 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
                 continue;
             }
             if cause == eff {
-                // Auto-boucle : vraie uniquement si le span se succède directement à lui-même
                 tau[eff][cause] = if w > 0.0 {
                     adj_fwd(&spans[cause], &spans[eff])
                 } else {
@@ -483,8 +473,6 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
 
             let sc = &spans[cause];
             let se = &spans[eff];
-
-            // Un latent non ancré (parasite ou bloc incohérent) invalide toutes ses arêtes
             if sc.is_empty() || se.is_empty() {
                 tau[eff][cause] = 0.0;
                 continue;
@@ -494,7 +482,7 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
             let obs_e = graph.nodes[eff].is_obs;
 
             if w < 0.0 {
-                // Arête inhibitrice (exclusion mutuelle) : vraie ssi non-chevauchement & non-adjacence
+                // Arête inhibitrice (exclusion mutuelle)
                 let conflict = span_overlap(sc, se)
                     .max(adj_fwd(sc, se))
                     .max(adj_bwd(sc, se));
@@ -502,13 +490,11 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
                 continue;
             }
 
-            // Arête excitatrice (w > 0)
             let rec_factor = |sp: &[(usize, usize)]| -> f64 {
                 if sp.len() >= 2 { 1.0 } else if sp.len() == 1 { 0.45 } else { 0.0 }
             };
 
             if obs_c && obs_e {
-                // V_E -> V_E : adjacence directe, contenance ou égalité de surface
                 let v = adj_fwd(sc, se)
                     .max(adj_bwd(sc, se))
                     .max(span_contains(sc, se))
@@ -516,31 +502,29 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
                     .max(byte_slice_eq(&ep.bytes, sc, se));
                 tau[eff][cause] = v;
             } else {
-                // Au moins un des deux nœuds est latent : vérifier relation parent <-> enfant
-                // ou relation paire (adjacence / égalité entre dérivations distinctes).
                 let is_child_of_eff = pos_children[eff].contains(&cause);
                 let is_child_of_cause = pos_children[cause].contains(&eff);
-                
+
                 if is_child_of_eff {
-                    // cause (enfant) -> eff (parent) : vrai si tout span parent contient bien l'enfant
                     let rec = rec_factor(se);
                     let cov = span_contains(se, sc).max(span_inside(sc, se));
                     tau[eff][cause] = (cov * rec).clamp(0.0, 1.0);
                 } else if is_child_of_cause {
-                    // cause (parent) -> eff (enfant)
                     let rec = rec_factor(sc);
-                    // Pour une classe disjonctive, l'enfant est 100% inclus dans le parent
                     let cov = span_contains(sc, se).max(span_inside(se, sc));
                     tau[eff][cause] = (cov * rec).clamp(0.0, 1.0);
                 } else {
-                    // Lien latéral entre deux latents (ou latent <-> V_E non-enfant)
+                    // Arête latérale ou raccourci vrai (ex: H_clique_vraie) :
+                    // autorise contenance/adjacence vraies, mais bloque les clones latents identiques.
                     let same_clone = !obs_c && !obs_e && pos_children[cause] == pos_children[eff];
                     if same_clone {
-                        tau[eff][cause] = 0.0; // Bloque le spam de clones latents
+                        tau[eff][cause] = 0.0;
                     } else {
                         let v = adj_fwd(sc, se)
                             .max(adj_bwd(sc, se))
-                            .max(span_exact_eq(sc, se));
+                            .max(span_exact_eq(sc, se))
+                            .max(span_contains(sc, se))
+                            .max(span_inside(sc, se));
                         tau[eff][cause] = (v * rec_factor(sc).min(rec_factor(se))).clamp(0.0, 1.0);
                     }
                 }
@@ -550,14 +534,11 @@ fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
 
     Grounding {
         spans,
-        layer,
         pos_children,
         tau,
     }
 }
 
-/// Résidu relationnel global R_rel : fraction des paires adjacentes (i, i+1) de E
-/// non expliquées par au moins une arête vérifiée de K_EE ou un span latent vérifié de V_H.
 fn relational_residual(graph: &CausalGraph, gr: &Grounding, ep: &Episode) -> f64 {
     let l = ep.bytes.len();
     if l <= 1 {
@@ -566,7 +547,6 @@ fn relational_residual(graph: &CausalGraph, gr: &Grounding, ep: &Episode) -> f64
     let m = graph.nodes.len();
     let mut explained = vec![false; l - 1];
 
-    // 1) Couverture par arêtes vérifiées dans K_EE
     for eff in 0..m {
         if !graph.nodes[eff].is_obs {
             continue;
@@ -586,12 +566,10 @@ fn relational_residual(graph: &CausalGraph, gr: &Grounding, ep: &Episode) -> f64
         }
     }
 
-    // 2) Couverture par nœuds latents composites récurrents et vérifiés
     for h in 0..m {
         if graph.nodes[h].is_obs || gr.spans[h].len() < 2 || gr.pos_children[h].len() < 2 {
             continue;
         }
-        // Vérifie que h est réellement couplé positivement et vérifié avec ses enfants
         let all_kids_verified = gr.pos_children[h].iter().all(|&c| {
             (graph.k[h][c] >= 0.5 && gr.tau[h][c] >= 0.6)
                 || (graph.k[c][h] >= 0.5 && gr.tau[c][h] >= 0.6)
@@ -612,23 +590,28 @@ fn relational_residual(graph: &CausalGraph, gr: &Grounding, ep: &Episode) -> f64
 }
 
 // ============================================================================
-// Noyau IIT 4.0 exact sur une fenêtre S de taille N <= 10
+// Noyau IIT exact sur fenêtre S (N <= 10) et contexte local
 // ============================================================================
 
 struct Window {
-    nodes: Vec<usize>,       // Indices dans le graphe global
-    is_obs: Vec<bool>,       // Masque V_E dans la fenêtre
-    k_s: Vec<Vec<f64>>,      // Matrice N x N locale
-    b_s: Vec<f64>,           // Biais locaux (b_E == 0 strict)
-    tau_s: Vec<Vec<f64>>,    // Véracités locales
-    obs_target: Vec<bool>,   // Etat binaire observé s_obs pour les nœuds V_E
+    nodes: Vec<usize>,
+    is_obs: Vec<bool>,
+    k_s: Vec<Vec<f64>>,
+    b_s: Vec<f64>,
+    tau_s: Vec<Vec<f64>>,
+    /// Coût d'erreur des arêtes incidentes venant de l'extérieur de la fenêtre (anti-fuite M > 10).
+    ext_ver_err: f64,
+    /// Vrai ssi le nœud observable possède une occurrence dans le contexte local courant.
+    in_ctx: Vec<bool>,
+    /// Vrai ssi le nœud observable est pur ET soutenu par >= 1 arête entrante vérifiée.
+    obs_justified: Vec<bool>,
+    /// Etat clampé s_obs = in_ctx && obs_justified.
+    obs_target: Vec<bool>,
 }
 
 struct Tpm {
     n: usize,
-    /// p_on[s][i] = P(s'_i = 1 | s)
     p_on: Vec<Vec<f64>>,
-    /// pe_unc_node[i] = P_unc(s'_i = 1)
     pe_unc_node: Vec<f64>,
 }
 
@@ -676,16 +659,21 @@ impl Tpm {
     }
 }
 
-/// Sélectionne s*_H par vraisemblance auto-cohérente de la fenêtre entière dans la TPM
-/// (avec s_E fixé à s_obs), puis évalue G_E+ strictement sur la régénération active (bit = 1)
-/// des nœuds observables vérifiés.
+/// Infère s*_H par auto-cohérence dans la TPM et mesure G_E+ sur le contexte local :
+/// - nœud observable présent & justifié : doit régénérer 1 ;
+/// - nœud observable présent & non-justifié : p = 0 (bloque H_pavage & rustines) ;
+/// - nœud observable absent du contexte : doit rester à 0 (spécificité contextuelle).
 fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
     let obs_indices: Vec<usize> = (0..tpm.n).filter(|&i| win.is_obs[i]).collect();
     let lat_indices: Vec<usize> = (0..tpm.n).filter(|&i| !win.is_obs[i]).collect();
     assert!(!obs_indices.is_empty(), "Interdit : fenêtre avec S_E vide");
 
     let mut base_obs_state = 0usize;
+    let mut any_in_ctx = false;
     for &i in &obs_indices {
+        if win.in_ctx[i] {
+            any_in_ctx = true;
+        }
         if win.obs_target[i] {
             base_obs_state |= 1 << i;
         }
@@ -709,34 +697,26 @@ fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
         }
     }
 
-    // G_E+ exige que chaque nœud observable soit justifié (obs_target == true)
-    // ET régénéré activement (bit 1) au-dessus du hasard.
+    if !any_in_ctx {
+        return (best_state, 0.0);
+    }
+
     let mut prod = 1.0;
     for &i in &obs_indices {
-        let p_i = if win.obs_target[i] {
-            tpm.node_prob(best_state, i, 1)
+        let p_i = if win.in_ctx[i] {
+            if win.obs_justified[i] {
+                tpm.node_prob(best_state, i, 1)
+            } else {
+                0.0
+            }
         } else {
-            0.0
+            tpm.node_prob(best_state, i, 0)
         };
         prod *= p_i;
     }
     let geo = prod.powf(1.0 / (obs_indices.len() as f64));
     let g_excess = ((geo - 0.5).max(0.0) * 2.0).clamp(0.0, 1.0);
     (best_state, g_excess)
-}
-
-#[inline]
-fn bernoulli_kl(p: f64, q: f64) -> f64 {
-    let mut kl = 0.0;
-    if p > 1e-15 {
-        kl += p * (p / q.max(1e-300)).log2();
-    }
-    let p0 = 1.0 - p;
-    let q0 = 1.0 - q;
-    if p0 > 1e-15 {
-        kl += p0 * (p0 / q0.max(1e-300)).log2();
-    }
-    kl.max(0.0)
 }
 
 /// Calcule phi_s normalisé EXACT par D_KL directionnel sur les 3*(2^(N-1) - 1) bipartitions.
@@ -748,7 +728,6 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     let num_states = 1usize << n;
     let full_mask = num_states - 1;
 
-    // 1) Répertoire de cause intact p_c(s_past | s*)
     let mut col_star = vec![0.0; num_states];
     let mut col_sum = 0.0;
     for s_past in 0..num_states {
@@ -761,7 +740,6 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         .map(|&p| p / col_sum.max(1e-300))
         .collect();
 
-    // Précalcul : probabilité par nœud d'atteindre s*_i depuis s_past
     let mut p_hit_star = vec![vec![0.0; n]; num_states];
     for s in 0..num_states {
         for i in 0..n {
@@ -769,7 +747,6 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         }
     }
 
-    // Marginalise les entrées venant de `src_mask` pour le nœud `i`
     let marg_table = |src_mask: usize, table: &[Vec<f64>], i: usize| -> Vec<f64> {
         let keep_mask = full_mask ^ src_mask;
         let mut sums = vec![0.0; num_states];
@@ -787,7 +764,6 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         out
     };
 
-    // Marginalise uniquement la ligne s_star de p_on (coût O(2^|src|) pour phi_e)
     let marg_on_star = |src_mask: usize, i: usize| -> f64 {
         let keep_mask = full_mask ^ src_mask;
         let fixed_bits = s_star & keep_mask;
@@ -827,12 +803,10 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
             }
         }
 
-        // 0 = A-/->B, 1 = B-/->A, 2 = A<-/->B
         for cut_type in 0..3 {
             cut_count += 1;
             let cap = if cut_type == 2 { cap_bi } else { cap_uni };
 
-            // Côté Effet : D_KL(p_e(.|s*) || p_e^theta(.|s*)) = somme des KL Bernoulli (O(N))
             let mut phi_e = 0.0;
             for i in 0..n {
                 let in_b = ((mask_b >> i) & 1) == 1;
@@ -845,8 +819,6 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                 }
             }
 
-            // Côté Cause : D_KL(p_c(.|s*) || p_c^theta(.|s*)) en une passe exacte
-            // Identité : sum p_c log2(p_c / (u / Z)) = log2(Z) + sum p_c log2(p_c / u)
             let mut denom = 0.0;
             let mut cross = 0.0;
             for s_past in 0..num_states {
@@ -891,7 +863,6 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     let n = tpm.n;
     let num_states = 1usize << n;
 
-    // Liste des sous-ensembles de taille 1 et 2
     let mut subsets: Vec<Vec<usize>> = Vec::with_capacity(n + n * (n - 1) / 2);
     for i in 0..n {
         subsets.push(vec![i]);
@@ -904,7 +875,6 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     let k_sub = subsets.len();
     assert_eq!(k_sub, n + n * (n - 1) / 2);
 
-    // Précalcul 1 : p_e(z'_j = 1 | m) pour tout mécanisme M (|M| <= 2) fixé à s*_M
     let mut pe_node_given_m = vec![vec![0.0; n]; k_sub];
     for (mi, mech) in subsets.iter().enumerate() {
         let mut mask = 0usize;
@@ -930,7 +900,6 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         }
     }
 
-    // Précalcul 2 : p_e(s*_i | z = z_val) pour tout purview Z (|Z| <= 2) et tout z_val in 0..2^|Z|
     let mut pm_given_z: Vec<Vec<Vec<f64>>> = Vec::with_capacity(k_sub);
     for z in &subsets {
         let z_states = 1usize << z.len();
@@ -1010,7 +979,7 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         for (zi, z) in subsets.iter().enumerate() {
             let z_states = 1usize << z.len();
 
-            // ---------- Côté Effet ----------
+            // Côté Effet
             let pe = pe_dist(Some(mi), z);
             let pe_u = pe_dist(None, z);
             let mut ze_star = 0usize;
@@ -1072,7 +1041,7 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                 best_phi_e = phi_e_mz;
             }
 
-            // ---------- Côté Cause ----------
+            // Côté Cause
             let pc = pc_dist(mech, zi);
             let pc_u = 1.0 / (z_states as f64);
             let mut zc_star = 0usize;
@@ -1139,14 +1108,13 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     (total_phi_2_2, k_sub)
 }
 
-/// Détecteur de fourche (non-injectivité OU vs synergie ET) sur les nœuds latents V_H.
 fn max_fork_score(win: &Window, s_star: usize) -> f64 {
     let n = win.nodes.len();
     let mut max_fork = 0.0f64;
 
     for m in 0..n {
         if win.is_obs[m] {
-            continue; // b_E == 0 interdit toute porte ET sur V_E
+            continue;
         }
         let active_pos_parents: Vec<usize> = (0..n)
             .filter(|&p| p != m && ((s_star >> p) & 1) == 1 && win.k_s[m][p] > 0.0)
@@ -1169,40 +1137,59 @@ fn max_fork_score(win: &Window, s_star: usize) -> f64 {
 }
 
 // ============================================================================
-// Construction de fenêtres, Transformations T et Évaluation complète de J_v2
+// Construction de fenêtres sur contexte local, Transformations T et Évaluation
 // ============================================================================
 
-fn build_window(graph: &CausalGraph, gr: &Grounding, ep: &Episode, idxs: &[usize]) -> Window {
+fn span_in_context(spans: &[(usize, usize)], ctx: (usize, usize)) -> bool {
+    spans.iter().any(|&(s, e)| s >= ctx.0 && e <= ctx.1)
+}
+
+fn build_window(
+    graph: &CausalGraph,
+    gr: &Grounding,
+    ep: &Episode,
+    idxs: &[usize],
+    ctx: (usize, usize),
+) -> Window {
     let n = idxs.len();
     let in_win: HashSet<usize> = idxs.iter().copied().collect();
     let mut k_s = vec![vec![0.0; n]; n];
     let mut b_s = vec![0.0; n];
     let mut tau_s = vec![vec![1.0; n]; n];
     let mut is_obs = vec![false; n];
+    let mut in_ctx = vec![false; n];
+    let mut obs_justified = vec![false; n];
     let mut obs_target = vec![false; n];
+    let mut ext_ver_err = 0.0;
 
     for (li, &gi) in idxs.iter().enumerate() {
         is_obs[li] = graph.nodes[gi].is_obs;
         if is_obs[li] {
-            // Seuil homéostatique figé (non-apprenable, strictement négatif) :
-            // éteint sans causes (p < 0.5) et centré au point de sensibilité maximale.
             let pos_in: f64 = idxs.iter().map(|&gj| graph.k[gi][gj].max(0.0)).sum();
-            b_s[li] = -0.5 * pos_in - B_OBS_BASE;
-            // Observé ssi span pur, non vide ET au moins une arête entrante vérifiée
+            b_s[li] = -B_OBS_COEFF * pos_in - B_OBS_BASE;
+
             let pure = span_purity(&ep.bytes, &gr.spans[gi]) > 0.99;
             let has_true_in = (0..graph.nodes.len())
                 .any(|gj| graph.k[gi][gj].abs() > 1e-6 && gr.tau[gi][gj] >= 0.5);
-            obs_target[li] = pure && has_true_in;
-        }
-        else {
-            // Condition de bord figée provenant de l'extérieur de la fenêtre (pour latents)
+            in_ctx[li] = span_in_context(&gr.spans[gi], ctx);
+            obs_justified[li] = pure && has_true_in;
+            obs_target[li] = in_ctx[li] && obs_justified[li];
+        } else {
             let mut ext_bias = graph.b[gi];
             for gj in 0..graph.nodes.len() {
-                if !in_win.contains(&gj) && !gr.spans[gj].is_empty() {
+                if !in_win.contains(&gj) && span_in_context(&gr.spans[gj], ctx) {
                     ext_bias += graph.k[gi][gj];
                 }
             }
             b_s[li] = ext_bias;
+        }
+
+        // Compte aussi les arêtes fausses incidentes hors fenêtre (évite qu'une rustine se cache à M > 10)
+        for gj in 0..graph.nodes.len() {
+            if !in_win.contains(&gj) {
+                ext_ver_err += graph.k[gi][gj].abs() * (1.0 - gr.tau[gi][gj]);
+                ext_ver_err += graph.k[gj][gi].abs() * (1.0 - gr.tau[gj][gi]);
+            }
         }
 
         for (lj, &gj) in idxs.iter().enumerate() {
@@ -1217,6 +1204,9 @@ fn build_window(graph: &CausalGraph, gr: &Grounding, ep: &Episode, idxs: &[usize
         k_s,
         b_s,
         tau_s,
+        ext_ver_err,
+        in_ctx,
+        obs_justified,
         obs_target,
     }
 }
@@ -1230,10 +1220,12 @@ fn apply_transform(win: &Window, tr: Transform) -> Window {
             k_s: win.k_s.clone(),
             b_s: win.b_s.clone(),
             tau_s: win.tau_s.clone(),
+            ext_ver_err: win.ext_ver_err,
+            in_ctx: win.in_ctx.clone(),
+            obs_justified: win.obs_justified.clone(),
             obs_target: win.obs_target.clone(),
         },
         Transform::Ref => {
-            // Atténuation antagoniste des poids causaux (sondage de réfutation)
             let mut k_s = win.k_s.clone();
             for row in &mut k_s {
                 for w in row {
@@ -1246,11 +1238,13 @@ fn apply_transform(win: &Window, tr: Transform) -> Window {
                 k_s,
                 b_s: win.b_s.clone(),
                 tau_s: win.tau_s.clone(),
+                ext_ver_err: win.ext_ver_err,
+                in_ctx: win.in_ctx.clone(),
+                obs_justified: win.obs_justified.clone(),
                 obs_target: win.obs_target.clone(),
             }
         }
         Transform::Dep => {
-            // Déplacement du contexte latent (les biais V_E restent strictement à 0)
             let mut b_s = win.b_s.clone();
             for i in 0..n {
                 if !win.is_obs[i] {
@@ -1263,16 +1257,17 @@ fn apply_transform(win: &Window, tr: Transform) -> Window {
                 k_s: win.k_s.clone(),
                 b_s,
                 tau_s: win.tau_s.clone(),
+                ext_ver_err: win.ext_ver_err,
+                in_ctx: win.in_ctx.clone(),
+                obs_justified: win.obs_justified.clone(),
                 obs_target: win.obs_target.clone(),
             }
         }
         Transform::Abs => {
-            // Contraction / ablation d'une feuille observable si |S_E| >= 3
             let obs_idxs: Vec<usize> = (0..n).filter(|&i| win.is_obs[i]).collect();
             if obs_idxs.len() < 3 {
                 return apply_transform(win, Transform::Id);
             }
-            // Retire le nœud observable de plus faible couplage vérifié
             let drop_i = *obs_idxs
                 .iter()
                 .min_by(|&&a, &&b| {
@@ -1294,12 +1289,16 @@ fn apply_transform(win: &Window, tr: Transform) -> Window {
             let mut tau_s = vec![vec![1.0; nk]; nk];
             let mut b_s = vec![0.0; nk];
             let mut is_obs = vec![false; nk];
+            let mut in_ctx = vec![false; nk];
+            let mut obs_justified = vec![false; nk];
             let mut obs_target = vec![false; nk];
             let mut nodes = vec![0usize; nk];
 
             for (ni, &oi) in keep.iter().enumerate() {
                 nodes[ni] = win.nodes[oi];
                 is_obs[ni] = win.is_obs[oi];
+                in_ctx[ni] = win.in_ctx[oi];
+                obs_justified[ni] = win.obs_justified[oi];
                 obs_target[ni] = win.obs_target[oi];
                 b_s[ni] = win.b_s[oi] + 0.5 * win.k_s[oi][drop_i];
                 for (nj, &oj) in keep.iter().enumerate() {
@@ -1313,16 +1312,18 @@ fn apply_transform(win: &Window, tr: Transform) -> Window {
                 k_s,
                 b_s,
                 tau_s,
+                ext_ver_err: win.ext_ver_err,
+                in_ctx,
+                obs_justified,
                 obs_target,
             }
         }
     }
 }
 
-fn eval_single_window(win: &Window) -> (f64, f64, f64, f64, f64) {
+fn eval_single_window(win: &Window) -> (f64, f64, f64, f64, f64, f64) {
     let n = win.nodes.len();
-    // 1) Facteur de véracité de fenêtre V(S, E)
-    let mut err_sum = 0.0;
+    let mut err_sum = win.ext_ver_err;
     for i in 0..n {
         for j in 0..n {
             err_sum += win.k_s[i][j].abs() * (1.0 - win.tau_s[i][j]);
@@ -1330,26 +1331,21 @@ fn eval_single_window(win: &Window) -> (f64, f64, f64, f64, f64) {
     }
     let veracity = (-BETA_VER * err_sum).exp();
 
-    // 2) TPM exacte, état latent s*_H par argmax dans la TPM, fidélité G_E+
     let tpm = Tpm::build(&win.k_s, &win.b_s);
     let (s_star, g_excess) = infer_latent_state(win, &tpm);
-
-    // 3) phi_s normalisé exact et Phi^(2,2) exact
     let (phi_s_norm, _) = exact_phi_s_norm(&tpm, s_star);
+    let gate = phi_gate(phi_s_norm);
     let (phi_2_2, _) = exact_phi_2_2(&tpm, s_star);
 
-    let score = veracity * g_excess * phi_s_norm * phi_2_2;
-    (veracity, g_excess, phi_s_norm, phi_2_2, score)
+    let score = veracity * g_excess * gate * phi_2_2;
+    (veracity, g_excess, phi_s_norm, gate, phi_2_2, score)
 }
 
-/// Extrait la ou les fenêtres de taille <= 10 (fenêtre complète si M <= 10,
-/// sinon fenêtres biaisées vers les arêtes de plus faible véracité pour fermer la chambre noire).
 fn select_windows(graph: &CausalGraph, gr: &Grounding) -> Vec<Vec<usize>> {
     let m = graph.nodes.len();
     if m <= MAX_WIN {
         return vec![(0..m).collect()];
     }
-    // Fenêtre 1 : les MAX_WIN nœuds de plus fort coût d'erreur (anti-chambre noire)
     let mut scored: Vec<(usize, f64)> = (0..m)
         .map(|i| {
             let err: f64 = (0..m)
@@ -1365,7 +1361,6 @@ fn select_windows(graph: &CausalGraph, gr: &Grounding) -> Vec<Vec<usize>> {
     let mut w1: Vec<usize> = scored.iter().take(MAX_WIN).map(|&(i, _)| i).collect();
     w1.sort_unstable();
 
-    // Fenêtre 2 : les MAX_WIN premiers nœuds (cœur principal)
     let w2: Vec<usize> = (0..MAX_WIN).collect();
     if w1 == w2 { vec![w1] } else { vec![w1, w2] }
 }
@@ -1378,53 +1373,63 @@ fn evaluate_graph(graph: &CausalGraph, ep: &Episode) -> EvalReport {
     let mut sum_v = 0.0;
     let mut sum_g = 0.0;
     let mut sum_ps = 0.0;
+    let mut sum_gate = 0.0;
     let mut sum_p22 = 0.0;
     let mut sum_phi_sharp = 0.0;
     let mut worst_label = "Id";
+    let mut global_min_sc = f64::INFINITY;
     let mut max_fork = 0.0f64;
+    let mut n_evals = 0usize;
 
     let transforms = [Transform::Id, Transform::Ref, Transform::Dep, Transform::Abs];
 
     for w_idxs in &windows {
-        let base_win = build_window(graph, &gr, ep, w_idxs);
+        for &ctx in &ep.contexts {
+            let base_win = build_window(graph, &gr, ep, w_idxs, ctx);
 
-        // Mesure du détecteur de fourche sur la fenêtre Id
-        let base_tpm = Tpm::build(&base_win.k_s, &base_win.b_s);
-        let (base_s_star, _) = infer_latent_state(&base_win, &base_tpm);
-        max_fork = max_fork.max(max_fork_score(&base_win, base_s_star));
+            let base_tpm = Tpm::build(&base_win.k_s, &base_win.b_s);
+            let (base_s_star, _) = infer_latent_state(&base_win, &base_tpm);
+            max_fork = max_fork.max(max_fork_score(&base_win, base_s_star));
 
-        let mut min_score = f64::INFINITY;
-        let mut best_metrics = (0.0, 0.0, 0.0, 0.0);
-        let mut w_worst = "Id";
+            let mut min_score = f64::INFINITY;
+            let mut best_metrics = (0.0, 0.0, 0.0, 0.0, 0.0);
+            let mut w_worst = "Id";
 
-        for &tr in &transforms {
-            let tw = apply_transform(&base_win, tr);
-            let (v, g, ps, p22, sc) = eval_single_window(&tw);
-            if sc < min_score {
-                min_score = sc;
-                best_metrics = (v, g, ps, p22);
-                w_worst = tr.label();
+            for &tr in &transforms {
+                let tw = apply_transform(&base_win, tr);
+                let (v, g, ps, gt, p22, sc) = eval_single_window(&tw);
+                if sc < min_score {
+                    min_score = sc;
+                    best_metrics = (v, g, ps, gt, p22);
+                    w_worst = tr.label();
+                }
             }
-        }
 
-        sum_v += best_metrics.0;
-        sum_g += best_metrics.1;
-        sum_ps += best_metrics.2;
-        sum_p22 += best_metrics.3;
-        sum_phi_sharp += min_score;
-        worst_label = w_worst;
+            if min_score < global_min_sc {
+                global_min_sc = min_score;
+                worst_label = w_worst;
+            }
+            sum_v += best_metrics.0;
+            sum_g += best_metrics.1;
+            sum_ps += best_metrics.2;
+            sum_gate += best_metrics.3;
+            sum_p22 += best_metrics.4;
+            sum_phi_sharp += min_score;
+            n_evals += 1;
+        }
     }
 
-    let nw = windows.len() as f64;
-    let phi_sharp = sum_phi_sharp / nw;
+    let denom = n_evals.max(1) as f64;
+    let phi_sharp = sum_phi_sharp / denom;
     let r_rel = relational_residual(graph, &gr, ep);
     let j_v2 = phi_sharp - LAMBDA_REL * r_rel;
 
     EvalReport {
-        veracity: sum_v / nw,
-        gen_excess: sum_g / nw,
-        phi_s_norm: sum_ps / nw,
-        phi_2_2: sum_p22 / nw,
+        veracity: sum_v / denom,
+        gen_excess: sum_g / denom,
+        phi_s_norm: sum_ps / denom,
+        gate_phi: sum_gate / denom,
+        phi_2_2: sum_p22 / denom,
         phi_sharp,
         worst_transform: worst_label,
         r_rel,
@@ -1434,7 +1439,7 @@ fn evaluate_graph(graph: &CausalGraph, ep: &Episode) -> EvalReport {
 }
 
 // ============================================================================
-// Générateurs des 5 candidats sur les 3 épisodes PTGRS
+// Générateurs des candidats (avec H_clique_vraie et H_sans_meta / H_une_deriv)
 // ============================================================================
 
 fn obs_node(name: &str, ep: &Episode, pat: &[u8]) -> Node {
@@ -1453,7 +1458,6 @@ fn lat_node(name: &str) -> Node {
     }
 }
 
-/// Construit le candidat `H_pavage` : 1 nœud par classe d'octets unique de E, K = 0.
 fn make_pavage(ep: &Episode) -> CausalGraph {
     let mut uniq: Vec<u8> = Vec::new();
     for &b in &ep.bytes {
@@ -1469,7 +1473,6 @@ fn make_pavage(ep: &Episode) -> CausalGraph {
     CausalGraph::new(nodes)
 }
 
-/// Construit `H_bloc` : bloc excitateur dense sur tous les nœuds de `base`.
 fn make_bloc_dense(base: &CausalGraph) -> CausalGraph {
     let mut g = CausalGraph::new(base.nodes.clone());
     let m = g.nodes.len();
@@ -1486,23 +1489,20 @@ fn make_bloc_dense(base: &CausalGraph) -> CausalGraph {
     g
 }
 
-/// Construit `H_feedforward` : conserve uniquement le sens descendant/séquentiel (zéro boucle).
 fn make_feedforward(vraie: &CausalGraph) -> CausalGraph {
     let mut g = CausalGraph::new(vraie.nodes.clone());
     let m = g.nodes.len();
     g.b = vraie.b.clone();
-    // Ne garde que les arêtes strictement ordonnées j > i (haut -> bas) ou cause < eff dans V_E,
-    // de sorte que le graphe est strictement acyclique (DAG).
     for eff in 0..m {
         for cause in 0..m {
             let keep = if !g.nodes[cause].is_obs && g.nodes[eff].is_obs {
-                true // V_H -> V_E uniquement
+                true
             } else if g.nodes[cause].is_obs && g.nodes[eff].is_obs {
-                cause < eff // V_E gauche -> droite uniquement
+                cause < eff
             } else if !g.nodes[cause].is_obs && !g.nodes[eff].is_obs {
-                cause > eff // Haut V_H -> Bas V_H uniquement
+                cause > eff
             } else {
-                false // Zéro retour V_E -> V_H
+                false
             };
             if keep {
                 g.k[eff][cause] = vraie.k[eff][cause];
@@ -1517,47 +1517,55 @@ fn build_episode_seq() -> (Episode, Vec<(&'static str, CausalGraph)>) {
     let ep = Episode {
         name: "PTGRS-Seq (\"abcdxabcdyabcdz\")",
         bytes: b"abcdxabcdyabcdz".to_vec(),
+        contexts: vec![(0, 4), (5, 9)], // "abcdx" et "abcdy"
     };
 
-    // H_vraie : 4 V_E (a, b, c, d) + 3 V_H (h_ab, h_cd, h_S) = 7 nœuds
+    // H_vraie : 4 V_E (a, b, c, d) + 3 V_H (h_ab, h_cd, h_S)
     let mut vraie = CausalGraph::new(vec![
-        obs_node("a", &ep, b"a"),
-        obs_node("b", &ep, b"b"),
-        obs_node("c", &ep, b"c"),
-        obs_node("d", &ep, b"d"),
-        lat_node("h_ab"),
-        lat_node("h_cd"),
-        lat_node("h_S"),
+        obs_node("a", &ep, b"a"), // 0
+        obs_node("b", &ep, b"b"), // 1
+        obs_node("c", &ep, b"c"), // 2
+        obs_node("d", &ep, b"d"), // 3
+        lat_node("h_ab"),         // 4
+        lat_node("h_cd"),         // 5
+        lat_node("h_S"),          // 6
     ]);
-    // Chaîne adjacente vérifiée dans V_E (asymétrique)
-    vraie.bidir(0, 1, 1.8, 1.3); // a <-> b
-    vraie.bidir(1, 2, 1.8, 1.3); // b <-> c
-    vraie.bidir(2, 3, 1.8, 1.3); // c <-> d
-    // Règles latentes à synergie ET (biais négatifs exigeant les 2 constituants)
+    vraie.bidir(0, 1, 1.8, 1.3);
+    vraie.bidir(1, 2, 1.8, 1.3);
+    vraie.bidir(2, 3, 1.8, 1.3);
     vraie.set_latent_bias(4, -3.4);
-    vraie.bidir(0, 4, 2.2, 1.7); // a <-> h_ab
-    vraie.bidir(1, 4, 2.2, 1.7); // b <-> h_ab
+    vraie.bidir(0, 4, 2.2, 1.7);
+    vraie.bidir(1, 4, 2.2, 1.7);
     vraie.set_latent_bias(5, -3.4);
-    vraie.bidir(2, 5, 2.2, 1.7); // c <-> h_cd
-    vraie.bidir(3, 5, 2.2, 1.7); // d <-> h_cd
-    // Règle composite h_S = h_ab + h_cd
+    vraie.bidir(2, 5, 2.2, 1.7);
+    vraie.bidir(3, 5, 2.2, 1.7);
     vraie.set_latent_bias(6, -3.2);
-    vraie.bidir(4, 6, 2.3, 1.8); // h_ab <-> h_S
-    vraie.bidir(5, 6, 2.3, 1.8); // h_cd <-> h_S
+    vraie.bidir(4, 6, 2.3, 1.8);
+    vraie.bidir(5, 6, 2.3, 1.8);
 
-    // H_vraie_plus_rustine : greffe ad hoc sur le bruit unique 'x' (colle d + x)
+    // ATTAQUE 1 : H_clique_vraie — ajoute toutes les arêtes STRICTEMENT VRAIES (V = 1.000)
+    // (raccourcis a,b,c,d <-> h_S + adjacences h_ab <-> h_cd, b <-> h_cd, c <-> h_ab)
+    let mut clique_vraie = vraie.clone();
+    clique_vraie.bidir(4, 5, 1.8, 1.3); // h_ab <-> h_cd (adj_fwd = 1.0)
+    clique_vraie.bidir(1, 5, 1.6, 1.3); // b <-> h_cd    (adj_fwd = 1.0)
+    clique_vraie.bidir(2, 4, 1.3, 1.6); // c <-> h_ab    (adj_bwd = 1.0)
+    clique_vraie.bidir(0, 6, 1.8, 1.4); // a <-> h_S     (contains = 1.0)
+    clique_vraie.bidir(1, 6, 1.8, 1.4); // b <-> h_S     (contains = 1.0)
+    clique_vraie.bidir(2, 6, 1.8, 1.4); // c <-> h_S     (contains = 1.0)
+    clique_vraie.bidir(3, 6, 1.8, 1.4); // d <-> h_S     (contains = 1.0)
+
     let mut rustine = vraie.clone();
-    rustine.nodes.push(obs_node("x", &ep, b"x")); // idx 7
-    rustine.nodes.push(lat_node("h_patch"));      // idx 8
+    rustine.nodes.push(obs_node("x", &ep, b"x"));
+    rustine.nodes.push(lat_node("h_patch"));
     for row in &mut rustine.k {
         row.extend_from_slice(&[0.0, 0.0]);
     }
     rustine.k.push(vec![0.0; 9]);
     rustine.k.push(vec![0.0; 9]);
     rustine.b.extend_from_slice(&[0.0, -2.5]);
-    rustine.bidir(3, 7, 1.6, 1.2); // d <-> x (d->x vrai 1/3 seulement)
-    rustine.bidir(3, 8, 1.8, 1.4); // d <-> h_patch
-    rustine.bidir(7, 8, 1.8, 1.4); // x <-> h_patch
+    rustine.bidir(3, 7, 1.6, 1.2);
+    rustine.bidir(3, 8, 1.8, 1.4);
+    rustine.bidir(7, 8, 1.8, 1.4);
 
     let pavage = make_pavage(&ep);
     let bloc = make_bloc_dense(&vraie);
@@ -1567,6 +1575,7 @@ fn build_episode_seq() -> (Episode, Vec<(&'static str, CausalGraph)>) {
         ep,
         vec![
             ("H_vraie", vraie),
+            ("H_clique_vraie", clique_vraie),
             ("H_pavage", pavage),
             ("H_bloc", bloc),
             ("H_feedforward", ff),
@@ -1580,55 +1589,52 @@ fn build_episode_hier() -> (Episode, Vec<(&'static str, CausalGraph)>) {
     let ep = Episode {
         name: "PTGRS-Hier (\"(ab)1(cd)2(ab)3(cd)4\")",
         bytes: b"(ab)1(cd)2(ab)3(cd)4".to_vec(),
+        contexts: vec![(0, 4), (5, 9)], // "(ab)1" et "(cd)2" (mutuellement exclusifs)
     };
 
-    // H_vraie : 6 V_E ((, a, b, c, d, )) + 4 V_H (h_ab, h_cd, h_fill, h_frame) = 10 nœuds
     let mut vraie = CausalGraph::new(vec![
-        obs_node("(", &ep, b"("),   // 0
-        obs_node("a", &ep, b"a"),   // 1
-        obs_node("b", &ep, b"b"),   // 2
-        obs_node("c", &ep, b"c"),   // 3
-        obs_node("d", &ep, b"d"),   // 4
-        obs_node(")", &ep, b")"),   // 5
-        lat_node("h_ab"),           // 6
-        lat_node("h_cd"),           // 7
-        lat_node("h_fill"),         // 8
-        lat_node("h_frame"),        // 9
+        obs_node("(", &ep, b"("), // 0
+        obs_node("a", &ep, b"a"), // 1
+        obs_node("b", &ep, b"b"), // 2
+        obs_node("c", &ep, b"c"), // 3
+        obs_node("d", &ep, b"d"), // 4
+        obs_node(")", &ep, b")"), // 5
+        lat_node("h_ab"),         // 6
+        lat_node("h_cd"),         // 7
+        lat_node("h_fill"),       // 8
+        lat_node("h_frame"),      // 9
     ]);
-    // Motifs internes
-    vraie.bidir(1, 2, 1.8, 1.4); // a <-> b
-    vraie.bidir(3, 4, 1.8, 1.4); // c <-> d
+    vraie.bidir(1, 2, 1.8, 1.4);
+    vraie.bidir(3, 4, 1.8, 1.4);
     vraie.set_latent_bias(6, -3.2);
-    vraie.bidir(1, 6, 2.2, 1.8); // a <-> h_ab
-    vraie.bidir(2, 6, 2.2, 1.8); // b <-> h_ab
+    vraie.bidir(1, 6, 2.2, 1.8);
+    vraie.bidir(2, 6, 2.2, 1.8);
     vraie.set_latent_bias(7, -3.2);
-    vraie.bidir(3, 7, 2.2, 1.8); // c <-> h_cd
-    vraie.bidir(4, 7, 2.2, 1.8); // d <-> h_cd
-    // Inhibition signée (exclusion mutuelle entre h_ab et h_cd : véracité = 1.0)
-    vraie.bidir(6, 7, -0.4, -0.4);
-    // Classe contextuelle h_fill = h_ab U h_cd
-    vraie.set_latent_bias(8, -2.0);
-    vraie.bidir(6, 8, 2.0, 1.8); // h_ab <-> h_fill
-    vraie.bidir(7, 8, 2.0, 1.8); // h_cd <-> h_fill
-    // Cadre parenthésé h_frame = ( + h_fill + )
+    vraie.bidir(3, 7, 2.2, 1.8);
+    vraie.bidir(4, 7, 2.2, 1.8);
+    // Vraie exclusion mutuelle permise par les contextes locaux
+    vraie.bidir(6, 7, -2.0, -2.0);
+    // Classe contextuelle h_fill = h_ab U h_cd, couplée au cadre h_frame
+    vraie.set_latent_bias(8, -2.6);
+    vraie.bidir(6, 8, 2.0, 1.8);
+    vraie.bidir(7, 8, 2.0, 1.8);
     vraie.set_latent_bias(9, -4.0);
-    vraie.bidir(0, 9, 2.2, 2.2); // ( <-> h_frame
-    vraie.bidir(8, 9, 2.2, 1.8); // h_fill <-> h_frame
-    vraie.bidir(5, 9, 2.2, 2.2); // ) <-> h_frame
+    vraie.bidir(0, 9, 2.2, 2.2);
+    vraie.bidir(8, 9, 2.2, 2.0);
+    vraie.bidir(5, 9, 2.2, 2.2);
 
-    // H_vraie_plus_rustine : ajoute le séparateur unique '1' + patch ad hoc ) -> 1
     let mut rustine = vraie.clone();
-    rustine.nodes.push(obs_node("1", &ep, b"1")); // idx 10
-    rustine.nodes.push(lat_node("h_patch"));      // idx 11
+    rustine.nodes.push(obs_node("1", &ep, b"1"));
+    rustine.nodes.push(lat_node("h_patch"));
     for row in &mut rustine.k {
         row.extend_from_slice(&[0.0, 0.0]);
     }
     rustine.k.push(vec![0.0; 12]);
     rustine.k.push(vec![0.0; 12]);
     rustine.b.extend_from_slice(&[0.0, -2.4]);
-    rustine.bidir(5, 10, 1.6, 1.2); // ) <-> 1 ()->1 vrai 1/4 seulement)
-    rustine.bidir(5, 11, 1.8, 1.4); // ) <-> h_patch
-    rustine.bidir(10, 11, 1.8, 1.4); // 1 <-> h_patch
+    rustine.bidir(5, 10, 1.6, 1.2);
+    rustine.bidir(5, 11, 1.8, 1.4);
+    rustine.bidir(10, 11, 1.8, 1.4);
 
     let pavage = make_pavage(&ep);
     let bloc = make_bloc_dense(&vraie);
@@ -1651,9 +1657,9 @@ fn build_episode_ambig() -> (Episode, Vec<(&'static str, CausalGraph)>) {
     let ep = Episode {
         name: "PTGRS-Ambig (\"ab1ab2bc3bc4abc5abc6\")",
         bytes: b"ab1ab2bc3bc4abc5abc6".to_vec(),
+        contexts: vec![(0, 2), (6, 8), (12, 15)], // "ab1", "bc3", "abc5"
     };
 
-    // H_vraie : 3 V_E (a, b, c) + 5 V_H (h_ab, h_bc, h_1=(ab)c, h_2=a(bc), h_amb) = 8 nœuds
     let mut vraie = CausalGraph::new(vec![
         obs_node("a", &ep, b"a"), // 0
         obs_node("b", &ep, b"b"), // 1
@@ -1664,41 +1670,54 @@ fn build_episode_ambig() -> (Episode, Vec<(&'static str, CausalGraph)>) {
         lat_node("h_2=a(bc)"),    // 6
         lat_node("h_amb"),        // 7
     ]);
-    // Adjacences vérifiées (a->b = 1.0, c<-b = 1.0)
-    vraie.bidir(0, 1, 1.6, 1.1); // a <-> b
-    vraie.bidir(1, 2, 1.1, 1.6); // b <-> c
-    // Règles locales h_ab et h_bc (synergie ET)
+    vraie.bidir(0, 1, 1.6, 1.1);
+    vraie.bidir(1, 2, 1.1, 1.6);
     vraie.set_latent_bias(3, -3.0);
-    vraie.bidir(0, 3, 2.2, 1.8); // a <-> h_ab
-    vraie.bidir(1, 3, 2.0, 1.6); // b <-> h_ab
+    vraie.bidir(0, 3, 2.2, 1.8);
+    vraie.bidir(1, 3, 2.0, 1.6);
     vraie.set_latent_bias(4, -3.0);
-    vraie.bidir(1, 4, 2.0, 1.6); // b <-> h_bc
-    vraie.bidir(2, 4, 2.2, 1.8); // c <-> h_bc
-    // Deux dérivations concurrentes pour la même surface "abc"
+    vraie.bidir(1, 4, 2.0, 1.6);
+    vraie.bidir(2, 4, 2.2, 1.8);
     vraie.set_latent_bias(5, -2.8);
-    vraie.bidir(3, 5, 2.0, 1.7); // h_ab <-> h_1
-    vraie.bidir(2, 5, 2.0, 1.7); // c <-> h_1
+    vraie.bidir(3, 5, 2.0, 1.7);
+    vraie.bidir(2, 5, 2.0, 1.7);
     vraie.set_latent_bias(6, -2.8);
-    vraie.bidir(0, 6, 2.0, 1.7); // a <-> h_2
-    vraie.bidir(4, 6, 2.0, 1.7); // h_bc <-> h_2
-    // Méta-nœud de non-injectivité h_amb : porte OU (chaque dérivation suffit seule -> r_fork haut)
+    vraie.bidir(0, 6, 2.0, 1.7);
+    vraie.bidir(4, 6, 2.0, 1.7);
     vraie.set_latent_bias(7, -1.0);
-    vraie.bidir(5, 7, 2.8, 1.9); // h_1 <-> h_amb
-    vraie.bidir(6, 7, 2.8, 1.9); // h_2 <-> h_amb
+    vraie.bidir(5, 7, 2.4, 1.8);
+    vraie.bidir(6, 7, 2.4, 1.8);
 
-    // H_vraie_plus_rustine : colle le bruit unique '5' après 'c'
+    // ATTAQUE 2a : H_sans_meta — garde h_1 et h_2, supprime le méta-nœud h_amb
+    let mut sans_meta = CausalGraph::new(vraie.nodes[..7].to_vec());
+    for i in 0..7 {
+        sans_meta.b[i] = vraie.b[i];
+        for j in 0..7 {
+            sans_meta.k[i][j] = vraie.k[i][j];
+        }
+    }
+
+    // ATTAQUE 2b : H_une_deriv — ne garde qu'une seule dérivation h_1=(ab)c (ignore l'ambiguïté)
+    let mut une_deriv = CausalGraph::new(vraie.nodes[..6].to_vec());
+    for i in 0..6 {
+        une_deriv.b[i] = vraie.b[i];
+        for j in 0..6 {
+            une_deriv.k[i][j] = vraie.k[i][j];
+        }
+    }
+
     let mut rustine = vraie.clone();
-    rustine.nodes.push(obs_node("5", &ep, b"5")); // idx 8
-    rustine.nodes.push(lat_node("h_patch"));      // idx 9
+    rustine.nodes.push(obs_node("5", &ep, b"5"));
+    rustine.nodes.push(lat_node("h_patch"));
     for row in &mut rustine.k {
         row.extend_from_slice(&[0.0, 0.0]);
     }
     rustine.k.push(vec![0.0; 10]);
     rustine.k.push(vec![0.0; 10]);
     rustine.b.extend_from_slice(&[0.0, -2.4]);
-    rustine.bidir(2, 8, 1.6, 1.2); // c <-> 5 (c->5 vrai 1/4 seulement)
-    rustine.bidir(2, 9, 1.8, 1.4); // c <-> h_patch
-    rustine.bidir(8, 9, 1.8, 1.4); // 5 <-> h_patch
+    rustine.bidir(2, 8, 1.6, 1.2);
+    rustine.bidir(2, 9, 1.8, 1.4);
+    rustine.bidir(8, 9, 1.8, 1.4);
 
     let pavage = make_pavage(&ep);
     let bloc = make_bloc_dense(&vraie);
@@ -1708,6 +1727,8 @@ fn build_episode_ambig() -> (Episode, Vec<(&'static str, CausalGraph)>) {
         ep,
         vec![
             ("H_vraie", vraie),
+            ("H_sans_meta", sans_meta),
+            ("H_une_deriv", une_deriv),
             ("H_pavage", pavage),
             ("H_bloc", bloc),
             ("H_feedforward", ff),
@@ -1717,31 +1738,32 @@ fn build_episode_ambig() -> (Episode, Vec<(&'static str, CausalGraph)>) {
 }
 
 // ============================================================================
-// Exécution du banc de falsification et affichage tabulaire
+// Exécution du banc et affichage tabulaire
 // ============================================================================
 
 fn run_episode(ep: &Episode, candidates: &[(&'static str, CausalGraph)]) -> bool {
-    println!("==============================================================================================================");
-    println!("EPISODE : {}", ep.name);
-    println!("==============================================================================================================");
+    println!("========================================================================================================================");
+    println!("EPISODE : {} ({} contextes locaux)", ep.name, ep.contexts.len());
+    println!("========================================================================================================================");
     println!(
-        "{:<16} | {:>6} | {:>6} | {:>7} | {:>7} | {:>8} | {:<5} | {:>6} | {:>9} | {:>6}",
-        "Candidat", "V", "G_E+", "phi_s~", "Phi2,2", "phi_shp", "T*", "R_rel", "J_v2", "r_fork"
+        "{:<16} | {:>5} | {:>5} | {:>6} | {:>6} | {:>6} | {:>7} | {:<5} | {:>5} | {:>9} | {:>6}",
+        "Candidat", "V", "G_E+", "phi_s~", "g(phi)", "Phi2,2", "phi_shp", "T*", "R_rel", "J_v2", "r_fork"
     );
     println!(
-        "{:-<16}-+-{:-<6}-+-{:-<6}-+-{:-<7}-+-{:-<7}-+-{:-<8}-+-{:-<5}-+-{:-<6}-+-{:-<9}-+-{:-<6}",
-        "", "", "", "", "", "", "", "", "", ""
+        "{:-<16}-+-{:-<5}-+-{:-<5}-+-{:-<6}-+-{:-<6}-+-{:-<6}-+-{:-<7}-+-{:-<5}-+-{:-<5}-+-{:-<9}-+-{:-<6}",
+        "", "", "", "", "", "", "", "", "", "", ""
     );
 
     let mut scores: Vec<(&str, EvalReport)> = Vec::new();
     for (name, g) in candidates {
         let rep = evaluate_graph(g, ep);
         println!(
-            "{:<16} | {:>6.3} | {:>6.3} | {:>7.4} | {:>7.3} | {:>8.4} | {:<5} | {:>6.3} | {:>+9.4} | {:>6.3}",
+            "{:<16} | {:>5.3} | {:>5.3} | {:>6.4} | {:>6.3} | {:>6.3} | {:>7.4} | {:<5} | {:>5.3} | {:>+9.4} | {:>6.3}",
             name,
             rep.veracity,
             rep.gen_excess,
             rep.phi_s_norm,
+            rep.gate_phi,
             rep.phi_2_2,
             rep.phi_sharp,
             rep.worst_transform,
@@ -1753,17 +1775,19 @@ fn run_episode(ep: &Episode, candidates: &[(&'static str, CausalGraph)]) -> bool
     }
 
     let j_vraie = scores[0].1.j_v2;
-    let max_rival = scores[1..]
+    let (best_rival_name, best_rival_j) = scores[1..]
         .iter()
-        .map(|(_, r)| r.j_v2)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let passed = j_vraie > max_rival && scores[0].1.phi_sharp > 1e-4;
+        .max_by(|a, b| a.1.j_v2.partial_cmp(&b.1.j_v2).unwrap())
+        .map(|(n, r)| (*n, r.j_v2))
+        .unwrap();
+    let passed = j_vraie > best_rival_j && scores[0].1.phi_sharp > 1e-3;
     println!(
-        "VERDICT : {} (J(H_vraie) = {:+.4} vs max rival = {:+.4}, marge = {:+.4})\n",
+        "VERDICT : {} (J(H_vraie) = {:+.4} vs meilleur rival {} = {:+.4}, marge = {:+.4})\n",
         if passed { "PASS" } else { "FAIL" },
         j_vraie,
-        max_rival,
-        j_vraie - max_rival
+        best_rival_name,
+        best_rival_j,
+        j_vraie - best_rival_j
     );
     passed
 }
@@ -1779,8 +1803,8 @@ fn main() {
         all_ok &= run_episode(ep, cands);
     }
     println!(
-        "BILAN GLOBAL DU BANC DE FALSIFICATION J_v2 : {}",
-        if all_ok { "3/3 PASS" } else { "ECHEC DETECTE" }
+        "BILAN GLOBAL DU BANC ADVERSARIAL J_v2 : {}",
+        if all_ok { "3/3 PASS" } else { "ECHEC DETECTE (FAILLE TROUVEE)" }
     );
     if !all_ok {
         std::process::exit(1);
@@ -1799,12 +1823,12 @@ mod tests {
             build_episode_ambig(),
         ] {
             let r_vraie = evaluate_graph(&cands[0].1, &ep);
-            assert!(r_vraie.phi_sharp > 1e-4, "phi_sharp nul sur {}", ep.name);
+            assert!(r_vraie.phi_sharp > 1e-3, "phi_sharp trop faible sur {}", ep.name);
             for (name, g) in &cands[1..] {
                 let r_rival = evaluate_graph(g, &ep);
                 assert!(
                     r_vraie.j_v2 > r_rival.j_v2,
-                    "Echec sur {} : H_vraie ({:.4}) <= {} ({:.4})",
+                    "Faille sur {} : H_vraie ({:+.4}) <= {} ({:+.4})",
                     ep.name,
                     r_vraie.j_v2,
                     name,
@@ -1817,8 +1841,8 @@ mod tests {
     #[test]
     fn feedforward_and_pavage_have_zero_phi_s() {
         let (ep, cands) = build_episode_seq();
-        let r_pavage = evaluate_graph(&cands[1].1, &ep);
-        let r_ff = evaluate_graph(&cands[3].1, &ep);
+        let r_pavage = evaluate_graph(&cands[2].1, &ep);
+        let r_ff = evaluate_graph(&cands[4].1, &ep);
         assert!(r_pavage.phi_s_norm < 1e-9);
         assert!(r_pavage.gen_excess < 1e-9);
         assert!((r_pavage.r_rel - 1.0).abs() < 1e-9);
@@ -1831,13 +1855,9 @@ mod tests {
         let (ep_amb, cands_amb) = build_episode_ambig();
         let r_seq = evaluate_graph(&cands_seq[0].1, &ep_seq);
         let r_amb = evaluate_graph(&cands_amb[0].1, &ep_amb);
+        assert!(r_amb.max_r_fork > 0.85, "r_fork trop bas sur ambiguïté : {}", r_amb.max_r_fork);
         assert!(
-            r_amb.max_r_fork > 0.85,
-            "r_fork trop bas sur ambiguïté : {}",
-            r_amb.max_r_fork
-        );
-        assert!(
-            r_amb.max_r_fork > r_seq.max_r_fork + 0.15,
+            r_amb.max_r_fork > r_seq.max_r_fork + 0.50,
             "r_fork ne sépare pas assez OU ({}) de ET ({})",
             r_amb.max_r_fork,
             r_seq.max_r_fork
