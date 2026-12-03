@@ -969,7 +969,8 @@ fn main() {
 
         // Contrôle 2 : Périodique trivial (cycle de longueur 3 sur même longueur L)
         let period = 3.min(alpha.len());
-        let trivial: Vec<u8> = (0..m.len()).map(|i| alpha[i % period]).collect();
+        let trivial: Vec<u8> = (0..m.len).map(|i| alpha[i % period]).collect();
+
         trivial_metrics.push(measure_criticality(&trivial));
 
         ptgrs_metrics.push(m);
@@ -1120,7 +1121,7 @@ mod tests {
                 .map(|_| alpha[rng.range(0, alpha.len())])
                 .collect();
             let period = 3.min(alpha.len());
-            let triv: Vec<u8> = (0..m.len()).map(|i| alpha[i % period]).collect();
+            let triv: Vec<u8> = (0..m.len).map(|i| alpha[i % period]).collect();
 
             ptgrs_m.push(m);
             noise_m.push(measure_criticality(&noise));
