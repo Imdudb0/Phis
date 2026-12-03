@@ -1,2113 +1,1045 @@
-// ============================================================================
-// Phisharp — Banc de falsification J_v2 (Ancrage & Véracité 100% continus BPTT)
-// Zéro dépendance externe, compilable directement : cargo run --release
-// ============================================================================
-
-const TAU: f64 = 0.50;         // Température de la TPM binaire
-const B_OBS_COEFF: f64 = 0.35; // Coefficient homéostatique figé sur V_E
-const B_OBS_BASE: f64 = 0.35;  // Seuil de repos minimal non-apprenable sur V_E
-const KAPPA_PHI: f64 = 0.02;   // Demi-saturation de la porte g(phi_s~) = phi / (phi + kappa)
-const BETA_VER: f64 = 0.65;    // Pénalité de véracité d'arêtes fausses
-const LAMBDA_REL: f64 = 0.25;  // Poids du résidu relationnel global R_rel
-const EPS_REF: f64 = 0.20;     // Atténuation des poids sous T_ref
-const DELTA_DEP: f64 = 0.35;   // Déplacement du fond latent sous T_dep
-const PROP_STEPS: usize = 4;   // Profondeur de propagation différentiable V_E -> V_H
-const MAX_WIN: usize = 10;     // Taille maximale d'une fenêtre exacte
-const EPS: f64 = 1e-12;
+use std::collections::{HashMap, HashSet};
 
 // ============================================================================
-// Primitives mathématiques C^1 / différentiables
-// ============================================================================
-
-#[inline]
-fn relu(x: f64) -> f64 {
-    if x > 0.0 { x } else { 0.0 }
-}
-
-/// Saturation C^1 sur [0, 1] : 0 en 0 (pente +2, pas de gradient nul), 1 exact dès x >= 1.
-#[inline]
-fn f_sat(x: f64) -> f64 {
-    if x <= 0.0 {
-        0.0
-    } else if x >= 1.0 {
-        1.0
-    } else {
-        x * (2.0 - x)
-    }
-}
-
-#[inline]
-fn sigmoid(x: f64) -> f64 {
-    if x >= 0.0 {
-        1.0 / (1.0 + (-x).exp())
-    } else {
-        let e = x.exp();
-        e / (1.0 + e)
-    }
-}
-
-#[inline]
-fn phi_gate(phi_s_norm: f64) -> f64 {
-    if phi_s_norm <= 0.0 {
-        0.0
-    } else {
-        phi_s_norm / (phi_s_norm + KAPPA_PHI)
-    }
-}
-
-#[inline]
-fn intrinsic_info(p: f64, q: f64) -> f64 {
-    if p <= 1e-15 {
-        return 0.0;
-    }
-    let ratio = p / q.max(1e-30);
-    if ratio <= 1.0 { 0.0 } else { p * ratio.log2() }
-}
-
-#[inline]
-fn partition_diff(p: f64, q: f64) -> f64 {
-    if p <= 1e-15 {
-        return 0.0;
-    }
-    p * (p / q.max(1e-30)).log2().abs()
-}
-
-#[inline]
-fn bernoulli_kl(p: f64, q: f64) -> f64 {
-    let mut kl = 0.0;
-    if p > 1e-15 {
-        kl += p * (p / q.max(1e-300)).log2();
-    }
-    let p0 = 1.0 - p;
-    let q0 = 1.0 - q;
-    if p0 > 1e-15 {
-        kl += p0 * (p0 / q0.max(1e-300)).log2();
-    }
-    kl.max(0.0)
-}
-
-/// Disjonction douce polynomiale : 0 si tous 0, 1 exact si au moins un vaut 1.
-#[inline]
-fn soft_or(vals: &[f64]) -> f64 {
-    let mut prod = 1.0;
-    for &v in vals {
-        prod *= (1.0 - v.clamp(0.0, 1.0)).max(0.0);
-    }
-    (1.0 - prod).clamp(0.0, 1.0)
-}
-
-// ============================================================================
-// Structures : Épisode (B_E figé) et Graphe Causal Continu H = (S_obs, K, b)
+// PRNG déterministe autonome (SplitMix64, zéro dépendance)
 // ============================================================================
 
 #[derive(Clone, Debug)]
-struct Episode {
-    name: &'static str,
-    bytes: Vec<u8>,
-    /// Contextes locaux d'occurrence [start, end] inclusifs sur `bytes`.
-    contexts: Vec<(usize, usize)>,
+struct Rng {
+    state: u64,
 }
 
-impl Episode {
-    fn permute_bytes(&self, perm: &[u8; 256]) -> Self {
-        Self {
-            name: self.name,
-            bytes: self.bytes.iter().map(|&b| perm[b as usize]).collect(),
-            contexts: self.contexts.clone(),
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    #[inline]
+    fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    #[inline]
+    fn next_f64(&mut self) -> f64 {
+        // Uniforme dans [0, 1)
+        ((self.next_u64() >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    }
+
+    #[inline]
+    fn range(&mut self, lo: usize, hi_excl: usize) -> usize {
+        debug_assert!(lo < hi_excl);
+        lo + (self.next_u64() as usize % (hi_excl - lo))
+    }
+
+    #[inline]
+    fn bernoulli(&mut self, p: f64) -> bool {
+        self.next_f64() < p
+    }
+
+    fn weighted_pick(&mut self, weights: &[f64]) -> usize {
+        let total: f64 = weights.iter().sum();
+        if total <= 0.0 {
+            return self.range(0, weights.len());
+        }
+        let mut r = self.next_f64() * total;
+        for (i, &w) in weights.iter().enumerate() {
+            r -= w;
+            if r <= 0.0 {
+                return i;
+            }
+        }
+        weights.len() - 1
+    }
+
+    fn shuffle_u8(&mut self, slice: &mut [u8]) {
+        for i in (1..slice.len()).rev() {
+            let j = self.range(0, i + 1);
+            slice.swap(i, j);
         }
     }
 }
 
-/// Tenseur continu de spans S[i][j] in [0, 1] (triangulaire supérieur i <= j).
+// ============================================================================
+// Structures formelles du PTGRS (Signature, Règles DAG, Graphe de termes)
+// ============================================================================
+
 #[derive(Clone, Debug)]
-struct SpanMatrix {
-    l: usize,
-    data: Vec<f64>,
+struct Signature {
+    /// Arité de chaque symbole formel (0..=3).
+    arities: Vec<usize>,
 }
 
-impl SpanMatrix {
-    fn zeros(l: usize) -> Self {
-        Self {
-            l,
-            data: vec![0.0; l * l],
-        }
-    }
+/// Nœud dans le membre droit (RHS) d'une règle de réécriture DAG.
+#[derive(Clone, Debug)]
+enum RhsNode {
+    /// Référence directe à l'argument `arg_idx` du membre gauche (préserve le partage DAG).
+    Var(usize),
+    /// Application d'un symbole à des indices strictement antérieurs dans `RhsGraph::nodes`.
+    App { sym: usize, args: Vec<usize> },
+}
 
-    #[inline]
-    fn get(&self, i: usize, j: usize) -> f64 {
-        self.data[i * self.l + j]
-    }
+#[derive(Clone, Debug)]
+struct Rule {
+    lhs_sym: usize,
+    weight: f64,
+    /// DAG acyclique : la racine du RHS est le dernier nœud (ou `root_idx`).
+    nodes: Vec<RhsNode>,
+    root_idx: usize,
+}
 
-    #[inline]
-    fn set(&mut self, i: usize, j: usize, v: f64) {
-        self.data[i * self.l + j] = v;
-    }
+#[derive(Clone, Debug)]
+struct PtgrsSystem {
+    sig: Signature,
+    /// Règles indexées par symbole gauche `lhs_sym`.
+    rules_by_sym: Vec<Vec<Rule>>,
+}
 
-    #[inline]
-    fn add_at(&mut self, i: usize, j: usize, v: f64) {
-        self.data[i * self.l + j] += v;
-    }
+#[derive(Clone, Debug)]
+struct TgNode {
+    sym: usize,
+    args: Vec<usize>,
+}
 
-    fn l1_norm(&self) -> f64 {
-        self.data.iter().sum()
-    }
+/// Graphe de termes dirigé acyclique (DAG) avec partage explicite d'arêtes.
+#[derive(Clone, Debug)]
+struct TermGraph {
+    nodes: Vec<TgNode>,
+    root: usize,
+}
 
-    fn diag_l1(&self) -> f64 {
-        (0..self.l).map(|i| self.get(i, i)).sum()
-    }
-
-    /// Projection linéaire P_start[i] = sum_{j >= i} S[i, j].
-    fn p_start(&self) -> Vec<f64> {
-        let mut out = vec![0.0; self.l];
-        for i in 0..self.l {
-            let mut s = 0.0;
-            for j in i..self.l {
-                s += self.get(i, j);
-            }
-            out[i] = s;
-        }
-        out
-    }
-
-    /// Projection linéaire P_end[j] = sum_{i <= j} S[i, j].
-    fn p_end(&self) -> Vec<f64> {
-        let mut out = vec![0.0; self.l];
-        for i in 0..self.l {
-            for j in i..self.l {
-                out[j] += self.get(i, j);
-            }
-        }
-        out
-    }
-
-    /// Couverture continue P_cov[k] = sum_{i <= k <= j} S[i, j].
-    fn p_cov(&self) -> Vec<f64> {
-        let mut out = vec![0.0; self.l];
-        for i in 0..self.l {
-            for j in i..self.l {
-                let v = self.get(i, j);
-                if v > 0.0 {
-                    for k in i..=j {
-                        out[k] += v;
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// Couverture continue des liens adjacents (p, p+1) : sum_{i <= p, j >= p+1} S[i, j].
-    fn p_links(&self) -> Vec<f64> {
-        if self.l <= 1 {
-            return Vec::new();
-        }
-        let mut out = vec![0.0; self.l - 1];
-        for i in 0..self.l {
-            for j in (i + 1)..self.l {
-                let v = self.get(i, j);
-                if v > 0.0 {
-                    for p in i..j {
-                        out[p] += v;
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// Composition par adjacence stricte : (A * J_adj * B)[i, j] = sum_{k=i}^{j-1} A[i, k] * B[k+1, j].
-    fn compose_adj(a: &SpanMatrix, b: &SpanMatrix) -> SpanMatrix {
-        let l = a.l;
-        let mut out = SpanMatrix::zeros(l);
-        for i in 0..l {
-            for k in i..l.saturating_sub(1) {
-                let aik = a.get(i, k);
-                if aik == 0.0 {
+impl TermGraph {
+    /// Retourne tous les nœuds atteignables depuis `root` (avec profondeur minimale).
+    fn reachable_with_depth(&self) -> Vec<(usize, usize)> {
+        let mut best_depth: HashMap<usize, usize> = HashMap::new();
+        let mut stack: Vec<(usize, usize)> = vec![(self.root, 0)];
+        while let Some((u, d)) = stack.pop() {
+            if let Some(&prev) = best_depth.get(&u) {
+                if d >= prev {
                     continue;
                 }
-                let kp1 = k + 1;
-                for j in kp1..l {
-                    let bkj = b.get(kp1, j);
-                    if bkj != 0.0 {
-                        out.add_at(i, j, aik * bkj);
+            }
+            best_depth.insert(u, d);
+            for &c in &self.nodes[u].args {
+                stack.push((c, d + 1));
+            }
+        }
+        let mut out: Vec<(usize, usize)> = best_depth.into_iter().collect();
+        out.sort_unstable_by_key(|&(u, _)| u);
+        out
+    }
+
+    /// Taille dépliée en arbre (saturée à `cap` pour éviter toute explosion 2^N).
+    fn unfolded_size(&self, cap: usize) -> usize {
+        fn dfs(g: &TermGraph, u: usize, memo: &mut HashMap<usize, usize>, cap: usize) -> usize {
+            if let Some(&v) = memo.get(&u) {
+                return v;
+            }
+            let mut sum = 1usize;
+            for &c in &g.nodes[u].args {
+                sum = sum.saturating_add(dfs(g, c, memo, cap)).min(cap);
+            }
+            memo.insert(u, sum);
+            sum
+        }
+        let mut memo = HashMap::new();
+        dfs(self, self.root, &mut memo, cap)
+    }
+
+    /// Vérifie l'invariant strict d'acyclicité du graphe de termes.
+    fn is_acyclic(&self) -> bool {
+        fn visit(g: &TermGraph, u: usize, color: &mut [u8]) -> bool {
+            color[u] = 1;
+            for &c in &g.nodes[u].args {
+                if color[c] == 1 {
+                    return false;
+                }
+                if color[c] == 0 && !visit(g, c, color) {
+                    return false;
+                }
+            }
+            color[u] = 2;
+            true
+        }
+        let mut color = vec![0u8; self.nodes.len()];
+        visit(self, self.root, &mut color)
+    }
+
+    /// Hash structurel exact (bottom-up) de chaque sous-graphe atteignable.
+    /// Deux sous-graphes isomorphes ont le même hash ; deux causes distinctes ont des hashs distincts.
+    fn structural_hashes(&self) -> HashMap<usize, u64> {
+        fn dfs(g: &TermGraph, u: usize, memo: &mut HashMap<usize, u64>) -> u64 {
+            if let Some(&h) = memo.get(&u) {
+                return h;
+            }
+            let mut h: u64 = 0xCBF2_9CE4_8422_2325 ^ (g.nodes[u].sym as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            for (pos, &c) in g.nodes[u].args.iter().enumerate() {
+                let ch = dfs(g, c, memo);
+                h ^= ch.rotate_left(((pos * 13 + 7) % 64) as u32);
+                h = h.wrapping_mul(0x1000_0000_01B3);
+            }
+            memo.insert(u, h);
+            h
+        }
+        let mut memo = HashMap::new();
+        dfs(self, self.root, &mut memo);
+        memo
+    }
+
+    /// Applique une règle sur le redex `redex_id` avec vraie redirection DAG.
+    fn apply_rule(&mut self, redex_id: usize, rule: &Rule) {
+        let old_args = self.nodes[redex_id].args.clone();
+        let mut mapping: Vec<usize> = Vec::with_capacity(rule.nodes.len());
+
+        for (idx, rnode) in rule.nodes.iter().enumerate() {
+            match rnode {
+                RhsNode::Var(v) => {
+                    mapping.push(old_args[*v]);
+                }
+                RhsNode::App { sym, args } => {
+                    let mapped_args: Vec<usize> = args.iter().map(|&a| mapping[a]).collect();
+                    if idx == rule.root_idx {
+                        // Réécriture en place sur `redex_id` : toutes les arêtes entrantes
+                        // pointant vers `redex_id` voient automatiquement le nouveau sous-graphe.
+                        self.nodes[redex_id] = TgNode {
+                            sym: *sym,
+                            args: mapped_args,
+                        };
+                        mapping.push(redex_id);
+                    } else {
+                        let new_id = self.nodes.len();
+                        self.nodes.push(TgNode {
+                            sym: *sym,
+                            args: mapped_args,
+                        });
+                        mapping.push(new_id);
                     }
                 }
             }
         }
-        out
-    }
 
-    /// Conjugaison (U * S * U)[i, j] = sum_{i <= a <= b <= j} S[a, b] (contenance).
-    fn sub_span_sum(&self) -> SpanMatrix {
-        let l = self.l;
-        let mut out = SpanMatrix::zeros(l);
-        for i in 0..l {
-            for j in i..l {
-                let mut s = 0.0;
-                for a in i..=j {
-                    for b in a..=j {
-                        s += self.get(a, b);
+        // Cas d'une règle de projection / effacement : `f(x, y) -> x` (redirection d'arêtes)
+        if let RhsNode::Var(_) = rule.nodes[rule.root_idx] {
+            let target = mapping[rule.root_idx];
+            if target != redex_id {
+                if self.root == redex_id {
+                    self.root = target;
+                }
+                for node in &mut self.nodes {
+                    for a in &mut node.args {
+                        if *a == redex_id {
+                            *a = target;
+                        }
                     }
                 }
-                out.set(i, j, s);
-            }
-        }
-        out
-    }
-
-    /// Conjugaison (U^T * S * U^T)[i, j] = sum_{a <= i, b >= j} S[a, b] (inclusion).
-    fn super_span_sum(&self) -> SpanMatrix {
-        let l = self.l;
-        let mut out = SpanMatrix::zeros(l);
-        for i in 0..l {
-            for j in i..l {
-                let mut s = 0.0;
-                for a in 0..=i {
-                    for b in j..l {
-                        s += self.get(a, b);
-                    }
-                }
-                out.set(i, j, s);
-            }
-        }
-        out
-    }
-}
-
-#[derive(Clone, Debug)]
-struct Node {
-    name: String,
-    is_obs: bool,
-    /// Ancrage continu initial (non nul pour V_E, nul pour V_H avant propagation).
-    s_init: SpanMatrix,
-}
-
-#[derive(Clone, Debug)]
-struct CausalGraph {
-    nodes: Vec<Node>,
-    /// Convention stricte : k[m][n] = poids dirigé n -> m (cause n -> effet m).
-    k: Vec<Vec<f64>>,
-    /// Biais par nœud. Invariant forcé : b[m] == 0.0 pour tout m in V_E.
-    b: Vec<f64>,
-}
-
-impl CausalGraph {
-    fn new(nodes: Vec<Node>) -> Self {
-        let m = nodes.len();
-        Self {
-            nodes,
-            k: vec![vec![0.0; m]; m],
-            b: vec![0.0; m],
-        }
-    }
-
-    fn edge(&mut self, cause: usize, effect: usize, w: f64) {
-        self.k[effect][cause] = w;
-    }
-
-    fn bidir(&mut self, a: usize, b: usize, w_ab: f64, w_ba: f64) {
-        self.edge(a, b, w_ab);
-        self.edge(b, a, w_ba);
-    }
-
-    fn set_latent_bias(&mut self, idx: usize, bias: f64) {
-        assert!(
-            !self.nodes[idx].is_obs,
-            "Invariant violé : biais non nul interdit sur V_E"
-        );
-        self.b[idx] = bias;
-    }
-
-    fn enforce_invariants(&self) {
-        for (i, n) in self.nodes.iter().enumerate() {
-            if n.is_obs {
-                assert!(
-                    self.b[i].abs() < 1e-12,
-                    "b_E doit être 0 sur le nœud observable {}",
-                    n.name
-                );
             }
         }
     }
 }
 
-#[derive(Clone, Debug)]
-struct EvalReport {
-    veracity: f64,
-    gen_excess: f64,
-    phi_s_norm: f64,
-    gate_phi: f64,
-    phi_2_2: f64,
-    phi_sharp: f64,
-    worst_transform: &'static str,
-    r_rel: f64,
-    j_v2: f64,
-    max_r_fork: f64,
+// ============================================================================
+// Morphisme randomisé Graphe -> Octets (100% uniforme sur 0..=255)
+// ============================================================================
+
+#[derive(Clone, Copy, Debug)]
+enum SerialOrder {
+    Prefix,
+    Infix,
+    Postfix,
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Transform {
-    Id,
-    Ref,
-    Dep,
-    Abs,
+enum DelimMode {
+    None,
+    SepOnly,
+    WrapOnly,
+    WrapAndSep,
 }
-
-impl Transform {
-    fn label(self) -> &'static str {
-        match self {
-            Transform::Id => "Id",
-            Transform::Ref => "T_ref",
-            Transform::Dep => "T_dep",
-            Transform::Abs => "T_abs",
-        }
-    }
-}
-
-// ============================================================================
-// Opérateurs algébriques purs sur (P_start, P_end, A_eq, A_adj)
-// Strictement invariants à toute bijection sur les 256 octets
-// ============================================================================
-
-/// Calcule u^T A_eq v = (B_E^T u)^T (B_E^T v) en O(L), invariant à toute permutation d'octets.
-fn a_eq_bilinear(bytes: &[u8], u: &[f64], v: &[f64]) -> f64 {
-    let mut bu = [0.0f64; 256];
-    let mut bv = [0.0f64; 256];
-    for i in 0..bytes.len() {
-        let b = bytes[i] as usize;
-        bu[b] += u[i];
-        bv[b] += v[i];
-    }
-    bu.iter().zip(bv.iter()).map(|(x, y)| x * y).sum()
-}
-
-/// Pureté continue d'un nœud ancré : (P_start^T A_eq P_start) / ||P_start||_1^2.
-fn continuous_purity(bytes: &[u8], p_start: &[f64]) -> f64 {
-    let norm: f64 = p_start.iter().sum();
-    if norm < EPS {
-        return 0.0;
-    }
-    (a_eq_bilinear(bytes, p_start, p_start) / (norm * norm + EPS)).clamp(0.0, 1.0)
-}
-
-/// Similarité contextuelle bilatérale continue utilisant UNIQUEMENT A_eq et A_adj (+ bords BOS/EOS).
-fn continuous_context_sim(
-    bytes: &[u8],
-    start_a: &[f64],
-    end_a: &[f64],
-    start_b: &[f64],
-    end_b: &[f64],
-) -> f64 {
-    let l = bytes.len();
-    // Voisins gauches : l_v[i] = start[i + 1] (soit A_adj^T * P_start), plus scalaire BOS = start[0]
-    let mut la = vec![0.0; l];
-    let mut lb = vec![0.0; l];
-    for i in 0..l.saturating_sub(1) {
-        la[i] = start_a[i + 1];
-        lb[i] = start_b[i + 1];
-    }
-    let bos_a = if l > 0 { start_a[0] } else { 0.0 };
-    let bos_b = if l > 0 { start_b[0] } else { 0.0 };
-
-    let dot_l = a_eq_bilinear(bytes, &la, &lb) + bos_a * bos_b;
-    let na_l = (a_eq_bilinear(bytes, &la, &la) + bos_a * bos_a).sqrt();
-    let nb_l = (a_eq_bilinear(bytes, &lb, &lb) + bos_b * bos_b).sqrt();
-    let cos_l = if na_l < EPS || nb_l < EPS {
-        0.0
-    } else {
-        (dot_l / (na_l * nb_l)).clamp(0.0, 1.0)
-    };
-
-    // Voisins droits : r_v[i] = end[i - 1] (soit A_adj * P_end), plus scalaire EOS = end[l - 1]
-    let mut ra = vec![0.0; l];
-    let mut rb = vec![0.0; l];
-    for i in 1..l {
-        ra[i] = end_a[i - 1];
-        rb[i] = end_b[i - 1];
-    }
-    let eos_a = if l > 0 { end_a[l - 1] } else { 0.0 };
-    let eos_b = if l > 0 { end_b[l - 1] } else { 0.0 };
-
-    let dot_r = a_eq_bilinear(bytes, &ra, &rb) + eos_a * eos_b;
-    let na_r = (a_eq_bilinear(bytes, &ra, &ra) + eos_a * eos_a).sqrt();
-    let nb_r = (a_eq_bilinear(bytes, &rb, &rb) + eos_b * eos_b).sqrt();
-    let cos_r = if na_r < EPS || nb_r < EPS {
-        0.0
-    } else {
-        (dot_r / (na_r * nb_r)).clamp(0.0, 1.0)
-    };
-
-    cos_l * cos_r
-}
-
-/// Adjacence avant continue : (P_end_u^T A_adj^T P_start_v) / (||P_end_u||_1 + eps).
-fn v_adj_fwd(end_u: &[f64], start_v: &[f64]) -> f64 {
-    let norm_u: f64 = end_u.iter().sum();
-    if norm_u < EPS {
-        return 0.0;
-    }
-    let mut dot = 0.0;
-    for i in 0..end_u.len().saturating_sub(1) {
-        dot += end_u[i] * f_sat(start_v[i + 1]);
-    }
-    (dot / (norm_u + EPS)).clamp(0.0, 1.0)
-}
-
-/// Adjacence arrière continue : (P_start_u^T A_adj P_end_v) / (||P_start_u||_1 + eps).
-fn v_adj_bwd(start_u: &[f64], end_v: &[f64]) -> f64 {
-    let norm_u: f64 = start_u.iter().sum();
-    if norm_u < EPS {
-        return 0.0;
-    }
-    let mut dot = 0.0;
-    for i in 1..start_u.len() {
-        dot += start_u[i] * f_sat(end_v[i - 1]);
-    }
-    (dot / (norm_u + EPS)).clamp(0.0, 1.0)
-}
-
-/// Contenance continue : fraction des spans de `u` contenant au moins un span de `v`.
-fn v_contains(s_u: &SpanMatrix, sub_v: &SpanMatrix) -> f64 {
-    let norm_u = s_u.l1_norm();
-    if norm_u < EPS {
-        return 0.0;
-    }
-    let mut num = 0.0;
-    for idx in 0..s_u.data.len() {
-        let su = s_u.data[idx];
-        if su > 0.0 {
-            num += su * f_sat(sub_v.data[idx]);
-        }
-    }
-    (num / (norm_u + EPS)).clamp(0.0, 1.0)
-}
-
-/// Inclusion continue : fraction des spans de `u` inclus dans au moins un span de `v`.
-fn v_inside(s_u: &SpanMatrix, sup_v: &SpanMatrix) -> f64 {
-    let norm_u = s_u.l1_norm();
-    if norm_u < EPS {
-        return 0.0;
-    }
-    let mut num = 0.0;
-    for idx in 0..s_u.data.len() {
-        let su = s_u.data[idx];
-        if su > 0.0 {
-            num += su * f_sat(sup_v.data[idx]);
-        }
-    }
-    (num / (norm_u + EPS)).clamp(0.0, 1.0)
-}
-
-/// Jaccard doux sur les tenseurs de spans S_u et S_v.
-fn v_exact(s_u: &SpanMatrix, s_v: &SpanMatrix) -> f64 {
-    let mut inter = 0.0;
-    let mut sum_u = 0.0;
-    let mut sum_v = 0.0;
-    for idx in 0..s_u.data.len() {
-        let a = s_u.data[idx];
-        let b = s_v.data[idx];
-        inter += a * b;
-        sum_u += a;
-        sum_v += b;
-    }
-    let union = (sum_u + sum_v - inter).max(0.0);
-    if union < EPS {
-        0.0
-    } else {
-        (inter / (union + EPS)).clamp(0.0, 1.0)
-    }
-}
-
-/// Recouvrement continu sur les vecteurs P_cov.
-fn v_overlap(cov_u: &[f64], cov_v: &[f64]) -> f64 {
-    let norm_u: f64 = cov_u.iter().sum();
-    if norm_u < EPS {
-        return 0.0;
-    }
-    let dot: f64 = cov_u
-        .iter()
-        .zip(cov_v.iter())
-        .map(|(&a, &b)| a * f_sat(b))
-        .sum();
-    (dot / (norm_u + EPS)).clamp(0.0, 1.0)
-}
-
-/// Égalité de surface d'octets (pour nœuds 1-octet, via A_eq).
-fn v_byte_eq(bytes: &[u8], s_u: &SpanMatrix, start_u: &[f64], s_v: &SpanMatrix, start_v: &[f64]) -> f64 {
-    let nu = s_u.l1_norm();
-    let nv = s_v.l1_norm();
-    if nu < EPS || nv < EPS {
-        return 0.0;
-    }
-    let diag_u = (s_u.diag_l1() / (nu + EPS)).clamp(0.0, 1.0);
-    let diag_v = (s_v.diag_l1() / (nv + EPS)).clamp(0.0, 1.0);
-    let eq = (a_eq_bilinear(bytes, start_u, start_v) / (nu * nv + EPS)).clamp(0.0, 1.0);
-    eq * diag_u * diag_v
-}
-
-// ============================================================================
-// Couche d'ancrage et de véracité 100% continue et différentiable (BPTT-ready)
-// ============================================================================
 
 #[derive(Clone, Debug)]
-struct ContinuousGrounding {
-    spans: Vec<SpanMatrix>,
-    p_start: Vec<Vec<f64>>,
-    p_end: Vec<Vec<f64>>,
-    p_cov: Vec<Vec<f64>>,
-    /// Profil continu de constituants pi[m][c] (pour anti-clonage différentiable).
-    pi_profile: Vec<Vec<f64>>,
-    /// Facteur de récurrence continu rho[m] in [0, 1] (= 1 sur V_E, f_sat(n^2/4) sur V_H).
-    rho: Vec<f64>,
-    /// Véracité continue signée pour arêtes excitatrices (K > 0) et inhibitrices (K < 0).
-    tau_pos: Vec<Vec<f64>>,
-    tau_neg: Vec<Vec<f64>>,
-    /// Erreur de véracité continue par arête : w_+ (1 - tau_pos) + w_- (1 - tau_neg).
-    edge_err: Vec<Vec<f64>>,
+struct ByteMorphism {
+    /// Token d'octets arbitraires associé à chaque symbole formel (longueur 0..=3).
+    sym_tokens: Vec<Vec<u8>>,
+    order: SerialOrder,
+    delim: DelimMode,
+    open_byte: u8,
+    close_byte: u8,
+    sep_byte: u8,
 }
 
-fn cosine_vec(a: &[f64], b: &[f64]) -> f64 {
-    let dot: f64 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
-    let na: f64 = a.iter().map(|x| x * x).sum::<f64>().sqrt();
-    let nb: f64 = b.iter().map(|x| x * x).sum::<f64>().sqrt();
-    if na < EPS || nb < EPS {
-        0.0
-    } else {
-        (dot / (na * nb + EPS)).clamp(0.0, 1.0)
-    }
-}
+impl ByteMorphism {
+    fn sample(sig: &Signature, rng: &mut Rng) -> Self {
+        // Bijection uniforme sur tous les 256 octets : zéro biais ASCII/NL
+        let mut perm: [u8; 256] = std::array::from_fn(|i| i as u8);
+        rng.shuffle_u8(&mut perm);
 
-fn compute_continuous_grounding(graph: &CausalGraph, ep: &Episode) -> ContinuousGrounding {
-    let m = graph.nodes.len();
-    let l = ep.bytes.len();
+        let alpha_size = rng.range(6, 18);
+        let alpha = &perm[..alpha_size];
 
-    // 1) Initialisation : V_E porte son ancrage continu s_init, V_H démarre à 0
-    let mut spans: Vec<SpanMatrix> = graph
-        .nodes
-        .iter()
-        .map(|n| if n.is_obs { n.s_init.clone() } else { SpanMatrix::zeros(l) })
-        .collect();
-    let mut pi_profile: Vec<Vec<f64>> = vec![vec![0.0; m]; m];
-    for i in 0..m {
-        if graph.nodes[i].is_obs {
-            pi_profile[i][i] = 1.0;
+        let mut sym_tokens: Vec<Vec<u8>> = Vec::with_capacity(sig.arities.len());
+        for (s, &arity) in sig.arities.iter().enumerate() {
+            // Homonymie de surface naturelle (~12%) : deux symboles distincts partagent un token
+            if s > 0 && rng.bernoulli(0.12) {
+                let donor = rng.range(0, s);
+                sym_tokens.push(sym_tokens[donor].clone());
+                continue;
+            }
+            // Les feuilles (arité 0) émettent 1..=3 octets ; les opérateurs peuvent parfois être muets (0 octet)
+            let tok_len = if arity == 0 {
+                rng.weighted_pick(&[0.50, 0.35, 0.15]) + 1
+            } else if rng.bernoulli(0.20) {
+                0
+            } else {
+                rng.weighted_pick(&[0.65, 0.25, 0.10]) + 1
+            };
+            let mut tok = Vec::with_capacity(tok_len);
+            for _ in 0..tok_len {
+                tok.push(alpha[rng.range(0, alpha.len())]);
+            }
+            sym_tokens.push(tok);
+        }
+
+        let order = match rng.range(0, 3) {
+            0 => SerialOrder::Prefix,
+            1 => SerialOrder::Infix,
+            _ => SerialOrder::Postfix,
+        };
+        let delim = match rng.weighted_pick(&[0.35, 0.25, 0.20, 0.20]) {
+            0 => DelimMode::None,
+            1 => DelimMode::SepOnly,
+            2 => DelimMode::WrapOnly,
+            _ => DelimMode::WrapAndSep,
+        };
+
+        // Délimiteurs tirés dans le même alphabet aléatoire (jamais '(', ')', ',')
+        let open_byte = alpha[rng.range(0, alpha.len())];
+        let close_byte = alpha[rng.range(0, alpha.len())];
+        let sep_byte = alpha[rng.range(0, alpha.len())];
+
+        Self {
+            sym_tokens,
+            order,
+            delim,
+            open_byte,
+            close_byte,
+            sep_byte,
         }
     }
 
-    // Affinité positive symétrisée continue alpha[h][c] in [0, 1] (0 exact si K <= 0)
-    let mut alpha = vec![vec![0.0; m]; m];
-    for h in 0..m {
-        for c in 0..m {
-            if h != c {
-                alpha[h][c] = f_sat(0.5 * (relu(graph.k[h][c]) + relu(graph.k[c][h])));
+    /// Sérialise le DAG en un flux d'octets brut `e_bytes` (budget borné `max_bytes`),
+    /// tout en enregistrant les spans (node_id, start, end) pour l'audit post-hoc uniquement.
+    fn serialize(
+        &self,
+        graph: &TermGraph,
+        max_bytes: usize,
+    ) -> (Vec<u8>, Vec<(usize, usize, usize)>) {
+        fn emit(
+            m: &ByteMorphism,
+            g: &TermGraph,
+            u: usize,
+            out: &mut Vec<u8>,
+            spans: &mut Vec<(usize, usize, usize)>,
+            max_bytes: usize,
+        ) {
+            if out.len() >= max_bytes {
+                return;
             }
-        }
-    }
-
-    // 2) Propagation différentiable V_E -> V_H en PROP_STEPS passes synchrones
-    for _step in 0..PROP_STEPS {
-        let prev_spans = spans.clone();
-        let prev_pi = pi_profile.clone();
-
-        let prev_g: Vec<f64> = prev_spans.iter().map(|s| f_sat(s.l1_norm())).collect();
-        let prev_start: Vec<Vec<f64>> = prev_spans.iter().map(|s| s.p_start()).collect();
-        let prev_end: Vec<Vec<f64>> = prev_spans.iter().map(|s| s.p_end()).collect();
-
-        for h in 0..m {
-            if graph.nodes[h].is_obs {
-                continue;
-            }
-            let open_gate = 1.0 - prev_g[h];
-            if open_gate < 1e-12 {
-                continue;
-            }
-
-            // Poids effectifs des voisins déjà ancrés : w_c = alpha[h][c] * g_c
-            let wc: Vec<f64> = (0..m).map(|c| alpha[h][c] * prev_g[c]).collect();
-            let d_h: f64 = wc.iter().sum();
-
-            // Porte lisse : toute composition exige au moins ~2 constituants ancrés (0 si d_h <= 1.5)
-            let arity_gate = f_sat(relu(d_h - 1.5) / 0.5);
-            if arity_gate < 1e-12 {
-                continue;
-            }
-
-            // Somme pondérée A_h = sum_c w_c * S_c
-            let mut a_h = SpanMatrix::zeros(l);
-            for c in 0..m {
-                if wc[c] > 0.0 {
-                    for idx in 0..a_h.data.len() {
-                        a_h.data[idx] += wc[c] * prev_spans[c].data[idx];
+            let start = out.len();
+            let node = &g.nodes[u];
+            let tok = &m.sym_tokens[node.sym];
+            let push_slice = |buf: &mut Vec<u8>, s: &[u8]| {
+                for &b in s {
+                    if buf.len() < max_bytes {
+                        buf.push(b);
                     }
                 }
-            }
+            };
 
-            // --- Opérateur A : Chaînes adjacentes continues C^(k) pour k = 2..=6 ---
-            let mut c_k = SpanMatrix::compose_adj(&a_h, &a_h);
-            // Retire les auto-compositions S_c * J_adj * S_c au rang k = 2
-            for c in 0..m {
-                if wc[c] > 0.0 {
-                    let self_c2 = SpanMatrix::compose_adj(&prev_spans[c], &prev_spans[c]);
-                    let w2 = wc[c] * wc[c];
-                    for idx in 0..c_k.data.len() {
-                        c_k.data[idx] = relu(c_k.data[idx] - w2 * self_c2.data[idx]);
-                    }
-                }
-            }
-            let mut s_chain = SpanMatrix::zeros(l);
-            for k_len in 2..=6usize {
-                let w_len = (-12.0 * (d_h - k_len as f64).powi(2)).exp();
-                if w_len > 1e-9 {
-                    for idx in 0..s_chain.data.len() {
-                        s_chain.data[idx] += w_len * c_k.data[idx];
-                    }
-                }
-                if k_len < 6 {
-                    c_k = SpanMatrix::compose_adj(&c_k, &a_h);
-                }
-            }
+            if node.args.is_empty() {
+                push_slice(out, tok);
+            } else {
+                let wrap = matches!(m.delim, DelimMode::WrapOnly | DelimMode::WrapAndSep);
+                let sep = matches!(m.delim, DelimMode::SepOnly | DelimMode::WrapAndSep);
 
-            // --- Opérateur B : Non-injectivité / intersection de dérivations distinctes ---
-            let mut s_eq = SpanMatrix::zeros(l);
-            let w_eq_arity = (-12.0 * (d_h - 2.0).powi(2)).exp();
-            if w_eq_arity > 1e-9 {
-                for c1 in 0..m {
-                    if wc[c1] == 0.0 {
-                        continue;
-                    }
-                    for c2 in (c1 + 1)..m {
-                        if wc[c2] == 0.0 {
-                            continue;
+                if wrap && out.len() < max_bytes {
+                    out.push(m.open_byte);
+                }
+
+                match m.order {
+                    SerialOrder::Prefix => {
+                        push_slice(out, tok);
+                        for (i, &c) in node.args.iter().enumerate() {
+                            if sep && i > 0 && out.len() < max_bytes {
+                                out.push(m.sep_byte);
+                            }
+                            emit(m, g, c, out, spans, max_bytes);
                         }
-                        let distinct = 1.0 - cosine_vec(&prev_pi[c1], &prev_pi[c2]);
-                        let coef = w_eq_arity * wc[c1] * wc[c2] * distinct;
-                        if coef > 1e-12 {
-                            for idx in 0..s_eq.data.len() {
-                                s_eq.data[idx] +=
-                                    coef * prev_spans[c1].data[idx] * prev_spans[c2].data[idx];
+                    }
+                    SerialOrder::Postfix => {
+                        for (i, &c) in node.args.iter().enumerate() {
+                            if sep && i > 0 && out.len() < max_bytes {
+                                out.push(m.sep_byte);
+                            }
+                            emit(m, g, c, out, spans, max_bytes);
+                        }
+                        push_slice(out, tok);
+                    }
+                    SerialOrder::Infix => {
+                        if node.args.len() == 1 {
+                            push_slice(out, tok);
+                            emit(m, g, node.args[0], out, spans, max_bytes);
+                        } else {
+                            for (i, &c) in node.args.iter().enumerate() {
+                                if i > 0 {
+                                    if !tok.is_empty() {
+                                        push_slice(out, tok);
+                                    } else if sep && out.len() < max_bytes {
+                                        out.push(m.sep_byte);
+                                    }
+                                }
+                                emit(m, g, c, out, spans, max_bytes);
                             }
                         }
                     }
                 }
-            }
 
-            // --- Opérateur C : Classe d'équivalence contextuelle bilatérale (A_eq + A_adj) ---
-            let mut s_ctx = SpanMatrix::zeros(l);
-            let mut pair_w_sum = 0.0;
-            let mut ctx_w_sum = 0.0;
-            for c1 in 0..m {
-                if wc[c1] == 0.0 {
-                    continue;
-                }
-                for c2 in (c1 + 1)..m {
-                    if wc[c2] == 0.0 {
-                        continue;
-                    }
-                    let pw = wc[c1] * wc[c2];
-                    let csim = continuous_context_sim(
-                        &ep.bytes,
-                        &prev_start[c1],
-                        &prev_end[c1],
-                        &prev_start[c2],
-                        &prev_end[c2],
-                    );
-                    let distinct = 1.0 - cosine_vec(&prev_pi[c1], &prev_pi[c2]);
-                    pair_w_sum += pw;
-                    ctx_w_sum += pw * csim * distinct;
-                }
-            }
-            let mean_ctx = if pair_w_sum > EPS {
-                ctx_w_sum / (pair_w_sum + EPS)
-            } else {
-                0.0
-            };
-            let ctx_gate = f_sat(relu(mean_ctx - 0.75) / 0.20);
-            if ctx_gate > 1e-12 {
-                for idx in 0..s_ctx.data.len() {
-                    s_ctx.data[idx] = ctx_gate * a_h.data[idx];
+                if wrap && out.len() < max_bytes {
+                    out.push(m.close_byte);
                 }
             }
 
-            // Combinaison lisse des trois opérateurs et mise à jour gatée
-            let mut s_cand = SpanMatrix::zeros(l);
-            for idx in 0..s_cand.data.len() {
-                let raw = arity_gate * (s_chain.data[idx] + s_eq.data[idx] + s_ctx.data[idx]);
-                s_cand.data[idx] = f_sat(raw);
-            }
-            let cand_mass = f_sat(s_cand.l1_norm());
-            if cand_mass > 1e-12 {
-                for idx in 0..spans[h].data.len() {
-                    spans[h].data[idx] = f_sat(spans[h].data[idx] + open_gate * s_cand.data[idx]);
-                }
-                for c in 0..m {
-                    pi_profile[h][c] += open_gate * cand_mass * wc[c];
-                }
+            let end = out.len();
+            if end > start && end <= max_bytes {
+                spans.push((u, start, end));
             }
         }
+
+        let mut out = Vec::with_capacity(max_bytes);
+        let mut spans = Vec::new();
+        emit(self, graph, graph.root, &mut out, &mut spans, max_bytes);
+        (out, spans)
     }
-
-    // 3) Projections linéaires et tenseurs de contenance/inclusion précalculés
-    let p_start: Vec<Vec<f64>> = spans.iter().map(|s| s.p_start()).collect();
-    let p_end: Vec<Vec<f64>> = spans.iter().map(|s| s.p_end()).collect();
-    let p_cov: Vec<Vec<f64>> = spans.iter().map(|s| s.p_cov()).collect();
-    let sub_sums: Vec<SpanMatrix> = spans.iter().map(|s| s.sub_span_sum()).collect();
-    let sup_sums: Vec<SpanMatrix> = spans.iter().map(|s| s.super_span_sum()).collect();
-
-    let g_node: Vec<f64> = spans.iter().map(|s| f_sat(s.l1_norm())).collect();
-    let rho: Vec<f64> = (0..m)
-        .map(|i| {
-            if graph.nodes[i].is_obs {
-                1.0
-            } else {
-                let cnt = spans[i].l1_norm();
-                f_sat(cnt * cnt / 4.0) // 0 en 0, 0.4375 en 1, 1.000 exact dès >= 2
-            }
-        })
-        .collect();
-
-    // 4) Matrice de véracité continue signée tau_pos / tau_neg et erreur d'arête lisse
-    let mut tau_pos = vec![vec![1.0; m]; m];
-    let mut tau_neg = vec![vec![1.0; m]; m];
-    let mut edge_err = vec![vec![0.0; m]; m];
-
-    for eff in 0..m {
-        for cause in 0..m {
-            let w = graph.k[eff][cause];
-            let w_pos = relu(w);
-            let w_neg = relu(-w);
-
-            if cause == eff {
-                let v_self = v_adj_fwd(&p_end[cause], &p_start[eff]);
-                tau_pos[eff][cause] = v_self * rho[cause] * g_node[cause];
-                tau_neg[eff][cause] = (1.0 - v_self) * g_node[cause];
-            } else {
-                let gn_ge = g_node[cause] * g_node[eff];
-                let af = v_adj_fwd(&p_end[cause], &p_start[eff]);
-                let ab = v_adj_bwd(&p_start[cause], &p_end[eff]);
-                let ov = v_overlap(&p_cov[cause], &p_cov[eff]);
-
-                // Véracité d'inhibition (exclusion mutuelle continue)
-                let conflict = soft_or(&[ov, af, ab]);
-                tau_neg[eff][cause] = gn_ge * (1.0 - conflict);
-
-                // Véracité d'excitation (relations vraies + récurrence + anti-clonage)
-                let obs_c = graph.nodes[cause].is_obs;
-                let obs_e = graph.nodes[eff].is_obs;
-
-                let rel_pos = if obs_c && obs_e {
-                    let cont = v_contains(&spans[cause], &sub_sums[eff]);
-                    let ins = v_inside(&spans[cause], &sup_sums[eff]);
-                    let beq = v_byte_eq(
-                        &ep.bytes,
-                        &spans[cause],
-                        &p_start[cause],
-                        &spans[eff],
-                        &p_start[eff],
-                    );
-                    soft_or(&[af, ab, cont, ins, beq])
-                } else {
-                    let cont_ce = v_contains(&spans[cause], &sub_sums[eff]);
-                    let cont_ec = v_contains(&spans[eff], &sub_sums[cause]);
-                    let ins_ce = v_inside(&spans[cause], &sup_sums[eff]);
-                    let ins_ec = v_inside(&spans[eff], &sup_sums[cause]);
-                    let eq_sp = v_exact(&spans[cause], &spans[eff]);
-
-                    // Anti-clonage continu : ne bloque que deux latents de même profil ET même span
-                    let is_clone = if !obs_c && !obs_e {
-                        cosine_vec(&pi_profile[cause], &pi_profile[eff]) * eq_sp
-                    } else {
-                        0.0
-                    };
-                    (1.0 - is_clone)
-                        * rho[cause]
-                        * rho[eff]
-                        * soft_or(&[af, ab, cont_ce, cont_ec, ins_ce, ins_ec, eq_sp])
-                };
-
-                tau_pos[eff][cause] = (gn_ge * rel_pos).clamp(0.0, 1.0);
-            }
-
-            edge_err[eff][cause] =
-                w_pos * (1.0 - tau_pos[eff][cause]) + w_neg * (1.0 - tau_neg[eff][cause]);
-        }
-    }
-
-    ContinuousGrounding {
-        spans,
-        p_start,
-        p_end,
-        p_cov,
-        pi_profile,
-        rho,
-        tau_pos,
-        tau_neg,
-        edge_err,
-    }
-}
-
-/// Résidu relationnel global 100% continu R_rel(H, E) sur toutes les liaisons adjacentes (p, p+1).
-fn continuous_relational_residual(
-    graph: &CausalGraph,
-    gr: &ContinuousGrounding,
-    ep: &Episode,
-) -> f64 {
-    let l = ep.bytes.len();
-    if l <= 1 {
-        return 0.0;
-    }
-    let m = graph.nodes.len();
-    let mut link_support = vec![0.0; l - 1];
-
-    // 1) Support par arêtes vérifiées dans K_EE
-    for eff in 0..m {
-        if !graph.nodes[eff].is_obs {
-            continue;
-        }
-        for cause in 0..m {
-            if !graph.nodes[cause].is_obs || cause == eff {
-                continue;
-            }
-            let w_eff = f_sat(relu(graph.k[eff][cause])) * gr.tau_pos[eff][cause];
-            if w_eff > 0.0 {
-                for p in 0..(l - 1) {
-                    link_support[p] += w_eff * gr.p_end[cause][p] * gr.p_start[eff][p + 1];
-                }
-            }
-        }
-    }
-
-    // 2) Support par nœuds latents composites récurrents et vérifiés
-    for h in 0..m {
-        if graph.nodes[h].is_obs || gr.rho[h] < EPS {
-            continue;
-        }
-        let mut w_sum = 0.0;
-        let mut w_tau_sum = 0.0;
-        for c in 0..m {
-            if c == h {
-                continue;
-            }
-            let whc = relu(graph.k[h][c]);
-            let wch = relu(graph.k[c][h]);
-            w_sum += whc + wch;
-            w_tau_sum += whc * gr.tau_pos[h][c] + wch * gr.tau_pos[c][h];
-        }
-        let avg_tau = if w_sum > EPS { w_tau_sum / (w_sum + EPS) } else { 0.0 };
-        let lat_ver = gr.rho[h] * avg_tau * f_sat(w_sum / 2.0);
-        if lat_ver > 0.0 {
-            let plinks = gr.spans[h].p_links();
-            for p in 0..(l - 1) {
-                link_support[p] += lat_ver * plinks[p];
-            }
-        }
-    }
-    
-    // Saturation lisse C^inf sans plateau mort : 0 exact en 0 (H_pavage = 1.000),
-    // asymptote 1 sans sur-récompenser la redondance, dérivée > 0 partout.
-    let covered: f64 = link_support
-        .iter()
-        .map(|&s| 1.0 - (-2.0 * s).exp())
-        .sum();
-    (1.0 - covered / ((l - 1) as f64)).clamp(0.0, 1.0)
 }
 
 // ============================================================================
-// Noyau IIT exact sur fenêtre S (N <= 10) et contexte local continu
+// Générateur PTGRS aveugle et configuration de criticité formelle
 // ============================================================================
 
-struct Window {
-    nodes: Vec<usize>,
-    is_obs: Vec<bool>,
-    k_s: Vec<Vec<f64>>,
-    b_s: Vec<f64>,
-    err_s: Vec<Vec<f64>>,
-    ext_ver_err: f64,
-    /// Présence continue dans le contexte local in [0, 1].
-    in_ctx_soft: Vec<f64>,
-    /// Justification continue in [0, 1] (pureté * support d'arêtes vérifiées).
-    obs_just_soft: Vec<f64>,
-    obs_target: Vec<bool>,
+#[derive(Clone, Copy, Debug)]
+enum RedexStrategy {
+    UniformRandom,
+    Outermost,
+    Innermost,
 }
 
-struct Tpm {
-    n: usize,
-    p_on: Vec<Vec<f64>>,
-    pe_unc_node: Vec<f64>,
+#[derive(Clone, Debug)]
+struct PtgrsConfig {
+    min_bytes: usize,
+    max_bytes: usize,
+    max_unfolded_nodes: usize,
+    min_unique_bytes: usize,
 }
 
-impl Tpm {
-    fn build(k_s: &[Vec<f64>], b_s: &[f64]) -> Self {
-        let n = b_s.len();
-        assert!(n <= MAX_WIN);
-        let num_states = 1usize << n;
-        let mut p_on = vec![vec![0.0; n]; num_states];
-        let mut pe_unc_node = vec![0.0; n];
-
-        for s in 0..num_states {
-            for i in 0..n {
-                let mut logit = b_s[i];
-                for j in 0..n {
-                    if ((s >> j) & 1) == 1 {
-                        logit += k_s[i][j];
-                    }
-                }
-                let p = sigmoid(logit / TAU);
-                p_on[s][i] = p;
-                pe_unc_node[i] += p;
-            }
+impl Default for PtgrsConfig {
+    fn default() -> Self {
+        Self {
+            min_bytes: 24,
+            max_bytes: 192,
+            max_unfolded_nodes: 96,
+            min_unique_bytes: 3,
         }
-        let inv = 1.0 / (num_states as f64);
-        for v in &mut pe_unc_node {
-            *v *= inv;
-        }
-        Self { n, p_on, pe_unc_node }
-    }
-
-    #[inline]
-    fn node_prob(&self, s: usize, i: usize, target_bit: usize) -> f64 {
-        let p = self.p_on[s][i];
-        if target_bit == 1 { p } else { 1.0 - p }
-    }
-
-    #[inline]
-    fn state_prob(&self, s: usize, s_next: usize) -> f64 {
-        let mut prod = 1.0;
-        for i in 0..self.n {
-            prod *= self.node_prob(s, i, (s_next >> i) & 1);
-        }
-        prod
     }
 }
 
-fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
-    let obs_indices: Vec<usize> = (0..tpm.n).filter(|&i| win.is_obs[i]).collect();
-    let lat_indices: Vec<usize> = (0..tpm.n).filter(|&i| !win.is_obs[i]).collect();
-    assert!(!obs_indices.is_empty(), "Interdit : fenêtre avec S_E vide");
-
-    let mut base_obs_state = 0usize;
-    let mut ctx_mass = 0.0;
-    for &i in &obs_indices {
-        ctx_mass += win.in_ctx_soft[i];
-        if win.obs_target[i] {
-            base_obs_state |= 1 << i;
-        }
-    }
-
-    let mut best_state = base_obs_state;
-    let mut best_self_prob = -1.0f64;
-    let num_lat = 1usize << lat_indices.len();
-    for h_bits in 0..num_lat {
-        let mut s = base_obs_state;
-        for (bp, &node_i) in lat_indices.iter().enumerate() {
-            if ((h_bits >> bp) & 1) == 1 {
-                s |= 1 << node_i;
-            }
-        }
-        let sp = tpm.state_prob(s, s);
-        if sp > best_self_prob {
-            best_self_prob = sp;
-            best_state = s;
-        }
-    }
-
-    if ctx_mass < 1e-9 {
-        return (best_state, 0.0);
-    }
-
-    // Fidélité générative continue par rapport à in_ctx_soft et obs_just_soft
-    let mut prod = 1.0;
-    for &i in &obs_indices {
-        let c = win.in_ctx_soft[i];
-        let j = win.obs_just_soft[i];
-        let p_i = c * (j * tpm.node_prob(best_state, i, 1))
-            + (1.0 - c) * tpm.node_prob(best_state, i, 0);
-        prod *= p_i;
-    }
-    let geo = prod.powf(1.0 / (obs_indices.len() as f64));
-    let g_excess = ((geo - 0.5).max(0.0) * 2.0).clamp(0.0, 1.0);
-    (best_state, g_excess)
+/// Cause cachée conservée UNIQUEMENT pour l'audit / évaluation après coup (jamais vue au training).
+#[derive(Clone, Debug)]
+struct HiddenCause {
+    rewrites_executed: usize,
+    horizon_budget: usize,
+    reachable_dag_nodes: usize,
+    unfolded_tree_nodes: usize,
+    sharing_ratio: f64,
+    open_redexes: usize,
+    surface_non_injective_collisions: usize,
 }
 
-fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
-    let n = tpm.n;
-    if n < 2 {
-        return (0.0, 0);
-    }
-    let num_states = 1usize << n;
-    let full_mask = num_states - 1;
-
-    let mut col_star = vec![0.0; num_states];
-    let mut col_sum = 0.0;
-    for s_past in 0..num_states {
-        let p = tpm.state_prob(s_past, s_star);
-        col_star[s_past] = p;
-        col_sum += p;
-    }
-    let pc_star: Vec<f64> = col_star.iter().map(|&p| p / col_sum.max(1e-300)).collect();
-
-    let mut p_hit_star = vec![vec![0.0; n]; num_states];
-    for s in 0..num_states {
-        for i in 0..n {
-            p_hit_star[s][i] = tpm.node_prob(s, i, (s_star >> i) & 1);
-        }
-    }
-
-    let marg_table = |src_mask: usize, i: usize| -> Vec<f64> {
-        let keep_mask = full_mask ^ src_mask;
-        let mut sums = vec![0.0; num_states];
-        let mut counts = vec![0u32; num_states];
-        for s in 0..num_states {
-            let key = s & keep_mask;
-            sums[key] += p_hit_star[s][i];
-            counts[key] += 1;
-        }
-        let mut out = vec![0.0; num_states];
-        for s in 0..num_states {
-            let key = s & keep_mask;
-            out[s] = sums[key] / (counts[key] as f64);
-        }
-        out
-    };
-
-    let marg_on_star = |src_mask: usize, i: usize| -> f64 {
-        let keep_mask = full_mask ^ src_mask;
-        let fixed_bits = s_star & keep_mask;
-        let mut sum = 0.0;
-        let mut cnt = 0u32;
-        for s in 0..num_states {
-            if (s & keep_mask) == fixed_bits {
-                sum += tpm.p_on[s][i];
-                cnt += 1;
-            }
-        }
-        sum / (cnt as f64)
-    };
-
-    let mut min_phi_norm = f64::INFINITY;
-    let mut cut_count = 0usize;
-
-    for mask_a in (1..full_mask).step_by(2) {
-        let mask_b = full_mask ^ mask_a;
-        let size_a = mask_a.count_ones() as usize;
-        let size_b = mask_b.count_ones() as usize;
-        let cap_uni = size_a.min(size_b) as f64;
-        let cap_bi = 2.0 * cap_uni;
-
-        let mut marg_on_b = vec![0.0; n];
-        let mut marg_on_a = vec![0.0; n];
-        let mut marg_st_b: Vec<Option<Vec<f64>>> = vec![None; n];
-        let mut marg_st_a: Vec<Option<Vec<f64>>> = vec![None; n];
-
-        for i in 0..n {
-            if ((mask_b >> i) & 1) == 1 {
-                marg_on_b[i] = marg_on_star(mask_a, i);
-                marg_st_b[i] = Some(marg_table(mask_a, i));
-            } else {
-                marg_on_a[i] = marg_on_star(mask_b, i);
-                marg_st_a[i] = Some(marg_table(mask_b, i));
-            }
-        }
-
-        for cut_type in 0..3 {
-            cut_count += 1;
-            let cap = if cut_type == 2 { cap_bi } else { cap_uni };
-
-            let mut phi_e = 0.0;
-            for i in 0..n {
-                let in_b = ((mask_b >> i) & 1) == 1;
-                let use_marg = (cut_type == 0 && in_b)
-                    || (cut_type == 1 && !in_b)
-                    || (cut_type == 2);
-                if use_marg {
-                    let q = if in_b { marg_on_b[i] } else { marg_on_a[i] };
-                    phi_e += bernoulli_kl(tpm.p_on[s_star][i], q);
-                }
-            }
-
-            let mut denom = 0.0;
-            let mut cross = 0.0;
-            for s_past in 0..num_states {
-                let mut prod = 1.0;
-                for i in 0..n {
-                    let in_b = ((mask_b >> i) & 1) == 1;
-                    let use_marg = (cut_type == 0 && in_b)
-                        || (cut_type == 1 && !in_b)
-                        || (cut_type == 2);
-                    let p = if use_marg {
-                        if in_b {
-                            marg_st_b[i].as_ref().unwrap()[s_past]
-                        } else {
-                            marg_st_a[i].as_ref().unwrap()[s_past]
-                        }
-                    } else {
-                        p_hit_star[s_past][i]
-                    };
-                    prod *= p;
-                }
-                denom += prod;
-                let pc = pc_star[s_past];
-                if pc > 1e-15 {
-                    cross += pc * (pc / prod.max(1e-300)).log2();
-                }
-            }
-            let phi_c = (cross + denom.max(1e-300).log2()).max(0.0);
-            let phi_norm = phi_e.min(phi_c) / cap;
-            if phi_norm < min_phi_norm {
-                min_phi_norm = phi_norm;
-            }
-        }
-    }
-
-    assert_eq!(cut_count, 3 * ((1usize << (n - 1)) - 1));
-    (min_phi_norm, cut_count)
+#[derive(Clone, Debug)]
+struct PtgrsEpisode {
+    /// Flux d'octets brut `perceived.eff` : SEULE entrée vue par Phisharp.
+    e_bytes: Vec<u8>,
+    /// Métadonnées de la cause cachée : évaluation après coup uniquement.
+    hidden: HiddenCause,
 }
 
-fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
-    let n = tpm.n;
-    let num_states = 1usize << n;
-
-    let mut subsets: Vec<Vec<usize>> = Vec::with_capacity(n + n * (n - 1) / 2);
-    for i in 0..n {
-        subsets.push(vec![i]);
+fn sample_signature(rng: &mut Rng) -> Signature {
+    let n_sym = rng.range(6, 13);
+    let mut arities = Vec::with_capacity(n_sym);
+    // Minimum formel pour composer des termes : >= 2 constantes (arité 0) et >= 2 opérateurs
+    arities.push(0);
+    arities.push(0);
+    arities.push(1);
+    arities.push(2);
+    for _ in 4..n_sym {
+        let a = rng.weighted_pick(&[0.25, 0.30, 0.35, 0.10]);
+        arities.push(a);
     }
-    for i in 0..n {
-        for j in (i + 1)..n {
-            subsets.push(vec![i, j]);
-        }
-    }
-    let k_sub = subsets.len();
-
-    let mut pe_node_given_m = vec![vec![0.0; n]; k_sub];
-    for (mi, mech) in subsets.iter().enumerate() {
-        let mut mask = 0usize;
-        let mut target = 0usize;
-        for &u in mech {
-            mask |= 1 << u;
-            if ((s_star >> u) & 1) == 1 {
-                target |= 1 << u;
-            }
-        }
-        let mut cnt = 0usize;
-        for s in 0..num_states {
-            if (s & mask) == target {
-                cnt += 1;
-                for j in 0..n {
-                    pe_node_given_m[mi][j] += tpm.p_on[s][j];
-                }
-            }
-        }
-        let inv = 1.0 / (cnt as f64);
-        for j in 0..n {
-            pe_node_given_m[mi][j] *= inv;
-        }
-    }
-
-    let mut pm_given_z: Vec<Vec<Vec<f64>>> = Vec::with_capacity(k_sub);
-    for z in &subsets {
-        let z_states = 1usize << z.len();
-        let mut table = vec![vec![0.0; n]; z_states];
-        let mut mask = 0usize;
-        for &u in z {
-            mask |= 1 << u;
-        }
-        for zv in 0..z_states {
-            let mut target = 0usize;
-            for (bp, &u) in z.iter().enumerate() {
-                if ((zv >> bp) & 1) == 1 {
-                    target |= 1 << u;
-                }
-            }
-            let mut cnt = 0usize;
-            for s in 0..num_states {
-                if (s & mask) == target {
-                    cnt += 1;
-                    for i in 0..n {
-                        table[zv][i] += tpm.node_prob(s, i, (s_star >> i) & 1);
-                    }
-                }
-            }
-            let inv = 1.0 / (cnt as f64);
-            for i in 0..n {
-                table[zv][i] *= inv;
-            }
-        }
-        pm_given_z.push(table);
-    }
-
-    let pe_dist = |mi_opt: Option<usize>, z: &[usize]| -> Vec<f64> {
-        let z_states = 1usize << z.len();
-        let mut dist = vec![1.0; z_states];
-        for zv in 0..z_states {
-            let mut prod = 1.0;
-            for (bp, &j) in z.iter().enumerate() {
-                let p1 = match mi_opt {
-                    Some(mi) => pe_node_given_m[mi][j],
-                    None => tpm.pe_unc_node[j],
-                };
-                prod *= if ((zv >> bp) & 1) == 1 { p1 } else { 1.0 - p1 };
-            }
-            dist[zv] = prod;
-        }
-        dist
-    };
-
-    let pc_dist = |mech: &[usize], zi: usize| -> Vec<f64> {
-        let z_states = pm_given_z[zi].len();
-        if mech.is_empty() {
-            return vec![1.0 / (z_states as f64); z_states];
-        }
-        let mut unnorm = vec![1.0; z_states];
-        let mut sum = 0.0;
-        for zv in 0..z_states {
-            let mut prod = 1.0;
-            for &i in mech {
-                prod *= pm_given_z[zi][zv][i];
-            }
-            unnorm[zv] = prod;
-            sum += prod;
-        }
-        for v in &mut unnorm {
-            *v /= sum.max(1e-30);
-        }
-        unnorm
-    };
-
-    let mut total_phi_2_2 = 0.0;
-    for (mi, mech) in subsets.iter().enumerate() {
-        let mut best_phi_e = 0.0f64;
-        let mut best_phi_c = 0.0f64;
-
-        for (zi, z) in subsets.iter().enumerate() {
-            let z_states = 1usize << z.len();
-
-            let pe = pe_dist(Some(mi), z);
-            let pe_u = pe_dist(None, z);
-            let mut ze_star = 0usize;
-            let mut best_ii = -1.0;
-            for zv in 0..z_states {
-                let ii = intrinsic_info(pe[zv], pe_u[zv]);
-                if ii > best_ii {
-                    best_ii = ii;
-                    ze_star = zv;
-                }
-            }
-            let pe_star = pe[ze_star];
-            let phi_e_mz = match (mech.len(), z.len()) {
-                (1, 1) => partition_diff(pe_star, pe_u[ze_star]),
-                (1, 2) => {
-                    let b0 = ze_star & 1;
-                    let b1 = (ze_star >> 1) & 1;
-                    let c1 = partition_diff(pe_star, pe_dist(None, &[z[0]])[b0] * pe_dist(None, &[z[1]])[b1]) / 2.0;
-                    let c2 = partition_diff(pe_star, pe_dist(Some(mi), &[z[0]])[b0] * pe_dist(None, &[z[1]])[b1]);
-                    let c3 = partition_diff(pe_star, pe_dist(None, &[z[0]])[b0] * pe_dist(Some(mi), &[z[1]])[b1]);
-                    c1.min(c2).min(c3)
-                }
-                (2, 1) => {
-                    let c1 = partition_diff(pe_star, pe_u[ze_star]);
-                    let c2 = partition_diff(pe_star, pe_dist(Some(mech[0]), z)[ze_star]);
-                    let c3 = partition_diff(pe_star, pe_dist(Some(mech[1]), z)[ze_star]);
-                    c1.min(c2).min(c3)
-                }
-                (2, 2) => {
-                    let b0 = ze_star & 1;
-                    let b1 = (ze_star >> 1) & 1;
-                    let (m0, m1, z0, z1) = (mech[0], mech[1], z[0], z[1]);
-                    [
-                        (pe_u[ze_star], 2.0),
-                        (pe_dist(Some(m0), &[z0])[b0] * pe_dist(Some(m1), &[z1])[b1], 2.0),
-                        (pe_dist(Some(m0), &[z1])[b1] * pe_dist(Some(m1), &[z0])[b0], 2.0),
-                        (pe_dist(Some(m0), z)[ze_star], 2.0),
-                        (pe_dist(Some(m1), z)[ze_star], 2.0),
-                        (pe_dist(Some(mi), &[z0])[b0] * pe_dist(None, &[z1])[b1], 1.0),
-                        (pe_dist(None, &[z0])[b0] * pe_dist(Some(mi), &[z1])[b1], 1.0),
-                    ]
-                    .iter()
-                    .map(|&(q, cap)| partition_diff(pe_star, q) / cap)
-                    .fold(f64::INFINITY, f64::min)
-                }
-                _ => unreachable!(),
-            };
-            best_phi_e = best_phi_e.max(phi_e_mz);
-
-            let pc = pc_dist(mech, zi);
-            let pc_u = 1.0 / (z_states as f64);
-            let mut zc_star = 0usize;
-            let mut best_ii_c = -1.0;
-            for zv in 0..z_states {
-                let ii = intrinsic_info(pc[zv], pc_u);
-                if ii > best_ii_c {
-                    best_ii_c = ii;
-                    zc_star = zv;
-                }
-            }
-            let pc_star = pc[zc_star];
-            let phi_c_mz = match (mech.len(), z.len()) {
-                (1, 1) => partition_diff(pc_star, pc_u),
-                (1, 2) => {
-                    let b0 = zc_star & 1;
-                    let b1 = (zc_star >> 1) & 1;
-                    let c1 = partition_diff(pc_star, 0.25) / 2.0;
-                    let c2 = partition_diff(pc_star, pc_dist(mech, z[0])[b0] * 0.5);
-                    let c3 = partition_diff(pc_star, 0.5 * pc_dist(mech, z[1])[b1]);
-                    c1.min(c2).min(c3)
-                }
-                (2, 1) => {
-                    let c1 = partition_diff(pc_star, 0.5);
-                    let c2 = partition_diff(pc_star, pc_dist(&[mech[0]], zi)[zc_star]);
-                    let c3 = partition_diff(pc_star, pc_dist(&[mech[1]], zi)[zc_star]);
-                    c1.min(c2).min(c3)
-                }
-                (2, 2) => {
-                    let b0 = zc_star & 1;
-                    let b1 = (zc_star >> 1) & 1;
-                    let (m0, m1, z0, z1) = (&[mech[0]], &[mech[1]], z[0], z[1]);
-                    [
-                        (0.25, 2.0),
-                        (pc_dist(m0, z0)[b0] * pc_dist(m1, z1)[b1], 2.0),
-                        (pc_dist(m0, z1)[b1] * pc_dist(m1, z0)[b0], 2.0),
-                        (pc_dist(m0, zi)[zc_star], 2.0),
-                        (pc_dist(m1, zi)[zc_star], 2.0),
-                        (pc_dist(mech, z0)[b0] * 0.5, 1.0),
-                        (0.5 * pc_dist(mech, z1)[b1], 1.0),
-                    ]
-                    .iter()
-                    .map(|&(q, cap)| partition_diff(pc_star, q) / cap)
-                    .fold(f64::INFINITY, f64::min)
-                }
-                _ => unreachable!(),
-            };
-            best_phi_c = best_phi_c.max(phi_c_mz);
-        }
-        total_phi_2_2 += best_phi_c.min(best_phi_e);
-    }
-
-    (total_phi_2_2, k_sub)
+    Signature { arities }
 }
 
-fn max_fork_score(win: &Window, s_star: usize) -> f64 {
-    let n = win.nodes.len();
-    let mut max_fork = 0.0f64;
-    for m in 0..n {
-        if win.is_obs[m] {
-            continue;
-        }
-        let active_pos_parents: Vec<usize> = (0..n)
-            .filter(|&p| p != m && ((s_star >> p) & 1) == 1 && win.k_s[m][p] > 0.0)
-            .collect();
-        if active_pos_parents.len() < 2 {
-            continue;
-        }
-        let suff: Vec<f64> = active_pos_parents
-            .iter()
-            .map(|&p| sigmoid((win.k_s[m][p] + win.b_s[m]) / TAU))
-            .collect();
-        for i in 0..suff.len() {
-            for j in (i + 1)..suff.len() {
-                max_fork = max_fork.max(suff[i].min(suff[j]));
+fn sample_rule(sig: &Signature, lhs_sym: usize, rng: &mut Rng) -> Rule {
+    let lhs_arity = sig.arities[lhs_sym];
+    let mut nodes: Vec<RhsNode> = (0..lhs_arity).map(RhsNode::Var).collect();
+
+    // Mélange formel de règles : effacement/projection (15%), préservation (40%), expansion/partage (45%)
+    let do_collapse = lhs_arity >= 1 && rng.bernoulli(0.15);
+    if do_collapse {
+        let pick = rng.range(0, lhs_arity);
+        return Rule {
+            lhs_sym,
+            weight: 0.2 + rng.next_f64(),
+            nodes,
+            root_idx: pick,
+        };
+    }
+
+    let n_apps = rng.weighted_pick(&[0.35, 0.40, 0.20, 0.05]) + 1; // 1..=4 nœuds App
+    let n_sym = sig.arities.len();
+    let const_syms: Vec<usize> = (0..n_sym).filter(|&s| sig.arities[s] == 0).collect();
+
+    for step in 0..n_apps {
+        let avail = nodes.len();
+        // Si aucun nœud disponible (lhs_arity == 0 et step == 0), on doit choisir une constante
+        let sym = if avail == 0 {
+            const_syms[rng.range(0, const_syms.len())]
+        } else if step + 1 == n_apps {
+            // La racine du RHS évite de se réécrire trivialement en elle-même sans changement
+            let mut candidate = rng.range(0, n_sym);
+            if candidate == lhs_sym && rng.bernoulli(0.75) {
+                candidate = (candidate + 1 + rng.range(0, n_sym - 1)) % n_sym;
             }
-        }
-    }
-    max_fork
-}
-
-// ============================================================================
-// Construction de fenêtres continues, Transformations T et Évaluation J_v2
-// ============================================================================
-
-/// Présence continue d'un nœud dans le contexte [ctx.0, ctx.1] (somme de S_m sur le sous-bloc).
-fn continuous_in_context(s_m: &SpanMatrix, ctx: (usize, usize)) -> f64 {
-    let mut mass = 0.0;
-    let hi = ctx.1.min(s_m.l.saturating_sub(1));
-    for i in ctx.0..=hi {
-        for j in i..=hi {
-            mass += s_m.get(i, j);
-        }
-    }
-    f_sat(mass)
-}
-
-fn build_window(
-    graph: &CausalGraph,
-    gr: &ContinuousGrounding,
-    ep: &Episode,
-    idxs: &[usize],
-    ctx: (usize, usize),
-) -> Window {
-    let n = idxs.len();
-    let m = graph.nodes.len();
-    let mut in_win = vec![false; m];
-    for &gi in idxs {
-        in_win[gi] = true;
-    }
-
-    let mut k_s = vec![vec![0.0; n]; n];
-    let mut b_s = vec![0.0; n];
-    let mut err_s = vec![vec![0.0; n]; n];
-    let mut is_obs = vec![false; n];
-    let mut in_ctx_soft = vec![0.0; n];
-    let mut obs_just_soft = vec![0.0; n];
-    let mut obs_target = vec![false; n];
-    let mut ext_ver_err = 0.0;
-
-    for (li, &gi) in idxs.iter().enumerate() {
-        is_obs[li] = graph.nodes[gi].is_obs;
-        in_ctx_soft[li] = continuous_in_context(&gr.spans[gi], ctx);
-
-        if is_obs[li] {
-            let pos_in: f64 = idxs.iter().map(|&gj| relu(graph.k[gi][gj])).sum();
-            b_s[li] = -B_OBS_COEFF * pos_in - B_OBS_BASE;
-
-            let purity = continuous_purity(&ep.bytes, &gr.p_start[gi]);
-            let verified_in: f64 = (0..m)
-                .filter(|&gj| gj != gi)
-                .map(|gj| {
-                    relu(graph.k[gi][gj]) * gr.tau_pos[gi][gj]
-                        + relu(-graph.k[gi][gj]) * gr.tau_neg[gi][gj]
-                })
-                .sum();
-            obs_just_soft[li] = purity * f_sat(verified_in);
-            obs_target[li] = (in_ctx_soft[li] * obs_just_soft[li]) > 0.5;
+            candidate
         } else {
-            let mut ext_bias = graph.b[gi];
-            for gj in 0..m {
-                if !in_win[gj] {
-                    ext_bias += graph.k[gi][gj] * continuous_in_context(&gr.spans[gj], ctx);
-                }
-            }
-            b_s[li] = ext_bias;
-        }
+            rng.range(0, n_sym)
+        };
 
-        // Compte aussi les arêtes fausses incidentes hors fenêtre (anti-fuite M > 10)
-        for gj in 0..m {
-            if !in_win[gj] {
-                ext_ver_err += gr.edge_err[gi][gj] + gr.edge_err[gj][gi];
-            }
-        }
-
-        for (lj, &gj) in idxs.iter().enumerate() {
-            k_s[li][lj] = graph.k[gi][gj];
-            err_s[li][lj] = gr.edge_err[gi][gj];
-        }
-    }
-
-    Window {
-        nodes: idxs.to_vec(),
-        is_obs,
-        k_s,
-        b_s,
-        err_s,
-        ext_ver_err,
-        in_ctx_soft,
-        obs_just_soft,
-        obs_target,
-    }
-}
-
-fn apply_transform(win: &Window, tr: Transform) -> Window {
-    let n = win.nodes.len();
-    match tr {
-        Transform::Id => Window {
-            nodes: win.nodes.clone(),
-            is_obs: win.is_obs.clone(),
-            k_s: win.k_s.clone(),
-            b_s: win.b_s.clone(),
-            err_s: win.err_s.clone(),
-            ext_ver_err: win.ext_ver_err,
-            in_ctx_soft: win.in_ctx_soft.clone(),
-            obs_just_soft: win.obs_just_soft.clone(),
-            obs_target: win.obs_target.clone(),
-        },
-        Transform::Ref => {
-            let mut k_s = win.k_s.clone();
-            let mut err_s = win.err_s.clone();
-            for i in 0..n {
-                for j in 0..n {
-                    k_s[i][j] *= 1.0 - EPS_REF;
-                    err_s[i][j] *= 1.0 - EPS_REF;
-                }
-            }
-            Window {
-                nodes: win.nodes.clone(),
-                is_obs: win.is_obs.clone(),
-                k_s,
-                b_s: win.b_s.clone(),
-                err_s,
-                ext_ver_err: win.ext_ver_err * (1.0 - EPS_REF),
-                in_ctx_soft: win.in_ctx_soft.clone(),
-                obs_just_soft: win.obs_just_soft.clone(),
-                obs_target: win.obs_target.clone(),
-            }
-        }
-        Transform::Dep => {
-            let mut b_s = win.b_s.clone();
-            for i in 0..n {
-                if !win.is_obs[i] {
-                    b_s[i] += if i % 2 == 0 { -DELTA_DEP } else { DELTA_DEP };
-                }
-            }
-            Window {
-                nodes: win.nodes.clone(),
-                is_obs: win.is_obs.clone(),
-                k_s: win.k_s.clone(),
-                b_s,
-                err_s: win.err_s.clone(),
-                ext_ver_err: win.ext_ver_err,
-                in_ctx_soft: win.in_ctx_soft.clone(),
-                obs_just_soft: win.obs_just_soft.clone(),
-                obs_target: win.obs_target.clone(),
-            }
-        }
-        Transform::Abs => {
-            let obs_idxs: Vec<usize> = (0..n).filter(|&i| win.is_obs[i]).collect();
-            if obs_idxs.len() < 3 {
-                return apply_transform(win, Transform::Id);
-            }
-            let drop_i = *obs_idxs
-                .iter()
-                .min_by(|&&a, &&b| {
-                    let deg = |u: usize| -> f64 {
-                        (0..n)
-                            .map(|v| {
-                                (win.k_s[u][v].abs() - win.err_s[u][v]).max(0.0)
-                                    + (win.k_s[v][u].abs() - win.err_s[v][u]).max(0.0)
-                            })
-                            .sum()
-                    };
-                    deg(a).partial_cmp(&deg(b)).unwrap()
-                })
-                .unwrap();
-
-            let keep: Vec<usize> = (0..n).filter(|&i| i != drop_i).collect();
-            let nk = keep.len();
-            let mut k_s = vec![vec![0.0; nk]; nk];
-            let mut err_s = vec![vec![0.0; nk]; nk];
-            let mut b_s = vec![0.0; nk];
-            let mut is_obs = vec![false; nk];
-            let mut in_ctx_soft = vec![0.0; nk];
-            let mut obs_just_soft = vec![0.0; nk];
-            let mut obs_target = vec![false; nk];
-            let mut nodes = vec![0usize; nk];
-
-            for (ni, &oi) in keep.iter().enumerate() {
-                nodes[ni] = win.nodes[oi];
-                is_obs[ni] = win.is_obs[oi];
-                in_ctx_soft[ni] = win.in_ctx_soft[oi];
-                obs_just_soft[ni] = win.obs_just_soft[oi];
-                obs_target[ni] = win.obs_target[oi];
-                b_s[ni] = win.b_s[oi] + 0.5 * win.k_s[oi][drop_i];
-                for (nj, &oj) in keep.iter().enumerate() {
-                    k_s[ni][nj] = win.k_s[oi][oj];
-                    err_s[ni][nj] = win.err_s[oi][oj];
-                }
-            }
-            Window {
-                nodes,
-                is_obs,
-                k_s,
-                b_s,
-                err_s,
-                ext_ver_err: win.ext_ver_err,
-                in_ctx_soft,
-                obs_just_soft,
-                obs_target,
-            }
-        }
-    }
-}
-
-fn eval_single_window(win: &Window) -> (f64, f64, f64, f64, f64, f64) {
-    let n = win.nodes.len();
-    let mut err_sum = win.ext_ver_err;
-    for i in 0..n {
-        for j in 0..n {
-            err_sum += win.err_s[i][j];
-        }
-    }
-    let veracity = (-BETA_VER * err_sum).exp();
-
-    let tpm = Tpm::build(&win.k_s, &win.b_s);
-    let (s_star, g_excess) = infer_latent_state(win, &tpm);
-    let (phi_s_norm, _) = exact_phi_s_norm(&tpm, s_star);
-    let gate = phi_gate(phi_s_norm);
-    let (phi_2_2, _) = exact_phi_2_2(&tpm, s_star);
-
-    let score = veracity * g_excess * gate * phi_2_2;
-    (veracity, g_excess, phi_s_norm, gate, phi_2_2, score)
-}
-
-fn select_windows(graph: &CausalGraph, gr: &ContinuousGrounding) -> Vec<Vec<usize>> {
-    let m = graph.nodes.len();
-    if m <= MAX_WIN {
-        return vec![(0..m).collect()];
-    }
-    let mut scored: Vec<(usize, f64)> = (0..m)
-        .map(|i| {
-            let err: f64 = (0..m).map(|j| gr.edge_err[i][j] + gr.edge_err[j][i]).sum();
-            (i, err)
-        })
-        .collect();
-    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-    let mut w1: Vec<usize> = scored.iter().take(MAX_WIN).map(|&(i, _)| i).collect();
-    w1.sort_unstable();
-
-    let w2: Vec<usize> = (0..MAX_WIN).collect();
-    if w1 == w2 { vec![w1] } else { vec![w1, w2] }
-}
-
-fn evaluate_graph(graph: &CausalGraph, ep: &Episode) -> EvalReport {
-    graph.enforce_invariants();
-    let gr = compute_continuous_grounding(graph, ep);
-    let windows = select_windows(graph, &gr);
-
-    let mut sum_v = 0.0;
-    let mut sum_g = 0.0;
-    let mut sum_ps = 0.0;
-    let mut sum_gate = 0.0;
-    let mut sum_p22 = 0.0;
-    let mut sum_phi_sharp = 0.0;
-    let mut worst_label = "Id";
-    let mut global_min_sc = f64::INFINITY;
-    let mut max_fork = 0.0f64;
-    let mut n_evals = 0usize;
-
-    let transforms = [Transform::Id, Transform::Ref, Transform::Dep, Transform::Abs];
-
-    for w_idxs in &windows {
-        for &ctx in &ep.contexts {
-            let base_win = build_window(graph, &gr, ep, w_idxs, ctx);
-
-            let base_tpm = Tpm::build(&base_win.k_s, &base_win.b_s);
-            let (base_s_star, _) = infer_latent_state(&base_win, &base_tpm);
-            max_fork = max_fork.max(max_fork_score(&base_win, base_s_star));
-
-            let mut min_score = f64::INFINITY;
-            let mut best_metrics = (0.0, 0.0, 0.0, 0.0, 0.0);
-            let mut w_worst = "Id";
-
-            for &tr in &transforms {
-                let tw = apply_transform(&base_win, tr);
-                let (v, g, ps, gt, p22, sc) = eval_single_window(&tw);
-                if sc < min_score {
-                    min_score = sc;
-                    best_metrics = (v, g, ps, gt, p22);
-                    w_worst = tr.label();
-                }
-            }
-
-            if min_score < global_min_sc {
-                global_min_sc = min_score;
-                worst_label = w_worst;
-            }
-            sum_v += best_metrics.0;
-            sum_g += best_metrics.1;
-            sum_ps += best_metrics.2;
-            sum_gate += best_metrics.3;
-            sum_p22 += best_metrics.4;
-            sum_phi_sharp += min_score;
-            n_evals += 1;
-        }
-    }
-
-    let denom = n_evals.max(1) as f64;
-    let phi_sharp = sum_phi_sharp / denom;
-    let r_rel = continuous_relational_residual(graph, &gr, ep);
-    let j_v2 = phi_sharp - LAMBDA_REL * r_rel;
-
-    EvalReport {
-        veracity: sum_v / denom,
-        gen_excess: sum_g / denom,
-        phi_s_norm: sum_ps / denom,
-        gate_phi: sum_gate / denom,
-        phi_2_2: sum_p22 / denom,
-        phi_sharp,
-        worst_transform: worst_label,
-        r_rel,
-        j_v2,
-        max_r_fork: max_fork,
-    }
-}
-
-// ============================================================================
-// Générateurs des candidats (dont H_clique_vraie et H_clique_tuned à V=1.000)
-// ============================================================================
-
-fn obs_node(name: &str, ep: &Episode, pat: &[u8]) -> Node {
-    let l = ep.bytes.len();
-    let mut s = SpanMatrix::zeros(l);
-    if !pat.is_empty() && pat.len() <= l {
-        for i in 0..=l - pat.len() {
-            if &ep.bytes[i..i + pat.len()] == pat {
-                s.set(i, i + pat.len() - 1, 1.0);
-            }
-        }
-    }
-    Node {
-        name: name.to_string(),
-        is_obs: true,
-        s_init: s,
-    }
-}
-
-fn lat_node(name: &str, l: usize) -> Node {
-    Node {
-        name: name.to_string(),
-        is_obs: false,
-        s_init: SpanMatrix::zeros(l),
-    }
-}
-
-fn make_pavage(ep: &Episode) -> CausalGraph {
-    let mut uniq: Vec<u8> = Vec::new();
-    for &b in &ep.bytes {
-        if !uniq.contains(&b) {
-            uniq.push(b);
-        }
-    }
-    let nodes: Vec<Node> = uniq
-        .into_iter()
-        .take(MAX_WIN)
-        .map(|b| obs_node(&format!("'{}'", b as char), ep, &[b]))
-        .collect();
-    CausalGraph::new(nodes)
-}
-
-fn make_bloc_dense(base: &CausalGraph) -> CausalGraph {
-    let mut g = CausalGraph::new(base.nodes.clone());
-    let m = g.nodes.len();
-    for i in 0..m {
-        for j in 0..m {
-            if i != j {
-                g.k[i][j] = 1.8;
-            }
-        }
-        if !g.nodes[i].is_obs {
-            g.b[i] = -1.0;
-        }
-    }
-    g
-}
-
-fn make_feedforward(vraie: &CausalGraph) -> CausalGraph {
-    let mut g = CausalGraph::new(vraie.nodes.clone());
-    let m = g.nodes.len();
-    g.b = vraie.b.clone();
-    for eff in 0..m {
-        for cause in 0..m {
-            let keep = if !g.nodes[cause].is_obs && g.nodes[eff].is_obs {
-                true
-            } else if g.nodes[cause].is_obs && g.nodes[eff].is_obs {
-                cause < eff
-            } else if !g.nodes[cause].is_obs && !g.nodes[eff].is_obs {
-                cause > eff
+        let arity = sig.arities[sym];
+        let mut args = Vec::with_capacity(arity);
+        for k in 0..arity {
+            // Partage DAG naturel : un argument peut pointer vers le même nœud qu'un argument précédent
+            if k > 0 && rng.bernoulli(0.32) {
+                args.push(args[rng.range(0, k)]);
+            } else if avail > lhs_arity && rng.bernoulli(0.55) {
+                // Favorise la composition hiérarchique sur les sous-termes nouvellement construits
+                args.push(rng.range(lhs_arity, avail));
             } else {
-                false
-            };
-            if keep {
-                g.k[eff][cause] = vraie.k[eff][cause];
+                args.push(rng.range(0, avail));
+            }
+        }
+        nodes.push(RhsNode::App { sym, args });
+    }
+
+    let root_idx = nodes.len() - 1;
+    Rule {
+        lhs_sym,
+        weight: 0.2 + rng.next_f64(),
+        nodes,
+        root_idx,
+    }
+}
+
+fn sample_system(rng: &mut Rng) -> PtgrsSystem {
+    let sig = sample_signature(rng);
+    let n_sym = sig.arities.len();
+    let mut rules_by_sym: Vec<Vec<Rule>> = vec![Vec::new(); n_sym];
+
+    // Sélectionne ~50% des symboles comme symboles réductibles (redex), garantissant au moins 2
+    let mut active_count = 0usize;
+    for sym in 0..n_sym {
+        let p_active = if sig.arities[sym] == 0 { 0.30 } else { 0.65 };
+        if rng.bernoulli(p_active) {
+            let n_rules = rng.weighted_pick(&[0.45, 0.40, 0.15]) + 1; // 1..=3 règles stochastiques
+            for _ in 0..n_rules {
+                rules_by_sym[sym].push(sample_rule(&sig, sym, rng));
+            }
+            active_count += 1;
+        }
+    }
+    while active_count < 2 {
+        let sym = rng.range(0, n_sym);
+        if rules_by_sym[sym].is_empty() {
+            rules_by_sym[sym].push(sample_rule(&sig, sym, rng));
+            active_count += 1;
+        }
+    }
+
+    PtgrsSystem { sig, rules_by_sym }
+}
+
+fn sample_seed_graph(sys: &PtgrsSystem, rng: &mut Rng) -> TermGraph {
+    let n_sym = sys.sig.arities.len();
+    let const_syms: Vec<usize> = (0..n_sym).filter(|&s| sys.sig.arities[s] == 0).collect();
+    let op_syms: Vec<usize> = (0..n_sym).filter(|&s| sys.sig.arities[s] >= 1).collect();
+
+    let mut nodes: Vec<TgNode> = Vec::new();
+    // 2..=4 feuilles initiales (partageables par plusieurs parents dans le DAG)
+    let n_leaves = rng.range(2, 5);
+    for _ in 0..n_leaves {
+        let sym = const_syms[rng.range(0, const_syms.len())];
+        nodes.push(TgNode { sym, args: Vec::new() });
+    }
+
+    // 4..=9 nœuds opérateurs construits par-dessus avec partage d'arêtes
+    let n_ops = rng.range(4, 10);
+    for step in 0..n_ops {
+        let sym = if step + 1 == n_ops {
+            // Assure un opérateur de top-level d'arité >= 2 si disponible pour rassembler le graphe
+            let binary: Vec<usize> = op_syms
+                .iter()
+                .copied()
+                .filter(|&s| sys.sig.arities[s] >= 2)
+                .collect();
+            if !binary.is_empty() {
+                binary[rng.range(0, binary.len())]
+            } else {
+                op_syms[rng.range(0, op_syms.len())]
+            }
+        } else {
+            op_syms[rng.range(0, op_syms.len())]
+        };
+
+        let arity = sys.sig.arities[sym];
+        let avail = nodes.len();
+        let mut args = Vec::with_capacity(arity);
+        for k in 0..arity {
+            if k > 0 && rng.bernoulli(0.35) {
+                // Partage DAG explicite dès le graphe germe
+                args.push(args[rng.range(0, k)]);
+            } else if step + 1 == n_ops && k == 0 {
+                args.push(avail - 1);
+            } else {
+                args.push(rng.range(0, avail));
+            }
+        }
+        nodes.push(TgNode { sym, args });
+    }
+
+    let root = nodes.len() - 1;
+    TermGraph { nodes, root }
+}
+
+/// Génère un épisode brut sans filtrage (pour mesurer honnêtement le taux naturel de criticité).
+fn generate_raw_episode(cfg: &PtgrsConfig, rng: &mut Rng) -> PtgrsEpisode {
+    let sys = sample_system(rng);
+    let mut graph = sample_seed_graph(&sys, rng);
+
+    let horizon = rng.range(4, 15);
+    let strategy = match rng.range(0, 3) {
+        0 => RedexStrategy::UniformRandom,
+        1 => RedexStrategy::Outermost,
+        _ => RedexStrategy::Innermost,
+    };
+
+    let mut rewrites_executed = 0usize;
+    for _step in 0..horizon {
+        let reach = graph.reachable_with_depth();
+        let redexes: Vec<(usize, usize)> = reach
+            .into_iter()
+            .filter(|&(u, _)| !sys.rules_by_sym[graph.nodes[u].sym].is_empty())
+            .collect();
+        if redexes.is_empty() {
+            break;
+        }
+
+        let redex_id = match strategy {
+            RedexStrategy::UniformRandom => redexes[rng.range(0, redexes.len())].0,
+            RedexStrategy::Outermost => {
+                let min_d = redexes.iter().map(|&(_, d)| d).min().unwrap();
+                let top: Vec<usize> = redexes
+                    .iter()
+                    .filter(|&&(_, d)| d == min_d)
+                    .map(|&(u, _)| u)
+                    .collect();
+                top[rng.range(0, top.len())]
+            }
+            RedexStrategy::Innermost => {
+                let max_d = redexes.iter().map(|&(_, d)| d).max().unwrap();
+                let bot: Vec<usize> = redexes
+                    .iter()
+                    .filter(|&&(_, d)| d == max_d)
+                    .map(|&(u, _)| u)
+                    .collect();
+                bot[rng.range(0, bot.len())]
+            }
+        };
+
+        let sym = graph.nodes[redex_id].sym;
+        let rules = &sys.rules_by_sym[sym];
+        let weights: Vec<f64> = rules.iter().map(|r| r.weight).collect();
+        let rule = &rules[rng.weighted_pick(&weights)];
+
+        let mut candidate = graph.clone();
+        candidate.apply_rule(redex_id, rule);
+        let unf = candidate.unfolded_size(cfg.max_unfolded_nodes + 1);
+        if unf <= cfg.max_unfolded_nodes && unf >= 3 {
+            graph = candidate;
+            rewrites_executed += 1;
+        } else {
+            break;
+        }
+    }
+
+    debug_assert!(graph.is_acyclic(), "Violation critique : cycle introduit dans le DAG");
+
+    let reach = graph.reachable_with_depth();
+    let reachable_dag_nodes = reach.len();
+    let unfolded_tree_nodes = graph.unfolded_size(cfg.max_unfolded_nodes * 4);
+    let sharing_ratio = unfolded_tree_nodes as f64 / reachable_dag_nodes.max(1) as f64;
+    let open_redexes = reach
+        .iter()
+        .filter(|&&(u, _)| !sys.rules_by_sym[graph.nodes[u].sym].is_empty())
+        .count();
+
+    let morphism = ByteMorphism::sample(&sys.sig, rng);
+    let (e_bytes, spans) = morphism.serialize(&graph, cfg.max_bytes);
+
+    // Audit post-hoc de la non-injectivité de surface (spontanée, jamais codée en dur) :
+    // combien de tranches d'octets (len >= 2) sont générées par >= 2 causes structurellement distinctes ?
+    let hashes = graph.structural_hashes();
+    let mut slice_to_hashes: HashMap<&[u8], HashSet<u64>> = HashMap::new();
+    for &(u, s, e) in &spans {
+        if e - s >= 2 {
+            if let Some(&h) = hashes.get(&u) {
+                slice_to_hashes.entry(&e_bytes[s..e]).or_default().insert(h);
             }
         }
     }
-    g
-}
+    let surface_non_injective_collisions = slice_to_hashes
+        .values()
+        .filter(|set| set.len() >= 2)
+        .count();
 
-// ---------- Épisode 1 : PTGRS-Seq ("abcdxabcdyabcdz") ----------
-fn build_episode_seq() -> (Episode, Vec<(&'static str, CausalGraph)>) {
-    let ep = Episode {
-        name: "PTGRS-Seq (\"abcdxabcdyabcdz\")",
-        bytes: b"abcdxabcdyabcdz".to_vec(),
-        contexts: vec![(0, 4), (5, 9)],
-    };
-    let l = ep.bytes.len();
-
-    let mut vraie = CausalGraph::new(vec![
-        obs_node("a", &ep, b"a"),
-        obs_node("b", &ep, b"b"),
-        obs_node("c", &ep, b"c"),
-        obs_node("d", &ep, b"d"),
-        lat_node("h_ab", l),
-        lat_node("h_cd", l),
-        lat_node("h_S", l),
-    ]);
-    vraie.bidir(0, 1, 1.8, 1.3);
-    vraie.bidir(1, 2, 1.8, 1.3);
-    vraie.bidir(2, 3, 1.8, 1.3);
-    vraie.set_latent_bias(4, -3.4);
-    vraie.bidir(0, 4, 2.2, 1.7);
-    vraie.bidir(1, 4, 2.2, 1.7);
-    vraie.set_latent_bias(5, -3.4);
-    vraie.bidir(2, 5, 2.2, 1.7);
-    vraie.bidir(3, 5, 2.2, 1.7);
-    vraie.set_latent_bias(6, -3.2);
-    vraie.bidir(4, 6, 2.3, 1.8);
-    vraie.bidir(5, 6, 2.3, 1.8);
-
-    // ATTAQUE STRICTE V = 1.000 : H_clique_vraie (+10 arêtes dirigées 100% vraies)
-    // h_ab <-> h_cd (adj = 1.0) et a,b,c,d <-> h_S (contenance/inclusion = 1.0)
-    let mut clique_vraie = vraie.clone();
-    clique_vraie.bidir(4, 5, 1.8, 1.3);
-    clique_vraie.bidir(0, 6, 1.6, 1.3);
-    clique_vraie.bidir(1, 6, 1.6, 1.3);
-    clique_vraie.bidir(2, 6, 1.6, 1.3);
-    clique_vraie.bidir(3, 6, 1.6, 1.3);
-
-    // ATTAQUE ENCORE PLUS VICIEUSE : H_clique_tuned (V = 1.000 + biais h_S recalibré pour désaturer)
-    let mut clique_tuned = clique_vraie.clone();
-    clique_tuned.set_latent_bias(6, -8.2);
-
-    let mut rustine = vraie.clone();
-    rustine.nodes.push(obs_node("x", &ep, b"x"));
-    rustine.nodes.push(lat_node("h_patch", l));
-    for row in &mut rustine.k {
-        row.extend_from_slice(&[0.0, 0.0]);
+    PtgrsEpisode {
+        e_bytes,
+        hidden: HiddenCause {
+            rewrites_executed,
+            horizon_budget: horizon,
+            reachable_dag_nodes,
+            unfolded_tree_nodes,
+            sharing_ratio,
+            open_redexes,
+            surface_non_injective_collisions,
+        },
     }
-    rustine.k.push(vec![0.0; 9]);
-    rustine.k.push(vec![0.0; 9]);
-    rustine.b.extend_from_slice(&[0.0, -2.5]);
-    rustine.bidir(3, 7, 1.6, 1.2);
-    rustine.bidir(3, 8, 1.8, 1.4);
-    rustine.bidir(7, 8, 1.8, 1.4);
-
-    let pavage = make_pavage(&ep);
-    let bloc = make_bloc_dense(&vraie);
-    let ff = make_feedforward(&vraie);
-
-    (
-        ep,
-        vec![
-            ("H_vraie", vraie),
-            ("H_clique_vraie", clique_vraie),
-            ("H_clique_tuned", clique_tuned),
-            ("H_pavage", pavage),
-            ("H_bloc", bloc),
-            ("H_feedforward", ff),
-            ("H_vraie+rustine", rustine),
-        ],
-    )
 }
 
-// ---------- Épisode 2 : PTGRS-Hier ("(ab)1(cd)2(ab)3(cd)4") ----------
-fn build_episode_hier() -> (Episode, Vec<(&'static str, CausalGraph)>) {
-    let ep = Episode {
-        name: "PTGRS-Hier (\"(ab)1(cd)2(ab)3(cd)4\")",
-        bytes: b"(ab)1(cd)2(ab)3(cd)4".to_vec(),
-        contexts: vec![(0, 4), (5, 9)],
-    };
-    let l = ep.bytes.len();
-
-    let mut vraie = CausalGraph::new(vec![
-        obs_node("(", &ep, b"("),
-        obs_node("a", &ep, b"a"),
-        obs_node("b", &ep, b"b"),
-        obs_node("c", &ep, b"c"),
-        obs_node("d", &ep, b"d"),
-        obs_node(")", &ep, b")"),
-        lat_node("h_ab", l),
-        lat_node("h_cd", l),
-        lat_node("h_fill", l),
-        lat_node("h_frame", l),
-    ]);
-    vraie.bidir(1, 2, 1.8, 1.4);
-    vraie.bidir(3, 4, 1.8, 1.4);
-    vraie.set_latent_bias(6, -3.2);
-    vraie.bidir(1, 6, 2.2, 1.8);
-    vraie.bidir(2, 6, 2.2, 1.8);
-    vraie.set_latent_bias(7, -3.2);
-    vraie.bidir(3, 7, 2.2, 1.8);
-    vraie.bidir(4, 7, 2.2, 1.8);
-    vraie.bidir(6, 7, -2.0, -2.0);
-    vraie.set_latent_bias(8, -2.6);
-    vraie.bidir(6, 8, 2.0, 1.8);
-    vraie.bidir(7, 8, 2.0, 1.8);
-    vraie.set_latent_bias(9, -4.0);
-    vraie.bidir(0, 9, 2.2, 2.2);
-    vraie.bidir(8, 9, 2.2, 2.0);
-    vraie.bidir(5, 9, 2.2, 2.2);
-
-    let mut rustine = vraie.clone();
-    rustine.nodes.push(obs_node("1", &ep, b"1"));
-    rustine.nodes.push(lat_node("h_patch", l));
-    for row in &mut rustine.k {
-        row.extend_from_slice(&[0.0, 0.0]);
+/// Budget mesuré minimal (longueur + >= 3 octets distincts) : zéro filtre sémantique.
+fn is_in_measured_budget(ep: &PtgrsEpisode, cfg: &PtgrsConfig) -> bool {
+    if ep.e_bytes.len() < cfg.min_bytes {
+        return false;
     }
-    rustine.k.push(vec![0.0; 12]);
-    rustine.k.push(vec![0.0; 12]);
-    rustine.b.extend_from_slice(&[0.0, -2.4]);
-    rustine.bidir(5, 10, 1.6, 1.2);
-    rustine.bidir(5, 11, 1.8, 1.4);
-    rustine.bidir(10, 11, 1.8, 1.4);
-
-    let pavage = make_pavage(&ep);
-    let bloc = make_bloc_dense(&vraie);
-    let ff = make_feedforward(&vraie);
-
-    (
-        ep,
-        vec![
-            ("H_vraie", vraie),
-            ("H_pavage", pavage),
-            ("H_bloc", bloc),
-            ("H_feedforward", ff),
-            ("H_vraie+rustine", rustine),
-        ],
-    )
+    let uniq: HashSet<u8> = ep.e_bytes.iter().copied().collect();
+    uniq.len() >= cfg.min_unique_bytes
 }
 
-// ---------- Épisode 3 : PTGRS-Ambig ("ab1ab2bc3bc4abc5abc6") ----------
-fn build_episode_ambig() -> (Episode, Vec<(&'static str, CausalGraph)>) {
-    let ep = Episode {
-        name: "PTGRS-Ambig (\"ab1ab2bc3bc4abc5abc6\")",
-        bytes: b"ab1ab2bc3bc4abc5abc6".to_vec(),
-        contexts: vec![(0, 2), (6, 8), (12, 15)],
-    };
-    let l = ep.bytes.len();
-
-    let mut vraie = CausalGraph::new(vec![
-        obs_node("a", &ep, b"a"),
-        obs_node("b", &ep, b"b"),
-        obs_node("c", &ep, b"c"),
-        lat_node("h_ab", l),
-        lat_node("h_bc", l),
-        lat_node("h_1=(ab)c", l),
-        lat_node("h_2=a(bc)", l),
-        lat_node("h_amb", l),
-    ]);
-    vraie.bidir(0, 1, 1.6, 1.1);
-    vraie.bidir(1, 2, 1.1, 1.6);
-    vraie.set_latent_bias(3, -3.0);
-    vraie.bidir(0, 3, 2.2, 1.8);
-    vraie.bidir(1, 3, 2.0, 1.6);
-    vraie.set_latent_bias(4, -3.0);
-    vraie.bidir(1, 4, 2.0, 1.6);
-    vraie.bidir(2, 4, 2.2, 1.8);
-    vraie.set_latent_bias(5, -2.8);
-    vraie.bidir(3, 5, 2.0, 1.7);
-    vraie.bidir(2, 5, 2.0, 1.7);
-    vraie.set_latent_bias(6, -2.8);
-    vraie.bidir(0, 6, 2.0, 1.7);
-    vraie.bidir(4, 6, 2.0, 1.7);
-    vraie.set_latent_bias(7, -1.0);
-    vraie.bidir(5, 7, 2.4, 1.8);
-    vraie.bidir(6, 7, 2.4, 1.8);
-
-    let mut sans_meta = CausalGraph::new(vraie.nodes[..7].to_vec());
-    for i in 0..7 {
-        sans_meta.b[i] = vraie.b[i];
-        for j in 0..7 {
-            sans_meta.k[i][j] = vraie.k[i][j];
+fn generate_episode(cfg: &PtgrsConfig, rng: &mut Rng) -> (PtgrsEpisode, usize) {
+    for attempt in 1..=64 {
+        let ep = generate_raw_episode(cfg, rng);
+        if is_in_measured_budget(&ep, cfg) {
+            return (ep, attempt);
         }
     }
-
-    let mut une_deriv = CausalGraph::new(vraie.nodes[..6].to_vec());
-    for i in 0..6 {
-        une_deriv.b[i] = vraie.b[i];
-        for j in 0..6 {
-            une_deriv.k[i][j] = vraie.k[i][j];
-        }
-    }
-
-    let mut rustine = vraie.clone();
-    rustine.nodes.push(obs_node("5", &ep, b"5"));
-    rustine.nodes.push(lat_node("h_patch", l));
-    for row in &mut rustine.k {
-        row.extend_from_slice(&[0.0, 0.0]);
-    }
-    rustine.k.push(vec![0.0; 10]);
-    rustine.k.push(vec![0.0; 10]);
-    rustine.b.extend_from_slice(&[0.0, -2.4]);
-    rustine.bidir(2, 8, 1.6, 1.2);
-    rustine.bidir(2, 9, 1.8, 1.4);
-    rustine.bidir(8, 9, 1.8, 1.4);
-
-    let pavage = make_pavage(&ep);
-    let bloc = make_bloc_dense(&vraie);
-    let ff = make_feedforward(&vraie);
-
-    (
-        ep,
-        vec![
-            ("H_vraie", vraie),
-            ("H_sans_meta", sans_meta),
-            ("H_une_deriv", une_deriv),
-            ("H_pavage", pavage),
-            ("H_bloc", bloc),
-            ("H_feedforward", ff),
-            ("H_vraie+rustine", rustine),
-        ],
-    )
+    (generate_raw_episode(cfg, rng), 64)
 }
 
 // ============================================================================
-// Exécution du banc et affichage tabulaire
+// Métriques de criticité formelle sur flux d'octets brut `e_bytes`
 // ============================================================================
 
-fn run_episode(ep: &Episode, candidates: &[(&'static str, CausalGraph)]) -> bool {
-    println!("========================================================================================================================");
-    println!("EPISODE (CONTINU BPTT) : {} ({} contextes)", ep.name, ep.contexts.len());
-    println!("========================================================================================================================");
-    println!(
-        "{:<16} | {:>5} | {:>5} | {:>6} | {:>6} | {:>6} | {:>7} | {:<5} | {:>5} | {:>9} | {:>6}",
-        "Candidat", "V", "G_E+", "phi_s~", "g(phi)", "Phi2,2", "phi_shp", "T*", "R_rel", "J_v2", "r_fork"
-    );
-    println!(
-        "{:-<16}-+-{:-<5}-+-{:-<5}-+-{:-<6}-+-{:-<6}-+-{:-<6}-+-{:-<7}-+-{:-<5}-+-{:-<5}-+-{:-<9}-+-{:-<6}",
-        "", "", "", "", "", "", "", "", "", "", ""
-    );
+#[derive(Clone, Debug)]
+struct CriticalityMetrics {
+    len: usize,
+    vocab: usize,
+    /// Entropie unigramme normalisée H_1 / log2(vocab) in [0, 1].
+    h1_norm: f64,
+    /// Information mutuelle normalisée entre octets adjacents : (H_1 - H_2) / H_1 in [0, 1].
+    /// Bruit blanc -> proche de 0 ; cycle périodique trivial -> proche de 1.
+    mi_ratio: f64,
+    /// Ratio LZ77 (tokens / L) : bruit blanc ~ 0.90+, trivial ~ 0.05, critique ~ 0.25..0.65.
+    lz_ratio: f64,
+    /// Fraction de positions couvertes par un span récurrent de longueur >= 2 (signal A_eq/A_adj).
+    recur_cov: f64,
+    /// Longueur maximale d'un motif répété non-trivial (>= 2 occurrences).
+    max_repeat_len: usize,
+}
 
-    let mut scores: Vec<(&str, EvalReport)> = Vec::new();
-    for (name, g) in candidates {
-        let rep = evaluate_graph(g, ep);
-        println!(
-            "{:<16} | {:>5.3} | {:>5.3} | {:>6.4} | {:>6.3} | {:>6.3} | {:>7.4} | {:<5} | {:>5.3} | {:>+9.4} | {:>6.3}",
-            name,
-            rep.veracity,
-            rep.gen_excess,
-            rep.phi_s_norm,
-            rep.gate_phi,
-            rep.phi_2_2,
-            rep.phi_sharp,
-            rep.worst_transform,
-            rep.r_rel,
-            rep.j_v2,
-            rep.max_r_fork
-        );
-        scores.push((name, rep));
+fn measure_criticality(bytes: &[u8]) -> CriticalityMetrics {
+    let l = bytes.len();
+    if l < 2 {
+        return CriticalityMetrics {
+            len: l,
+            vocab: l,
+            h1_norm: 0.0,
+            mi_ratio: 0.0,
+            lz_ratio: 1.0,
+            recur_cov: 0.0,
+            max_repeat_len: 0,
+        };
     }
 
-    let j_vraie = scores[0].1.j_v2;
-    let (best_rival_name, best_rival_j) = scores[1..]
-        .iter()
-        .max_by(|a, b| a.1.j_v2.partial_cmp(&b.1.j_v2).unwrap())
-        .map(|(n, r)| (*n, r.j_v2))
-        .unwrap();
-    let passed = j_vraie > best_rival_j && scores[0].1.phi_sharp > 1e-2;
+    // 1) H_1 (entropie unigramme) et vocabulaire observé
+    let mut counts = [0usize; 256];
+    for &b in bytes {
+        counts[b as usize] += 1;
+    }
+    let vocab = counts.iter().filter(|&&c| c > 0).count();
+    let lf = l as f64;
+    let mut h1 = 0.0;
+    for &c in &counts {
+        if c > 0 {
+            let p = c as f64 / lf;
+            h1 -= p * p.log2();
+        }
+    }
+    let h1_norm = if vocab > 1 {
+        h1 / (vocab as f64).log2()
+    } else {
+        0.0
+    };
+
+    // 2) Entropie conditionnelle bigramme H(X_t | X_{t-1}) et ratio MI
+    let mut bi_counts: HashMap<(u8, u8), usize> = HashMap::new();
+    let mut prev_counts = [0usize; 256];
+    for w in bytes.windows(2) {
+        *bi_counts.entry((w[0], w[1])).or_insert(0) += 1;
+        prev_counts[w[0] as usize] += 1;
+    }
+    let total_bi = (l - 1) as f64;
+    let mut h2_cond = 0.0;
+    for (&(a, _), &c_ab) in &bi_counts {
+        let p_ab = c_ab as f64 / total_bi;
+        let p_b_given_a = c_ab as f64 / (prev_counts[a as usize] as f64);
+        h2_cond -= p_ab * p_b_given_a.log2();
+    }
+    let mi_ratio = if h1 > 1e-9 {
+        ((h1 - h2_cond) / h1).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+
+    // 3) Ratio LZ77 glouton (littéral = 1 token, match antérieur de longueur >= 2 = 1 token)
+    let mut i = 0usize;
+    let mut tokens = 0usize;
+    while i < l {
+        let mut best_len = 0usize;
+        for j in 0..i {
+            let mut k = 0usize;
+            while i + k < l && k < 32 && bytes[j + k] == bytes[i + k] {
+                k += 1;
+            }
+            if k > best_len {
+                best_len = k;
+            }
+        }
+        if best_len >= 2 {
+            i += best_len;
+        } else {
+            i += 1;
+        }
+        tokens += 1;
+    }
+    let lz_ratio = tokens as f64 / lf;
+
+    // 4) Couverture par spans récurrents de longueur >= 2 (exact en O(L) via bigrammes récurrents)
+    let mut covered = vec![false; l];
+    for pos in 0..(l - 1) {
+        if *bi_counts.get(&(bytes[pos], bytes[pos + 1])).unwrap_or(&0) >= 2 {
+            covered[pos] = true;
+            covered[pos + 1] = true;
+        }
+    }
+    let recur_cov = covered.iter().filter(|&&x| x).count() as f64 / lf;
+
+    // 5) Plus long motif répété (>= 2 occurrences distinctes)
+    let mut max_repeat_len = 0usize;
+    for a in 0..l {
+        for b in (a + 1)..l {
+            let mut k = 0usize;
+            while b + k < l && bytes[a + k] == bytes[b + k] {
+                k += 1;
+            }
+            if k > max_repeat_len {
+                max_repeat_len = k;
+            }
+        }
+    }
+
+    CriticalityMetrics {
+        len: l,
+        vocab,
+        h1_norm,
+        mi_ratio,
+        lz_ratio,
+        recur_cov,
+        max_repeat_len,
+    }
+}
+
+// ============================================================================
+// Audit statistique : PTGRS aveugle vs Bruit blanc vs Périodique trivial
+// ============================================================================
+
+struct Summary {
+    mean_len: f64,
+    mean_vocab: f64,
+    mean_h1_norm: f64,
+    mean_mi_ratio: f64,
+    mean_lz_ratio: f64,
+    mean_recur_cov: f64,
+    mean_max_rep: f64,
+}
+
+fn summarize(metrics: &[CriticalityMetrics]) -> Summary {
+    let n = metrics.len().max(1) as f64;
+    Summary {
+        mean_len: metrics.iter().map(|m| m.len as f64).sum::<f64>() / n,
+        mean_vocab: metrics.iter().map(|m| m.vocab as f64).sum::<f64>() / n,
+        mean_h1_norm: metrics.iter().map(|m| m.h1_norm).sum::<f64>() / n,
+        mean_mi_ratio: metrics.iter().map(|m| m.mi_ratio).sum::<f64>() / n,
+        mean_lz_ratio: metrics.iter().map(|m| m.lz_ratio).sum::<f64>() / n,
+        mean_recur_cov: metrics.iter().map(|m| m.recur_cov).sum::<f64>() / n,
+        mean_max_rep: metrics.iter().map(|m| m.max_repeat_len as f64).sum::<f64>() / n,
+    }
+}
+
+fn print_row(label: &str, s: &Summary) {
     println!(
-        "VERDICT : {} (J(H_vraie) = {:+.4} vs meilleur rival {} = {:+.4}, marge = {:+.4})\n",
-        if passed { "PASS" } else { "FAIL" },
-        j_vraie,
-        best_rival_name,
-        best_rival_j,
-        j_vraie - best_rival_j
+        "{:<22} | {:>6.1} | {:>5.1} | {:>7.3} | {:>8.3} | {:>8.3} | {:>8.3} | {:>7.1}",
+        label,
+        s.mean_len,
+        s.mean_vocab,
+        s.mean_h1_norm,
+        s.mean_mi_ratio,
+        s.mean_lz_ratio,
+        s.mean_recur_cov,
+        s.mean_max_rep
     );
-    passed
 }
 
 fn main() {
-    let episodes = [
-        build_episode_seq(),
-        build_episode_hier(),
-        build_episode_ambig(),
-    ];
-    let mut all_ok = true;
-    for (ep, cands) in &episodes {
-        all_ok &= run_episode(ep, cands);
+    let cfg = PtgrsConfig::default();
+    let mut rng = Rng::new(0x5048_4953_4841_5250);
+    let n_episodes = 500usize;
+
+    let mut raw_accepted = 0usize;
+    let mut raw_metrics = Vec::with_capacity(n_episodes);
+    for _ in 0..n_episodes {
+        let ep = generate_raw_episode(&cfg, &mut rng);
+        if is_in_measured_budget(&ep, &cfg) {
+            raw_accepted += 1;
+        }
+        raw_metrics.push(measure_criticality(&ep.e_bytes));
     }
+
+    let mut ptgrs_eps = Vec::with_capacity(n_episodes);
+    let mut ptgrs_metrics = Vec::with_capacity(n_episodes);
+    let mut noise_metrics = Vec::with_capacity(n_episodes);
+    let mut trivial_metrics = Vec::with_capacity(n_episodes);
+    let mut global_byte_hist = [0usize; 256];
+    let mut total_attempts = 0usize;
+
+    for _ in 0..n_episodes {
+        let (ep, att) = generate_episode(&cfg, &mut rng);
+        total_attempts += att;
+        for &b in &ep.e_bytes {
+            global_byte_hist[b as usize] += 1;
+        }
+        let m = measure_criticality(&ep.e_bytes);
+
+        // Contrôle 1 : Bruit blanc i.i.d. de même longueur et même taille d'alphabet
+        let mut perm: [u8; 256] = std::array::from_fn(|i| i as u8);
+        rng.shuffle_u8(&mut perm);
+        let alpha = &perm[..m.vocab.max(2)];
+        let noise: Vec<u8> = (0..m.len)
+            .map(|_| alpha[rng.range(0, alpha.len())])
+            .collect();
+        noise_metrics.push(measure_criticality(&noise));
+
+        // Contrôle 2 : Périodique trivial (cycle de longueur 3 sur même longueur L)
+        let period = 3.min(alpha.len());
+        let trivial: Vec<u8> = (0..m.len()).map(|i| alpha[i % period]).collect();
+        trivial_metrics.push(measure_criticality(&trivial));
+
+        ptgrs_metrics.push(m);
+        ptgrs_eps.push(ep);
+    }
+
+    println!("================================================================================================");
+    println!("AUDIT DE CRITICITE — PTGRS UNIVERSEL AVEUGLE ({} episodes, zero tache codee en dur)", n_episodes);
+    println!("================================================================================================");
     println!(
-        "BILAN GLOBAL DU BANC CONTINU J_v2 : {}",
-        if all_ok { "3/3 PASS" } else { "ECHEC DETECTE (FAILLE TROUVEE)" }
+        "{:<22} | {:>6} | {:>5} | {:>7} | {:>8} | {:>8} | {:>8} | {:>7}",
+        "Regime", "Len", "Vocab", "H1_norm", "MI_ratio", "LZ_ratio", "RecurCov", "MaxRep"
     );
-    if !all_ok {
-        std::process::exit(1);
-    }
+    println!(
+        "{:-<22}-+-{:-<6}-+-{:-<5}-+-{:-<7}-+-{:-<8}-+-{:-<8}-+-{:-<8}-+-{:-<7}",
+        "", "", "", "", "", "", "", ""
+    );
+    print_row("Bruit blanc (i.i.d.)", &summarize(&noise_metrics));
+    print_row("PTGRS brut (non filtre)", &summarize(&raw_metrics));
+    print_row("PTGRS (budget mesure)", &summarize(&ptgrs_metrics));
+    print_row("Periodique trivial", &summarize(&trivial_metrics));
+
+    // Audit post-hoc de la cause cachée (vérification de l'émergence spontanée)
+    let nf = n_episodes as f64;
+    let mean_rew = ptgrs_eps.iter().map(|e| e.hidden.rewrites_executed as f64).sum::<f64>() / nf;
+    let mean_share = ptgrs_eps.iter().map(|e| e.hidden.sharing_ratio).sum::<f64>() / nf;
+    let frac_shared = ptgrs_eps.iter().filter(|e| e.hidden.sharing_ratio > 1.05).count() as f64 / nf;
+    let frac_open = ptgrs_eps.iter().filter(|e| e.hidden.open_redexes > 0).count() as f64 / nf;
+    let frac_non_inj = ptgrs_eps
+        .iter()
+        .filter(|e| e.hidden.surface_non_injective_collisions > 0)
+        .count() as f64
+        / nf;
+
+    // Entropie globale des 256 valeurs d'octets (preuve d'absence de biais ASCII/NL)
+    let total_bytes: usize = global_byte_hist.iter().sum();
+    let global_entropy: f64 = global_byte_hist
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = c as f64 / total_bytes as f64;
+            -p * p.log2()
+        })
+        .sum();
+    let seen_byte_values = global_byte_hist.iter().filter(|&&c| c > 0).count();
+
+    println!("\n--- Audit post-hoc (cause cachee, jamais vue a l'entrainement) ---");
+    println!(
+        "Taux naturel dans budget (sans rejet) : {:.1}% (essais moyens = {:.2})",
+        100.0 * raw_accepted as f64 / nf,
+        total_attempts as f64 / nf
+    );
+    println!(
+        "Reecritures moyennes : {:.2} | Partage DAG moyen : {:.2}x ({:.1}% avec partage > 1.05x)",
+        mean_rew,
+        mean_share,
+        100.0 * frac_shared
+    );
+    println!(
+        "Redex ouverts spontanes (horizon borne) : {:.1}% des episodes",
+        100.0 * frac_open
+    );
+    println!(
+        "Non-injectivite de surface spontanee    : {:.1}% des episodes",
+        100.0 * frac_non_inj
+    );
+    println!(
+        "Uniformite alphabet global              : {}/256 octets vus, H_global = {:.4} / 8.0000 bits",
+        seen_byte_values, global_entropy
+    );
 }
 
 #[cfg(test)]
@@ -2115,103 +1047,108 @@ mod tests {
     use super::*;
 
     #[test]
-    fn falsification_all_three_episodes_pass() {
-        for (ep, cands) in [
-            build_episode_seq(),
-            build_episode_hier(),
-            build_episode_ambig(),
-        ] {
-            let r_vraie = evaluate_graph(&cands[0].1, &ep);
-            assert!(r_vraie.phi_sharp > 1e-2, "phi_sharp trop faible sur {}", ep.name);
-            for (name, g) in &cands[1..] {
-                let r_rival = evaluate_graph(g, &ep);
-                assert!(
-                    r_vraie.j_v2 > r_rival.j_v2,
-                    "Faille sur {} : H_vraie ({:+.4}) <= {} ({:+.4})",
-                    ep.name,
-                    r_vraie.j_v2,
-                    name,
-                    r_rival.j_v2
-                );
+    fn deterministic_generation_and_acyclic_dags() {
+        let cfg = PtgrsConfig::default();
+        let mut r1 = Rng::new(42);
+        let mut r2 = Rng::new(42);
+        for _ in 0..50 {
+            let (e1, _) = generate_episode(&cfg, &mut r1);
+            let (e2, _) = generate_episode(&cfg, &mut r2);
+            assert_eq!(e1.e_bytes, e2.e_bytes);
+            assert!(e1.e_bytes.len() >= cfg.min_bytes && e1.e_bytes.len() <= cfg.max_bytes);
+        }
+    }
+
+    #[test]
+    fn zero_alphabet_bias_across_256_bytes() {
+        let cfg = PtgrsConfig::default();
+        let mut rng = Rng::new(0xDEAD_BEEF_CAFE_BABE);
+        let mut hist = [0usize; 256];
+        let mut total = 0usize;
+        for _ in 0..600 {
+            let (ep, _) = generate_episode(&cfg, &mut rng);
+            for &b in &ep.e_bytes {
+                hist[b as usize] += 1;
+                total += 1;
             }
         }
-    }
-
-    #[test]
-    fn h_clique_vraie_strict_v_one_still_loses() {
-        let (ep, cands) = build_episode_seq();
-        let r_vraie = evaluate_graph(&cands[0].1, &ep);
-        let r_clique = evaluate_graph(&cands[1].1, &ep);
-        let r_tuned = evaluate_graph(&cands[2].1, &ep);
+        let seen = hist.iter().filter(|&&c| c > 0).count();
+        let h_global: f64 = hist
+            .iter()
+            .filter(|&&c| c > 0)
+            .map(|&c| {
+                let p = c as f64 / total as f64;
+                -p * p.log2()
+            })
+            .sum();
+        assert_eq!(seen, 256, "Tous les 256 octets doivent apparaître");
         assert!(
-            r_clique.veracity > 0.999 && r_tuned.veracity > 0.999,
-            "H_clique_vraie doit être testée à V=1.000 strict (obtenu {:.4} / {:.4})",
-            r_clique.veracity,
-            r_tuned.veracity
-        );
-        assert!(
-            r_vraie.j_v2 > r_clique.j_v2 && r_vraie.j_v2 > r_tuned.j_v2,
-            "Une clique à V=1.000 a battu H_vraie : {:.4} vs {:.4} / {:.4}",
-            r_vraie.j_v2,
-            r_clique.j_v2,
-            r_tuned.j_v2
+            h_global > 7.90,
+            "Biais d'alphabet détecté : H_global = {:.4} < 7.90 bits",
+            h_global
         );
     }
 
     #[test]
-    fn continuous_layer_has_well_behaved_gradients() {
-        let (ep, cands) = build_episode_seq();
-        let mut g_plus = cands[0].1.clone();
-        let mut g_minus = cands[0].1.clone();
-        let h = 1e-4;
+    fn ptgrs_sits_strictly_in_critical_regime_between_noise_and_trivial() {
+        let cfg = PtgrsConfig::default();
+        let mut rng = Rng::new(1337);
+        let n = 300usize;
+        let mut ptgrs_m = Vec::with_capacity(n);
+        let mut noise_m = Vec::with_capacity(n);
+        let mut triv_m = Vec::with_capacity(n);
+        let mut shared_cnt = 0usize;
+        let mut open_cnt = 0usize;
+        let mut non_inj_cnt = 0usize;
 
-        // 1) Dérivée finie par rapport à un poids K[4][0] (a -> h_ab)
-        g_plus.k[4][0] += h;
-        g_minus.k[4][0] -= h;
-        let dj_dk = (evaluate_graph(&g_plus, &ep).j_v2 - evaluate_graph(&g_minus, &ep).j_v2) / (2.0 * h);
-        assert!(dj_dk.is_finite() && dj_dk.abs() > 1e-5, "Gradient dJ/dK dégénéré : {}", dj_dk);
-        
-        // 2) Dérivée finie par rapport à un ancrage continu S_obs (nœud 'b' en (1,1), actif sous T_abs)
-        let mut s_plus = cands[0].1.clone();
-        let mut s_minus = cands[0].1.clone();
-        s_plus.nodes[1].s_init.set(1, 1, 0.85 + h);
-        s_minus.nodes[1].s_init.set(1, 1, 0.85 - h);
-        let r_p = evaluate_graph(&s_plus, &ep);
-        let r_m = evaluate_graph(&s_minus, &ep);
-        let dr_ds = (r_p.r_rel - r_m.r_rel) / (2.0 * h);
-        let dj_ds = (r_p.j_v2 - r_m.j_v2) / (2.0 * h);
-        assert!(
-            dr_ds.is_finite() && dj_ds.is_finite() && dr_ds.abs() > 1e-4 && dj_ds.abs() > 1e-4,
-            "Gradient dégénéré : dr={:.6}, dj={:.6}",
-            dr_ds,
-            dj_ds
-        );
-    }
-
-    #[test]
-    fn strict_byte_permutation_invariance() {
-        let mut perm = [0u8; 256];
-        for b in 0..256usize {
-            perm[b] = ((b * 179 + 43) & 0xFF) as u8;
-        }
-        for (ep, cands) in [
-            build_episode_seq(),
-            build_episode_hier(),
-            build_episode_ambig(),
-        ] {
-            let ep_perm = ep.permute_bytes(&perm);
-            for (name, g) in &cands {
-                let r1 = evaluate_graph(g, &ep);
-                let r2 = evaluate_graph(g, &ep_perm);
-                assert!(
-                    (r1.j_v2 - r2.j_v2).abs() < 1e-11 && (r1.veracity - r2.veracity).abs() < 1e-11,
-                    "Invariance d'alphabet brisée sur {} / {} : {:.6} vs {:.6}",
-                    ep.name,
-                    name,
-                    r1.j_v2,
-                    r2.j_v2
-                );
+        for _ in 0..n {
+            let (ep, _) = generate_episode(&cfg, &mut rng);
+            if ep.hidden.sharing_ratio > 1.05 {
+                shared_cnt += 1;
             }
+            if ep.hidden.open_redexes > 0 {
+                open_cnt += 1;
+            }
+            if ep.hidden.surface_non_injective_collisions > 0 {
+                non_inj_cnt += 1;
+            }
+            let m = measure_criticality(&ep.e_bytes);
+            let mut perm: [u8; 256] = std::array::from_fn(|i| i as u8);
+            rng.shuffle_u8(&mut perm);
+            let alpha = &perm[..m.vocab.max(2)];
+            let noise: Vec<u8> = (0..m.len)
+                .map(|_| alpha[rng.range(0, alpha.len())])
+                .collect();
+            let period = 3.min(alpha.len());
+            let triv: Vec<u8> = (0..m.len()).map(|i| alpha[i % period]).collect();
+
+            ptgrs_m.push(m);
+            noise_m.push(measure_criticality(&noise));
+            triv_m.push(measure_criticality(&triv));
         }
+
+        let sp = summarize(&ptgrs_m);
+        let sn = summarize(&noise_m);
+        let st = summarize(&triv_m);
+
+        // Strictement entre bruit blanc et périodique trivial sur LZ77 et MI bigramme
+        assert!(
+            sp.mean_lz_ratio < sn.mean_lz_ratio - 0.15 && sp.mean_lz_ratio > st.mean_lz_ratio + 0.10,
+            "LZ_ratio hors régime critique : ptgrs={:.3}, noise={:.3}, triv={:.3}",
+            sp.mean_lz_ratio,
+            sn.mean_lz_ratio,
+            st.mean_lz_ratio
+        );
+        assert!(
+            sp.mean_mi_ratio > sn.mean_mi_ratio + 0.10 && sp.mean_mi_ratio < st.mean_mi_ratio - 0.10,
+            "MI_ratio hors régime critique : ptgrs={:.3}, noise={:.3}, triv={:.3}",
+            sp.mean_mi_ratio,
+            sn.mean_mi_ratio,
+            st.mean_mi_ratio
+        );
+        // Émergence spontanée sans aucune tâche codée en dur
+        assert!(shared_cnt > n / 2, "Partage DAG trop rare : {}/{}", shared_cnt, n);
+        assert!(open_cnt > n / 5, "Redex ouverts trop rares : {}/{}", open_cnt, n);
+        assert!(non_inj_cnt > 5, "Non-injectivité spontanée trop rare : {}/{}", non_inj_cnt, n);
     }
 }
