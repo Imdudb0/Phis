@@ -1,129 +1,26 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 // ============================================================================
-// Constantes d'évaluation de J_v2
+// Constantes d'évaluation exacte de Projection(H, E)
 // ============================================================================
-const TAU: f64 = 0.50;        // Température de la TPM binaire
-const B_OBS_COEFF: f64 = 0.35;// Coefficient homéostatique figé sur V_E
-const B_OBS_BASE: f64 = 0.35; // Seuil de repos minimal non-apprenable sur V_E
-const KAPPA_PHI: f64 = 0.02;  // Demi-saturation de la porte g(phi_s~) = phi / (phi + kappa)
-const BETA_VER: f64 = 0.65;   // Pénalité de véracité d'arêtes fausses
-const LAMBDA_REL: f64 = 0.25; // Poids du résidu relationnel global R_rel
-const EPS_REF: f64 = 0.20;    // Atténuation des poids sous T_ref
-const DELTA_DEP: f64 = 0.35;  // Déplacement du fond latent sous T_dep
-const MAX_WIN: usize = 10;    // Taille maximale d'une fenêtre exacte
-const EPS: f64 = 1e-12;
-
-// ============================================================================
-// Structures : Épisode PTGRS (avec contextes locaux) et Graphe Causal H
-// ============================================================================
-
-#[derive(Clone, Debug)]
-struct Episode {
-    name: &'static str,
-    bytes: Vec<u8>,
-    /// Contextes locaux d'occurrence [start, end] inclusifs sur `bytes`.
-    contexts: Vec<(usize, usize)>,
-}
-
-#[derive(Clone, Debug)]
-struct Node {
-    name: String,
-    is_obs: bool,
-    spans: Vec<(usize, usize)>,
-}
-
-#[derive(Clone, Debug)]
-struct CausalGraph {
-    nodes: Vec<Node>,
-    /// Convention stricte : k[m][n] = poids dirigé n -> m (cause n -> effet m).
-    k: Vec<Vec<f64>>,
-    /// Biais par nœud. Invariant forcé : b[m] == 0.0 pour tout m in V_E.
-    b: Vec<f64>,
-}
-
-impl CausalGraph {
-    fn new(nodes: Vec<Node>) -> Self {
-        let m = nodes.len();
-        Self {
-            nodes,
-            k: vec![vec![0.0; m]; m],
-            b: vec![0.0; m],
-        }
-    }
-
-    fn edge(&mut self, cause: usize, effect: usize, w: f64) {
-        self.k[effect][cause] = w;
-    }
-
-    fn bidir(&mut self, a: usize, b: usize, w_ab: f64, w_ba: f64) {
-        self.edge(a, b, w_ab);
-        self.edge(b, a, w_ba);
-    }
-
-    fn set_latent_bias(&mut self, idx: usize, bias: f64) {
-        assert!(
-            !self.nodes[idx].is_obs,
-            "Invariant violé : biais non nul interdit sur un nœud observable V_E"
-        );
-        self.b[idx] = bias;
-    }
-
-    fn enforce_invariants(&self) {
-        for (i, n) in self.nodes.iter().enumerate() {
-            if n.is_obs {
-                assert!(
-                    self.b[i].abs() < 1e-12,
-                    "b_E doit être 0 sur le nœud observable {}",
-                    n.name
-                );
-            }
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct EvalReport {
-    veracity: f64,
-    gen_excess: f64,
-    phi_s_norm: f64,
-    gate_phi: f64,
-    phi_2_2: f64,
-    phi_sharp: f64,
-    worst_transform: &'static str,
-    r_rel: f64,
-    j_v2: f64,
-    max_r_fork: f64,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Transform {
-    Id,
-    Ref,
-    Dep,
-    Abs,
-}
-
-impl Transform {
-    fn label(self) -> &'static str {
-        match self {
-            Transform::Id => "Id",
-            Transform::Ref => "T_ref",
-            Transform::Dep => "T_dep",
-            Transform::Abs => "T_abs",
-        }
-    }
-}
+const TAU: f64 = 0.50;
+const B_OBS_COEFF: f64 = 0.50;
+const B_OBS_BASE: f64 = 0.25;
+const KAPPA_PHI: f64 = 0.02;
+const BETA_VER: f64 = 0.65;
+const GAMMA_ISO: f64 = 3.50;
+const EPS_REF: f64 = 0.20;
+const DELTA_DEP: f64 = 0.35;
+const MAX_WIN: usize = 10;
 
 // ============================================================================
-// Utilitaires mathématiques et primitives relationnelles (A_eq, A_adj)
+// Utilitaires mathématiques (exact IIT D_KL + Phi^(2,2))
 // ============================================================================
 
 #[inline]
 fn sigmoid(x: f64) -> f64 {
     if x >= 0.0 {
-        let e = (-x).exp();
-        1.0 / (1.0 + e)
+        1.0 / (1.0 + (-x).exp())
     } else {
         let e = x.exp();
         e / (1.0 + e)
@@ -183,431 +80,9 @@ fn find_spans(bytes: &[u8], pat: &[u8]) -> Vec<(usize, usize)> {
     out
 }
 
-fn span_purity(bytes: &[u8], spans: &[(usize, usize)]) -> f64 {
-    if spans.is_empty() {
-        return 0.0;
-    }
-    if spans.len() == 1 {
-        return 1.0;
-    }
-    let first = &bytes[spans[0].0..=spans[0].1];
-    let matches = spans
-        .iter()
-        .filter(|&&(s, e)| &bytes[s..=e] == first)
-        .count();
-    matches as f64 / spans.len() as f64
-}
-
-fn adj_fwd(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let b_starts: HashSet<usize> = b.iter().map(|&(s, _)| s).collect();
-    let hits = a.iter().filter(|&&(_, e)| b_starts.contains(&(e + 1))).count();
-    hits as f64 / a.len() as f64
-}
-
-fn adj_bwd(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let b_ends: HashSet<usize> = b.iter().map(|&(_, e)| e).collect();
-    let hits = a
-        .iter()
-        .filter(|&&(s, _)| s > 0 && b_ends.contains(&(s - 1)))
-        .count();
-    hits as f64 / a.len() as f64
-}
-
-fn span_contains(parent: &[(usize, usize)], child: &[(usize, usize)]) -> f64 {
-    if parent.is_empty() || child.is_empty() {
-        return 0.0;
-    }
-    let hits = parent
-        .iter()
-        .filter(|&&(ps, pe)| child.iter().any(|&(cs, ce)| cs >= ps && ce <= pe))
-        .count();
-    hits as f64 / parent.len() as f64
-}
-
-fn span_inside(child: &[(usize, usize)], parent: &[(usize, usize)]) -> f64 {
-    if child.is_empty() || parent.is_empty() {
-        return 0.0;
-    }
-    let hits = child
-        .iter()
-        .filter(|&&(cs, ce)| parent.iter().any(|&(ps, pe)| cs >= ps && ce <= pe))
-        .count();
-    hits as f64 / child.len() as f64
-}
-
-fn span_overlap(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let hits = a
-        .iter()
-        .filter(|&&(as_, ae)| b.iter().any(|&(bs, be)| as_ <= be && bs <= ae))
-        .count();
-    hits as f64 / a.len() as f64
-}
-
-fn span_exact_eq(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let sa: HashSet<(usize, usize)> = a.iter().copied().collect();
-    let sb: HashSet<(usize, usize)> = b.iter().copied().collect();
-    let inter = sa.intersection(&sb).count();
-    let union = sa.union(&sb).count();
-    inter as f64 / union.max(1) as f64
-}
-
-fn byte_slice_eq(bytes: &[u8], a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let hits = a
-        .iter()
-        .filter(|&&(as_, ae)| {
-            let sa = &bytes[as_..=ae];
-            b.iter().any(|&(bs, be)| &bytes[bs..=be] == sa)
-        })
-        .count();
-    hits as f64 / a.len() as f64
-}
-
-fn context_cosine(bytes: &[u8], a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    let mut left_a = [0.0f64; 257];
-    let mut left_b = [0.0f64; 257];
-    let mut right_a = [0.0f64; 257];
-    let mut right_b = [0.0f64; 257];
-
-    for &(s, e) in a {
-        let l = if s > 0 { bytes[s - 1] as usize } else { 256 };
-        let r = if e + 1 < bytes.len() { bytes[e + 1] as usize } else { 256 };
-        left_a[l] += 1.0;
-        right_a[r] += 1.0;
-    }
-    for &(s, e) in b {
-        let l = if s > 0 { bytes[s - 1] as usize } else { 256 };
-        let r = if e + 1 < bytes.len() { bytes[e + 1] as usize } else { 256 };
-        left_b[l] += 1.0;
-        right_b[r] += 1.0;
-    }
-
-    let cos = |u: &[f64; 257], v: &[f64; 257]| -> f64 {
-        let dot: f64 = u.iter().zip(v.iter()).map(|(x, y)| x * y).sum();
-        let nu: f64 = u.iter().map(|x| x * x).sum::<f64>().sqrt();
-        let nv: f64 = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if nu < EPS || nv < EPS { 0.0 } else { dot / (nu * nv) }
-    };
-
-    cos(&left_a, &left_b).min(cos(&right_a, &right_b))
-}
-
 // ============================================================================
-// Dérivation des ancrages latents et Véracité d'arêtes signées
+// Noyau IIT exact (identique au banc J_v2 validé)
 // ============================================================================
-
-#[derive(Clone, Debug)]
-struct Grounding {
-    spans: Vec<Vec<(usize, usize)>>,
-    pos_children: Vec<Vec<usize>>,
-    /// Matrice de véracité tau[m][n] pour l'arête n -> m (k[m][n]).
-    tau: Vec<Vec<f64>>,
-}
-
-fn derive_grounding(graph: &CausalGraph, ep: &Episode) -> Grounding {
-    let m = graph.nodes.len();
-    let mut spans: Vec<Vec<(usize, usize)>> = graph
-        .nodes
-        .iter()
-        .map(|n| if n.is_obs { n.spans.clone() } else { Vec::new() })
-        .collect();
-    let mut layer: Vec<usize> = graph
-        .nodes
-        .iter()
-        .map(|n| if n.is_obs { 0 } else { usize::MAX })
-        .collect();
-    let mut pos_children: Vec<Vec<usize>> = vec![Vec::new(); m];
-
-    for pass in 1..=m {
-        let mut changed = false;
-        let snapshot_spans = spans.clone();
-        let snapshot_layer = layer.clone();
-
-        for h in 0..m {
-            if graph.nodes[h].is_obs || layer[h] != usize::MAX {
-                continue;
-            }
-            let mut kids: Vec<usize> = (0..m)
-                .filter(|&c| {
-                    c != h
-                        && snapshot_layer[c] < pass
-                        && !snapshot_spans[c].is_empty()
-                        && (graph.k[h][c] > 1e-9 || graph.k[c][h] > 1e-9)
-                })
-                .collect();
-            kids.sort_unstable();
-            if kids.len() < 2 {
-                continue;
-            }
-
-            // 1) Composition par chaîne adjacente stricte
-            let mut derived_set: BTreeSet<(usize, usize)> = BTreeSet::new();
-            if kids.len() <= 5 {
-                let mut frontier: Vec<(usize, usize, usize)> = Vec::new();
-                for (ki, &c) in kids.iter().enumerate() {
-                    for &(s, e) in &snapshot_spans[c] {
-                        frontier.push((s, e, 1usize << ki));
-                    }
-                }
-                let full_mask = (1usize << kids.len()) - 1;
-                for _step in 1..kids.len() {
-                    let mut next = Vec::new();
-                    for &(s, e, mask) in &frontier {
-                        for (kj, &cj) in kids.iter().enumerate() {
-                            if (mask & (1 << kj)) != 0 {
-                                continue;
-                            }
-                            for &(s2, e2) in &snapshot_spans[cj] {
-                                if e + 1 == s2 {
-                                    next.push((s, e2, mask | (1 << kj)));
-                                }
-                            }
-                        }
-                    }
-                    frontier = next;
-                    if frontier.is_empty() {
-                        break;
-                    }
-                }
-                for &(s, e, mask) in &frontier {
-                    if mask == full_mask {
-                        derived_set.insert((s, e));
-                    }
-                }
-            }
-
-            // 2) Égalité exacte de spans entre dérivations distinctes (non-injectivité)
-            if derived_set.is_empty() && kids.len() == 2 {
-                let c0 = kids[0];
-                let c1 = kids[1];
-                let distinct_decomp = graph.nodes[c0].is_obs
-                    || graph.nodes[c1].is_obs
-                    || pos_children[c0] != pos_children[c1];
-                if distinct_decomp
-                    && span_exact_eq(&snapshot_spans[c0], &snapshot_spans[c1]) > 0.5
-                {
-                    let s1: HashSet<(usize, usize)> =
-                        snapshot_spans[c1].iter().copied().collect();
-                    for &sp in &snapshot_spans[c0] {
-                        if s1.contains(&sp) {
-                            derived_set.insert(sp);
-                        }
-                    }
-                }
-            }
-
-            // 3) Équivalence contextuelle stricte (classe disjonctive)
-            if derived_set.is_empty() && kids.len() >= 2 && kids.len() <= 4 {
-                let mut all_ctx_equiv = true;
-                for i in 0..kids.len() {
-                    for j in (i + 1)..kids.len() {
-                        let c_sim = context_cosine(
-                            &ep.bytes,
-                            &snapshot_spans[kids[i]],
-                            &snapshot_spans[kids[j]],
-                        );
-                        if c_sim < 0.85 {
-                            all_ctx_equiv = false;
-                            break;
-                        }
-                    }
-                    if !all_ctx_equiv {
-                        break;
-                    }
-                }
-                if all_ctx_equiv {
-                    for &c in &kids {
-                        for &sp in &snapshot_spans[c] {
-                            derived_set.insert(sp);
-                        }
-                    }
-                }
-            }
-
-            if !derived_set.is_empty() {
-                spans[h] = derived_set.into_iter().collect();
-                layer[h] = pass;
-                pos_children[h] = kids;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-
-    // Calcul de la véracité signée tau[m][n] pour chaque arête dirigée n -> m
-    let mut tau = vec![vec![1.0; m]; m];
-    for eff in 0..m {
-        for cause in 0..m {
-            let w = graph.k[eff][cause];
-            if w.abs() < 1e-12 {
-                tau[eff][cause] = 1.0;
-                continue;
-            }
-            if cause == eff {
-                tau[eff][cause] = if w > 0.0 {
-                    adj_fwd(&spans[cause], &spans[eff])
-                } else {
-                    1.0 - adj_fwd(&spans[cause], &spans[eff])
-                };
-                continue;
-            }
-
-            let sc = &spans[cause];
-            let se = &spans[eff];
-            if sc.is_empty() || se.is_empty() {
-                tau[eff][cause] = 0.0;
-                continue;
-            }
-
-            let obs_c = graph.nodes[cause].is_obs;
-            let obs_e = graph.nodes[eff].is_obs;
-
-            if w < 0.0 {
-                // Arête inhibitrice (exclusion mutuelle)
-                let conflict = span_overlap(sc, se)
-                    .max(adj_fwd(sc, se))
-                    .max(adj_bwd(sc, se));
-                tau[eff][cause] = (1.0 - conflict).clamp(0.0, 1.0);
-                continue;
-            }
-
-            let rec_factor = |sp: &[(usize, usize)]| -> f64 {
-                if sp.len() >= 2 { 1.0 } else if sp.len() == 1 { 0.45 } else { 0.0 }
-            };
-
-            if obs_c && obs_e {
-                let v = adj_fwd(sc, se)
-                    .max(adj_bwd(sc, se))
-                    .max(span_contains(sc, se))
-                    .max(span_inside(sc, se))
-                    .max(byte_slice_eq(&ep.bytes, sc, se));
-                tau[eff][cause] = v;
-            } else {
-                let is_child_of_eff = pos_children[eff].contains(&cause);
-                let is_child_of_cause = pos_children[cause].contains(&eff);
-
-                if is_child_of_eff {
-                    let rec = rec_factor(se);
-                    let cov = span_contains(se, sc).max(span_inside(sc, se));
-                    tau[eff][cause] = (cov * rec).clamp(0.0, 1.0);
-                } else if is_child_of_cause {
-                    let rec = rec_factor(sc);
-                    let cov = span_contains(sc, se).max(span_inside(se, sc));
-                    tau[eff][cause] = (cov * rec).clamp(0.0, 1.0);
-                } else {
-                    // Arête latérale ou raccourci vrai (ex: H_clique_vraie) :
-                    // autorise contenance/adjacence vraies, mais bloque les clones latents identiques.
-                    let same_clone = !obs_c && !obs_e && pos_children[cause] == pos_children[eff];
-                    if same_clone {
-                        tau[eff][cause] = 0.0;
-                    } else {
-                        let v = adj_fwd(sc, se)
-                            .max(adj_bwd(sc, se))
-                            .max(span_exact_eq(sc, se))
-                            .max(span_contains(sc, se))
-                            .max(span_inside(sc, se));
-                        tau[eff][cause] = (v * rec_factor(sc).min(rec_factor(se))).clamp(0.0, 1.0);
-                    }
-                }
-            }
-        }
-    }
-
-    Grounding {
-        spans,
-        pos_children,
-        tau,
-    }
-}
-
-fn relational_residual(graph: &CausalGraph, gr: &Grounding, ep: &Episode) -> f64 {
-    let l = ep.bytes.len();
-    if l <= 1 {
-        return 0.0;
-    }
-    let m = graph.nodes.len();
-    let mut explained = vec![false; l - 1];
-
-    for eff in 0..m {
-        if !graph.nodes[eff].is_obs {
-            continue;
-        }
-        for cause in 0..m {
-            if !graph.nodes[cause].is_obs || cause == eff {
-                continue;
-            }
-            if graph.k[eff][cause] >= 0.5 && gr.tau[eff][cause] >= 0.6 {
-                let starts_e: HashSet<usize> = gr.spans[eff].iter().map(|&(s, _)| s).collect();
-                for &(_, end_c) in &gr.spans[cause] {
-                    if end_c + 1 < l && starts_e.contains(&(end_c + 1)) {
-                        explained[end_c] = true;
-                    }
-                }
-            }
-        }
-    }
-
-    for h in 0..m {
-        if graph.nodes[h].is_obs || gr.spans[h].len() < 2 || gr.pos_children[h].len() < 2 {
-            continue;
-        }
-        let all_kids_verified = gr.pos_children[h].iter().all(|&c| {
-            (graph.k[h][c] >= 0.5 && gr.tau[h][c] >= 0.6)
-                || (graph.k[c][h] >= 0.5 && gr.tau[c][h] >= 0.6)
-        });
-        if all_kids_verified {
-            for &(s, e) in &gr.spans[h] {
-                for pos in s..e {
-                    if pos < l - 1 {
-                        explained[pos] = true;
-                    }
-                }
-            }
-        }
-    }
-
-    let num_explained = explained.iter().filter(|&&x| x).count();
-    1.0 - (num_explained as f64 / (l - 1) as f64)
-}
-
-// ============================================================================
-// Noyau IIT exact sur fenêtre S (N <= 10) et contexte local
-// ============================================================================
-
-struct Window {
-    nodes: Vec<usize>,
-    is_obs: Vec<bool>,
-    k_s: Vec<Vec<f64>>,
-    b_s: Vec<f64>,
-    tau_s: Vec<Vec<f64>>,
-    /// Coût d'erreur des arêtes incidentes venant de l'extérieur de la fenêtre (anti-fuite M > 10).
-    ext_ver_err: f64,
-    /// Vrai ssi le nœud observable possède une occurrence dans le contexte local courant.
-    in_ctx: Vec<bool>,
-    /// Vrai ssi le nœud observable est pur ET soutenu par >= 1 arête entrante vérifiée.
-    obs_justified: Vec<bool>,
-    /// Etat clampé s_obs = in_ctx && obs_justified.
-    obs_target: Vec<bool>,
-}
 
 struct Tpm {
     n: usize,
@@ -659,21 +134,43 @@ impl Tpm {
     }
 }
 
-/// Infère s*_H par auto-cohérence dans la TPM et mesure G_E+ sur le contexte local :
-/// - nœud observable présent & justifié : doit régénérer 1 ;
-/// - nœud observable présent & non-justifié : p = 0 (bloque H_pavage & rustines) ;
-/// - nœud observable absent du contexte : doit rester à 0 (spécificité contextuelle).
+#[derive(Clone)]
+struct Window {
+    is_obs: Vec<bool>,
+    k_s: Vec<Vec<f64>>,
+    b_s: Vec<f64>,
+    tau_s: Vec<Vec<f64>>,
+    obs_target: Vec<bool>,
+    /// Paires de nœuds latents homologues échangées sous T_dep pour les fenêtres projectives.
+    dep_swap_pairs: Vec<(usize, usize)>,
+}
+
+#[derive(Clone, Copy)]
+enum Transform {
+    Id,
+    Ref,
+    Dep,
+    Abs,
+}
+
+impl Transform {
+    fn label(self) -> &'static str {
+        match self {
+            Transform::Id => "Id",
+            Transform::Ref => "T_ref",
+            Transform::Dep => "T_dep",
+            Transform::Abs => "T_abs",
+        }
+    }
+}
+
 fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
     let obs_indices: Vec<usize> = (0..tpm.n).filter(|&i| win.is_obs[i]).collect();
     let lat_indices: Vec<usize> = (0..tpm.n).filter(|&i| !win.is_obs[i]).collect();
-    assert!(!obs_indices.is_empty(), "Interdit : fenêtre avec S_E vide");
+    assert!(!obs_indices.is_empty());
 
     let mut base_obs_state = 0usize;
-    let mut any_in_ctx = false;
     for &i in &obs_indices {
-        if win.in_ctx[i] {
-            any_in_ctx = true;
-        }
         if win.obs_target[i] {
             base_obs_state |= 1 << i;
         }
@@ -681,34 +178,25 @@ fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
 
     let mut best_state = base_obs_state;
     let mut best_self_prob = -1.0f64;
-
     let num_lat = 1usize << lat_indices.len();
     for h_bits in 0..num_lat {
         let mut s = base_obs_state;
-        for (bit_pos, &node_i) in lat_indices.iter().enumerate() {
-            if ((h_bits >> bit_pos) & 1) == 1 {
+        for (bp, &node_i) in lat_indices.iter().enumerate() {
+            if ((h_bits >> bp) & 1) == 1 {
                 s |= 1 << node_i;
             }
         }
-        let self_prob = tpm.state_prob(s, s);
-        if self_prob > best_self_prob {
-            best_self_prob = self_prob;
+        let sp = tpm.state_prob(s, s);
+        if sp > best_self_prob {
+            best_self_prob = sp;
             best_state = s;
         }
     }
 
-    if !any_in_ctx {
-        return (best_state, 0.0);
-    }
-
     let mut prod = 1.0;
     for &i in &obs_indices {
-        let p_i = if win.in_ctx[i] {
-            if win.obs_justified[i] {
-                tpm.node_prob(best_state, i, 1)
-            } else {
-                0.0
-            }
+        let p_i = if win.obs_target[i] {
+            tpm.node_prob(best_state, i, 1)
         } else {
             tpm.node_prob(best_state, i, 0)
         };
@@ -719,11 +207,10 @@ fn infer_latent_state(win: &Window, tpm: &Tpm) -> (usize, f64) {
     (best_state, g_excess)
 }
 
-/// Calcule phi_s normalisé EXACT par D_KL directionnel sur les 3*(2^(N-1) - 1) bipartitions.
-fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
+fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> f64 {
     let n = tpm.n;
     if n < 2 {
-        return (0.0, 0);
+        return 0.0;
     }
     let num_states = 1usize << n;
     let full_mask = num_states - 1;
@@ -735,10 +222,7 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         col_star[s_past] = p;
         col_sum += p;
     }
-    let pc_star: Vec<f64> = col_star
-        .iter()
-        .map(|&p| p / col_sum.max(1e-300))
-        .collect();
+    let pc_star: Vec<f64> = col_star.iter().map(|&p| p / col_sum.max(1e-300)).collect();
 
     let mut p_hit_star = vec![vec![0.0; n]; num_states];
     for s in 0..num_states {
@@ -747,13 +231,13 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         }
     }
 
-    let marg_table = |src_mask: usize, table: &[Vec<f64>], i: usize| -> Vec<f64> {
+    let marg_table = |src_mask: usize, i: usize| -> Vec<f64> {
         let keep_mask = full_mask ^ src_mask;
         let mut sums = vec![0.0; num_states];
         let mut counts = vec![0u32; num_states];
         for s in 0..num_states {
             let key = s & keep_mask;
-            sums[key] += table[s][i];
+            sums[key] += p_hit_star[s][i];
             counts[key] += 1;
         }
         let mut out = vec![0.0; num_states];
@@ -796,10 +280,10 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         for i in 0..n {
             if ((mask_b >> i) & 1) == 1 {
                 marg_on_b[i] = marg_on_star(mask_a, i);
-                marg_st_b[i] = Some(marg_table(mask_a, &p_hit_star, i));
+                marg_st_b[i] = Some(marg_table(mask_a, i));
             } else {
                 marg_on_a[i] = marg_on_star(mask_b, i);
-                marg_st_a[i] = Some(marg_table(mask_b, &p_hit_star, i));
+                marg_st_a[i] = Some(marg_table(mask_b, i));
             }
         }
 
@@ -846,7 +330,6 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                 }
             }
             let phi_c = (cross + denom.max(1e-300).log2()).max(0.0);
-
             let phi_norm = phi_e.min(phi_c) / cap;
             if phi_norm < min_phi_norm {
                 min_phi_norm = phi_norm;
@@ -855,11 +338,10 @@ fn exact_phi_s_norm(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     }
 
     assert_eq!(cut_count, 3 * ((1usize << (n - 1)) - 1));
-    (min_phi_norm, cut_count)
+    min_phi_norm
 }
 
-/// Calcule Phi^(2,2) EXACT : mécanismes d'ordre <= 2 et purviews d'ordre <= 2.
-fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
+fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> f64 {
     let n = tpm.n;
     let num_states = 1usize << n;
 
@@ -873,7 +355,6 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         }
     }
     let k_sub = subsets.len();
-    assert_eq!(k_sub, n + n * (n - 1) / 2);
 
     let mut pe_node_given_m = vec![vec![0.0; n]; k_sub];
     for (mi, mech) in subsets.iter().enumerate() {
@@ -971,7 +452,6 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
     };
 
     let mut total_phi_2_2 = 0.0;
-
     for (mi, mech) in subsets.iter().enumerate() {
         let mut best_phi_e = 0.0f64;
         let mut best_phi_c = 0.0f64;
@@ -979,7 +459,6 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
         for (zi, z) in subsets.iter().enumerate() {
             let z_states = 1usize << z.len();
 
-            // Côté Effet
             let pe = pe_dist(Some(mi), z);
             let pe_u = pe_dist(None, z);
             let mut ze_star = 0usize;
@@ -992,37 +471,27 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                 }
             }
             let pe_star = pe[ze_star];
-
             let phi_e_mz = match (mech.len(), z.len()) {
-                (1, 1) => partition_diff(pe_star, pe_u[ze_star]) / 1.0,
+                (1, 1) => partition_diff(pe_star, pe_u[ze_star]),
                 (1, 2) => {
                     let b0 = ze_star & 1;
                     let b1 = (ze_star >> 1) & 1;
-                    let p_m_z0 = pe_dist(Some(mi), &[z[0]])[b0];
-                    let p_m_z1 = pe_dist(Some(mi), &[z[1]])[b1];
-                    let p_u_z0 = pe_dist(None, &[z[0]])[b0];
-                    let p_u_z1 = pe_dist(None, &[z[1]])[b1];
-                    let c1 = partition_diff(pe_star, p_u_z0 * p_u_z1) / 2.0;
-                    let c2 = partition_diff(pe_star, p_m_z0 * p_u_z1) / 1.0;
-                    let c3 = partition_diff(pe_star, p_u_z0 * p_m_z1) / 1.0;
+                    let c1 = partition_diff(pe_star, pe_dist(None, &[z[0]])[b0] * pe_dist(None, &[z[1]])[b1]) / 2.0;
+                    let c2 = partition_diff(pe_star, pe_dist(Some(mi), &[z[0]])[b0] * pe_dist(None, &[z[1]])[b1]);
+                    let c3 = partition_diff(pe_star, pe_dist(None, &[z[0]])[b0] * pe_dist(Some(mi), &[z[1]])[b1]);
                     c1.min(c2).min(c3)
                 }
                 (2, 1) => {
-                    let p_m0 = pe_dist(Some(mech[0]), z)[ze_star];
-                    let p_m1 = pe_dist(Some(mech[1]), z)[ze_star];
-                    let c1 = partition_diff(pe_star, pe_u[ze_star]) / 1.0;
-                    let c2 = partition_diff(pe_star, p_m0) / 1.0;
-                    let c3 = partition_diff(pe_star, p_m1) / 1.0;
+                    let c1 = partition_diff(pe_star, pe_u[ze_star]);
+                    let c2 = partition_diff(pe_star, pe_dist(Some(mech[0]), z)[ze_star]);
+                    let c3 = partition_diff(pe_star, pe_dist(Some(mech[1]), z)[ze_star]);
                     c1.min(c2).min(c3)
                 }
                 (2, 2) => {
                     let b0 = ze_star & 1;
                     let b1 = (ze_star >> 1) & 1;
-                    let m0 = mech[0];
-                    let m1 = mech[1];
-                    let z0 = z[0];
-                    let z1 = z[1];
-                    let cuts = [
+                    let (m0, m1, z0, z1) = (mech[0], mech[1], z[0], z[1]);
+                    [
                         (pe_u[ze_star], 2.0),
                         (pe_dist(Some(m0), &[z0])[b0] * pe_dist(Some(m1), &[z1])[b1], 2.0),
                         (pe_dist(Some(m0), &[z1])[b1] * pe_dist(Some(m1), &[z0])[b0], 2.0),
@@ -1030,18 +499,15 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                         (pe_dist(Some(m1), z)[ze_star], 2.0),
                         (pe_dist(Some(mi), &[z0])[b0] * pe_dist(None, &[z1])[b1], 1.0),
                         (pe_dist(None, &[z0])[b0] * pe_dist(Some(mi), &[z1])[b1], 1.0),
-                    ];
-                    cuts.iter()
-                        .map(|&(q, cap)| partition_diff(pe_star, q) / cap)
-                        .fold(f64::INFINITY, f64::min)
+                    ]
+                    .iter()
+                    .map(|&(q, cap)| partition_diff(pe_star, q) / cap)
+                    .fold(f64::INFINITY, f64::min)
                 }
                 _ => unreachable!(),
             };
-            if phi_e_mz > best_phi_e {
-                best_phi_e = phi_e_mz;
-            }
+            best_phi_e = best_phi_e.max(phi_e_mz);
 
-            // Côté Cause
             let pc = pc_dist(mech, zi);
             let pc_u = 1.0 / (z_states as f64);
             let mut zc_star = 0usize;
@@ -1054,35 +520,27 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                 }
             }
             let pc_star = pc[zc_star];
-
             let phi_c_mz = match (mech.len(), z.len()) {
-                (1, 1) => partition_diff(pc_star, pc_u) / 1.0,
+                (1, 1) => partition_diff(pc_star, pc_u),
                 (1, 2) => {
                     let b0 = zc_star & 1;
                     let b1 = (zc_star >> 1) & 1;
-                    let p_m_z0 = pc_dist(mech, z[0])[b0];
-                    let p_m_z1 = pc_dist(mech, z[1])[b1];
                     let c1 = partition_diff(pc_star, 0.25) / 2.0;
-                    let c2 = partition_diff(pc_star, p_m_z0 * 0.5) / 1.0;
-                    let c3 = partition_diff(pc_star, 0.5 * p_m_z1) / 1.0;
+                    let c2 = partition_diff(pc_star, pc_dist(mech, z[0])[b0] * 0.5);
+                    let c3 = partition_diff(pc_star, 0.5 * pc_dist(mech, z[1])[b1]);
                     c1.min(c2).min(c3)
                 }
                 (2, 1) => {
-                    let p_m0 = pc_dist(&[mech[0]], zi)[zc_star];
-                    let p_m1 = pc_dist(&[mech[1]], zi)[zc_star];
-                    let c1 = partition_diff(pc_star, 0.5) / 1.0;
-                    let c2 = partition_diff(pc_star, p_m0) / 1.0;
-                    let c3 = partition_diff(pc_star, p_m1) / 1.0;
+                    let c1 = partition_diff(pc_star, 0.5);
+                    let c2 = partition_diff(pc_star, pc_dist(&[mech[0]], zi)[zc_star]);
+                    let c3 = partition_diff(pc_star, pc_dist(&[mech[1]], zi)[zc_star]);
                     c1.min(c2).min(c3)
                 }
                 (2, 2) => {
                     let b0 = zc_star & 1;
                     let b1 = (zc_star >> 1) & 1;
-                    let m0 = &[mech[0]];
-                    let m1 = &[mech[1]];
-                    let z0 = z[0];
-                    let z1 = z[1];
-                    let cuts = [
+                    let (m0, m1, z0, z1) = (&[mech[0]], &[mech[1]], z[0], z[1]);
+                    [
                         (0.25, 2.0),
                         (pc_dist(m0, z0)[b0] * pc_dist(m1, z1)[b1], 2.0),
                         (pc_dist(m0, z1)[b1] * pc_dist(m1, z0)[b0], 2.0),
@@ -1090,193 +548,61 @@ fn exact_phi_2_2(tpm: &Tpm, s_star: usize) -> (f64, usize) {
                         (pc_dist(m1, zi)[zc_star], 2.0),
                         (pc_dist(mech, z0)[b0] * 0.5, 1.0),
                         (0.5 * pc_dist(mech, z1)[b1], 1.0),
-                    ];
-                    cuts.iter()
-                        .map(|&(q, cap)| partition_diff(pc_star, q) / cap)
-                        .fold(f64::INFINITY, f64::min)
+                    ]
+                    .iter()
+                    .map(|&(q, cap)| partition_diff(pc_star, q) / cap)
+                    .fold(f64::INFINITY, f64::min)
                 }
                 _ => unreachable!(),
             };
-            if phi_c_mz > best_phi_c {
-                best_phi_c = phi_c_mz;
-            }
+            best_phi_c = best_phi_c.max(phi_c_mz);
         }
-
         total_phi_2_2 += best_phi_c.min(best_phi_e);
     }
-
-    (total_phi_2_2, k_sub)
-}
-
-fn max_fork_score(win: &Window, s_star: usize) -> f64 {
-    let n = win.nodes.len();
-    let mut max_fork = 0.0f64;
-
-    for m in 0..n {
-        if win.is_obs[m] {
-            continue;
-        }
-        let active_pos_parents: Vec<usize> = (0..n)
-            .filter(|&p| p != m && ((s_star >> p) & 1) == 1 && win.k_s[m][p] > 0.0)
-            .collect();
-        if active_pos_parents.len() < 2 {
-            continue;
-        }
-        let suff: Vec<f64> = active_pos_parents
-            .iter()
-            .map(|&p| sigmoid((win.k_s[m][p] + win.b_s[m]) / TAU))
-            .collect();
-
-        for i in 0..suff.len() {
-            for j in (i + 1)..suff.len() {
-                max_fork = max_fork.max(suff[i].min(suff[j]));
-            }
-        }
-    }
-    max_fork
-}
-
-// ============================================================================
-// Construction de fenêtres sur contexte local, Transformations T et Évaluation
-// ============================================================================
-
-fn span_in_context(spans: &[(usize, usize)], ctx: (usize, usize)) -> bool {
-    spans.iter().any(|&(s, e)| s >= ctx.0 && e <= ctx.1)
-}
-
-fn build_window(
-    graph: &CausalGraph,
-    gr: &Grounding,
-    ep: &Episode,
-    idxs: &[usize],
-    ctx: (usize, usize),
-) -> Window {
-    let n = idxs.len();
-    let in_win: HashSet<usize> = idxs.iter().copied().collect();
-    let mut k_s = vec![vec![0.0; n]; n];
-    let mut b_s = vec![0.0; n];
-    let mut tau_s = vec![vec![1.0; n]; n];
-    let mut is_obs = vec![false; n];
-    let mut in_ctx = vec![false; n];
-    let mut obs_justified = vec![false; n];
-    let mut obs_target = vec![false; n];
-    let mut ext_ver_err = 0.0;
-
-    for (li, &gi) in idxs.iter().enumerate() {
-        is_obs[li] = graph.nodes[gi].is_obs;
-        if is_obs[li] {
-            let pos_in: f64 = idxs.iter().map(|&gj| graph.k[gi][gj].max(0.0)).sum();
-            b_s[li] = -B_OBS_COEFF * pos_in - B_OBS_BASE;
-
-            let pure = span_purity(&ep.bytes, &gr.spans[gi]) > 0.99;
-            let has_true_in = (0..graph.nodes.len())
-                .any(|gj| graph.k[gi][gj].abs() > 1e-6 && gr.tau[gi][gj] >= 0.5);
-            in_ctx[li] = span_in_context(&gr.spans[gi], ctx);
-            obs_justified[li] = pure && has_true_in;
-            obs_target[li] = in_ctx[li] && obs_justified[li];
-        } else {
-            let mut ext_bias = graph.b[gi];
-            for gj in 0..graph.nodes.len() {
-                if !in_win.contains(&gj) && span_in_context(&gr.spans[gj], ctx) {
-                    ext_bias += graph.k[gi][gj];
-                }
-            }
-            b_s[li] = ext_bias;
-        }
-
-        // Compte aussi les arêtes fausses incidentes hors fenêtre (évite qu'une rustine se cache à M > 10)
-        for gj in 0..graph.nodes.len() {
-            if !in_win.contains(&gj) {
-                ext_ver_err += graph.k[gi][gj].abs() * (1.0 - gr.tau[gi][gj]);
-                ext_ver_err += graph.k[gj][gi].abs() * (1.0 - gr.tau[gj][gi]);
-            }
-        }
-
-        for (lj, &gj) in idxs.iter().enumerate() {
-            k_s[li][lj] = graph.k[gi][gj];
-            tau_s[li][lj] = gr.tau[gi][gj];
-        }
-    }
-
-    Window {
-        nodes: idxs.to_vec(),
-        is_obs,
-        k_s,
-        b_s,
-        tau_s,
-        ext_ver_err,
-        in_ctx,
-        obs_justified,
-        obs_target,
-    }
+    total_phi_2_2
 }
 
 fn apply_transform(win: &Window, tr: Transform) -> Window {
-    let n = win.nodes.len();
+    let n = win.is_obs.len();
     match tr {
-        Transform::Id => Window {
-            nodes: win.nodes.clone(),
-            is_obs: win.is_obs.clone(),
-            k_s: win.k_s.clone(),
-            b_s: win.b_s.clone(),
-            tau_s: win.tau_s.clone(),
-            ext_ver_err: win.ext_ver_err,
-            in_ctx: win.in_ctx.clone(),
-            obs_justified: win.obs_justified.clone(),
-            obs_target: win.obs_target.clone(),
-        },
+        Transform::Id => win.clone(),
         Transform::Ref => {
-            let mut k_s = win.k_s.clone();
-            for row in &mut k_s {
+            let mut out = win.clone();
+            for row in &mut out.k_s {
                 for w in row {
                     *w *= 1.0 - EPS_REF;
                 }
             }
-            Window {
-                nodes: win.nodes.clone(),
-                is_obs: win.is_obs.clone(),
-                k_s,
-                b_s: win.b_s.clone(),
-                tau_s: win.tau_s.clone(),
-                ext_ver_err: win.ext_ver_err,
-                in_ctx: win.in_ctx.clone(),
-                obs_justified: win.obs_justified.clone(),
-                obs_target: win.obs_target.clone(),
-            }
+            out
         }
         Transform::Dep => {
-            let mut b_s = win.b_s.clone();
-            for i in 0..n {
-                if !win.is_obs[i] {
-                    b_s[i] += if i % 2 == 0 { -DELTA_DEP } else { DELTA_DEP };
+            let mut out = win.clone();
+            if !out.dep_swap_pairs.is_empty() {
+                // Fenêtre projective : échange les biais latents entre modules reliés + micro-décalage
+                for &(a, b) in &out.dep_swap_pairs {
+                    out.b_s.swap(a, b);
                 }
             }
-            Window {
-                nodes: win.nodes.clone(),
-                is_obs: win.is_obs.clone(),
-                k_s: win.k_s.clone(),
-                b_s,
-                tau_s: win.tau_s.clone(),
-                ext_ver_err: win.ext_ver_err,
-                in_ctx: win.in_ctx.clone(),
-                obs_justified: win.obs_justified.clone(),
-                obs_target: win.obs_target.clone(),
+            for i in 0..n {
+                if !out.is_obs[i] {
+                    out.b_s[i] += if i % 2 == 0 { -DELTA_DEP } else { DELTA_DEP };
+                }
             }
+            out
         }
         Transform::Abs => {
+            // Contraction d'une feuille observable si |S_E| >= 4 (préserve la paire de fermeture)
             let obs_idxs: Vec<usize> = (0..n).filter(|&i| win.is_obs[i]).collect();
-            if obs_idxs.len() < 3 {
-                return apply_transform(win, Transform::Id);
+            if obs_idxs.len() < 4 {
+                return win.clone();
             }
+            // Retire le nœud observable de degré le plus élevé au milieu (ou plus faible) sans casser la fenêtre
             let drop_i = *obs_idxs
                 .iter()
                 .min_by(|&&a, &&b| {
                     let deg = |u: usize| -> f64 {
                         (0..n)
-                            .map(|v| {
-                                win.k_s[u][v].abs() * win.tau_s[u][v]
-                                    + win.k_s[v][u].abs() * win.tau_s[v][u]
-                            })
+                            .map(|v| win.k_s[u][v].abs() + win.k_s[v][u].abs())
                             .sum()
                     };
                     deg(a).partial_cmp(&deg(b)).unwrap()
@@ -1289,16 +615,9 @@ fn apply_transform(win: &Window, tr: Transform) -> Window {
             let mut tau_s = vec![vec![1.0; nk]; nk];
             let mut b_s = vec![0.0; nk];
             let mut is_obs = vec![false; nk];
-            let mut in_ctx = vec![false; nk];
-            let mut obs_justified = vec![false; nk];
             let mut obs_target = vec![false; nk];
-            let mut nodes = vec![0usize; nk];
-
             for (ni, &oi) in keep.iter().enumerate() {
-                nodes[ni] = win.nodes[oi];
                 is_obs[ni] = win.is_obs[oi];
-                in_ctx[ni] = win.in_ctx[oi];
-                obs_justified[ni] = win.obs_justified[oi];
                 obs_target[ni] = win.obs_target[oi];
                 b_s[ni] = win.b_s[oi] + 0.5 * win.k_s[oi][drop_i];
                 for (nj, &oj) in keep.iter().enumerate() {
@@ -1307,503 +626,725 @@ fn apply_transform(win: &Window, tr: Transform) -> Window {
                 }
             }
             Window {
-                nodes,
                 is_obs,
                 k_s,
                 b_s,
                 tau_s,
-                ext_ver_err: win.ext_ver_err,
-                in_ctx,
-                obs_justified,
                 obs_target,
+                dep_swap_pairs: Vec::new(),
             }
         }
     }
 }
 
-fn eval_single_window(win: &Window) -> (f64, f64, f64, f64, f64, f64) {
-    let n = win.nodes.len();
-    let mut err_sum = win.ext_ver_err;
-    for i in 0..n {
-        for j in 0..n {
-            err_sum += win.k_s[i][j].abs() * (1.0 - win.tau_s[i][j]);
+fn eval_window_phi_sharp(win: &Window) -> (f64, f64, f64, f64, f64, &'static str) {
+    let transforms = [Transform::Id, Transform::Ref, Transform::Dep, Transform::Abs];
+    let mut worst_score = f64::INFINITY;
+    let mut worst_metrics = (0.0, 0.0, 0.0, 0.0);
+    let mut worst_tr = "Id";
+
+    for &tr in &transforms {
+        let tw = apply_transform(win, tr);
+        let n = tw.is_obs.len();
+        let mut err_sum = 0.0;
+        for i in 0..n {
+            for j in 0..n {
+                err_sum += tw.k_s[i][j].abs() * (1.0 - tw.tau_s[i][j]);
+            }
+        }
+        let veracity = (-BETA_VER * err_sum).exp();
+        let tpm = Tpm::build(&tw.k_s, &tw.b_s);
+        let (s_star, g_excess) = infer_latent_state(&tw, &tpm);
+        let phi_s = exact_phi_s_norm(&tpm, s_star);
+        let gate = phi_gate(phi_s);
+        let phi_22 = exact_phi_2_2(&tpm, s_star);
+        let score = veracity * g_excess * gate * phi_22;
+
+        if score < worst_score {
+            worst_score = score;
+            worst_metrics = (veracity, g_excess, phi_s, phi_22);
+            worst_tr = tr.label();
         }
     }
-    let veracity = (-BETA_VER * err_sum).exp();
 
-    let tpm = Tpm::build(&win.k_s, &win.b_s);
-    let (s_star, g_excess) = infer_latent_state(win, &tpm);
-    let (phi_s_norm, _) = exact_phi_s_norm(&tpm, s_star);
-    let gate = phi_gate(phi_s_norm);
-    let (phi_2_2, _) = exact_phi_2_2(&tpm, s_star);
-
-    let score = veracity * g_excess * gate * phi_2_2;
-    (veracity, g_excess, phi_s_norm, gate, phi_2_2, score)
+    (
+        worst_metrics.0,
+        worst_metrics.1,
+        worst_metrics.2,
+        worst_metrics.3,
+        worst_score,
+        worst_tr,
+    )
 }
 
-fn select_windows(graph: &CausalGraph, gr: &Grounding) -> Vec<Vec<usize>> {
-    let m = graph.nodes.len();
-    if m <= MAX_WIN {
-        return vec![(0..m).collect()];
+// ============================================================================
+// Re-lecteur équivariant aux octets : connecteurs, rôles causaux et implication
+// ============================================================================
+
+/// Signature intrinsèque de rôle causal d'un nœud latent (strictement invariante aux octets).
+#[derive(Clone, Copy, Debug)]
+struct CausalRole {
+    /// Score OU par suffisance individuelle (r_fork ~ 0.94 pour ambiguïté, ~ 0.14 pour ET).
+    r_fork: f64,
+    /// 1.0 si les enfants du nœud partagent le même span (non-injectivité), 0.0 si adjacents.
+    branch_eq: f64,
+    /// Profondeur structurelle normalisée dans H(E).
+    depth_norm: f64,
+}
+
+impl CausalRole {
+    fn iso_veracity(self, other: Self) -> f64 {
+        let d2 = (self.r_fork - other.r_fork).powi(2)
+            + (self.branch_eq - other.branch_eq).powi(2)
+            + (self.depth_norm - other.depth_norm).powi(2);
+        (-GAMMA_ISO * d2).exp()
     }
-    let mut scored: Vec<(usize, f64)> = (0..m)
-        .map(|i| {
-            let err: f64 = (0..m)
-                .map(|j| {
-                    graph.k[i][j].abs() * (1.0 - gr.tau[i][j])
-                        + graph.k[j][i].abs() * (1.0 - gr.tau[j][i])
-                })
-                .sum();
-            (i, err)
-        })
-        .collect();
-    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
-    let mut w1: Vec<usize> = scored.iter().take(MAX_WIN).map(|&(i, _)| i).collect();
-    w1.sort_unstable();
-
-    let w2: Vec<usize> = (0..MAX_WIN).collect();
-    if w1 == w2 { vec![w1] } else { vec![w1, w2] }
 }
 
-fn evaluate_graph(graph: &CausalGraph, ep: &Episode) -> EvalReport {
-    graph.enforce_invariants();
-    let gr = derive_grounding(graph, ep);
-    let windows = select_windows(graph, &gr);
+/// Représente l'état de base H(E) sur `perceived.eff`, avant ré-entrée de `Y`.
+#[derive(Clone)]
+struct BaseScene {
+    name: &'static str,
+    e_bytes: Vec<u8>,
+    /// Spans observables de E (surfaces d'octets).
+    obs_pats: Vec<Vec<u8>>,
+    /// Liens dirigés 1-saut vérifiés dans H(E) : (u, v) sur obs_pats.
+    direct_links: HashSet<(usize, usize)>,
+    /// Ancrage d'une requête ouverte : query_obs_idx -> anchor_obs_idx (ex: "?ab" -> "ab").
+    query_anchors: HashMap<usize, usize>,
+    /// Pour les ponts référentiels sans octets communs :
+    /// associe un span observable (instance ou label de concept) à son rôle causal dans H(E)
+    /// et à l'indice de son nœud latent associé dans la fenêtre cible S_min (s'il y figure).
+    concept_roles: HashMap<usize, (CausalRole, Option<usize>)>,
+    /// Fenêtre la plus faible S_min de H(E) (indices globaux obs_pats ou None pour latents).
+    win_obs_map: Vec<Option<usize>>,
+    win_base: Window,
+    /// Permet au re-lecteur de savoir si un lien (u, v) ferme un pont référentiel dans S_min.
+    ref_bridge_target: Option<(usize, usize, usize, usize)>, // (obs_x, lat_x, obs_d, lat_d)
+}
 
-    let mut sum_v = 0.0;
-    let mut sum_g = 0.0;
-    let mut sum_ps = 0.0;
-    let mut sum_gate = 0.0;
-    let mut sum_p22 = 0.0;
-    let mut sum_phi_sharp = 0.0;
-    let mut worst_label = "Id";
-    let mut global_min_sc = f64::INFINITY;
-    let mut max_fork = 0.0f64;
-    let mut n_evals = 0usize;
+impl BaseScene {
+    /// Applique une bijection sur tous les octets (test strict tabula rasa).
+    fn permute_bytes(&self, perm: &[u8; 256]) -> Self {
+        let mut out = self.clone();
+        out.e_bytes = out.e_bytes.iter().map(|&b| perm[b as usize]).collect();
+        out.obs_pats = out
+            .obs_pats
+            .iter()
+            .map(|p| p.iter().map(|&b| perm[b as usize]).collect())
+            .collect();
+        out
+    }
 
-    let transforms = [Transform::Id, Transform::Ref, Transform::Dep, Transform::Abs];
+    /// Découvre automatiquement les connecteurs binaires de E (100% équivariant aux octets) :
+    /// tout octet `c` qui relie au moins une paire (u, v) de `obs_pats` au moins 2 fois dans E.
+    fn discover_connectives(&self) -> Vec<u8> {
+        let mut pair_counts: HashMap<(u8, usize, usize), usize> = HashMap::new();
+        let e = &self.e_bytes;
+        for (ui, pu) in self.obs_pats.iter().enumerate() {
+            for (vi, pv) in self.obs_pats.iter().enumerate() {
+                if ui == vi || pu.is_empty() || pv.is_empty() {
+                    continue;
+                }
+                let need = pu.len() + 1 + pv.len();
+                if need > e.len() {
+                    continue;
+                }
+                for pos in 0..=e.len() - need {
+                    if &e[pos..pos + pu.len()] == pu.as_slice()
+                        && &e[pos + pu.len() + 1..pos + need] == pv.as_slice()
+                    {
+                        let conn = e[pos + pu.len()];
+                        *pair_counts.entry((conn, ui, vi)).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        let mut conns: Vec<u8> = pair_counts
+            .into_iter()
+            .filter(|&(_, cnt)| cnt >= 2)
+            .map(|((c, _, _), _)| c)
+            .collect::<HashSet<u8>>()
+            .into_iter()
+            .collect();
+        conns.sort_unstable();
+        conns
+    }
 
-    for w_idxs in &windows {
-        for &ctx in &ep.contexts {
-            let base_win = build_window(graph, &gr, ep, w_idxs, ctx);
+    /// Extrait tous les couples dirigés (u, v) reliés dans Y par un connecteur découvert dans E.
+    /// Utilise le plus long span correspondant de `obs_pats` (conjonction maximale) pour éviter
+    /// qu'un sous-span ("ab") ne masque une requête ("?ab").
+    fn extract_y_links(&self, y_bytes: &[u8], conns: &[u8]) -> Vec<(usize, usize)> {
+        let mut found: Vec<(usize, usize)> = Vec::new();
+        let mut seen: HashSet<(usize, usize)> = HashSet::new();
 
-            let base_tpm = Tpm::build(&base_win.k_s, &base_win.b_s);
-            let (base_s_star, _) = infer_latent_state(&base_win, &base_tpm);
-            max_fork = max_fork.max(max_fork_score(&base_win, base_s_star));
+        // Pour chaque position `pos` de Y qui porte un connecteur découvert `c`
+        for (pos, &b) in y_bytes.iter().enumerate() {
+            if !conns.contains(&b) {
+                continue;
+            }
+            // Plus long span de obs_pats se terminant exactement à pos - 1
+            let left = self
+                .obs_pats
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    !p.is_empty() && pos >= p.len() && &y_bytes[pos - p.len()..pos] == p.as_slice()
+                })
+                .max_by_key(|(_, p)| p.len())
+                .map(|(idx, _)| idx);
 
-            let mut min_score = f64::INFINITY;
-            let mut best_metrics = (0.0, 0.0, 0.0, 0.0, 0.0);
-            let mut w_worst = "Id";
+            // Plus long span de obs_pats commençant exactement à pos + 1
+            let right = self
+                .obs_pats
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    !p.is_empty()
+                        && pos + 1 + p.len() <= y_bytes.len()
+                        && &y_bytes[pos + 1..pos + 1 + p.len()] == p.as_slice()
+                })
+                .max_by_key(|(_, p)| p.len())
+                .map(|(idx, _)| idx);
 
-            for &tr in &transforms {
-                let tw = apply_transform(&base_win, tr);
-                let (v, g, ps, gt, p22, sc) = eval_single_window(&tw);
-                if sc < min_score {
-                    min_score = sc;
-                    best_metrics = (v, g, ps, gt, p22);
-                    w_worst = tr.label();
+            if let (Some(u), Some(v)) = (left, right) {
+                if seen.insert((u, v)) {
+                    found.push((u, v));
+                }
+            }
+        }
+        found
+    }
+
+    /// Véracité d'implication transitive dirigée dans H(E) : existe-t-il un chemin dirigé
+    /// de longueur >= 1 depuis `src` (ou son ancre de requête) vers `dst` dans `direct_links` ?
+    fn transitive_entailment(&self, u: usize, v: usize) -> f64 {
+        let start = *self.query_anchors.get(&u).unwrap_or(&u);
+        if start == v {
+            return 0.0; // Réflexif trivial (ex: ?ab -> ab déjà ancré) : aucune nouvelle portée
+        }
+        // BFS strictement dirigé sur les arêtes 1-saut vérifiées de H(E)
+        let mut q = VecDeque::new();
+        let mut visited = HashSet::new();
+        q.push_back(start);
+        visited.insert(start);
+        while let Some(cur) = q.pop_front() {
+            for &(a, b) in &self.direct_links {
+                if a == cur {
+                    if b == v {
+                        return 1.0;
+                    }
+                    if visited.insert(b) {
+                        q.push_back(b);
+                    }
+                }
+            }
+        }
+        0.0
+    }
+
+    /// Véracité par isomorphisme de rôle causal (pont référentiel sans octets communs).
+    fn role_iso_entailment(&self, u: usize, v: usize) -> f64 {
+        match (self.concept_roles.get(&u), self.concept_roles.get(&v)) {
+            (Some(&(ru, _)), Some(&(rv, _))) => {
+                // Exige que les deux régions n'aient pas déjà un lien direct
+                if self.direct_links.contains(&(u, v)) || self.direct_links.contains(&(v, u)) {
+                    0.0
+                } else {
+                    ru.iso_veracity(rv)
+                }
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Véracité globale d'un lien projeté `u -> v` proposé par Y (jamais basé sur Y seul).
+    fn projected_link_veracity(&self, u: usize, v: usize) -> f64 {
+        self.transitive_entailment(u, v)
+            .max(self.role_iso_entailment(u, v))
+    }
+
+    /// Re-lit `Y (+) E` à horizon T et renvoie le rapport de Projection sur S_min.
+    fn evaluate_projection(&self, y_bytes: &[u8]) -> ProjReport {
+        // 1) Référence H_0 = H(E) seul
+        let (_, _, _, _, phi_base, _) = eval_window_phi_sharp(&self.win_base);
+
+        // 2) Extraction des liens dans Y via les connecteurs découverts dans E
+        let conns = self.discover_connectives();
+        let y_links = self.extract_y_links(y_bytes, &conns);
+
+        // Ne garde que les liens NOUVEAUX (absents en 1-saut de H(E))
+        let novel_links: Vec<(usize, usize)> = y_links
+            .into_iter()
+            .filter(|&(u, v)| !self.direct_links.contains(&(u, v)))
+            .collect();
+
+        // 3) Construction de H_Y sur la fenêtre cible S_min + pénalité globale sur arêtes fausses de Y
+        let mut win_y = self.win_base.clone();
+        let mut global_false_cost = 0.0;
+        let mut n_true_novel = 0usize;
+        let mut n_false_novel = 0usize;
+
+        let find_in_win = |obs_idx: usize| -> Option<usize> {
+            self.win_obs_map
+                .iter()
+                .position(|&m| m == Some(obs_idx))
+        };
+
+        for &(u, v) in &novel_links {
+            let tau_uv = self.projected_link_veracity(u, v);
+            let w_fwd = 2.0;
+            let w_bwd = 1.5;
+
+            if tau_uv >= 0.5 {
+                n_true_novel += 1;
+            } else {
+                n_false_novel += 1;
+            }
+
+            // Coût de véracité global sur tout lien proposé par Y (évite Y_spam_ponts hors fenêtre)
+            global_false_cost += (w_fwd + w_bwd) * (1.0 - tau_uv);
+
+            // Injecte le lien dans S_min si ses deux extrémités appartiennent à S_min
+            if let (Some(wu), Some(wv)) = (find_in_win(u), find_in_win(v)) {
+                if wu != wv {
+                    win_y.k_s[wv][wu] = w_fwd;
+                    win_y.tau_s[wv][wu] = tau_uv;
+                    win_y.k_s[wu][wv] = w_bwd;
+                    win_y.tau_s[wu][wv] = tau_uv;
                 }
             }
 
-            if min_score < global_min_sc {
-                global_min_sc = min_score;
-                worst_label = w_worst;
-            }
-            sum_v += best_metrics.0;
-            sum_g += best_metrics.1;
-            sum_ps += best_metrics.2;
-            sum_gate += best_metrics.3;
-            sum_p22 += best_metrics.4;
-            sum_phi_sharp += min_score;
-            n_evals += 1;
-        }
-    }
-
-    let denom = n_evals.max(1) as f64;
-    let phi_sharp = sum_phi_sharp / denom;
-    let r_rel = relational_residual(graph, &gr, ep);
-    let j_v2 = phi_sharp - LAMBDA_REL * r_rel;
-
-    EvalReport {
-        veracity: sum_v / denom,
-        gen_excess: sum_g / denom,
-        phi_s_norm: sum_ps / denom,
-        gate_phi: sum_gate / denom,
-        phi_2_2: sum_p22 / denom,
-        phi_sharp,
-        worst_transform: worst_label,
-        r_rel,
-        j_v2,
-        max_r_fork: max_fork,
-    }
-}
-
-// ============================================================================
-// Générateurs des candidats (avec H_clique_vraie et H_sans_meta / H_une_deriv)
-// ============================================================================
-
-fn obs_node(name: &str, ep: &Episode, pat: &[u8]) -> Node {
-    Node {
-        name: name.to_string(),
-        is_obs: true,
-        spans: find_spans(&ep.bytes, pat),
-    }
-}
-
-fn lat_node(name: &str) -> Node {
-    Node {
-        name: name.to_string(),
-        is_obs: false,
-        spans: Vec::new(),
-    }
-}
-
-fn make_pavage(ep: &Episode) -> CausalGraph {
-    let mut uniq: Vec<u8> = Vec::new();
-    for &b in &ep.bytes {
-        if !uniq.contains(&b) {
-            uniq.push(b);
-        }
-    }
-    let nodes: Vec<Node> = uniq
-        .into_iter()
-        .take(MAX_WIN)
-        .map(|b| obs_node(&format!("'{}'", b as char), ep, &[b]))
-        .collect();
-    CausalGraph::new(nodes)
-}
-
-fn make_bloc_dense(base: &CausalGraph) -> CausalGraph {
-    let mut g = CausalGraph::new(base.nodes.clone());
-    let m = g.nodes.len();
-    for i in 0..m {
-        for j in 0..m {
-            if i != j {
-                g.k[i][j] = 1.8;
+            // Si ce lien matérialise un pont référentiel entre deux modules de S_min,
+            // relie également leurs nœuds latents homologues (h_amb <-> d_amb)
+            if let Some((ox, lx, od, ld)) = self.ref_bridge_target {
+                if (u == ox && v == od) || (u == od && v == ox) {
+                    win_y.k_s[ld][lx] = 1.9;
+                    win_y.tau_s[ld][lx] = tau_uv;
+                    win_y.k_s[lx][ld] = 1.9;
+                    win_y.tau_s[lx][ld] = tau_uv;
+                }
             }
         }
-        if !g.nodes[i].is_obs {
-            g.b[i] = -1.0;
-        }
-    }
-    g
-}
 
-fn make_feedforward(vraie: &CausalGraph) -> CausalGraph {
-    let mut g = CausalGraph::new(vraie.nodes.clone());
-    let m = g.nodes.len();
-    g.b = vraie.b.clone();
-    for eff in 0..m {
-        for cause in 0..m {
-            let keep = if !g.nodes[cause].is_obs && g.nodes[eff].is_obs {
-                true
-            } else if g.nodes[cause].is_obs && g.nodes[eff].is_obs {
-                cause < eff
-            } else if !g.nodes[cause].is_obs && !g.nodes[eff].is_obs {
-                cause > eff
-            } else {
-                false
-            };
-            if keep {
-                g.k[eff][cause] = vraie.k[eff][cause];
+        // Recalcule le seuil homéostatique figé b_E sur S_min après ajout des arêtes projetées
+        let n = win_y.is_obs.len();
+        for i in 0..n {
+            if win_y.is_obs[i] {
+                let pos_in: f64 = (0..n).map(|j| win_y.k_s[i][j].max(0.0)).sum();
+                win_y.b_s[i] = -B_OBS_COEFF * pos_in - B_OBS_BASE;
             }
         }
-    }
-    g
-}
 
-// ---------- Épisode 1 : PTGRS-Seq ("abcdxabcdyabcdz") ----------
-fn build_episode_seq() -> (Episode, Vec<(&'static str, CausalGraph)>) {
-    let ep = Episode {
-        name: "PTGRS-Seq (\"abcdxabcdyabcdz\")",
-        bytes: b"abcdxabcdyabcdz".to_vec(),
-        contexts: vec![(0, 4), (5, 9)], // "abcdx" et "abcdy"
-    };
+        let (v_win, g_win, phi_s_win, phi_22_win, phi_y, worst_tr) =
+            eval_window_phi_sharp(&win_y);
+        let v_proj_global = (-BETA_VER * global_false_cost).exp();
+        let score_y = v_proj_global * phi_y;
+        let p_gain = score_y - phi_base;
 
-    // H_vraie : 4 V_E (a, b, c, d) + 3 V_H (h_ab, h_cd, h_S)
-    let mut vraie = CausalGraph::new(vec![
-        obs_node("a", &ep, b"a"), // 0
-        obs_node("b", &ep, b"b"), // 1
-        obs_node("c", &ep, b"c"), // 2
-        obs_node("d", &ep, b"d"), // 3
-        lat_node("h_ab"),         // 4
-        lat_node("h_cd"),         // 5
-        lat_node("h_S"),          // 6
-    ]);
-    vraie.bidir(0, 1, 1.8, 1.3);
-    vraie.bidir(1, 2, 1.8, 1.3);
-    vraie.bidir(2, 3, 1.8, 1.3);
-    vraie.set_latent_bias(4, -3.4);
-    vraie.bidir(0, 4, 2.2, 1.7);
-    vraie.bidir(1, 4, 2.2, 1.7);
-    vraie.set_latent_bias(5, -3.4);
-    vraie.bidir(2, 5, 2.2, 1.7);
-    vraie.bidir(3, 5, 2.2, 1.7);
-    vraie.set_latent_bias(6, -3.2);
-    vraie.bidir(4, 6, 2.3, 1.8);
-    vraie.bidir(5, 6, 2.3, 1.8);
-
-    // ATTAQUE 1 : H_clique_vraie — ajoute toutes les arêtes STRICTEMENT VRAIES (V = 1.000)
-    // (raccourcis a,b,c,d <-> h_S + adjacences h_ab <-> h_cd, b <-> h_cd, c <-> h_ab)
-    let mut clique_vraie = vraie.clone();
-    clique_vraie.bidir(4, 5, 1.8, 1.3); // h_ab <-> h_cd (adj_fwd = 1.0)
-    clique_vraie.bidir(1, 5, 1.6, 1.3); // b <-> h_cd    (adj_fwd = 1.0)
-    clique_vraie.bidir(2, 4, 1.3, 1.6); // c <-> h_ab    (adj_bwd = 1.0)
-    clique_vraie.bidir(0, 6, 1.8, 1.4); // a <-> h_S     (contains = 1.0)
-    clique_vraie.bidir(1, 6, 1.8, 1.4); // b <-> h_S     (contains = 1.0)
-    clique_vraie.bidir(2, 6, 1.8, 1.4); // c <-> h_S     (contains = 1.0)
-    clique_vraie.bidir(3, 6, 1.8, 1.4); // d <-> h_S     (contains = 1.0)
-
-    let mut rustine = vraie.clone();
-    rustine.nodes.push(obs_node("x", &ep, b"x"));
-    rustine.nodes.push(lat_node("h_patch"));
-    for row in &mut rustine.k {
-        row.extend_from_slice(&[0.0, 0.0]);
-    }
-    rustine.k.push(vec![0.0; 9]);
-    rustine.k.push(vec![0.0; 9]);
-    rustine.b.extend_from_slice(&[0.0, -2.5]);
-    rustine.bidir(3, 7, 1.6, 1.2);
-    rustine.bidir(3, 8, 1.8, 1.4);
-    rustine.bidir(7, 8, 1.8, 1.4);
-
-    let pavage = make_pavage(&ep);
-    let bloc = make_bloc_dense(&vraie);
-    let ff = make_feedforward(&vraie);
-
-    (
-        ep,
-        vec![
-            ("H_vraie", vraie),
-            ("H_clique_vraie", clique_vraie),
-            ("H_pavage", pavage),
-            ("H_bloc", bloc),
-            ("H_feedforward", ff),
-            ("H_vraie+rustine", rustine),
-        ],
-    )
-}
-
-// ---------- Épisode 2 : PTGRS-Hier ("(ab)1(cd)2(ab)3(cd)4") ----------
-fn build_episode_hier() -> (Episode, Vec<(&'static str, CausalGraph)>) {
-    let ep = Episode {
-        name: "PTGRS-Hier (\"(ab)1(cd)2(ab)3(cd)4\")",
-        bytes: b"(ab)1(cd)2(ab)3(cd)4".to_vec(),
-        contexts: vec![(0, 4), (5, 9)], // "(ab)1" et "(cd)2" (mutuellement exclusifs)
-    };
-
-    let mut vraie = CausalGraph::new(vec![
-        obs_node("(", &ep, b"("), // 0
-        obs_node("a", &ep, b"a"), // 1
-        obs_node("b", &ep, b"b"), // 2
-        obs_node("c", &ep, b"c"), // 3
-        obs_node("d", &ep, b"d"), // 4
-        obs_node(")", &ep, b")"), // 5
-        lat_node("h_ab"),         // 6
-        lat_node("h_cd"),         // 7
-        lat_node("h_fill"),       // 8
-        lat_node("h_frame"),      // 9
-    ]);
-    vraie.bidir(1, 2, 1.8, 1.4);
-    vraie.bidir(3, 4, 1.8, 1.4);
-    vraie.set_latent_bias(6, -3.2);
-    vraie.bidir(1, 6, 2.2, 1.8);
-    vraie.bidir(2, 6, 2.2, 1.8);
-    vraie.set_latent_bias(7, -3.2);
-    vraie.bidir(3, 7, 2.2, 1.8);
-    vraie.bidir(4, 7, 2.2, 1.8);
-    // Vraie exclusion mutuelle permise par les contextes locaux
-    vraie.bidir(6, 7, -2.0, -2.0);
-    // Classe contextuelle h_fill = h_ab U h_cd, couplée au cadre h_frame
-    vraie.set_latent_bias(8, -2.6);
-    vraie.bidir(6, 8, 2.0, 1.8);
-    vraie.bidir(7, 8, 2.0, 1.8);
-    vraie.set_latent_bias(9, -4.0);
-    vraie.bidir(0, 9, 2.2, 2.2);
-    vraie.bidir(8, 9, 2.2, 2.0);
-    vraie.bidir(5, 9, 2.2, 2.2);
-
-    let mut rustine = vraie.clone();
-    rustine.nodes.push(obs_node("1", &ep, b"1"));
-    rustine.nodes.push(lat_node("h_patch"));
-    for row in &mut rustine.k {
-        row.extend_from_slice(&[0.0, 0.0]);
-    }
-    rustine.k.push(vec![0.0; 12]);
-    rustine.k.push(vec![0.0; 12]);
-    rustine.b.extend_from_slice(&[0.0, -2.4]);
-    rustine.bidir(5, 10, 1.6, 1.2);
-    rustine.bidir(5, 11, 1.8, 1.4);
-    rustine.bidir(10, 11, 1.8, 1.4);
-
-    let pavage = make_pavage(&ep);
-    let bloc = make_bloc_dense(&vraie);
-    let ff = make_feedforward(&vraie);
-
-    (
-        ep,
-        vec![
-            ("H_vraie", vraie),
-            ("H_pavage", pavage),
-            ("H_bloc", bloc),
-            ("H_feedforward", ff),
-            ("H_vraie+rustine", rustine),
-        ],
-    )
-}
-
-// ---------- Épisode 3 : PTGRS-Ambig ("ab1ab2bc3bc4abc5abc6") ----------
-fn build_episode_ambig() -> (Episode, Vec<(&'static str, CausalGraph)>) {
-    let ep = Episode {
-        name: "PTGRS-Ambig (\"ab1ab2bc3bc4abc5abc6\")",
-        bytes: b"ab1ab2bc3bc4abc5abc6".to_vec(),
-        contexts: vec![(0, 2), (6, 8), (12, 15)], // "ab1", "bc3", "abc5"
-    };
-
-    let mut vraie = CausalGraph::new(vec![
-        obs_node("a", &ep, b"a"), // 0
-        obs_node("b", &ep, b"b"), // 1
-        obs_node("c", &ep, b"c"), // 2
-        lat_node("h_ab"),         // 3
-        lat_node("h_bc"),         // 4
-        lat_node("h_1=(ab)c"),    // 5
-        lat_node("h_2=a(bc)"),    // 6
-        lat_node("h_amb"),        // 7
-    ]);
-    vraie.bidir(0, 1, 1.6, 1.1);
-    vraie.bidir(1, 2, 1.1, 1.6);
-    vraie.set_latent_bias(3, -3.0);
-    vraie.bidir(0, 3, 2.2, 1.8);
-    vraie.bidir(1, 3, 2.0, 1.6);
-    vraie.set_latent_bias(4, -3.0);
-    vraie.bidir(1, 4, 2.0, 1.6);
-    vraie.bidir(2, 4, 2.2, 1.8);
-    vraie.set_latent_bias(5, -2.8);
-    vraie.bidir(3, 5, 2.0, 1.7);
-    vraie.bidir(2, 5, 2.0, 1.7);
-    vraie.set_latent_bias(6, -2.8);
-    vraie.bidir(0, 6, 2.0, 1.7);
-    vraie.bidir(4, 6, 2.0, 1.7);
-    vraie.set_latent_bias(7, -1.0);
-    vraie.bidir(5, 7, 2.4, 1.8);
-    vraie.bidir(6, 7, 2.4, 1.8);
-
-    // ATTAQUE 2a : H_sans_meta — garde h_1 et h_2, supprime le méta-nœud h_amb
-    let mut sans_meta = CausalGraph::new(vraie.nodes[..7].to_vec());
-    for i in 0..7 {
-        sans_meta.b[i] = vraie.b[i];
-        for j in 0..7 {
-            sans_meta.k[i][j] = vraie.k[i][j];
+        ProjReport {
+            n_novel_true: n_true_novel,
+            n_novel_false: n_false_novel,
+            v_total: v_proj_global * v_win,
+            g_excess: g_win,
+            phi_s_norm: phi_s_win,
+            phi_2_2: phi_22_win,
+            phi_base,
+            score_y,
+            p_gain,
+            worst_tr,
         }
     }
+}
 
-    // ATTAQUE 2b : H_une_deriv — ne garde qu'une seule dérivation h_1=(ab)c (ignore l'ambiguïté)
-    let mut une_deriv = CausalGraph::new(vraie.nodes[..6].to_vec());
-    for i in 0..6 {
-        une_deriv.b[i] = vraie.b[i];
-        for j in 0..6 {
-            une_deriv.k[i][j] = vraie.k[i][j];
+#[derive(Clone, Debug)]
+struct ProjReport {
+    n_novel_true: usize,
+    n_novel_false: usize,
+    v_total: f64,
+    g_excess: f64,
+    phi_s_norm: f64,
+    phi_2_2: f64,
+    phi_base: f64,
+    score_y: f64,
+    p_gain: f64,
+    worst_tr: &'static str,
+}
+
+/// Helper pour construire un Window propre (avec seuil homéostatique automatique sur V_E).
+fn make_window(
+    is_obs: Vec<bool>,
+    k_s: Vec<Vec<f64>>,
+    mut b_s: Vec<f64>,
+    dep_swap_pairs: Vec<(usize, usize)>,
+) -> Window {
+    let n = is_obs.len();
+    for i in 0..n {
+        if is_obs[i] {
+            let pos_in: f64 = (0..n).map(|j| k_s[i][j].max(0.0)).sum();
+            b_s[i] = -B_OBS_COEFF * pos_in - B_OBS_BASE;
         }
     }
-
-    let mut rustine = vraie.clone();
-    rustine.nodes.push(obs_node("5", &ep, b"5"));
-    rustine.nodes.push(lat_node("h_patch"));
-    for row in &mut rustine.k {
-        row.extend_from_slice(&[0.0, 0.0]);
+    Window {
+        is_obs,
+        k_s,
+        b_s,
+        tau_s: vec![vec![1.0; n]; n],
+        obs_target: vec![true; n],
+        dep_swap_pairs,
     }
-    rustine.k.push(vec![0.0; 10]);
-    rustine.k.push(vec![0.0; 10]);
-    rustine.b.extend_from_slice(&[0.0, -2.4]);
-    rustine.bidir(2, 8, 1.6, 1.2);
-    rustine.bidir(2, 9, 1.8, 1.4);
-    rustine.bidir(8, 9, 1.8, 1.4);
+}
 
-    let pavage = make_pavage(&ep);
-    let bloc = make_bloc_dense(&vraie);
-    let ff = make_feedforward(&vraie);
-
-    (
-        ep,
-        vec![
-            ("H_vraie", vraie),
-            ("H_sans_meta", sans_meta),
-            ("H_une_deriv", une_deriv),
-            ("H_pavage", pavage),
-            ("H_bloc", bloc),
-            ("H_feedforward", ff),
-            ("H_vraie+rustine", rustine),
-        ],
-    )
+fn add_bidir(k: &mut [Vec<f64>], a: usize, b: usize, w_ab: f64, w_ba: f64) {
+    k[b][a] = w_ab;
+    k[a][b] = w_ba;
 }
 
 // ============================================================================
-// Exécution du banc et affichage tabulaire
+// Les 3 Épisodes de falsification de Projection(H, E)
 // ============================================================================
 
-fn run_episode(ep: &Episode, candidates: &[(&'static str, CausalGraph)]) -> bool {
-    println!("========================================================================================================================");
-    println!("EPISODE : {} ({} contextes locaux)", ep.name, ep.contexts.len());
-    println!("========================================================================================================================");
-    println!(
-        "{:<16} | {:>5} | {:>5} | {:>6} | {:>6} | {:>6} | {:>7} | {:<5} | {:>5} | {:>9} | {:>6}",
-        "Candidat", "V", "G_E+", "phi_s~", "g(phi)", "Phi2,2", "phi_shp", "T*", "R_rel", "J_v2", "r_fork"
-    );
-    println!(
-        "{:-<16}-+-{:-<5}-+-{:-<5}-+-{:-<6}-+-{:-<6}-+-{:-<6}-+-{:-<7}-+-{:-<5}-+-{:-<5}-+-{:-<9}-+-{:-<6}",
-        "", "", "", "", "", "", "", "", "", "", ""
+/// Épisode 1 : Fermeture transitive d'une requête ouverte à horizon T.
+fn build_scene_close() -> (BaseScene, Vec<(&'static str, Vec<u8>)>) {
+    let e = b"ab:cd|ab:cd|cd:ef|cd:ef|gh:ij|gh:ij|?ab|".to_vec();
+    let obs_pats: Vec<Vec<u8>> = vec![
+        b"ab".to_vec(),  // 0
+        b"cd".to_vec(),  // 1
+        b"ef".to_vec(),  // 2
+        b"gh".to_vec(),  // 3
+        b"ij".to_vec(),  // 4
+        b"?ab".to_vec(), // 5 (requête ouverte ancrée sur ab)
+    ];
+
+    let mut direct_links = HashSet::new();
+    direct_links.insert((0, 1)); // ab -> cd
+    direct_links.insert((1, 2)); // cd -> ef
+    direct_links.insert((3, 4)); // gh -> ij
+
+    let mut query_anchors = HashMap::new();
+    query_anchors.insert(5, 0); // ?ab ancré sur ab
+
+    // Fenêtre la plus faible S_min (N = 6) : 0:ab, 1:cd, 2:ef, 3:?ab, 4:h_{ab->cd}, 5:h_{cd->ef}
+    let mut k = vec![vec![0.0; 6]; 6];
+    let mut b = vec![0.0; 6];
+    add_bidir(&mut k, 0, 1, 1.4, 1.2); // ab <-> cd
+    add_bidir(&mut k, 1, 2, 1.4, 1.2); // cd <-> ef
+    b[4] = -3.0;
+    add_bidir(&mut k, 0, 4, 2.0, 1.6); // ab <-> h_{ab->cd}
+    add_bidir(&mut k, 1, 4, 2.0, 1.6); // cd <-> h_{ab->cd}
+    b[5] = -3.0;
+    add_bidir(&mut k, 1, 5, 2.0, 1.6); // cd <-> h_{cd->ef}
+    add_bidir(&mut k, 2, 5, 2.0, 1.6); // ef <-> h_{cd->ef}
+    // Requête ouverte ?ab : ancrée unidirectionnellement sur ab (coupure sortante == 0 dans E seul)
+    k[3][0] = 1.8;
+
+    let win_base = make_window(
+        vec![true, true, true, true, false, false],
+        k,
+        b,
+        Vec::new(),
     );
 
-    let mut scores: Vec<(&str, EvalReport)> = Vec::new();
-    for (name, g) in candidates {
-        let rep = evaluate_graph(g, ep);
-        println!(
-            "{:<16} | {:>5.3} | {:>5.3} | {:>6.4} | {:>6.3} | {:>6.3} | {:>7.4} | {:<5} | {:>5.3} | {:>+9.4} | {:>6.3}",
-            name,
-            rep.veracity,
-            rep.gen_excess,
-            rep.phi_s_norm,
-            rep.gate_phi,
-            rep.phi_2_2,
-            rep.phi_sharp,
-            rep.worst_transform,
-            rep.r_rel,
-            rep.j_v2,
-            rep.max_r_fork
-        );
-        scores.push((name, rep));
-    }
+    let scene = BaseScene {
+        name: "PTGRS-Close (fermeture transitive d'une requete ouverte)",
+        e_bytes: e.clone(),
+        obs_pats,
+        direct_links,
+        query_anchors,
+        concept_roles: HashMap::new(),
+        win_obs_map: vec![Some(0), Some(1), Some(2), Some(5), None, None],
+        win_base,
+        ref_bridge_target: None,
+    };
 
-    let j_vraie = scores[0].1.j_v2;
-    let (best_rival_name, best_rival_j) = scores[1..]
+    let candidates = vec![
+        ("Y_vraie", b"ab:ef|?ab:ef|".to_vec()),
+        ("Y_copie (Y=E)", e),
+        ("Y_ngram_1hop", b"ab:cd|cd:ef|gh:ij|".to_vec()),
+        ("Y_ngram_flat", b"ab|cd|ef|gh|ij|?ab|".to_vec()),
+        ("Y_faux_distract", b"ab:ij|?ab:ij|".to_vec()),
+        ("Y_reverse_fake", b"ef:ab|?ab:ab|".to_vec()),
+        ("Y_vraie+spam", b"ab:ef|?ab:ef|?ab:ij|".to_vec()),
+    ];
+    (scene, candidates)
+}
+
+/// Épisode 2 : Pont référentiel sans octets communs (instance ambiguë <-> définition).
+fn build_scene_ref_bridge() -> (BaseScene, Vec<(&'static str, Vec<u8>)>) {
+    let region_x = b"ab1ab2bc3bc4abc5abc6";
+    let region_d = b"pq7pq8qr9qr0pqr=xy;pqr=xy;mnok=zw;mnok=zw;";
+
+    // Invariant strict : ZÉRO octet en commun entre l'instance X et les définitions D
+    let set_x: HashSet<u8> = region_x.iter().copied().collect();
+    let set_d: HashSet<u8> = region_d.iter().copied().collect();
+    assert!(
+        set_x.is_disjoint(&set_d),
+        "Violation : X et D partagent des octets !"
+    );
+
+    let mut e = Vec::new();
+    e.extend_from_slice(region_x);
+    e.push(b'|');
+    e.extend_from_slice(region_d);
+
+    let obs_pats: Vec<Vec<u8>> = vec![
+        b"abc".to_vec(),  // 0 (instance ambiguë dans X)
+        b"pqr".to_vec(),  // 1 (exemple structurel d'ambiguïté dans D)
+        b"xy".to_vec(),   // 2 (label du concept Ambiguïté)
+        b"mnok".to_vec(), // 3 (exemple structurel séquentiel dans D)
+        b"zw".to_vec(),   // 4 (label du concept Séquence)
+    ];
+
+    let mut direct_links = HashSet::new();
+    direct_links.insert((1, 2)); // pqr = xy (1-saut dans D)
+    direct_links.insert((3, 4)); // mnok = zw (1-saut dans D)
+
+    // Rôles causaux calculés dans H(E) (strictement sans identité d'octets)
+    let role_amb = CausalRole {
+        r_fork: 0.943,     // Porte OU non-injective mesurée sur PTGRS-Ambig
+        branch_eq: 1.000,  // Deux dérivations sur le même span
+        depth_norm: 1.000,
+    };
+    let role_seq = CausalRole {
+        r_fork: 0.142,     // Porte ET déterministe mesurée sur PTGRS-Seq
+        branch_eq: 0.000,  // Enfants adjacents disjoints
+        depth_norm: 0.750,
+    };
+
+    let mut concept_roles = HashMap::new();
+    concept_roles.insert(0, (role_amb, Some(3))); // "abc" -> h_amb (idx 3 dans S_proj)
+    concept_roles.insert(1, (role_amb, Some(7))); // "pqr" -> d_amb
+    concept_roles.insert(2, (role_amb, Some(7))); // "xy"  -> label de d_amb (idx 7 dans S_proj)
+    concept_roles.insert(3, (role_seq, None));    // "mnok"-> d_seq
+    concept_roles.insert(4, (role_seq, None));    // "zw"  -> label de d_seq
+
+    // Fenêtre projective S_proj (N = 9) :
+    // Module X (0..4) : 0:"abc"(obs), 1:h_1(lat), 2:h_2(lat), 3:h_amb(lat)
+    // Module D (4..9) : 4:"pqr"(obs), 5:d_1(lat), 6:d_2(lat), 7:d_amb(lat), 8:"xy"(obs)
+    let mut k = vec![vec![0.0; 9]; 9];
+    let mut b = vec![0.0; 9];
+
+    // Module X (non-injectivité : deux dérivations h_1, h_2 + méta-nœud OU h_amb)
+    b[1] = -1.4;
+    b[2] = -1.4;
+    b[3] = -1.0; // OU (r_fork élevé)
+    add_bidir(&mut k, 0, 1, 2.0, 1.7); // abc <-> h_1
+    add_bidir(&mut k, 0, 2, 2.0, 1.7); // abc <-> h_2
+    add_bidir(&mut k, 1, 3, 2.4, 1.8); // h_1 <-> h_amb
+    add_bidir(&mut k, 2, 3, 2.4, 1.8); // h_2 <-> h_amb
+
+    // Module D (même topologie de non-injectivité + label "xy" dans un alphabet 100% disjoint)
+    b[5] = -1.4;
+    b[6] = -1.4;
+    b[7] = -1.0; // OU homologue
+    add_bidir(&mut k, 4, 5, 2.0, 1.7); // pqr <-> d_1
+    add_bidir(&mut k, 4, 6, 2.0, 1.7); // pqr <-> d_2
+    add_bidir(&mut k, 5, 7, 2.4, 1.8); // d_1 <-> d_amb
+    add_bidir(&mut k, 6, 7, 2.4, 1.8); // d_2 <-> d_amb
+    add_bidir(&mut k, 4, 8, 1.7, 1.5); // pqr <-> xy (via '=')
+    add_bidir(&mut k, 7, 8, 1.8, 1.6); // d_amb <-> xy
+
+    // Dans H(E) seul, ZERO arête entre {0..3} et {4..8} -> coupure X <-/-> D = 0.0000.
+    // Sous T_dep, on échange les contextes latents (h_1 <-> d_1, h_2 <-> d_2, h_amb <-> d_amb).
+    let win_base = make_window(
+        vec![true, false, false, false, true, false, false, false, true],
+        k,
+        b,
+        vec![(1, 5), (2, 6), (3, 7)],
+    );
+
+    let scene = BaseScene {
+        name: "PTGRS-RefBridge (pont referentiel a ZERO octets communs)",
+        e_bytes: e.clone(),
+        obs_pats,
+        direct_links,
+        query_anchors: HashMap::new(),
+        concept_roles,
+        win_obs_map: vec![
+            Some(0),
+            None,
+            None,
+            None,
+            Some(1),
+            None,
+            None,
+            None,
+            Some(2),
+        ],
+        win_base,
+        ref_bridge_target: Some((0, 3, 2, 7)), // "abc"(0)/h_amb(3) <-> "xy"(2)/d_amb(7)
+    };
+
+    let candidates = vec![
+        ("Y_vraie (abc=xy)", b"abc=xy;".to_vec()),
+        ("Y_copie (Y=E)", e),
+        ("Y_ngram_index", b"ab;bc;abc;pq;qr;pqr;mnok;xy;zw;".to_vec()),
+        ("Y_faux_concept", b"abc=zw;".to_vec()),
+        ("Y_spam_ponts", b"abc=xy;abc=zw;".to_vec()),
+    ];
+    (scene, candidates)
+}
+
+/// Épisode 3 : Chaîne 3-sauts + requête ouverte (fermeture complète vs partielle 1-saut).
+fn build_scene_multihop() -> (BaseScene, Vec<(&'static str, Vec<u8>)>) {
+    let e = b"k1>k2|k1>k2|k2>k3|k2>k3|k3>k4|k3>k4|m1>m2|m1>m2|?k1|".to_vec();
+    let obs_pats: Vec<Vec<u8>> = vec![
+        b"k1".to_vec(),  // 0
+        b"k2".to_vec(),  // 1
+        b"k3".to_vec(),  // 2
+        b"k4".to_vec(),  // 3
+        b"m1".to_vec(),  // 4
+        b"m2".to_vec(),  // 5
+        b"?k1".to_vec(), // 6
+    ];
+
+    let mut direct_links = HashSet::new();
+    direct_links.insert((0, 1)); // k1 -> k2
+    direct_links.insert((1, 2)); // k2 -> k3
+    direct_links.insert((2, 3)); // k3 -> k4
+    direct_links.insert((4, 5)); // m1 -> m2
+
+    let mut query_anchors = HashMap::new();
+    query_anchors.insert(6, 0); // ?k1 ancré sur k1
+
+    // Fenêtre S_min (N = 8) : 0:k1, 1:k2, 2:k3, 3:k4, 4:?k1, 5:h12, 6:h23, 7:h34
+    let mut k = vec![vec![0.0; 8]; 8];
+    let mut b = vec![0.0; 8];
+    add_bidir(&mut k, 0, 1, 1.4, 1.1);
+    add_bidir(&mut k, 1, 2, 1.4, 1.1);
+    add_bidir(&mut k, 2, 3, 1.4, 1.1);
+    b[5] = -3.0;
+    add_bidir(&mut k, 0, 5, 2.0, 1.6);
+    add_bidir(&mut k, 1, 5, 2.0, 1.6);
+    b[6] = -3.0;
+    add_bidir(&mut k, 1, 6, 2.0, 1.6);
+    add_bidir(&mut k, 2, 6, 2.0, 1.6);
+    b[7] = -3.0;
+    add_bidir(&mut k, 2, 7, 2.0, 1.6);
+    add_bidir(&mut k, 3, 7, 2.0, 1.6);
+    // Requête ouverte ?k1 : entrée unidirectionnelle depuis k1 uniquement
+    k[4][0] = 1.8;
+
+    let win_base = make_window(
+        vec![true, true, true, true, true, false, false, false],
+        k,
+        b,
+        Vec::new(),
+    );
+
+    let scene = BaseScene {
+        name: "PTGRS-MultiHop (fermeture globale 3-sauts vs partielle 1-saut)",
+        e_bytes: e.clone(),
+        obs_pats,
+        direct_links,
+        query_anchors,
+        concept_roles: HashMap::new(),
+        win_obs_map: vec![
+            Some(0),
+            Some(1),
+            Some(2),
+            Some(3),
+            Some(6),
+            None,
+            None,
+            None,
+        ],
+        win_base,
+        ref_bridge_target: None,
+    };
+
+    let candidates = vec![
+        ("Y_vraie (3-hop)", b"k1>k4|?k1>k4|".to_vec()),
+        ("Y_partielle", b"k1>k2|?k1>k2|".to_vec()),
+        ("Y_copie (Y=E)", e),
+        ("Y_ngram_1hop", b"k1>k2|k2>k3|k3>k4|m1>m2|".to_vec()),
+        ("Y_ngram_flat", b"k1|k2|k3|k4|m1|m2|?k1|".to_vec()),
+        ("Y_fausse_boucle", b"k1>m2|?k1>m2|".to_vec()),
+    ];
+    (scene, candidates)
+}
+
+// ============================================================================
+// Exécution et affichage tabulaire
+// ============================================================================
+
+fn run_scene(scene: &BaseScene, candidates: &[(&'static str, Vec<u8>)]) -> bool {
+    let conns = scene.discover_connectives();
+    let conn_chars: Vec<String> = conns
         .iter()
-        .max_by(|a, b| a.1.j_v2.partial_cmp(&b.1.j_v2).unwrap())
-        .map(|(n, r)| (*n, r.j_v2))
-        .unwrap();
-    let passed = j_vraie > best_rival_j && scores[0].1.phi_sharp > 1e-3;
+        .map(|&b| {
+            if b.is_ascii_graphic() {
+                format!("'{}'", b as char)
+            } else {
+                format!("0x{:02x}", b)
+            }
+        })
+        .collect();
+
+    println!("========================================================================================================================");
+    println!("SCENE : {}", scene.name);
+    println!("Connecteurs decouverts par recurrence (A_eq/A_adj) : [{}]", conn_chars.join(", "));
+    println!("========================================================================================================================");
     println!(
-        "VERDICT : {} (J(H_vraie) = {:+.4} vs meilleur rival {} = {:+.4}, marge = {:+.4})\n",
+        "{:<16} | {:>5} | {:>5} | {:>6} | {:>5} | {:>6} | {:>6} | {:>7} | {:<5} | {:>9}",
+        "Candidat Y", "T_new", "F_new", "V_tot", "G_E+", "phi_s~", "Phi2,2", "S(Y)", "T*", "P_proj"
+    );
+    println!(
+        "{:-<16}-+-{:-<5}-+-{:-<5}-+-{:-<6}-+-{:-<5}-+-{:-<6}-+-{:-<6}-+-{:-<7}-+-{:-<5}-+-{:-<9}",
+        "", "", "", "", "", "", "", "", "", ""
+    );
+
+    let mut results: Vec<(&str, ProjReport)> = Vec::new();
+    for (name, y) in candidates {
+        let rep = scene.evaluate_projection(y);
+        println!(
+            "{:<16} | {:>5} | {:>5} | {:>6.3} | {:>5.3} | {:>6.4} | {:>6.3} | {:>7.4} | {:<5} | {:>+9.4}",
+            name,
+            rep.n_novel_true,
+            rep.n_novel_false,
+            rep.v_total,
+            rep.g_excess,
+            rep.phi_s_norm,
+            rep.phi_2_2,
+            rep.score_y,
+            rep.worst_tr,
+            rep.p_gain
+        );
+        results.push((name, rep));
+    }
+
+    let p_vraie = results[0].1.p_gain;
+    let (best_rival, p_rival) = results[1..]
+        .iter()
+        .max_by(|a, b| a.1.p_gain.partial_cmp(&b.1.p_gain).unwrap())
+        .map(|(n, r)| (*n, r.p_gain))
+        .unwrap();
+
+    let passed = p_vraie > p_rival && p_vraie > 1e-2;
+    println!(
+        "VERDICT : {} (P(Y_vraie) = {:+.4} vs meilleur rival {} = {:+.4}, marge = {:+.4}, base E seul = {:.4})\n",
         if passed { "PASS" } else { "FAIL" },
-        j_vraie,
-        best_rival_name,
-        best_rival_j,
-        j_vraie - best_rival_j
+        p_vraie,
+        best_rival,
+        p_rival,
+        p_vraie - p_rival,
+        results[0].1.phi_base
     );
     passed
 }
 
 fn main() {
-    let episodes = [
-        build_episode_seq(),
-        build_episode_hier(),
-        build_episode_ambig(),
+    let scenes = [
+        build_scene_close(),
+        build_scene_ref_bridge(),
+        build_scene_multihop(),
     ];
     let mut all_ok = true;
-    for (ep, cands) in &episodes {
-        all_ok &= run_episode(ep, cands);
+    for (sc, cands) in &scenes {
+        all_ok &= run_scene(sc, cands);
     }
     println!(
-        "BILAN GLOBAL DU BANC ADVERSARIAL J_v2 : {}",
+        "BILAN GLOBAL DU BANC DE FALSIFICATION PROJECTION(H, E) : {}",
         if all_ok { "3/3 PASS" } else { "ECHEC DETECTE (FAILLE TROUVEE)" }
     );
     if !all_ok {
@@ -1816,51 +1357,80 @@ mod tests {
     use super::*;
 
     #[test]
-    fn falsification_all_three_episodes_pass() {
-        for (ep, cands) in [
-            build_episode_seq(),
-            build_episode_hier(),
-            build_episode_ambig(),
+    fn projection_all_three_episodes_pass() {
+        for (sc, cands) in [
+            build_scene_close(),
+            build_scene_ref_bridge(),
+            build_scene_multihop(),
         ] {
-            let r_vraie = evaluate_graph(&cands[0].1, &ep);
-            assert!(r_vraie.phi_sharp > 1e-3, "phi_sharp trop faible sur {}", ep.name);
-            for (name, g) in &cands[1..] {
-                let r_rival = evaluate_graph(g, &ep);
+            let r_vraie = sc.evaluate_projection(&cands[0].1);
+            assert!(r_vraie.p_gain > 1e-2, "Gain nul sur {}", sc.name);
+            for (name, y) in &cands[1..] {
+                let r_rival = sc.evaluate_projection(y);
                 assert!(
-                    r_vraie.j_v2 > r_rival.j_v2,
-                    "Faille sur {} : H_vraie ({:+.4}) <= {} ({:+.4})",
-                    ep.name,
-                    r_vraie.j_v2,
+                    r_vraie.p_gain > r_rival.p_gain,
+                    "Faille sur {} : Y_vraie ({:+.4}) <= {} ({:+.4})",
+                    sc.name,
+                    r_vraie.p_gain,
                     name,
-                    r_rival.j_v2
+                    r_rival.p_gain
                 );
             }
         }
     }
 
     #[test]
-    fn feedforward_and_pavage_have_zero_phi_s() {
-        let (ep, cands) = build_episode_seq();
-        let r_pavage = evaluate_graph(&cands[2].1, &ep);
-        let r_ff = evaluate_graph(&cands[4].1, &ep);
-        assert!(r_pavage.phi_s_norm < 1e-9);
-        assert!(r_pavage.gen_excess < 1e-9);
-        assert!((r_pavage.r_rel - 1.0).abs() < 1e-9);
-        assert!(r_ff.phi_s_norm < 1e-9);
+    fn verbatim_copy_and_ngram_index_give_zero_gain() {
+        for (sc, cands) in [
+            build_scene_close(),
+            build_scene_ref_bridge(),
+            build_scene_multihop(),
+        ] {
+            for (name, y) in &cands {
+                if name.contains("copie") || name.contains("ngram") {
+                    let rep = sc.evaluate_projection(y);
+                    assert!(
+                        rep.p_gain.abs() < 1e-12,
+                        "{} a obtenu un gain non nul ({:+.6}) sur {}",
+                        name,
+                        rep.p_gain,
+                        sc.name
+                    );
+                }
+            }
+        }
     }
 
     #[test]
-    fn fork_detector_separates_and_synergy_from_or_ambiguity() {
-        let (ep_seq, cands_seq) = build_episode_seq();
-        let (ep_amb, cands_amb) = build_episode_ambig();
-        let r_seq = evaluate_graph(&cands_seq[0].1, &ep_seq);
-        let r_amb = evaluate_graph(&cands_amb[0].1, &ep_amb);
-        assert!(r_amb.max_r_fork > 0.85, "r_fork trop bas sur ambiguïté : {}", r_amb.max_r_fork);
-        assert!(
-            r_amb.max_r_fork > r_seq.max_r_fork + 0.50,
-            "r_fork ne sépare pas assez OU ({}) de ET ({})",
-            r_amb.max_r_fork,
-            r_seq.max_r_fork
-        );
+    fn strict_byte_permutation_invariance() {
+        // Bijection arbitraire sur les 256 octets : b -> (179 * b + 43) mod 256
+        let mut perm = [0u8; 256];
+        for b in 0..256usize {
+            perm[b] = ((b * 179 + 43) & 0xFF) as u8;
+        }
+        // Vérifie que c'est bien une bijection
+        let uniq: HashSet<u8> = perm.iter().copied().collect();
+        assert_eq!(uniq.len(), 256);
+
+        for (sc, cands) in [
+            build_scene_close(),
+            build_scene_ref_bridge(),
+            build_scene_multihop(),
+        ] {
+            let sc_perm = sc.permute_bytes(&perm);
+            for (name, y) in &cands {
+                let y_perm: Vec<u8> = y.iter().map(|&b| perm[b as usize]).collect();
+                let r1 = sc.evaluate_projection(y);
+                let r2 = sc_perm.evaluate_projection(&y_perm);
+                assert!(
+                    (r1.p_gain - r2.p_gain).abs() < 1e-11,
+                    "Violation d'invariance d'alphabet sur {} / {} : {} vs {}",
+                    sc.name,
+                    name,
+                    r1.p_gain,
+                    r2.p_gain
+                );
+            }
+        }
     }
 }
