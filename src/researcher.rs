@@ -451,27 +451,27 @@ pub fn step_forward(
             let is_child = !obs_c && gr.pi_profile[cause][eff] > 1e-6;
             let ver_lat =
                 gr.tau_pos[eff][cause] * gr.rho[eff] * gr.rho[cause] * (1.0 - inv.clone_sim);
-
-            let f_af = obs_both * inv.adj_fwd;
-            let f_ab = obs_both * inv.adj_bwd;
+                
+            let sym_fwd = inv.adj_fwd.min(gr.pair_inv[cause][eff].adj_bwd);
+            let sym_bwd = inv.adj_bwd.min(gr.pair_inv[cause][eff].adj_fwd);
+            let f_af = obs_both * inv.adj_fwd * f_sat(relu(sym_fwd - 0.70) / 0.25);
+            let f_ab = obs_both * inv.adj_bwd * f_sat(relu(sym_bwd - 0.70) / 0.25);
             let f_rbu = recruit.matrix[eff][cause];
             let f_rtd = recruit.matrix[cause][eff];
             let f_vbu = if is_parent { ver_lat } else { 0.0 };
             let f_vtd = if is_child { ver_lat } else { 0.0 };
             let f_rev = (f_af.max(f_ab) + f_rbu + f_rtd + f_vbu + f_vtd).clamp(0.0, 1.0);
             let f_miss = 0.5 * (r_miss[eff] + r_miss[cause]);
+            let ctx_excl_gate = f_sat(relu(inv.ctx_sim - 0.75) / 0.20);
             let f_inh = lat_both
-                * (1.0 - inv.overlap)
-                * (1.0 - inv.adj_fwd)
-                * (1.0 - inv.adj_bwd)
-                * inv.ctx_sim
+                * ctx_excl_gate
+                * gr.tau_neg[eff][cause].powi(3)
                 * gr.g_node[eff]
                 * gr.g_node[cause];
             let f_clone = lat_both * inv.clone_sim;
             let f_err = gr.edge_err[eff][cause];
             let f_cont = r_cont[eff];
             let f_fork_lat = if !obs_e { r_fork[eff] } else { 0.0 };
-
             let k_mn = g.k[eff][cause];
             let k_nm = g.k[cause][eff];
             let u_mn = state.u[eff][cause];
