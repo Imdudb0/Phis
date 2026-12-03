@@ -1969,3 +1969,170 @@ pub fn make_bloc_baseline(graph: &CausalGraph) -> CausalGraph {
     }
     g
 }
+
+// ============================================================================
+// Évaluateur exact sur fenêtre projective brute (réutilise Tpm, phi_s~, Phi2,2)
+// ============================================================================
+
+#[derive(Clone)]
+pub struct RawWindow {
+    pub is_obs: Vec<bool>,
+    pub k_s: Vec<Vec<f64>>,
+    pub b_s: Vec<f64>,
+    pub tau_s: Vec<Vec<f64>>,
+    pub obs_target: Vec<bool>,
+    pub dep_swap_pairs: Vec<(usize, usize)>,
+}
+
+fn infer_raw_latent_state(win: &RawWindow, tpm: &Tpm) -> (usize, f64) {
+    let obs_indices: Vec<usize> = (0..tpm.n).filter(|&i| win.is_obs[i]).collect();
+    let lat_indices: Vec<usize> = (0..tpm.n).filter(|&i| !win.is_obs[i]).collect();
+    if obs_indices.is_empty() {
+        return (0, 0.0);
+    }
+
+    let mut base_obs_state = 0usize;
+    for &i in &obs_indices {
+        if win.obs_target[i] {
+            base_obs_state |= 1 << i;
+        }
+    }
+
+    let mut best_state = base_obs_state;
+    let mut best_self_prob = -1.0f64;
+    let num_lat = 1usize << lat_indices.len();
+    for h_bits in 0..num_lat {
+        let mut s = base_obs_state;
+        for (bp, &node_i) in lat_indices.iter().enumerate() {
+            if ((h_bits >> bp) & 1) == 1 {
+                s |= 1 << node_i;
+            }
+        }
+        let sp = tpm.state_prob(s, s);
+        if sp > best_self_prob {
+            best_self_prob = sp;
+            best_state = s;
+        }
+    }
+
+    let mut prod = 1.0;
+    for &i in &obs_indices {
+        let target = if win.obs_target[i] { 1 } else { 0 };
+        prod *= tpm.node_prob(best_state, i, target);
+    }
+    let geo = prod.powf(1.0 / (obs_indices.len() as f64));
+    let g_excess = ((geo - 0.5).max(0.0) * 2.0).clamp(0.0, 1.0);
+    (best_state, g_excess)
+}
+
+fn apply_raw_transform(win: &RawWindow, tr: Transform) -> RawWindow {
+    let n = win.is_obs.len();
+    match tr {
+        Transform::Id => win.clone(),
+        Transform::Ref => {
+            let mut out = win.clone();
+            for i in 0..n {
+                for j in 0..n {
+                    out.k_s[i][j] *= 1.0 - EPS_REF;
+                }
+            }
+            out
+        }
+        Transform::Dep => {
+            let mut out = win.clone();
+            for &(a, b) in &out.dep_swap_pairs {
+                out.b_s.swap(a, b);
+            }
+            for i in 0..n {
+                if !out.is_obs[i] {
+                    out.b_s[i] += if i % 2 == 0 { -DELTA_DEP } else { DELTA_DEP };
+                }
+            }
+            out
+        }
+        Transform::Abs => {
+            let obs_idxs: Vec<usize> = (0..n).filter(|&i| win.is_obs[i]).collect();
+            if obs_idxs.len() < 4 {
+                return win.clone();
+            }
+            let drop_i = *obs_idxs
+                .iter()
+                .min_by(|&&a, &&b| {
+                    let deg = |u: usize| -> f64 {
+                        (0..n)
+                            .map(|v| win.k_s[u][v].abs() + win.k_s[v][u].abs())
+                            .sum()
+                    };
+                    deg(a).partial_cmp(&deg(b)).unwrap()
+                })
+                .unwrap();
+
+            let keep: Vec<usize> = (0..n).filter(|&i| i != drop_i).collect();
+            let nk = keep.len();
+            let mut k_s = vec![vec![0.0; nk]; nk];
+            let mut tau_s = vec![vec![1.0; nk]; nk];
+            let mut b_s = vec![0.0; nk];
+            let mut is_obs = vec![false; nk];
+            let mut obs_target = vec![false; nk];
+
+            for (ni, &oi) in keep.iter().enumerate() {
+                is_obs[ni] = win.is_obs[oi];
+                obs_target[ni] = win.obs_target[oi];
+                b_s[ni] = win.b_s[oi] + 0.5 * win.k_s[oi][drop_i];
+                for (nj, &oj) in keep.iter().enumerate() {
+                    k_s[ni][nj] = win.k_s[oi][oj];
+                    tau_s[ni][nj] = win.tau_s[oi][oj];
+                }
+            }
+            RawWindow {
+                is_obs,
+                k_s,
+                b_s,
+                tau_s,
+                obs_target,
+                dep_swap_pairs: Vec::new(),
+            }
+        }
+    }
+}
+
+/// Évalue phi_sharp exact sur une fenêtre projective brute (pire cas sur {Id, T_ref, T_dep, T_abs}).
+pub fn eval_raw_window_phi_sharp(win: &RawWindow) -> (f64, f64, f64, f64, f64, &'static str) {
+    let transforms = [Transform::Id, Transform::Ref, Transform::Dep, Transform::Abs];
+    let mut worst_score = f64::INFINITY;
+    let mut worst_metrics = (0.0, 0.0, 0.0, 0.0);
+    let mut worst_tr = "Id";
+
+    for &tr in &transforms {
+        let tw = apply_raw_transform(win, tr);
+        let n = tw.is_obs.len();
+        let mut err_sum = 0.0;
+        for i in 0..n {
+            for j in 0..n {
+                err_sum += tw.k_s[i][j].abs() * (1.0 - tw.tau_s[i][j]);
+            }
+        }
+        let veracity = (-BETA_VER * err_sum).exp();
+        let tpm = Tpm::build(&tw.k_s, &tw.b_s);
+        let (s_star, g_excess) = infer_raw_latent_state(&tw, &tpm);
+        let (phi_s, _) = exact_phi_s_norm_with_env(&tpm, s_star);
+        let gate = phi_gate(phi_s);
+        let (phi_22, _) = exact_phi_2_2_with_cache(&tpm, s_star);
+        let score = veracity * g_excess * gate * phi_22;
+
+        if score < worst_score {
+            worst_score = score;
+            worst_metrics = (veracity, g_excess, phi_s, phi_22);
+            worst_tr = tr.label();
+        }
+    }
+
+    (
+        worst_metrics.0,
+        worst_metrics.1,
+        worst_metrics.2,
+        worst_metrics.3,
+        worst_score,
+        worst_tr,
+    )
+}
