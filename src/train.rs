@@ -345,7 +345,11 @@ pub fn train_on_blind_ptgrs(
             *g *= inv_b;
         }
         let g_norm: f64 = batch_grad.iter().map(|g| g * g).sum::<f64>().sqrt();
-        adam.step_ascent(&mut params, &batch_grad, train_cfg);
+        let progress = (epoch - 1) as f64 / (train_cfg.epochs.max(1) as f64);
+        let lr_now = train_cfg.lr * (0.15 + 0.85 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
+        let mut step_cfg = train_cfg.clone();
+        step_cfg.lr = lr_now;
+        adam.step_ascent(&mut params, &batch_grad, &step_cfg);
 
         // Évaluation validation périodique + sélection du meilleur checkpoint
         let eval_now = epoch == 1 || epoch % 6 == 0 || epoch == train_cfg.epochs;
