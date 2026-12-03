@@ -3,7 +3,8 @@ use std::collections::{BTreeSet, HashSet};
 // ============================================================================
 // Constantes d'évaluation de J_v2
 // ============================================================================
-const TAU: f64 = 0.75;        // Température de la TPM binaire
+const TAU: f64 = 0.50;        // Température de la TPM binaire
+const B_OBS_BASE: f64 = 0.50; // Seuil de repos minimal non-apprenable sur V_E
 const BETA_VER: f64 = 0.65;   // Pénalité de véracité d'arêtes fausses
 const LAMBDA_REL: f64 = 0.25; // Poids du résidu relationnel global R_rel
 const EPS_REF: f64 = 0.20;    // Atténuation des poids sous T_ref
@@ -1191,14 +1192,17 @@ fn build_window(graph: &CausalGraph, gr: &Grounding, ep: &Episode, idxs: &[usize
     for (li, &gi) in idxs.iter().enumerate() {
         is_obs[li] = graph.nodes[gi].is_obs;
         if is_obs[li] {
-            // b_E == 0 strict (aucun biais propre sur les nœuds observables)
-            b_s[li] = 0.0;
+            // Seuil homéostatique figé (non-apprenable, strictement négatif) :
+            // éteint sans causes (p < 0.5) et centré au point de sensibilité maximale.
+            let pos_in: f64 = idxs.iter().map(|&gj| graph.k[gi][gj].max(0.0)).sum();
+            b_s[li] = -0.5 * pos_in - B_OBS_BASE;
             // Observé ssi span pur, non vide ET au moins une arête entrante vérifiée
             let pure = span_purity(&ep.bytes, &gr.spans[gi]) > 0.99;
             let has_true_in = (0..graph.nodes.len())
                 .any(|gj| graph.k[gi][gj].abs() > 1e-6 && gr.tau[gi][gj] >= 0.5);
             obs_target[li] = pure && has_true_in;
-        } else {
+        }
+        else {
             // Condition de bord figée provenant de l'extérieur de la fenêtre (pour latents)
             let mut ext_bias = graph.b[gi];
             for gj in 0..graph.nodes.len() {
@@ -1305,11 +1309,7 @@ fn apply_transform(win: &Window, tr: Transform) -> Window {
                 nodes[ni] = win.nodes[oi];
                 is_obs[ni] = win.is_obs[oi];
                 obs_target[ni] = win.obs_target[oi];
-                b_s[ni] = if is_obs[ni] {
-                    0.0
-                } else {
-                    win.b_s[oi] + 0.5 * win.k_s[oi][drop_i]
-                };
+                b_s[ni] = win.b_s[oi] + 0.5 * win.k_s[oi][drop_i];
                 for (nj, &oj) in keep.iter().enumerate() {
                     k_s[ni][nj] = win.k_s[oi][oj];
                     tau_s[ni][nj] = win.tau_s[oi][oj];
