@@ -1,97 +1,61 @@
-[1m[33mwarning[0m[1m: fields `class_to_byte`, `l0`, and `l_bi` are never read[0m
-  [1m[94m--> [0msrc/main.rs:85:5
-   [1m[94m|[0m
-[1m[94m82[0m [1m[94m|[0m struct SeqData {
-   [1m[94m|[0m        [1m[94m-------[0m [1m[94mfields in this struct[0m
-[1m[94m...[0m
-[1m[94m85[0m [1m[94m|[0m     class_to_byte: Vec<u8>,
-   [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^[0m
-[1m[94m86[0m [1m[94m|[0m     byte_to_class: HashMap<u8, usize>,
-[1m[94m87[0m [1m[94m|[0m     l0: f64,
-   [1m[94m|[0m     [1m[33m^^[0m
-[1m[94m88[0m [1m[94m|[0m     l_bi: f64,
-   [1m[94m|[0m     [1m[33m^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `SeqData` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
-   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-
-[1m[33mwarning[0m[1m: field `m_h` is never read[0m
-   [1m[94m--> [0msrc/main.rs:337:5
+[1m[33mwarning[0m[1m: fields `class_to_byte`, `byte_to_class`, `uni_freq`, `h_out`, and `h_in` are never read[0m
+   [1m[94m--> [0msrc/main.rs:104:5
     [1m[94m|[0m
-[1m[94m335[0m [1m[94m|[0m struct FullTpm {
-    [1m[94m|[0m        [1m[94m-------[0m [1m[94mfield in this struct[0m
-[1m[94m336[0m [1m[94m|[0m     c: usize,
-[1m[94m337[0m [1m[94m|[0m     m_h: usize,
-    [1m[94m|[0m     [1m[33m^^^[0m
+[1m[94m101[0m [1m[94m|[0m struct SeqData {
+    [1m[94m|[0m        [1m[94m-------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m104[0m [1m[94m|[0m     class_to_byte: Vec<u8>,
+    [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^[0m
+[1m[94m105[0m [1m[94m|[0m     byte_to_class: HashMap<u8, usize>,
+    [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m109[0m [1m[94m|[0m     uni_freq: Vec<f64>,
+    [1m[94m|[0m     [1m[33m^^^^^^^^[0m
+[1m[94m110[0m [1m[94m|[0m     h_out: Vec<f64>,
+    [1m[94m|[0m     [1m[33m^^^^^[0m
+[1m[94m111[0m [1m[94m|[0m     h_in: Vec<f64>,
+    [1m[94m|[0m     [1m[33m^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `SeqData` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m[1m: function `compute_mold_events_cond` is never used[0m
-    [1m[94m--> [0msrc/main.rs:1742:4
-     [1m[94m|[0m
-[1m[94m1742[0m [1m[94m|[0m fn compute_mold_events_cond(l1: &CondModel, seq: &SeqData, c_max: usize) -> (Vec<usize>, LocReport) {
-     [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: function `predict_next_byte_cond` is never used[0m
-    [1m[94m--> [0msrc/main.rs:1764:4
-     [1m[94m|[0m
-[1m[94m1764[0m [1m[94m|[0m fn predict_next_byte_cond(m: &CondModel, seq: &SeqData) -> u8 {
-     [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: function `optimize_1bit_no_r` is never used[0m
-    [1m[94m--> [0msrc/main.rs:1785:4
-     [1m[94m|[0m
-[1m[94m1785[0m [1m[94m|[0m fn optimize_1bit_no_r(seed: &CondModel, seq: &SeqData) -> (CondModel, f64) {
-     [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: function `wire_parity_module` is never used[0m
-    [1m[94m--> [0msrc/main.rs:1896:4
-     [1m[94m|[0m
-[1m[94m1896[0m [1m[94m|[0m fn wire_parity_module(
-     [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: function `l` is never used[0m
-    [1m[94m--> [0msrc/main.rs:1934:4
-     [1m[94m|[0m
-[1m[94m1934[0m [1m[94m|[0m fn l() {
-     [1m[94m|[0m    [1m[33m^[0m
-
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 7 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 1 warning
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.06s
 [1m[92m     Running[0m `target/release/phisharp`
 ==========================================================================================================
-BANC L-DENSE : AUDIT DES 4 APPROXIMATIONS DORMANTE (EXACT GLOBAL vs LOCALISE EN REGIME DENSE)
+BANC S (OPTION A) : CHERCHEUR CONNEXIONNISTE ASYMETRIQUE F_THETA + CORRECTIFS L-DENSE + HOMOTOPIE GAMMA
 ==========================================================================================================
 
-=== D1_DenseAllToAll | C=13, M_H=6, L=39, c_max=6 (mean-field + Walsh16 + Probit + bot) ===
-Modèle dense                 | phi_exact |   phi_loc |   loc - ex | t_ex(ms) |    t_loc
---------------------------------------------------------------------------------------
-D1_semi_struct + dense(1.2)  |    0.3948 |   -0.0197 |    -0.4146 |    603.4 |     18.0
-D1_random_dense_1            |   -0.4429 |   -1.5017 |    -1.0588 |    587.9 |     17.1
-D1_random_dense_2            |   -0.7940 |   -2.1641 |    -1.3701 |    589.9 |     16.6
-D1_random_dense_3            |   -0.6649 |   -1.7522 |    -1.0873 |    582.0 |     17.0
-D1_random_dense_4            |   -0.4895 |   -1.0525 |    -0.5630 |    580.3 |     17.9
-D1_random_dense_5            |   -0.6332 |   -1.4356 |    -0.8023 |    588.5 |     17.0
-  => Bilan D1 : max|loc - ex| = 1.3701 | pire biais OPTIMISTE (loc - ex) = -0.4146 | pire PESSIMISTE = -1.3701
+--- Etat initial (avant entrainement, gamma=1.0) | Moyenne phi# = 0.1473 ---
+  E1_Pair      | phi#= 0.6675 | S_Id= 0.8879 | S_dep= 0.6675 | S_abs= 0.9129 | S_ref= 0.8860 | G_abd= 0.9327
+  E2_Bridge    | phi#=-0.2274 | S_Id= 0.1229 | S_dep=-0.2274 | S_abs= 0.2603 | S_ref= 0.3428 | G_abd= 0.1229
+  L3_Parity    | phi#= 0.0255 | S_Id= 0.1029 | S_dep= 0.0255 | S_abs= 0.0744 | S_ref= 0.0970 | G_abd= 0.2825
+  E3_TwoMod    | phi#= 0.1237 | S_Id= 0.2660 | S_dep= 0.1237 | S_abs= 0.1802 | S_ref= 0.2270 | G_abd= 0.4709
 
-=== D2_TripleSynergy | Registre 3-bits h0->h1->h2->Y sur "aXYZcbXYZdaXYZcbXYZdaXYZcbXYZdaXYZcbXYZd" ===
-Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
---------------------------------------------------------------------------------------------------
-Exact Global (inclut triple)   |   0.1171 |  0.2276 |  0.1171 |  0.1789 |  0.2430 |  0.9871 |  0.232
-Localisé (singletons+paires)   |  -0.0019 | -0.0015 | -0.0019 | -0.0012 | -0.0015 |  0.9871 |  0.000
-  => Bilan D2 : diff (loc - ex) = -0.1191 (perte de sous-estimation sur synergie triple)
+--- Entrainement F_Theta (30 pas Adam/NES, homotopie gamma 0.0 -> 1.0) ---
+  iter  1/30 | gamma=0.08 | phi#(gamma=1)=0.1679 | best=0.1679
+  iter  5/30 | gamma=0.42 | phi#(gamma=1)=0.2527 | best=0.2561
+  iter 10/30 | gamma=0.83 | phi#(gamma=1)=0.2468 | best=0.2561
+  iter 15/30 | gamma=1.00 | phi#(gamma=1)=0.2427 | best=0.2561
+  iter 20/30 | gamma=1.00 | phi#(gamma=1)=0.2477 | best=0.2561
+  iter 25/30 | gamma=1.00 | phi#(gamma=1)=0.2514 | best=0.2561
+  iter 30/30 | gamma=1.00 | phi#(gamma=1)=0.2534 | best=0.2561
 
-=== D3_BotWideAndHidden | C=20, c_max=6 ===
-Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
---------------------------------------------------------------------------------------------------
-D3a Moule large 18cl (Exact)   |   0.4258 |  0.7402 |  0.4258 |  0.6342 |  0.7162 |  0.7402 |  1.000
-D3a Moule large 18cl (cmax=6)  |  -0.0035 | -0.0029 | -0.0035 | -0.0024 | -0.0029 |  0.7402 |  0.000
-D3a Moule large 18cl (cmax=18) |   0.4258 |  0.7402 |  0.4258 |  0.6342 |  0.7162 |  0.7402 |  1.000
-D3b 2e pont dans bot (Exact)   |   0.2570 |  0.4588 |  0.2570 |  0.3414 |  0.4127 |  0.4588 |  1.000
-D3b 2e pont dans bot (cmax=6)  |   0.1683 |  0.2453 |  0.2448 |  0.1683 |  0.2184 |  0.4588 |  0.538
-  => Bilan D3a (moule large c_max=6) : diff = -0.4293 | D3b (caché dans bot) : diff = -0.0887
+--- Bilan Final F_Theta (entrainement 1.66s | inference moyenne 1.06 ms/episode) ---
+Episode      |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
+----------------------------------------------------------------------------------
+E1_Pair      |   0.6670 |  0.8872 |  0.6670 |  0.9121 |  0.8818 |  0.9324 |  1.000
+E2_Bridge    |   0.2802 |  0.4328 |  0.2802 |  0.4091 |  0.3383 |  0.4793 |  1.000
+L3_Parity    |   0.0281 |  0.1030 |  0.0281 |  0.0741 |  0.0881 |  0.2778 |  0.799
+E3_TwoMod    |   0.0492 |  0.2051 |  0.0492 |  0.1326 |  0.1821 |  0.5025 |  0.942
 
-=== D4_Correlated2BitFilter | C=6, M_H=2 (exact complexes, seul fast_filter varie) ===
-Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
---------------------------------------------------------------------------------------------------
-Filtre Exact Conjoint          |   0.1697 |  0.2266 |  0.1763 |  0.1697 |  0.3121 |  0.2266 |  1.000
-Filtre Rapide Marginalisé      |   0.1687 |  0.2254 |  0.1772 |  0.1687 |  0.3071 |  0.2273 |  1.000
-  => Bilan D4 : diff (fast - exact) = -0.0009
+Verdicts Banc S (Option A):
+  [PASS] E1_Pair abduit par F_Theta (> 0.50)                      (  0.6670 vs   0.5000)
+  [FAIL] E2_Bridge abduit par F_Theta (> 0.40)                    (  0.2802 vs   0.4000)
+  [FAIL] L3_Parity (XOR) abduit par F_Theta (> 0.05)              (  0.0281 vs   0.0500)
+  [FAIL] E3_TwoMod (2 modules) abduit par F_Theta (> 0.40)        (  0.0492 vs   0.4000)
+  [PASS] Entrainement monotone (best >= init)                     (  0.2561 vs   0.1473)
+  [PASS] Equivariance stricte par permutation d'octets (< 1e-6)   (  0.0000 vs   0.0000)
+==========================================================================================================
+BILAN GLOBAL BANC S : 3/6 (ECHEC DETECTE)
+==========================================================================================================
