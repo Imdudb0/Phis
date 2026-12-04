@@ -18,58 +18,58 @@
    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 1 warning
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp`
 ==========================================================================================================
 BANC S (OPTION A) : CHERCHEUR CONNEXIONNISTE ASYMETRIQUE F_THETA + CORRECTIFS L-DENSE + HOMOTOPIE GAMMA
 ==========================================================================================================
 
---- Etat initial (avant entrainement, gamma=1.0) | Moyenne phi# = 0.2058 ---
+--- Etat initial (avant entrainement, gamma=1.0) | Moyenne phi# = 0.4558 ---
   E1_Pair      | phi#= 0.6676 | S_Id= 0.8880 | S_dep= 0.6676 | S_abs= 0.9130 | S_ref= 0.8867 | G_abd= 0.9327
-  E2_Bridge    | phi#=-0.2274 | S_Id= 0.1229 | S_dep=-0.2274 | S_abs= 0.2603 | S_ref= 0.3428 | G_abd= 0.1229
-  L3_Parity    | phi#= 0.1304 | S_Id= 0.2777 | S_dep= 0.1304 | S_abs= 0.2067 | S_ref= 0.2703 | G_abd= 0.4574
-  E3_TwoMod    | phi#= 0.2528 | S_Id= 0.4518 | S_dep= 0.2528 | S_abs= 0.3889 | S_ref= 0.4183 | G_abd= 0.4942
+  E2_Bridge    | phi#= 0.5552 | S_Id= 0.9996 | S_dep= 0.5552 | S_abs= 0.8639 | S_ref= 0.9968 | G_abd= 0.9996
+  L3_Parity    | phi#= 0.1654 | S_Id= 0.2733 | S_dep= 0.1654 | S_abs= 0.2068 | S_ref= 0.2679 | G_abd= 0.4574
+  E3_TwoMod    | phi#= 0.4349 | S_Id= 0.6274 | S_dep= 0.4349 | S_abs= 0.5914 | S_ref= 0.5362 | G_abd= 0.6853
 
 --- Entrainement F_Theta (30 pas Adam/NES, homotopie gamma 0.0 -> 1.0) ---
-  iter  1/30 | gamma=0.08 | phi#(gamma=1)=0.2137 | best=0.2137
-  iter  5/30 | gamma=0.42 | phi#(gamma=1)=0.3634 | best=0.3680
-  iter 10/30 | gamma=0.83 | phi#(gamma=1)=0.3512 | best=0.3680
-  iter 15/30 | gamma=1.00 | phi#(gamma=1)=0.3548 | best=0.3680
-  iter 20/30 | gamma=1.00 | phi#(gamma=1)=0.3601 | best=0.3680
-  iter 25/30 | gamma=1.00 | phi#(gamma=1)=0.3667 | best=0.3680
-  iter 30/30 | gamma=1.00 | phi#(gamma=1)=0.3699 | best=0.3700
+  iter  1/30 | gamma=0.08 | phi#(gamma=1)=0.4642 | best=0.4642
+  iter  5/30 | gamma=0.42 | phi#(gamma=1)=0.4628 | best=0.4642
+  iter 10/30 | gamma=0.83 | phi#(gamma=1)=0.4577 | best=0.4642
+  iter 15/30 | gamma=1.00 | phi#(gamma=1)=0.4584 | best=0.4642
+  iter 20/30 | gamma=1.00 | phi#(gamma=1)=0.4620 | best=0.4642
+  iter 25/30 | gamma=1.00 | phi#(gamma=1)=0.4636 | best=0.4642
+  iter 30/30 | gamma=1.00 | phi#(gamma=1)=0.4642 | best=0.4642
 
---- Bilan Final F_Theta (entrainement 1.92s | inference moyenne 1.20 ms/episode) ---
+--- Bilan Final F_Theta (entrainement 1.22s | inference moyenne 0.77 ms/episode) ---
 Episode      |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
 ----------------------------------------------------------------------------------
-E1_Pair      |   0.6665 |  0.8866 |  0.6665 |  0.9118 |  0.8781 |  0.9314 |  1.000
-E2_Bridge    |   0.2863 |  0.4802 |  0.2863 |  0.4640 |  0.3981 |  0.4802 |  1.000
-L3_Parity    |   0.1264 |  0.2666 |  0.1264 |  0.1975 |  0.2376 |  0.4423 |  1.000
-E3_TwoMod    |   0.4008 |  0.5761 |  0.4008 |  0.5291 |  0.5499 |  0.6192 |  1.000
+E1_Pair      |   0.6676 |  0.8880 |  0.6676 |  0.9130 |  0.8867 |  0.9327 |  1.000
+E2_Bridge    |   0.5546 |  0.9984 |  0.5546 |  0.8629 |  0.9873 |  0.9984 |  1.000
+L3_Parity    |   0.1656 |  0.2734 |  0.1656 |  0.2068 |  0.2666 |  0.4573 |  0.974
+E3_TwoMod    |   0.4691 |  0.6676 |  0.4691 |  0.6165 |  0.6392 |  0.7314 |  1.000
 
 --- Diagnostic poids F_Theta sur E2_Bridge ---
   Slot h0: b_h=+0.00
-    'a' | k_hy= +0.00 | r_self= -2.76 | g_src= +0.00 | k_yh= +0.00
-    'M' | k_hy= +0.00 | r_self= +4.10 | g_src= +0.00 | k_yh= +0.00
-    'N' | k_hy= +0.00 | r_self= +4.10 | g_src= +1.81 | k_yh= +0.00
-    'c' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +2.86
-    'b' | k_hy= -5.15 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
-    'd' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= -2.86
+    'a' | k_hy=+11.27 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
+    'M' | k_hy= +0.00 | r_self= +6.99 | g_src= +0.00 | k_yh= +0.00
+    'N' | k_hy= +0.00 | r_self= +6.99 | g_src= +4.00 | k_yh= +0.00
+    'c' | k_hy= -6.80 | r_self= +0.00 | g_src= +0.00 | k_yh=+10.24
+    'b' | k_hy=-12.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
+    'd' | k_hy= +4.15 | r_self= +0.00 | g_src= +0.00 | k_yh=-10.24
   Slot h1: b_h=+0.00
-    'a' | k_hy= +0.00 | r_self= -2.65 | g_src= +0.00 | k_yh= +0.00
-    'M' | k_hy= +0.00 | r_self= +3.92 | g_src= +0.00 | k_yh= +0.00
-    'N' | k_hy= +0.00 | r_self= +3.92 | g_src= +1.74 | k_yh= +0.00
-    'c' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +2.74
-    'b' | k_hy= -4.93 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
-    'd' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= -2.74
+    'a' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
+    'M' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
+    'N' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
+    'c' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
+    'b' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
+    'd' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
 
 Verdicts Banc S (Option A):
-  [PASS] E1_Pair abduit par F_Theta (> 0.50)                      (  0.6665 vs   0.5000)
-  [FAIL] E2_Bridge abduit par F_Theta (> 0.40)                    (  0.2863 vs   0.4000)
-  [PASS] L3_Parity (XOR) abduit par F_Theta (> 0.05)              (  0.1264 vs   0.0500)
-  [PASS] E3_TwoMod (2 modules) abduit par F_Theta (> 0.40)        (  0.4008 vs   0.4000)
-  [PASS] Entrainement monotone (best >= init)                     (  0.3700 vs   0.2058)
+  [PASS] E1_Pair abduit par F_Theta (> 0.50)                      (  0.6676 vs   0.5000)
+  [PASS] E2_Bridge abduit par F_Theta (> 0.40)                    (  0.5546 vs   0.4000)
+  [PASS] L3_Parity (XOR) abduit par F_Theta (> 0.05)              (  0.1656 vs   0.0500)
+  [PASS] E3_TwoMod (2 modules) abduit par F_Theta (> 0.40)        (  0.4691 vs   0.4000)
+  [PASS] Entrainement monotone (best >= init)                     (  0.4642 vs   0.4558)
   [PASS] Equivariance stricte par permutation d'octets (< 1e-6)   (  0.0000 vs   0.0000)
 ==========================================================================================================
-BILAN GLOBAL BANC S : 5/6 (ECHEC DETECTE)
+BILAN GLOBAL BANC S : 6/6 (TOUT PASSE)
 ==========================================================================================================
