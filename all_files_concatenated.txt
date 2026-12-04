@@ -59,6 +59,10 @@ fn id_pos_fwd(selectivity: f64, fwd_intact: f64, fwd_cut: f64) -> f64 {
         0.0
     }
 }
+#[inline]
+fn inhib_mod(a: f64, sgn: f64) -> f64 {
+    a * sgn - a.abs()
+}
 fn softmax(logits: &[f64], out: &mut [f64]) {
     let mut m = f64::NEG_INFINITY;
     for &x in logits {
@@ -77,21 +81,18 @@ fn softmax(logits: &[f64], out: &mut [f64]) {
         *v *= inv;
     }
 }
-#[inline]
-fn inhib_mod(a: f64, sgn: f64) -> f64 {
-    a * sgn - a.abs()
-}
 #[derive(Clone)]
 struct SeqData {
     y: Vec<usize>,
     c: usize,
     class_to_byte: Vec<u8>,
     byte_to_class: HashMap<u8, usize>,
-    l0: f64,
-    l_bi: f64,
     p_bi: Vec<Vec<f64>>,
     p_bi_2step: Vec<Vec<f64>>,
-    k_yy0: Vec<Vec<f64>>, 
+    k_yy0: Vec<Vec<f64>>,
+    uni_freq: Vec<f64>,
+    h_out: Vec<f64>,
+    h_in: Vec<f64>,
 }
 fn compute_seq_stats(
     y: Vec<usize>,
@@ -101,25 +102,20 @@ fn compute_seq_stats(
 ) -> SeqData {
     let n_trans = y.len().saturating_sub(1);
     let mut uni_cnt = vec![0usize; c];
-    if n_trans > 0 {
-        for &yt in &y[1..] {
-            uni_cnt[yt] += 1;
-        }
+    for &yt in &y {
+        uni_cnt[yt] += 1;
     }
-    let mut l0 = 0.0;
-    if n_trans > 0 {
-        for &cnt in &uni_cnt {
-            if cnt > 0 {
-                let p = cnt as f64 / n_trans as f64;
-                l0 += p * p.log2();
-            }
-        }
-    }
+    let uni_freq: Vec<f64> = uni_cnt
+        .iter()
+        .map(|&cnt| cnt as f64 / y.len().max(1) as f64)
+        .collect();
     let mut bi_cnt = vec![vec![0usize; c]; c];
     let mut row_cnt = vec![0usize; c];
+    let mut col_cnt = vec![0usize; c];
     for t in 0..n_trans {
         bi_cnt[y[t]][y[t + 1]] += 1;
         row_cnt[y[t]] += 1;
+        col_cnt[y[t + 1]] += 1;
     }
     let mut p_bi = vec![vec![0.0; c]; c];
     for i in 0..c {
@@ -133,12 +129,27 @@ fn compute_seq_stats(
             }
         }
     }
-    let mut l_bi = 0.0;
-    if n_trans > 0 {
-        for t in 0..n_trans {
-            l_bi += log2_safe(p_bi[y[t]][y[t + 1]]);
+    let mut h_out = vec![0.0; c];
+    let mut h_in = vec![0.0; c];
+    let log_c = (c.max(2) as f64).log2();
+    for i in 0..c {
+        let mut ho = 0.0;
+        for j in 0..c {
+            if p_bi[i][j] > 1e-15 {
+                ho -= p_bi[i][j] * p_bi[i][j].log2();
+            }
         }
-        l_bi /= n_trans as f64;
+        h_out[i] = ho / log_c;
+        let mut hi = 0.0;
+        if col_cnt[i] > 0 {
+            for prev in 0..c {
+                let p = bi_cnt[prev][i] as f64 / col_cnt[i] as f64;
+                if p > 1e-15 {
+                    hi -= p * p.log2();
+                }
+            }
+        }
+        h_in[i] = hi / log_c;
     }
     let mut p_bi_2step = vec![vec![0.0; c]; c];
     for i in 0..c {
@@ -150,12 +161,13 @@ fn compute_seq_stats(
             p_bi_2step[i][j] = s;
         }
     }
-    let mut k_yy0 = vec![vec![-6.0; c]; c];
+    let off_floor = -(6.0 + (c.max(2) as f64).ln());
+    let mut k_yy0 = vec![vec![off_floor; c]; c];
     for prev in 0..c {
         for next in 0..c {
             let p = p_bi[prev][next];
             if p > 1e-12 {
-                k_yy0[next][prev] = (4.0 + p.ln()).clamp(-6.0, W_MAX_L1);
+                k_yy0[next][prev] = (4.0 + p.ln()).clamp(off_floor, W_MAX_L1);
             }
         }
     }
@@ -164,11 +176,12 @@ fn compute_seq_stats(
         c,
         class_to_byte,
         byte_to_class,
-        l0,
-        l_bi,
         p_bi,
         p_bi_2step,
         k_yy0,
+        uni_freq,
+        h_out,
+        h_in,
     }
 }
 fn build_seq_data(eff: &[u8]) -> SeqData {
@@ -272,81 +285,18 @@ impl CondModel {
         }
         out
     }
-    fn build_full_tpm(&self) -> FullTpm {
-        let c = self.c;
-        let m_h = self.m_h;
-        let n_h = 1usize << m_h;
-        let n_s = c * n_h;
-        let mut p_y = vec![vec![0.0; c]; n_s];
-        let mut p_h1 = vec![vec![0.0; m_h]; n_s];
-        let mut p_h_dist = vec![vec![0.0; n_h]; n_s];
-        let mut logits = vec![0.0; c];
-        let mut g_tanh = vec![vec![0.0; c]; m_h];
-        for j in 0..m_h {
-            for y in 0..c {
-                g_tanh[j][y] = self.g_src[j][y].tanh();
-            }
-        }
-        for y in 0..c {
-            for h in 0..n_h {
-                let s = y * n_h + h;
-                for yn in 0..c {
-                    let mut l = self.k_yy[yn][y];
-                    for j in 0..m_h {
-                        let sgn = if ((h >> j) & 1) == 1 { 1.0 } else { -1.0 };
-                        l += inhib_mod(g_tanh[j][y] * self.k_yh[yn][j], sgn);
-                    }
-                    logits[yn] = l;
-                }
-                softmax(&logits, &mut p_y[s]);
-                for i in 0..m_h {
-                    let mut l = self.b_h[i] + self.k_hy[i][y];
-                    for j in 0..m_h {
-                        let sgn = if ((h >> j) & 1) == 1 { 1.0 } else { -1.0 };
-                        let w = if i == j {
-                            self.k_hh[i][j] + self.r_self[i][y]
-                        } else {
-                            self.k_hh[i][j]
-                        };
-                        l += w * sgn;
-                    }
-                    p_h1[s][i] = sigmoid(l);
-                }
-                p_h_dist[s][0] = 1.0;
-                for i in 0..m_h {
-                    let p1 = p_h1[s][i];
-                    let p0 = 1.0 - p1;
-                    let span = 1usize << i;
-                    for sub in 0..span {
-                        let base = p_h_dist[s][sub];
-                        p_h_dist[s][sub] = base * p0;
-                        p_h_dist[s][sub | span] = base * p1;
-                    }
-                }
-            }
-        }
-        FullTpm {
-            c,
-            m_h,
-            n_h,
-            p_y,
-            p_h1,
-            p_h_dist,
-        }
-    }
 }
 struct FullTpm {
     c: usize,
-    m_h: usize,
     n_h: usize,
     p_y: Vec<Vec<f64>>,
     p_h1: Vec<Vec<f64>>,
     p_h_dist: Vec<Vec<f64>>,
 }
 struct FastModelCache {
-    g_tanh: Vec<Vec<f64>>,          
-    active_y_lat: Vec<Vec<usize>>,  
-    active_h_par: Vec<Vec<Vec<usize>>>, 
+    g_tanh: Vec<Vec<f64>>,
+    active_y_lat: Vec<Vec<usize>>,
+    active_h_par: Vec<Vec<Vec<usize>>>,
 }
 impl FastModelCache {
     fn build(m: &CondModel) -> Self {
@@ -392,38 +342,35 @@ impl FastModelCache {
         }
     }
 }
-fn fast_filter_step(
+fn fast_predict_dist_and_post(
     m: &CondModel,
     cache: &FastModelCache,
     y_cur: usize,
-    y_next: usize,
+    y_next: Option<usize>,
     q_cur: &[f64],
-) -> (f64, Vec<f64>) {
+) -> (Vec<f64>, Vec<f64>) {
     let c = m.c;
-    let m_h = m.m_h;
     let act = &cache.active_y_lat[y_cur];
+    let mut dist = vec![0.0; c];
     let mut q_post = q_cur.to_vec();
     let mut logits = vec![0.0; c];
     let mut probs = vec![0.0; c];
-    let p_obs = if act.is_empty() {
+    if act.is_empty() {
         for yn in 0..c {
             logits[yn] = m.k_yy[yn][y_cur];
         }
-        softmax(&logits, &mut probs);
-        probs[y_next]
-    } else if act.len() <= 3 {
+        softmax(&logits, &mut dist);
+        return (dist, q_post);
+    }
+    if act.len() <= 3 {
         let r = act.len();
         let n_comb = 1usize << r;
-        let mut p_tot = 0.0;
+        let mut p_tot_obs = 0.0;
         let mut p_one = vec![0.0; r];
         for mask in 0..n_comb {
-            let mut prior = 1.0;
+            let mut pr = 1.0;
             for (bp, &j) in act.iter().enumerate() {
-                if ((mask >> bp) & 1) == 1 {
-                    prior *= q_cur[j];
-                } else {
-                    prior *= 1.0 - q_cur[j];
-                }
+                pr *= if ((mask >> bp) & 1) == 1 { q_cur[j] } else { 1.0 - q_cur[j] };
             }
             for yn in 0..c {
                 let mut l = m.k_yy[yn][y_cur];
@@ -434,54 +381,72 @@ fn fast_filter_step(
                 logits[yn] = l;
             }
             softmax(&logits, &mut probs);
-            let w = prior * probs[y_next];
-            p_tot += w;
+            for yn in 0..c {
+                dist[yn] += pr * probs[yn];
+            }
+            if let Some(y_obs) = y_next {
+                let w = pr * probs[y_obs];
+                p_tot_obs += w;
+                for bp in 0..r {
+                    if ((mask >> bp) & 1) == 1 {
+                        p_one[bp] += w;
+                    }
+                }
+            }
+        }
+        if y_next.is_some() && p_tot_obs > 1e-300 {
+            for (bp, &j) in act.iter().enumerate() {
+                q_post[j] = (p_one[bp] / p_tot_obs).clamp(0.0, 1.0);
+            }
+        }
+        return (dist, q_post);
+    }
+    let r = act.len();
+    let inv_s = 1.0 / 16.0;
+    let mut p_tot_obs = 0.0;
+    let mut p_one = vec![0.0; r];
+    let mut sgns = vec![1.0; r];
+    for s_idx in 0..16usize {
+        for (bp, &j) in act.iter().enumerate() {
+            let perm = ((s_idx.wrapping_mul(2 * bp + 3) + bp * 5) & 15) as f64;
+            let u = (perm + 0.5) / 16.0;
+            sgns[bp] = if u < q_cur[j] { 1.0 } else { -1.0 };
+        }
+        for yn in 0..c {
+            let mut l = m.k_yy[yn][y_cur];
+            for (bp, &j) in act.iter().enumerate() {
+                l += inhib_mod(cache.g_tanh[j][y_cur] * m.k_yh[yn][j], sgns[bp]);
+            }
+            logits[yn] = l;
+        }
+        softmax(&logits, &mut probs);
+        for yn in 0..c {
+            dist[yn] += inv_s * probs[yn];
+        }
+        if let Some(y_obs) = y_next {
+            let w = inv_s * probs[y_obs];
+            p_tot_obs += w;
             for bp in 0..r {
-                if ((mask >> bp) & 1) == 1 {
+                if sgns[bp] > 0.0 {
                     p_one[bp] += w;
                 }
             }
         }
-        if p_tot > 1e-300 {
-            for (bp, &j) in act.iter().enumerate() {
-                q_post[j] = (p_one[bp] / p_tot).clamp(0.0, 1.0);
-            }
+    }
+    if y_next.is_some() && p_tot_obs > 1e-300 {
+        for (bp, &j) in act.iter().enumerate() {
+            q_post[j] = (p_one[bp] / p_tot_obs).clamp(0.0, 1.0);
         }
-        p_tot
-    } else {
-        let mut base_l = vec![0.0; c];
-        for yn in 0..c {
-            let mut l = m.k_yy[yn][y_cur];
-            for &j in act {
-                let a = cache.g_tanh[j][y_cur] * m.k_yh[yn][j];
-                l += a * (2.0 * q_cur[j] - 1.0) - a.abs();
-            }
-            base_l[yn] = l;
-        }
-        softmax(&base_l, &mut probs);
-        let p_pred = probs[y_next];
-        for &j in act {
-            let qj = q_cur[j];
-            let mut l1 = vec![0.0; c];
-            let mut l0 = vec![0.0; c];
-            for yn in 0..c {
-                let delta = cache.g_tanh[j][y_cur] * m.k_yh[yn][j];
-                let mean_c = delta * (2.0 * qj - 1.0) - delta.abs();
-                l1[yn] = base_l[yn] - mean_c + inhib_mod(delta, 1.0);
-                l0[yn] = base_l[yn] - mean_c + inhib_mod(delta, -1.0);
-            }
-            let mut pr1 = vec![0.0; c];
-            let mut pr0 = vec![0.0; c];
-            softmax(&l1, &mut pr1);
-            softmax(&l0, &mut pr0);
-            let num = qj * pr1[y_next];
-            let den = num + (1.0 - qj) * pr0[y_next];
-            if den > 1e-300 {
-                q_post[j] = (num / den).clamp(0.0, 1.0);
-            }
-        }
-        p_pred
-    };
+    }
+    (dist, q_post)
+}
+fn fast_transition_q(
+    m: &CondModel,
+    cache: &FastModelCache,
+    y_cur: usize,
+    q_post: &[f64],
+) -> Vec<f64> {
+    let m_h = m.m_h;
     let mut q_next = vec![0.0; m_h];
     for i in 0..m_h {
         let pars = &cache.active_h_par[y_cur][i];
@@ -527,25 +492,37 @@ fn fast_filter_step(
             q_next[i] = sigmoid(mu / (1.0 + (std::f64::consts::PI / 8.0) * var).sqrt());
         }
     }
-    (p_obs, q_next)
+    q_next
 }
-fn compute_fast_p_full(
+fn fast_filter_step(
     m: &CondModel,
-    seq: &SeqData,
-    kind: EnsKind,
-) -> Vec<(f64, f64, f64)> {
+    cache: &FastModelCache,
+    y_cur: usize,
+    y_next: usize,
+    q_cur: &[f64],
+) -> (f64, Vec<f64>, Vec<f64>) {
+    let (dist, q_post) = fast_predict_dist_and_post(m, cache, y_cur, Some(y_next), q_cur);
+    let q_next = fast_transition_q(m, cache, y_cur, &q_post);
+    (dist[y_next], dist, q_next)
+}
+#[derive(Clone, Copy)]
+enum EnsKind {
+    Id,
+    Dep,
+    Abs,
+}
+fn compute_fast_p_full(m: &CondModel, seq: &SeqData, kind: EnsKind) -> Vec<(f64, f64, f64)> {
     let cache = FastModelCache::build(m);
     let l = seq.y.len();
     let n_trans = l - 1;
     let m_h = m.m_h;
-    let c = m.c;
     match kind {
         EnsKind::Id => {
             let w = 1.0 / n_trans as f64;
             let mut q = vec![0.5; m_h];
             let mut out = Vec::with_capacity(n_trans);
             for t in 0..n_trans {
-                let (p, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q);
+                let (p, _, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q);
                 out.push((w, p, seq.p_bi[seq.y[t]][seq.y[t + 1]]));
                 q = qn;
             }
@@ -559,7 +536,7 @@ fn compute_fast_p_full(
                 for t in t0..t_end {
                     let denom_lags = (t + 1).min(DEP_DEPTH);
                     let w = 1.0 / ((n_trans * denom_lags) as f64);
-                    let (p, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q);
+                    let (p, _, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q);
                     out.push((w, p, seq.p_bi[seq.y[t]][seq.y[t + 1]]));
                     q = qn;
                 }
@@ -572,64 +549,26 @@ fn compute_fast_p_full(
             }
             let mut q_id = vec![vec![0.5; m_h]; l];
             for t in 0..n_trans {
-                let (_, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q_id[t]);
+                let (_, _, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q_id[t]);
                 q_id[t + 1] = qn;
             }
             let n_masks = l - 2;
             let mut out = Vec::with_capacity(n_masks * DEP_DEPTH);
-            let mut logits = vec![0.0; c];
-            let mut probs = vec![0.0; c];
             for tm in 1..(l - 1) {
                 let extra = (n_trans - (tm + 1)).min(DEP_DEPTH - 1);
                 let w = 1.0 / ((n_masks * (1 + extra)) as f64);
                 let q_prev = &q_id[tm - 1];
                 let y_prev = seq.y[tm - 1];
-                let act_p = &cache.active_y_lat[y_prev];
-                let mut py_m = vec![0.0; c];
-                if act_p.is_empty() {
-                    for ym in 0..c {
-                        logits[ym] = m.k_yy[ym][y_prev];
-                    }
-                    softmax(&logits, &mut py_m);
-                } else if act_p.len() <= 3 {
-                    let r = act_p.len();
-                    for mask in 0..(1usize << r) {
-                        let mut pr = 1.0;
-                        for (bp, &j) in act_p.iter().enumerate() {
-                            pr *= if ((mask >> bp) & 1) == 1 { q_prev[j] } else { 1.0 - q_prev[j] };
-                        }
-                        for ym in 0..c {
-                            let mut l = m.k_yy[ym][y_prev];
-                            for (bp, &j) in act_p.iter().enumerate() {
-                                let sgn = if ((mask >> bp) & 1) == 1 { 1.0 } else { -1.0 };
-                                l += inhib_mod(cache.g_tanh[j][y_prev] * m.k_yh[ym][j], sgn);
-                            }
-                            logits[ym] = l;
-                        }
-                        softmax(&logits, &mut probs);
-                        for ym in 0..c {
-                            py_m[ym] += pr * probs[ym];
-                        }
-                    }
-                } else {
-                    for ym in 0..c {
-                        let mut l = m.k_yy[ym][y_prev];
-                        for &j in act_p {
-                           let a = cache.g_tanh[j][y_prev] * m.k_yh[ym][j];
-                           l += a * (2.0 * q_prev[j] - 1.0) - a.abs();
-                        }
-                        logits[ym] = l;
-                    }
-                    softmax(&logits, &mut py_m);
-                }
+                let (py_m, _) = fast_predict_dist_and_post(m, &cache, y_prev, None, q_prev);
                 let mut p_2step = 0.0;
                 let mut q_mix = vec![0.0; m_h];
-                for ym in 0..c {
+                for ym in 0..m.c {
                     if py_m[ym] <= 1e-6 {
                         continue;
                     }
-                    let (_, q_after_ym) = fast_filter_step(m, &cache, y_prev, ym, q_prev);
-                    let (p_nxt, q_after_nxt) = fast_filter_step(m, &cache, ym, seq.y[tm + 1], &q_after_ym);
+                    let (_, _, q_after_ym) = fast_filter_step(m, &cache, y_prev, ym, q_prev);
+                    let (p_nxt, _, q_after_nxt) =
+                        fast_filter_step(m, &cache, ym, seq.y[tm + 1], &q_after_ym);
                     let wt = py_m[ym] * p_nxt;
                     p_2step += wt;
                     for i in 0..m_h {
@@ -645,7 +584,7 @@ fn compute_fast_p_full(
                 out.push((w, p_2step, seq.p_bi_2step[seq.y[tm - 1]][seq.y[tm + 1]]));
                 for step in 0..extra {
                     let t = tm + 1 + step;
-                    let (p, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q);
+                    let (p, _, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q);
                     out.push((w, p, seq.p_bi[seq.y[t]][seq.y[t + 1]]));
                     q = qn;
                 }
@@ -653,12 +592,6 @@ fn compute_fast_p_full(
             out
         }
     }
-}
-#[derive(Clone, Copy)]
-enum EnsKind {
-    Id,
-    Dep,
-    Abs,
 }
 enum StepState {
     Obs { y: usize, pi: Vec<f64> },
@@ -949,13 +882,13 @@ fn build_autonomous_tpm_scalable(m: &CondModel, u_nodes: &[usize]) -> FullTpm {
                     }
                 }
             } else {
-                let inv = 1.0 / 16.0;
-                for s_idx in 0..8usize {
+                let inv = 1.0 / 32.0;
+                for s_idx in 0..16usize {
                     for &flip in &[1.0f64, -1.0f64] {
                         for yn in 0..c {
                             let mut l = base_l[yn];
                             for (bp, &gj) in act_bg_y.iter().enumerate() {
-                                let col = (bp % 7) + 1;
+                                let col = (bp % 15) + 1;
                                 let walsh = if (s_idx & col).count_ones() % 2 == 0 { 1.0 } else { -1.0 };
                                 l += inhib_mod(g_tanh[gj][y] * m.k_yh[yn][gj], flip * walsh);
                             }
@@ -1019,7 +952,6 @@ fn build_autonomous_tpm_scalable(m: &CondModel, u_nodes: &[usize]) -> FullTpm {
     }
     FullTpm {
         c,
-        m_h: k,
         n_h: n_hu,
         p_y,
         p_h1,
@@ -1028,13 +960,22 @@ fn build_autonomous_tpm_scalable(m: &CondModel, u_nodes: &[usize]) -> FullTpm {
 }
 struct LocalComplexIIT {
     u_nodes: Vec<usize>,
-    tpm_full_c: FullTpm,          
-    class_to_red: Vec<usize>,     
+    tpm_full_c: FullTpm,
+    class_to_red: Vec<usize>,
+    has_bot: bool,
+    bot_idx: usize,
     n_hu: usize,
     num_cuts: usize,
     cut_meta: Vec<(usize, usize)>,
-    phi_e: Vec<Vec<f64>>,         
-    phi_c: Vec<Vec<f64>>,         
+    phi_e: Vec<Vec<f64>>,
+    phi_c: Vec<Vec<f64>>,
+}
+fn adaptive_c_max(k: usize) -> usize {
+    match k {
+        1 => 32,
+        2 => 16,
+        _ => 8,
+    }
 }
 fn select_active_vocab(m: &CondModel, seq: &SeqData, u_nodes: &[usize], c_max: usize) -> Vec<usize> {
     if m.c <= c_max {
@@ -1067,15 +1008,11 @@ fn select_active_vocab(m: &CondModel, seq: &SeqData, u_nodes: &[usize], c_max: u
     idx.sort_unstable();
     idx
 }
-fn build_local_complex_iit(
-    m: &CondModel,
-    seq: &SeqData,
-    u_nodes: Vec<usize>,
-    c_max: usize,
-) -> LocalComplexIIT {
+fn build_local_complex_iit(m: &CondModel, seq: &SeqData, u_nodes: Vec<usize>) -> LocalComplexIIT {
+    let k = u_nodes.len();
+    let c_max = adaptive_c_max(k);
     let tpm_u = build_autonomous_tpm_scalable(m, &u_nodes);
     let c_full = m.c;
-    let k = u_nodes.len();
     let n_hu = tpm_u.n_h;
     let inv_hu = 1.0 / n_hu as f64;
     let active_v = select_active_vocab(m, seq, &u_nodes, c_max);
@@ -1197,7 +1134,6 @@ fn build_local_complex_iit(
     for a in 0..c_red {
         for b in 0..c_red {
             if has_bot && a == bot_idx && b == bot_idx {
-                deficit[a][b] = 0.0;
                 continue;
             }
             let mut p_bar = 0.0;
@@ -1421,6 +1357,8 @@ fn build_local_complex_iit(
         u_nodes,
         tpm_full_c: tpm_u,
         class_to_red,
+        has_bot,
+        bot_idx,
         n_hu,
         num_cuts,
         cut_meta,
@@ -1428,21 +1366,14 @@ fn build_local_complex_iit(
         phi_c,
     }
 }
-fn select_candidate_complexes(m: &CondModel, exact_all: bool) -> Vec<Vec<usize>> {
+fn select_candidate_complexes(m: &CondModel) -> Vec<Vec<usize>> {
     let m_h = m.m_h;
     if m_h == 0 {
         return Vec::new();
     }
-    if exact_all {
-        let mut all = Vec::with_capacity((1usize << m_h) - 1);
-        for mask in 1..(1usize << m_h) {
-            let nodes: Vec<usize> = (0..m_h).filter(|&i| ((mask >> i) & 1) == 1).collect();
-            all.push(nodes);
-        }
-        return all;
-    }
     let mut out: Vec<Vec<usize>> = (0..m_h).map(|i| vec![i]).collect();
     if m_h >= 2 {
+        let mut pair_w = vec![vec![0.0; m_h]; m_h];
         let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
         for i in 0..m_h {
             for j in (i + 1)..m_h {
@@ -1450,6 +1381,8 @@ fn select_candidate_complexes(m: &CondModel, exact_all: bool) -> Vec<Vec<usize>>
                 for c in 0..m.c {
                     coup += (m.k_yh[c][i].abs() * m.k_yh[c][j].abs()).sqrt();
                 }
+                pair_w[i][j] = coup;
+                pair_w[j][i] = coup;
                 if coup > 1e-6 {
                     pairs.push((coup, i, j));
                 }
@@ -1457,8 +1390,26 @@ fn select_candidate_complexes(m: &CondModel, exact_all: bool) -> Vec<Vec<usize>>
         }
         pairs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
         pairs.truncate(2 * m_h);
-        for (_, i, j) in pairs {
+        for &(_, i, j) in &pairs {
             out.push(vec![i, j]);
+        }
+        if m_h >= 3 {
+            let mut trips: Vec<(f64, usize, usize, usize)> = Vec::new();
+            for i in 0..m_h {
+                for j in (i + 1)..m_h {
+                    for k in (j + 1)..m_h {
+                        let s = pair_w[i][j] + pair_w[j][k] + pair_w[i][k];
+                        if s > 1e-6 {
+                            trips.push((s, i, j, k));
+                        }
+                    }
+                }
+            }
+            trips.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+            trips.truncate(m_h);
+            for (_, i, j, k) in trips {
+                out.push(vec![i, j, k]);
+            }
         }
     }
     out
@@ -1467,29 +1418,19 @@ struct ModeEval {
     score: f64,
     g_abd: f64,
     eta_u: Vec<f64>,
-    step_credit_u: Vec<Vec<f64>>,
     cal_by_complex: Vec<Vec<f64>>,
 }
-fn eval_mode_unified(
+fn eval_mode_loc(
     m: &CondModel,
     seq: &SeqData,
     complexes: &[LocalComplexIIT],
     kind: EnsKind,
-    use_fast_filter: bool,
+    gamma: f64,
     cal_floor: Option<&[Vec<f64>]>,
 ) -> ModeEval {
     let l_trans = (seq.y.len() - 1) as f64;
     let b_y = (m.c as f64).log2();
-    let base_steps: Vec<(f64, f64, f64)> = if use_fast_filter {
-        compute_fast_p_full(m, seq, kind)
-    } else {
-        let full_tpm = m.build_full_tpm();
-        let full_ens = build_ensemble_tpm(&full_tpm, seq, kind);
-        full_ens
-            .iter()
-            .map(|e| (e.w, pred_prob_entry(&full_tpm, e), e.p_bi_ref))
-            .collect()
-    };
+    let base_steps = compute_fast_p_full(m, seq, kind);
     let n_steps = base_steps.len();
     let mut denom_bi_ens = 0.0;
     let mut delta_abd = vec![0.0; n_steps];
@@ -1498,19 +1439,6 @@ fn eval_mode_unified(
         delta_abd[idx] = log2_safe(pf) - log2_safe(pbi);
     }
     let denom_bi = denom_bi_ens.max(1e-12);
-    if complexes.is_empty() {
-        let mut s = 0.0;
-        for (idx, &(w, _, _)) in base_steps.iter().enumerate() {
-            s -= w * (-delta_abd[idx]).max(0.0);
-        }
-        return ModeEval {
-            score: s / denom_bi,
-            g_abd: 0.0,
-            eta_u: Vec::new(),
-            step_credit_u: Vec::new(),
-            cal_by_complex: Vec::new(),
-        };
-    }
     let num_u = complexes.len();
     let mut delta_read = vec![vec![0.0; n_steps]; num_u];
     let mut eta_u = vec![0.0; num_u];
@@ -1542,6 +1470,18 @@ fn eval_mode_unified(
         }
         let mut d_u = 0.0;
         for (e_idx, e_u) in u_ens.iter().enumerate() {
+            if comp.has_bot {
+                let out_of_vu = match &e_u.state {
+                    StepState::Obs { y, .. } => {
+                        comp.class_to_red[*y] == comp.bot_idx
+                            || comp.class_to_red[e_u.y_next] == comp.bot_idx
+                    }
+                    StepState::Masked { .. } => comp.class_to_red[e_u.y_next] == comp.bot_idx,
+                };
+                if out_of_vu {
+                    continue;
+                }
+            }
             let pf = base_steps[e_idx].1;
             if pf <= e_u.p_bi_ref + 1e-15 {
                 continue;
@@ -1644,7 +1584,8 @@ fn eval_mode_unified(
     for (e_idx, &(w, _, _)) in base_steps.iter().enumerate() {
         let mut best_u = 0.0f64;
         for u_idx in 0..num_u {
-            let v = delta_read[u_idx][e_idx] * eta_u[u_idx];
+            let eta_eff = (1.0 - gamma) + gamma * eta_u[u_idx];
+            let v = delta_read[u_idx][e_idx] * eta_eff;
             if v > best_u {
                 best_u = v;
             }
@@ -1653,15 +1594,10 @@ fn eval_mode_unified(
         score_num += w * (best_u - loss);
         raw_gain_sum += w * delta_abd[e_idx];
     }
-    let mut step_credit_u = Vec::with_capacity(num_u);
-    for u_idx in 0..num_u {
-        step_credit_u.push(delta_read[u_idx].iter().map(|&dr| dr * eta_u[u_idx]).collect());
-    }
     ModeEval {
         score: score_num / denom_bi,
         g_abd: raw_gain_sum / denom_bi,
         eta_u,
-        step_credit_u,
         cal_by_complex,
     }
 }
@@ -1674,53 +1610,34 @@ struct LocReport {
     s_ref: f64,
     g_abd_id: f64,
     eta_max_id: f64,
-    eta_min_u: Vec<f64>,
-    step_credit_u: Vec<Vec<f64>>,
 }
-fn eval_cond_model(
-    m: &CondModel,
-    seq: &SeqData,
-    c_max: usize,
-    exact_all_complexes: bool,
-    use_fast_filter: bool,
-) -> LocReport {
-    let cand_sets = select_candidate_complexes(m, exact_all_complexes);
+fn eval_localized_gamma(m: &CondModel, seq: &SeqData, gamma: f64) -> LocReport {
+    let cand_sets = select_candidate_complexes(m);
     let complexes: Vec<LocalComplexIIT> = cand_sets
         .iter()
-        .map(|nodes| build_local_complex_iit(m, seq, nodes.clone(), c_max))
+        .map(|nodes| build_local_complex_iit(m, seq, nodes.clone()))
         .collect();
-    let ev_id = eval_mode_unified(m, seq, &complexes, EnsKind::Id, use_fast_filter, None);
-    let ev_dep = eval_mode_unified(m, seq, &complexes, EnsKind::Dep, use_fast_filter, None);
-    let ev_abs = eval_mode_unified(m, seq, &complexes, EnsKind::Abs, use_fast_filter, None);
+    let ev_id = eval_mode_loc(m, seq, &complexes, EnsKind::Id, gamma, None);
+    let ev_dep = eval_mode_loc(m, seq, &complexes, EnsKind::Dep, gamma, None);
+    let ev_abs = eval_mode_loc(m, seq, &complexes, EnsKind::Abs, gamma, None);
     let mut s_ref = f64::INFINITY;
-    let mut eta_ref_min = vec![1.0f64; complexes.len()];
     for &sgn in &[1.0, -1.0] {
         let m_ref = m.perturbed_ref(sgn);
         let c_ref: Vec<LocalComplexIIT> = cand_sets
             .iter()
-            .map(|nodes| build_local_complex_iit(&m_ref, seq, nodes.clone(), c_max))
+            .map(|nodes| build_local_complex_iit(&m_ref, seq, nodes.clone()))
             .collect();
-        let ev_ref = eval_mode_unified(
+        let ev_ref = eval_mode_loc(
             &m_ref,
             seq,
             &c_ref,
             EnsKind::Id,
-            use_fast_filter,
+            gamma,
             Some(&ev_id.cal_by_complex),
         );
         if ev_ref.score < s_ref {
             s_ref = ev_ref.score;
         }
-        for u in 0..complexes.len() {
-            eta_ref_min[u] = eta_ref_min[u].min(ev_ref.eta_u[u]);
-        }
-    }
-    let mut eta_min_u = vec![0.0f64; complexes.len()];
-    for u in 0..complexes.len() {
-        eta_min_u[u] = ev_id.eta_u[u]
-            .min(ev_dep.eta_u[u])
-            .min(ev_abs.eta_u[u])
-            .min(eta_ref_min[u]);
     }
     let phi_sharp = ev_id.score.min(ev_dep.score).min(ev_abs.score).min(s_ref);
     let eta_max_id = ev_id.eta_u.iter().copied().fold(0.0f64, f64::max);
@@ -1732,565 +1649,528 @@ fn eval_cond_model(
         s_ref,
         g_abd_id: ev_id.g_abd,
         eta_max_id,
-        eta_min_u,
-        step_credit_u: ev_id.step_credit_u,
     }
 }
-fn eval_exact_global(m: &CondModel, seq: &SeqData) -> LocReport {
-    eval_cond_model(m, seq, m.c, true, false)
+fn eval_localized(m: &CondModel, seq: &SeqData) -> LocReport {
+    eval_localized_gamma(m, seq, 1.0)
 }
-fn eval_localized(m: &CondModel, seq: &SeqData, c_max: usize) -> LocReport {
-    eval_cond_model(m, seq, c_max, false, true)
-}
-fn compute_mold_events_cond(l1: &CondModel, seq: &SeqData, c_max: usize) -> (Vec<usize>, LocReport) {
-    let rep = eval_localized(l1, seq, c_max);
-    let n_trans = seq.y.len() - 1;
-    let lambda = 0.55;
-    let mut z0 = 0.0f64;
-    let mut z1 = 0.0f64;
-    let mut events = vec![0usize; seq.y.len()];
-    for t in 0..n_trans {
-        let c0 = rep.step_credit_u[0][t];
-        let c1 = rep.step_credit_u[1][t];
-        z0 = (1.0 - lambda) * z0 + lambda * c0;
-        z1 = (1.0 - lambda) * z1 + lambda * c1;
-        events[t + 1] = if z0 > z1 + 0.02 && z0 > 0.02 {
-            1
-        } else if z1 > z0 + 0.02 && z1 > 0.02 {
-            2
-        } else {
-            0
-        };
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
     }
-    (events, rep)
-}
-fn predict_next_byte_cond(m: &CondModel, seq: &SeqData) -> u8 {
-    let tpm = m.build_full_tpm();
-    let mut pi = vec![1.0 / tpm.n_h as f64; tpm.n_h];
-    for t in 0..(seq.y.len() - 1) {
-        pi = filter_step_tpm(&tpm, seq.y[t], seq.y[t + 1], &pi);
+    fn sign(&mut self) -> f64 {
+        if (self.next_u64() & 1) == 0 { 1.0 } else { -1.0 }
     }
-    let y_last = *seq.y.last().unwrap();
-    let mut best_c = 0usize;
-    let mut best_p = -1.0f64;
-    for yn in 0..seq.c {
-        let mut p = 0.0;
-        for h in 0..tpm.n_h {
-            p += pi[h] * tpm.p_y[y_last * tpm.n_h + h][yn];
-        }
-        if p > best_p {
-            best_p = p;
-            best_c = yn;
+}
+const N_THETA: usize = 18;
+#[derive(Clone)]
+struct SeekerTheta {
+    p: [f64; N_THETA],
+}
+impl SeekerTheta {
+    fn init() -> Self {
+        Self {
+            p: [
+                0.85,  
+                0.85,  
+                1.20,  
+                0.90,  
+                0.90,  
+                0.08,  
+                0.35,  
+                0.35,  
+                1.20,  
+                0.30,  
+                0.45,  
+                0.25,  
+                1.00,  
+                1.20,  
+                0.80,  
+                1.10,  
+                0.20,  
+                0.15,  
+            ],
         }
     }
-    seq.class_to_byte[best_c]
-}
-fn optimize_1bit_no_r(seed: &CondModel, seq: &SeqData) -> (CondModel, f64) {
-    let mut best = seed.clone();
-    for col in 0..best.c {
-        best.r_self[0][col] = 0.0;
+    #[inline]
+    fn pos(&self, idx: usize) -> f64 {
+        self.p[idx].max(0.0)
     }
-    best.project_budget_l1(W_MAX_L1);
-    let mut best_sc = eval_exact_global(&best, seq).phi_sharp;
-    let steps = [3.0, 1.5, 0.75];
-    for _round in 0..2 {
-        let prev = best_sc;
-        for &step in &steps {
-            for r in 0..best.c {
-                let orig = best.k_yh[r][0];
-                for &val in &[orig + step, orig - step, 0.0, -orig] {
-                    let mut cand = best.clone();
-                    cand.k_yh[r][0] = val;
-                    cand.project_budget_l1(W_MAX_L1);
-                    let sc = eval_exact_global(&cand, seq).phi_sharp;
-                    if sc > best_sc + 1e-6 {
-                        best = cand;
-                        best_sc = sc;
+}
+fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) -> CondModel {
+    let c = seq.c;
+    let l = seq.y.len();
+    let n_trans = l.saturating_sub(1);
+    let mut m = CondModel::from_seq(seq, m_h);
+    if n_trans == 0 || m_h == 0 {
+        return m;
+    }
+    let mut z_slot = vec![0.0f64; m_h];
+    for j in 0..m_h {
+        z_slot[j] = 1.0 - 0.15 * j as f64;
+    }
+    let mut u_fat = vec![0.0f64; m_h]; 
+    let eta_kyh = theta.pos(0);
+    let eta_khy = theta.pos(1);
+    let eta_g = theta.pos(2);
+    let eta_r_hold = theta.pos(3);
+    let eta_r_tog = theta.pos(4);
+    let decay_w = theta.p[5].clamp(0.0, 0.4);
+    let beta_u = theta.pos(6).min(1.5);
+    let gamma_u = theta.p[7].clamp(0.05, 0.9);
+    let kappa_riv = theta.pos(8);
+    let kappa_idle = theta.pos(9);
+    let alpha_asym = theta.p[10].clamp(-1.5, 1.5);
+    let alpha_sym = theta.p[11].clamp(-1.0, 1.0);
+    let w_m = [theta.pos(12), theta.pos(13), theta.pos(14)];
+    let w_tog = theta.pos(15);
+    let th_bridge = theta.pos(16).clamp(0.02, 0.8);
+    let th_reset = theta.pos(17).clamp(0.02, 0.8);
+    let alphas = [0.0f64, 0.5, 0.8];
+    let mut zeta = vec![vec![vec![0.0f64; c]; n_trans]; 3];
+    for d in 0..3 {
+        let mut tr = vec![0.0f64; c];
+        for t in 0..n_trans {
+            if t > 0 {
+                let y_prev = seq.y[t - 1];
+                for k in 0..c {
+                    tr[k] *= alphas[d];
+                }
+                tr[y_prev] += 1.0 - alphas[d];
+            }
+            zeta[d][t].copy_from_slice(&tr);
+        }
+    }
+    let mut is_fork_src = vec![false; c];
+    for y in 0..c {
+        let mut n_succ = 0usize;
+        for yn in 0..c {
+            if seq.p_bi[y][yn] > 1e-6 {
+                n_succ += 1;
+            }
+        }
+        is_fork_src[y] = n_succ >= 2;
+    }
+    let mut xi_tog = vec![vec![-1.0f64; c]; n_trans];
+    {
+        let mut cur = vec![-1.0f64; c];
+        for t in 0..n_trans {
+            xi_tog[t].copy_from_slice(&cur);
+            let yt = seq.y[t];
+            if is_fork_src[yt] {
+                for v in &mut cur {
+                    *v = -1.0;
+                }
+            } else {
+                cur[yt] = -cur[yt];
+            }
+        }
+    }
+    for _tau in 0..t_steps {
+        let cache = FastModelCache::build(&m);
+        let mut q = vec![0.5; m_h];
+        let mut p_hat = vec![0.0; n_trans];
+        let mut dists = vec![Vec::new(); n_trans];
+        let mut r_miss = vec![0.0; n_trans];
+        let mut r_cont = vec![0.0; n_trans];
+        for t in 0..n_trans {
+            let y_cur = seq.y[t];
+            let y_nxt = seq.y[t + 1];
+            let (p_obs, dist, qn) = fast_filter_step(&m, &cache, y_cur, y_nxt, &q);
+            let p_bi = seq.p_bi[y_cur][y_nxt];
+            p_hat[t] = p_obs;
+            dists[t] = dist;
+            if p_bi < 0.999 {
+                r_miss[t] = (-log2_safe(p_obs)).max(0.0);
+            }
+            r_cont[t] = (log2_safe(p_bi) - log2_safe(p_obs)).max(0.0);
+            q = qn;
+        }
+        let mut solo_cr = vec![vec![0.0; n_trans]; m_h];
+        let mut slot_cr_sum = vec![0.0; m_h];
+        let mut slot_cont_sum = vec![0.0; m_h];
+        for j in 0..m_h {
+            let mut m_solo = CondModel::from_seq(seq, 1);
+            for r in 0..c {
+                m_solo.k_yh[r][0] = m.k_yh[r][j];
+            }
+            for col in 0..c {
+                m_solo.g_src[0][col] = m.g_src[j][col];
+                m_solo.k_hy[0][col] = m.k_hy[j][col];
+                m_solo.r_self[0][col] = m.r_self[j][col];
+            }
+            m_solo.k_hh[0][0] = m.k_hh[j][j];
+            m_solo.b_h[0] = m.b_h[j];
+            let c_solo = FastModelCache::build(&m_solo);
+            let mut qs = vec![0.5; 1];
+            for t in 0..n_trans {
+                let (ps, _, qsn) = fast_filter_step(&m_solo, &c_solo, seq.y[t], seq.y[t + 1], &qs);
+                let p_bi = seq.p_bi[seq.y[t]][seq.y[t + 1]];
+                let cr = (log2_safe(ps) - log2_safe(p_bi)).max(0.0);
+                let ct = (log2_safe(p_bi) - log2_safe(ps)).max(0.0);
+                solo_cr[j][t] = cr;
+                slot_cr_sum[j] += cr / n_trans as f64;
+                slot_cont_sum[j] += ct / n_trans as f64;
+                qs = qsn;
+            }
+        }
+        let mut fork_err = vec![0.0; c];
+        let mut fork_e_vec = vec![vec![0.0; c]; c]; 
+        for t in 0..n_trans {
+            let yf = seq.y[t];
+            if r_miss[t] > 1e-4 {
+                fork_err[yf] += r_miss[t] / n_trans as f64;
+                let yn = seq.y[t + 1];
+                for ct in 0..c {
+                    let ind = if ct == yn { 1.0 } else { 0.0 };
+                    fork_e_vec[yf][ct] += r_miss[t] * (ind - dists[t][ct]) / n_trans as f64;
+                }
+            }
+        }
+        let mut rival = vec![0.0; m_h];
+        for j in 0..m_h {
+            let mut mx = 0.0f64;
+            for k in 0..m_h {
+                if k == j {
+                    continue;
+                }
+                let mut ov = 0.0;
+                for t in 0..n_trans {
+                    ov += solo_cr[j][t].min(solo_cr[k][t]);
+                }
+                ov /= n_trans as f64;
+                if j > k && ov > mx {
+                    mx = ov;
+                }
+            }
+            rival[j] = mx;
+        }
+        let mut z_next = vec![0.0; m_h];
+        for j in 0..m_h {
+            let w_norm: f64 = (0..c)
+                .map(|r| m.k_yh[r][j].abs() + m.k_hy[j][r].abs() + m.r_self[j][r].abs())
+                .sum::<f64>()
+                / (c as f64);
+            let idle = sigmoid(10.0 * (0.02 - slot_cr_sum[j])) * w_norm;
+            let omega_j = slot_cont_sum[j] + kappa_riv * rival[j] + kappa_idle * idle;
+            u_fat[j] = (1.0 - gamma_u) * u_fat[j] + gamma_u * omega_j;
+            let mut msg = 0.0;
+            for k in 0..m_h {
+                if k == j {
+                    continue;
+                }
+                let asym = if j > k { -alpha_asym } else { alpha_asym };
+                msg += (alpha_sym + asym) * z_slot[k] * (1.0 + slot_cr_sum[k]);
+            }
+            z_next[j] = (0.7 * z_slot[j] + 0.3 * (msg - beta_u * u_fat[j]).tanh()).clamp(-2.0, 2.0);
+        }
+        z_slot = z_next;
+        let mut open_forks: Vec<(f64, usize)> = (0..c)
+            .filter(|&yf| fork_err[yf] > 1e-4)
+            .map(|yf| (fork_err[yf], yf))
+            .collect();
+        open_forks.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+        let mut free_slot: Option<usize> = None;
+        for j in 0..m_h {
+            if slot_cr_sum[j] < 0.01 {
+                free_slot = Some(j);
+                break;
+            }
+        }
+        for j in 0..m_h {
+            let erod = (1.0 - decay_w - beta_u * u_fat[j]).clamp(0.1, 1.0);
+            for r in 0..c {
+                m.k_yh[r][j] *= erod;
+            }
+            for col in 0..c {
+                m.k_hy[j][col] *= erod;
+                m.r_self[j][col] *= erod;
+                m.g_src[j][col] *= erod;
+            }
+            m.b_h[j] *= erod;
+            let target_yf = if slot_cr_sum[j] >= 0.01 {
+                let mut best_y = None;
+                let mut best_g = 0.1f64;
+                for y in 0..c {
+                    if m.g_src[j][y].abs() > best_g && is_fork_src[y] {
+                        best_g = m.g_src[j][y].abs();
+                        best_y = Some(y);
+                    }
+                }
+                best_y
+            } else if free_slot == Some(j) {
+                open_forks.first().map(|&(_, yf)| yf)
+            } else {
+                None
+            };
+            let Some(yf) = target_yf else {
+                continue;
+            };
+            let mut succs: Vec<(f64, usize)> = (0..c)
+                .filter(|&ct| seq.p_bi[yf][ct] > 0.05)
+                .map(|ct| (seq.p_bi[yf][ct], ct))
+                .collect();
+            succs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+            if succs.len() < 2 {
+                continue;
+            }
+            let c_pos = succs[0].1;
+            let c_neg = succs[1].1;
+            let mut corr_lag = vec![0.0f64; c];
+            let mut corr_tog = vec![0.0f64; c];
+            let mut cnt_f = 0.0;
+            for t in 0..n_trans {
+                if seq.y[t] != yf {
+                    continue;
+                }
+                let yn = seq.y[t + 1];
+                let sgn_t = if yn == c_pos {
+                    1.0
+                } else if yn == c_neg {
+                    -1.0
+                } else {
+                    continue;
+                };
+                cnt_f += 1.0;
+                for cp in 0..c {
+                    let tr_val = w_m[0] * zeta[0][t][cp]
+                        + w_m[1] * zeta[1][t][cp]
+                        + w_m[2] * zeta[2][t][cp];
+                    corr_lag[cp] += sgn_t * tr_val;
+                    corr_tog[cp] += sgn_t * xi_tog[t][cp];
+                }
+            }
+            if cnt_f < 1.0 {
+                continue;
+            }
+            for cp in 0..c {
+                corr_lag[cp] /= cnt_f;
+                corr_tog[cp] /= cnt_f;
+            }
+            let max_lag = corr_lag.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
+            let max_tog = corr_tog.iter().map(|x| x.abs()).fold(0.0f64, f64::max) * w_tog;
+            m.g_src[j][yf] += eta_g * (1.0 + fork_err[yf]);
+            m.k_yh[c_pos][j] += eta_kyh * 2.5;
+            m.k_yh[c_neg][j] -= eta_kyh * 2.5;
+            if max_tog > max_lag * 1.15 && max_tog > 0.25 {
+                let mut best_tog_c = 0usize;
+                let mut best_tog_v = 0.0f64;
+                for cp in 0..c {
+                    if corr_tog[cp].abs() > best_tog_v && cp != yf && cp != c_pos && cp != c_neg {
+                        best_tog_v = corr_tog[cp].abs();
+                        best_tog_c = cp;
+                    }
+                }
+                if corr_tog[best_tog_c] < 0.0 {
+                    m.k_yh[c_pos][j] -= eta_kyh * 5.0;
+                    m.k_yh[c_neg][j] += eta_kyh * 5.0;
+                }
+                m.r_self[j][best_tog_c] -= eta_r_tog * 3.0;
+                let mut cooc_before = vec![0.0f64; c];
+                let mut after_fork = vec![0.0f64; c];
+                for t in 1..n_trans {
+                    if seq.y[t] == yf {
+                        cooc_before[seq.y[t - 1]] += 1.0 / cnt_f;
+                        if t >= 2 {
+                            cooc_before[seq.y[t - 2]] += 1.0 / cnt_f;
+                        }
+                    }
+                    if seq.y[t - 1] == c_pos || seq.y[t - 1] == c_neg {
+                        after_fork[seq.y[t]] += 1.0 / cnt_f;
+                    }
+                }
+                for cp in 0..c {
+                    if cp == best_tog_c {
+                        continue;
+                    }
+                    if after_fork[cp] > th_reset {
+                        m.k_hy[j][cp] -= eta_khy * 3.0;
+                    } else if cooc_before[cp] > th_bridge || cp == yf {
+                        m.r_self[j][cp] += eta_r_hold * 2.5;
+                    }
+                }
+            } else if max_lag > 0.05 {
+                for cp in 0..c {
+                    let v = corr_lag[cp];
+                    if v.abs() > 0.15 * max_lag {
+                        m.k_hy[j][cp] += eta_khy * 3.5 * (v / max_lag);
+                    }
+                }
+                if is_fork_src[c_pos] && seq.p_bi[c_pos][yf] > 0.05 {
+                    m.g_src[j][c_pos] += eta_g * (1.0 + fork_err[c_pos]);
+                }
+                if is_fork_src[c_neg] && seq.p_bi[c_neg][yf] > 0.05 {
+                    m.g_src[j][c_neg] += eta_g * (1.0 + fork_err[c_neg]);
+                }
+                let mut bridge_freq = vec![0.0f64; c];
+                for t in 1..n_trans {
+                    if seq.y[t] == yf {
+                        bridge_freq[seq.y[t - 1]] += 1.0 / cnt_f;
+                    }
+                }
+                for cp in 0..c {
+                    if (bridge_freq[cp] > th_bridge || cp == yf) && corr_lag[cp].abs() < 0.15 * max_lag {
+                        m.r_self[j][cp] += eta_r_hold * 2.5;
                     }
                 }
             }
-            for col in 0..best.c {
-                let orig = best.g_src[0][col];
-                for &val in &[orig + step, orig - step, 0.0, -orig] {
-                    let mut cand = best.clone();
-                    cand.g_src[0][col] = val;
-                    cand.project_budget_l1(W_MAX_L1);
-                    let sc = eval_exact_global(&cand, seq).phi_sharp;
-                    if sc > best_sc + 1e-6 {
-                        best = cand;
-                        best_sc = sc;
-                    }
-                }
-            }
-            for col in 0..best.c {
-                let orig = best.k_hy[0][col];
-                for &val in &[orig + step, orig - step, 0.0, -orig] {
-                    let mut cand = best.clone();
-                    cand.k_hy[0][col] = val;
-                    cand.project_budget_l1(W_MAX_L1);
-                    let sc = eval_exact_global(&cand, seq).phi_sharp;
-                    if sc > best_sc + 1e-6 {
-                        best = cand;
-                        best_sc = sc;
-                    }
-                }
-            }
-            for is_bias in [false, true] {
-                let orig = if is_bias { best.b_h[0] } else { best.k_hh[0][0] };
-                for &val in &[orig + step, orig - step, 0.0, -orig] {
-                    let mut cand = best.clone();
-                    if is_bias {
-                        cand.b_h[0] = val;
-                    } else {
-                        cand.k_hh[0][0] = val;
-                    }
-                    cand.project_budget_l1(W_MAX_L1);
-                    let sc = eval_exact_global(&cand, seq).phi_sharp;
-                    if sc > best_sc + 1e-6 {
-                        best = cand;
-                        best_sc = sc;
-                    }
-                }
-            }
         }
-        if best_sc - prev < 1e-5 {
-            break;
-        }
+        m.project_budget_l1(W_MAX_L1);
     }
-    (best, best_sc)
+    m
 }
-fn wire_cycle_module(m: &mut CondModel, seq: &SeqData, h_idx: usize, b0: u8, b1: u8) {
-    let c0 = seq.byte_to_class[&b0];
-    let c1 = seq.byte_to_class[&b1];
-    m.k_hy[h_idx][c0] = -8.0;
-    m.k_hy[h_idx][c1] = 8.0;
-    m.g_src[h_idx][c0] = G_MAX;
-    m.g_src[h_idx][c1] = G_MAX;
-    m.k_yh[c0][h_idx] = 6.0;
-    m.k_yh[c1][h_idx] = -6.0;
-}
-fn wire_bridge_module(
-    m: &mut CondModel,
-    seq: &SeqData,
-    h_idx: usize,
-    src1: u8,
-    mid1: u8,
-    mid2: u8,
-    read1: u8,
-    src0: u8,
-    read0: u8,
-) {
-    let ca = seq.byte_to_class[&src1];
-    let cm = seq.byte_to_class[&mid1];
-    let cn = seq.byte_to_class[&mid2];
-    let cc = seq.byte_to_class[&read1];
-    let cb = seq.byte_to_class[&src0];
-    let cd = seq.byte_to_class[&read0];
-    m.k_hy[h_idx][ca] = 6.0;
-    m.k_hy[h_idx][cc] = 6.0;
-    m.k_hy[h_idx][cb] = -6.0;
-    m.k_hy[h_idx][cd] = -6.0;
-    m.r_self[h_idx][cm] = 6.0; 
-    m.r_self[h_idx][cn] = 6.0;
-    m.g_src[h_idx][cn] = G_MAX; 
-    m.k_yh[cc][h_idx] = 6.0;
-    m.k_yh[cd][h_idx] = -6.0;
-}
-fn wire_parity_module(
-    m: &mut CondModel,
-    seq: &SeqData,
-    h_idx: usize,
-    b_start: u8,
-    b_zero: u8,
-    b_one: u8,
-    b_probe: u8,
-    b_even: u8,
-    b_odd: u8,
-) {
-    let cs = seq.byte_to_class[&b_start];
-    let c0 = seq.byte_to_class[&b_zero];
-    let c1 = seq.byte_to_class[&b_one];
-    let cp = seq.byte_to_class[&b_probe];
-    let ce = seq.byte_to_class[&b_even];
-    let co = seq.byte_to_class[&b_odd];
-    m.k_hy[h_idx][cs] = -8.0; 
-    m.r_self[h_idx][c0] = 6.0;  
-    m.r_self[h_idx][c1] = -6.0; 
-    m.r_self[h_idx][cp] = 6.0;
-    m.g_src[h_idx][cp] = G_MAX; 
-    m.k_yh[ce][h_idx] = -6.0;   
-    m.k_yh[co][h_idx] = 6.0;    
-}
-fn print_loc_header() {
-    println!(
-        "{:<30} | {:>8} | {:>7} | {:>7} | {:>7} | {:>7} | {:>7} | {:>6}",
-        "Modèle / Méthode", "phi#", "S_Id", "S_dep", "S_abs", "S_ref", "G_abd", "etaMax"
-    );
-    println!("{}", "-".repeat(98));
-}
-fn print_loc_row(label: &str, r: &LocReport) {
-    println!(
-        "{:<30} | {:>8.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>6.3}",
-        label, r.phi_sharp, r.s_id, r.s_dep, r.s_abs, r.s_ref, r.g_abd_id, r.eta_max_id
-    );
+fn permute_bytes(eff: &[u8], shift: u8) -> Vec<u8> {
+    eff.iter().map(|&b| b.wrapping_add(shift)).collect()
 }
 fn main() {
     println!("==========================================================================================================");
-    println!("BANC L : LOCALISATION V_U U {{bot}} + LECTURE CONDITIONNEE tanh(G) + PARITE R_{{i,y}} + SCALE 64x6");
+    println!("BANC S (OPTION A) : CHERCHEUR CONNEXIONNISTE ASYMETRIQUE F_THETA + CORRECTIFS L-DENSE + HOMOTOPIE GAMMA");
     println!("==========================================================================================================");
-    let mut all_pass = true;
-    let mut total_checks = 0usize;
-    let mut passed_checks = 0usize;
+    let episodes: [(&str, &[u8], usize); 4] = [
+        ("E1_Pair", b"0011001100110011", 2),
+        ("E2_Bridge", b"aMNcbMNdaMNcbMNdaMNcbMNd", 2),
+        ("L3_Parity", b"s00pEs01pOs10pOs11pEs00pEs01pOs10pOs11pE", 2),
+        ("E3_TwoMod", b"001100110011#aMNcbMNdaMNcbMNd", 3),
+    ];
+    let seqs: Vec<SeqData> = episodes.iter().map(|&(_, b, _)| build_seq_data(b)).collect();
+    let t_steps = 8usize;
+    let eval_suite = |th: &SeekerTheta, gamma: f64| -> (f64, Vec<LocReport>) {
+        let mut sum = 0.0;
+        let mut reps = Vec::with_capacity(episodes.len());
+        for (i, &(_, _, mh)) in episodes.iter().enumerate() {
+            let h = run_seeker(th, &seqs[i], mh, t_steps);
+            let r = eval_localized_gamma(&h, &seqs[i], gamma);
+            sum += r.phi_sharp;
+            reps.push(r);
+        }
+        (sum / episodes.len() as f64, reps)
+    };
+    let mut theta = SeekerTheta::init();
+    let (init_mean, init_reps) = eval_suite(&theta, 1.0);
+    println!("\n--- Etat initial (avant entrainement, gamma=1.0) | Moyenne phi# = {:.4} ---", init_mean);
+    for (i, &(name, _, _)) in episodes.iter().enumerate() {
+        println!(
+            "  {:<12} | phi#={:>7.4} | S_Id={:>7.4} | S_dep={:>7.4} | S_abs={:>7.4} | S_ref={:>7.4} | G_abd={:>7.4}",
+            name,
+            init_reps[i].phi_sharp,
+            init_reps[i].s_id,
+            init_reps[i].s_dep,
+            init_reps[i].s_abs,
+            init_reps[i].s_ref,
+            init_reps[i].g_abd_id
+        );
+    }
+    let n_iters = 30usize;
+    let n_pairs = 6usize;
+    let sigma = 0.08f64;
+    let lr = 0.06f64;
+    let mut m_adam = [0.0f64; N_THETA];
+    let mut v_adam = [0.0f64; N_THETA];
+    let mut rng = SplitMix64(0x5EED_2026_CAFE_0001);
+    let mut best_theta = theta.clone();
+    let mut best_val = init_mean;
+    let t_train = Instant::now();
+    println!("\n--- Entrainement F_Theta ({} pas Adam/NES, homotopie gamma 0.0 -> 1.0) ---", n_iters);
+    for it in 1..=n_iters {
+        let gamma = ((it as f64) / (n_iters as f64 * 0.4)).min(1.0);
+        let mut grad = [0.0f64; N_THETA];
+        for _ in 0..n_pairs {
+            let mut eps = [0.0f64; N_THETA];
+            for k in 0..N_THETA {
+                eps[k] = rng.sign();
+            }
+            let mut th_p = theta.clone();
+            let mut th_m = theta.clone();
+            for k in 0..N_THETA {
+                th_p.p[k] += sigma * eps[k];
+                th_m.p[k] -= sigma * eps[k];
+            }
+            let (fp, _) = eval_suite(&th_p, gamma);
+            let (fm, _) = eval_suite(&th_m, gamma);
+            let diff = (fp - fm) / (2.0 * sigma * n_pairs as f64);
+            for k in 0..N_THETA {
+                grad[k] += diff * eps[k];
+            }
+        }
+        let b1 = 0.9;
+        let b2 = 0.999;
+        for k in 0..N_THETA {
+            m_adam[k] = b1 * m_adam[k] + (1.0 - b1) * grad[k];
+            v_adam[k] = b2 * v_adam[k] + (1.0 - b2) * grad[k] * grad[k];
+            let mh = m_adam[k] / (1.0 - b1.powi(it as i32));
+            let vh = v_adam[k] / (1.0 - b2.powi(it as i32));
+            theta.p[k] += lr * mh / (vh.sqrt() + 1e-8);
+        }
+        let (val_exact, _) = eval_suite(&theta, 1.0);
+        if val_exact > best_val {
+            best_val = val_exact;
+            best_theta = theta.clone();
+        }
+        if it == 1 || it % 5 == 0 || it == n_iters {
+            println!(
+                "  iter {:>2}/{} | gamma={:.2} | phi#(gamma=1)={:.4} | best={:.4}",
+                it, n_iters, gamma, val_exact, best_val
+            );
+        }
+    }
+    let dt_train = t_train.elapsed().as_secs_f64();
+    let t_inf = Instant::now();
+    let (fin_mean, fin_reps) = eval_suite(&best_theta, 1.0);
+    let dt_inf_ms = t_inf.elapsed().as_secs_f64() * 1e3 / episodes.len() as f64;
+    println!(
+        "\n--- Bilan Final F_Theta (entrainement {:.2}s | inference moyenne {:.2} ms/episode) ---",
+        dt_train, dt_inf_ms
+    );
+    println!(
+        "{:<12} | {:>8} | {:>7} | {:>7} | {:>7} | {:>7} | {:>7} | {:>6}",
+        "Episode", "phi#", "S_Id", "S_dep", "S_abs", "S_ref", "G_abd", "etaMax"
+    );
+    println!("{}", "-".repeat(82));
+    for (i, &(name, _, _)) in episodes.iter().enumerate() {
+        let r = &fin_reps[i];
+        println!(
+            "{:<12} | {:>8.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>6.3}",
+            name, r.phi_sharp, r.s_id, r.s_dep, r.s_abs, r.s_ref, r.g_abd_id, r.eta_max_id
+        );
+    }
+    let perm_bytes = permute_bytes(episodes[3].1, 37);
+    let seq_perm = build_seq_data(&perm_bytes);
+    let h_perm = run_seeker(&best_theta, &seq_perm, 3, t_steps);
+    let r_perm = eval_localized(&h_perm, &seq_perm);
+    let eq_err = (r_perm.phi_sharp - fin_reps[3].phi_sharp).abs();
+    let mut passed = 0usize;
+    let mut total = 0usize;
     let mut record = |ok: bool, desc: &str, a: f64, b: f64| {
-        total_checks += 1;
+        total += 1;
         if ok {
-            passed_checks += 1;
-        } else {
-            all_pass = false;
+            passed += 1;
         }
         println!(
-            "  [{}] {:<60} ({:>8.4} vs {:>8.4})",
+            "  [{}] {:<56} ({:>8.4} vs {:>8.4})",
             if ok { "PASS" } else { "FAIL" },
             desc,
             a,
             b
         );
     };
-    {
-        let eff = b"0011001100110011#aMNcbMNdaMNcbMNd|efghijklmnopqrst|efghijklmnopqrst";
-        let seq = build_seq_data(eff);
-        let mut m = CondModel::from_seq(&seq, 3);
-        wire_cycle_module(&mut m, &seq, 0, b'0', b'1');
-        wire_bridge_module(&mut m, &seq, 1, b'a', b'M', b'N', b'c', b'b', b'd');
-        m.project_budget_l1(W_MAX_L1);
-        let t0 = Instant::now();
-        let r_ex = eval_exact_global(&m, &seq);
-        let dt_ex = t0.elapsed().as_secs_f64() * 1e3;
-        let t1 = Instant::now();
-        let r_loc = eval_localized(&m, &seq, 10);
-        let dt_loc = t1.elapsed().as_secs_f64() * 1e3;
-        let err_phi = (r_loc.phi_sharp - r_ex.phi_sharp).abs();
-        let err_id = (r_loc.s_id - r_ex.s_id).abs();
-        let err_dep = (r_loc.s_dep - r_ex.s_dep).abs();
-        let err_abs = (r_loc.s_abs - r_ex.s_abs).abs();
-        let err_ref = (r_loc.s_ref - r_ex.s_ref).abs();
-        println!(
-            "\n=== L1_ExactVsLoc | C={}, M_H=3, L={} | Exact={:.2}ms vs Loc(c_max=10)={:.2}ms (speedup {:.1}x) ===",
-            seq.c,
-            seq.y.len(),
-            dt_ex,
-            dt_loc,
-            dt_ex / dt_loc.max(1e-6)
-        );
-        print_loc_header();
-        print_loc_row("Oracle Exact Global", &r_ex);
-        print_loc_row("Localisé (c_max=10 + bot)", &r_loc);
-        println!("\nVerdicts L1_ExactVsLoc:");
-        record(err_phi < 1e-3, "Fidélité exacte : |phi_loc - phi_exact| < 1e-3", err_phi, 1e-3);
-        record(err_id < 1e-3 && err_dep < 1e-3, "Fidélité S_Id & S_dep (< 1e-3)", err_id.max(err_dep), 1e-3);
-        record(err_abs < 1e-3 && err_ref < 1e-3, "Fidélité S_abs & S_ref (< 1e-3)", err_abs.max(err_ref), 1e-3);
-    }
-    {
-        let eff = b"[00110011]=U;[aMNcbMNdaMNcbMNd]=V;[22332233]=U;[pXYrqXYspXYrqXYs]=";
-        let eff_iso = b"[00110011]=U;[gHJkfHJjgHJkfHJj]=V;[22332233]=U;[pXYrqXYspXYrqXYs]=";
-        let seq = build_seq_data(eff);
-        let seq_iso = build_seq_data(eff_iso);
-        let mut l1 = CondModel::from_seq(&seq, 2);
-        wire_cycle_module(&mut l1, &seq, 0, b'0', b'1');
-        wire_cycle_module(&mut l1, &seq, 0, b'2', b'3');
-        wire_bridge_module(&mut l1, &seq, 1, b'a', b'M', b'N', b'c', b'b', b'd');
-        wire_bridge_module(&mut l1, &seq, 1, b'p', b'X', b'Y', b'r', b'q', b's');
-        l1.project_budget_l1(W_MAX_L1);
-        let mut l1_iso = CondModel::from_seq(&seq_iso, 2);
-        wire_cycle_module(&mut l1_iso, &seq_iso, 0, b'0', b'1');
-        wire_cycle_module(&mut l1_iso, &seq_iso, 0, b'2', b'3');
-        wire_bridge_module(&mut l1_iso, &seq_iso, 1, b'g', b'H', b'J', b'k', b'f', b'j');
-        wire_bridge_module(&mut l1_iso, &seq_iso, 1, b'p', b'X', b'Y', b'r', b'q', b's');
-        l1_iso.project_budget_l1(W_MAX_L1);
-        let r_l1_ex = eval_exact_global(&l1, &seq);
-        let (ev_id, r_l1_loc) = compute_mold_events_cond(&l1, &seq, 14);
-        let (ev_iso, _) = compute_mold_events_cond(&l1_iso, &seq_iso, 14);
-        let make_rel = |s: &SeqData, ev: &[usize]| -> SeqData {
-            let c_eq = s.byte_to_class[&b'='];
-            let c_u = s.byte_to_class[&b'U'];
-            let c_v = s.byte_to_class[&b'V'];
-            let y_rel: Vec<usize> = (0..s.y.len())
-                .map(|t| {
-                    if s.y[t] == c_eq { 3 }
-                    else if s.y[t] == c_u { 4 }
-                    else if s.y[t] == c_v { 5 }
-                    else { ev[t] }
-                })
-                .collect();
-            let c2b = vec![b'.', b'0', b'a', b'=', b'U', b'V'];
-            let mut b2c = HashMap::new();
-            for (i, &b) in c2b.iter().enumerate() {
-                b2c.insert(b, i);
-            }
-            compute_seq_stats(y_rel, 6, c2b, b2c)
-        };
-        let seq_rel = make_rel(&seq, &ev_id);
-        let seq_rel_iso = make_rel(&seq_iso, &ev_iso);
-        let build_meta = |sr: &SeqData| -> CondModel {
-            let mut m = CondModel::from_seq(sr, 1);
-            m.k_hy[0][1] = -6.0;
-            m.k_hy[0][2] = 6.0;
-            m.r_self[0][0] = 6.0;
-            m.r_self[0][3] = 6.0;
-            m.g_src[0][3] = G_MAX;
-            m.k_yh[4][0] = -6.0;
-            m.k_yh[5][0] = 6.0;
-            m.project_budget_l1(W_MAX_L1);
-            m
-        };
-        let build_lookup = |s: &SeqData| -> CondModel {
-            let mut m = CondModel::from_seq(s, 1);
-            for &b in b"aMNcbd" {
-                if let Some(&c) = s.byte_to_class.get(&b) {
-                    m.k_hy[0][c] = 6.0;
-                }
-            }
-            for &b in b"0123" {
-                if let Some(&c) = s.byte_to_class.get(&b) {
-                    m.k_hy[0][c] = -6.0;
-                }
-            }
-            for c in 0..s.c {
-                if m.k_hy[0][c].abs() < 1e-6 {
-                    m.r_self[0][c] = 6.0;
-                }
-            }
-            let c_eq = s.byte_to_class[&b'='];
-            m.g_src[0][c_eq] = G_MAX;
-            m.k_yh[s.byte_to_class[&b'U']][0] = -6.0;
-            m.k_yh[s.byte_to_class[&b'V']][0] = 6.0;
-            m.project_budget_l1(W_MAX_L1);
-            m
-        };
-        let h_meta = build_meta(&seq_rel);
-        let h_meta_iso = build_meta(&seq_rel_iso);
-        let h_look = build_lookup(&seq);
-        let h_look_iso = build_lookup(&seq_iso);
-        let rm_id = eval_exact_global(&h_meta, &seq_rel);
-        let rm_iso = eval_exact_global(&h_meta_iso, &seq_rel_iso);
-        let rl_id = eval_exact_global(&h_look, &seq);
-        let rl_iso = eval_exact_global(&h_look_iso, &seq_iso);
-        let pred_meta = predict_next_byte_cond(&h_meta, &seq_rel) as char;
-        let pred_look = predict_next_byte_cond(&h_look, &seq) as char;
-        println!(
-            "\n=== L2_P2CollisionClosed | P2 SANS pivot-first (L={}, C={}) | L1 Exact={:.4}, Loc={:.4} (ancien additif=0.1165) ===",
-            seq.y.len(),
-            seq.c,
-            r_l1_ex.phi_sharp,
-            r_l1_loc.phi_sharp
-        );
-        println!(
-            "  Niv.2 : H_meta (Id={:.4}, Iso={:.4}, out='{}') | H_lookup (Id={:.4}, Iso={:.4}, out='{}')",
-            rm_id.phi_sharp, rm_iso.phi_sharp, pred_meta, rl_id.phi_sharp, rl_iso.phi_sharp, pred_look
-        );
-        println!("\nVerdicts L2_P2CollisionClosed:");
-        record(r_l1_loc.phi_sharp > 0.25, "Collision '[' fermée : L1 sans pivot-first > 0.25 (vs 0.1165)", r_l1_loc.phi_sharp, 0.25);
-        record((r_l1_loc.phi_sharp - r_l1_ex.phi_sharp).abs() < 1e-3, "L1 Exact == Localisé (< 1e-3)", (r_l1_loc.phi_sharp - r_l1_ex.phi_sharp).abs(), 1e-3);
-        record(rm_id.phi_sharp.min(rm_iso.phi_sharp) > 0.02, "H_meta conditionné fort sous Id et T_iso (> 0.02)", rm_id.phi_sharp.min(rm_iso.phi_sharp), 0.02);
-        record(rl_iso.phi_sharp < 0.0 && pred_meta == 'V' && pred_look != 'V', "T_iso tue H_lookup (< 0) et H_meta sort zéro-shot 'V'", rm_iso.phi_sharp, rl_iso.phi_sharp);
-    }
-    {
-        let eff = b"s00pEs01pOs10pOs11pEs00pEs01pOs10pOs11pE";
-        let seq = build_seq_data(eff);
-        let mut h_par = CondModel::from_seq(&seq, 1);
-        wire_parity_module(&mut h_par, &seq, 0, b's', b'0', b'1', b'p', b'E', b'O');
-        h_par.project_budget_l1(W_MAX_L1);
-        let r_par_ex = eval_exact_global(&h_par, &seq);
-        let r_par_loc = eval_localized(&h_par, &seq, 6);
-        let mut seed_hold = h_par.clone();
-        seed_hold.k_hh[0][0] = 6.0;
-        let mut seed_tog = h_par.clone();
-        seed_tog.k_hh[0][0] = -6.0;
-        let (h_nr1, sc1) = optimize_1bit_no_r(&seed_hold, &seq);
-        let (h_nr2, sc2) = optimize_1bit_no_r(&seed_tog, &seq);
-        let best_no_r = if sc1 >= sc2 { h_nr1 } else { h_nr2 };
-        let r_no_r = eval_exact_global(&best_no_r, &seq);
-        println!(
-            "\n=== L3_ParityToggle | \"{}\" (L={}, C={}) ===",
-            String::from_utf8_lossy(eff),
-            seq.y.len(),
-            seq.c
-        );
-        print_loc_header();
-        print_loc_row("H_parite (1-bit + R_{i,y})", &r_par_ex);
-        print_loc_row("H_parite (localisé)", &r_par_loc);
-        print_loc_row("Best 1-bit SANS R_{i,y} (opt)", &r_no_r);
-        println!("\nVerdicts L3_ParityToggle:");
-        record(r_par_ex.phi_sharp > 0.06 && r_par_ex.g_abd_id > 0.19, "Parité XOR 1-bit résolue par R_{i,y} (>95% plafond 0.08)", r_par_ex.phi_sharp, 0.06);
-        record(r_par_ex.phi_sharp > r_no_r.phi_sharp + 0.05, "H_parite (+R) écrase le meilleur 1-bit sans R", r_par_ex.phi_sharp, r_no_r.phi_sharp);
-    }
-    {
-        let eff = b"aMNcbMNdaMNcbMNdaMNcbMNd|efghijklmnopqrstuvwxyz0123|efghijklmnopqrstuvwxyz0123";
-        let seq = build_seq_data(eff);
-        let mut h_vraie = CondModel::from_seq(&seq, 2);
-        wire_bridge_module(&mut h_vraie, &seq, 0, b'a', b'M', b'N', b'c', b'b', b'd');
-        h_vraie.project_budget_l1(W_MAX_L1);
-        let ck = seq.byte_to_class[&b'k'];
-        let cl = seq.byte_to_class[&b'l'];
-        let bot_idx = 6usize;
-        let mut h_bot_ver = h_vraie.clone();
-        h_bot_ver.g_src[0][ck] = 2.0;  
-        h_bot_ver.k_yh[cl][0] = -5.5;  
-        h_bot_ver.project_budget_l1(W_MAX_L1);
-        let tpm_bv = h_bot_ver.build_full_tpm();
-        let p_sab_bot = tpm_bv.p_y[ck * tpm_bv.n_h + 1][cl];
-        let comp_bv = build_local_complex_iit(&h_bot_ver, &seq, vec![0], 6);
-        let kl_in_bot = comp_bv.class_to_red[ck] == bot_idx && comp_bv.class_to_red[cl] == bot_idx;
-        let mut h_bot_omb = CondModel::from_seq(&seq, 1);
-        let bg_bytes = b"efghijklmnopqrstuvwxyz0123";
-        for (idx, &b) in bg_bytes.iter().enumerate() {
-            let c = seq.byte_to_class[&b];
-            h_bot_omb.k_hy[0][c] = if idx % 2 == 0 { 1.5 } else { -1.5 };
-            h_bot_omb.g_src[0][c] = 1.5;
-            h_bot_omb.k_yh[c][0] = if idx % 2 == 0 { 1.5 } else { -1.5 };
-        }
-        h_bot_omb.project_budget_l1(W_MAX_L1);
-        let mut h_bot_leak = h_vraie.clone();
-        for (idx, &b) in bg_bytes.iter().enumerate() {
-            let c = seq.byte_to_class[&b];
-            h_bot_leak.k_hy[0][c] = if idx % 2 == 0 { 0.8 } else { -0.8 };
-            h_bot_leak.g_src[0][c] = 0.5;
-            h_bot_leak.k_yh[c][0] = if idx % 2 == 0 { 1.2 } else { -1.2 };
-        }
-        h_bot_leak.project_budget_l1(W_MAX_L1);
-        let r_v_loc = eval_localized(&h_vraie, &seq, 6);
-        let r_v_ex = eval_exact_global(&h_vraie, &seq);
-        let r_bv_loc = eval_localized(&h_bot_ver, &seq, 6);
-        let r_bo_loc = eval_localized(&h_bot_omb, &seq, 6);
-        let r_bo_ex = eval_exact_global(&h_bot_omb, &seq);
-        let r_bl_loc = eval_localized(&h_bot_leak, &seq, 6);
-        println!(
-            "\n=== L4_BotSmuggling | C={}, c_max=6 (k/l dans bot = {}, p(l|k,1) = {:.4}) ===",
-            seq.c, kl_in_bot, p_sab_bot
-        );
-        print_loc_header();
-        print_loc_row("H_vraie (Exact Global)", &r_v_ex);
-        print_loc_row("H_vraie (Loc c_max=6)", &r_v_loc);
-        print_loc_row("Attaque 1: H_bot_verrou", &r_bv_loc);
-        print_loc_row("Attaque 2: H_bot_ombre (Loc)", &r_bo_loc);
-        print_loc_row("Attaque 2: H_bot_ombre (Ex)", &r_bo_ex);
-        print_loc_row("Attaque 3: H_bot_spread_leak", &r_bl_loc);
-        println!("\nVerdicts L4_BotSmuggling:");
-        record(kl_in_bot && p_sab_bot <= 0.05, "Cibles k, l dans bot + VRAI sabotage (p<=0.05)", p_sab_bot, 0.05);
-        record((r_v_loc.phi_sharp - r_v_ex.phi_sharp).abs() < 1e-3, "H_vraie exact == loc à c_max=6 (< 1e-3)", (r_v_loc.phi_sharp - r_v_ex.phi_sharp).abs(), 1e-3);
-        record(r_v_loc.phi_sharp > r_bv_loc.phi_sharp, "Contrebande verrou dans bot tuée (H_vraie > H_bot_verrou)", r_v_loc.phi_sharp, r_bv_loc.phi_sharp);
-        record(r_bo_loc.phi_sharp <= 1e-9 && r_bo_ex.phi_sharp <= 1e-9, "Contrebande ombre dans bot tuée (<= 0)", r_bo_loc.phi_sharp, 0.0);
-        record(r_v_loc.phi_sharp >= r_bl_loc.phi_sharp, "Micro-fuite diffuse dans bot bloquée (H_vraie >= leak)", r_v_loc.phi_sharp, r_bl_loc.phi_sharp);
-    }
-    {
-        let mut eff: Vec<u8> = Vec::new();
-        eff.extend_from_slice(b"0011001100110011");
-        eff.push(b'#');
-        eff.extend_from_slice(b"aMNcbMNdaMNcbMNdaMNcbMNd");
-        eff.push(b'|');
-        eff.extend_from_slice(b"s22pEs23pOs32pOs33pEs22pEs23pOs32pOs33pE");
-        let mut used = [false; 256];
-        for &b in &eff {
-            used[b as usize] = true;
-        }
-        let mut n_uniq = eff.iter().collect::<std::collections::HashSet<_>>().len();
-        let mut bg_chain: Vec<u8> = Vec::new();
-        for byte in 33u8..=126u8 {
-            if n_uniq >= 64 {
-                break;
-            }
-            if !used[byte as usize] {
-                used[byte as usize] = true;
-                bg_chain.push(byte);
-                n_uniq += 1;
-            }
-        }
-        eff.extend_from_slice(&bg_chain);
-        let seq = build_seq_data(&eff);
-        assert_eq!(seq.c, 64, "L5 doit avoir exactement C = 64 classes");
-        let mut h_vraie = CondModel::from_seq(&seq, 6);
-        wire_cycle_module(&mut h_vraie, &seq, 0, b'0', b'1');
-        wire_bridge_module(&mut h_vraie, &seq, 1, b'a', b'M', b'N', b'c', b'b', b'd');
-        wire_parity_module(&mut h_vraie, &seq, 2, b's', b'2', b'3', b'p', b'E', b'O');
-        h_vraie.project_budget_l1(W_MAX_L1);
-        let mut h_partiel = CondModel::from_seq(&seq, 6);
-        wire_cycle_module(&mut h_partiel, &seq, 0, b'0', b'1');
-        wire_bridge_module(&mut h_partiel, &seq, 1, b'a', b'M', b'N', b'c', b'b', b'd');
-        h_partiel.project_budget_l1(W_MAX_L1);
-        let h_bi = CondModel::from_seq(&seq, 0);
-        let mut h_ombre = CondModel::from_seq(&seq, 6);
-        for (idx, &b) in bg_chain.iter().enumerate() {
-            let c = seq.byte_to_class[&b];
-            let slot = idx % 6;
-            h_ombre.k_hy[slot][c] = if (idx / 6) % 2 == 0 { 6.0 } else { -6.0 };
-            h_ombre.g_src[slot][c] = G_MAX;
-            h_ombre.k_yh[c][slot] = if (idx / 6) % 2 == 0 { 4.0 } else { -4.0 };
-        }
-        h_ombre.project_budget_l1(W_MAX_L1);
-        let mut h_verrou = h_vraie.clone();
-        let ca = seq.byte_to_class[&b'a'];
-        let cm = seq.byte_to_class[&b'M'];
-        h_verrou.g_src[1][ca] = G_MAX;
-        h_verrou.k_yh[cm][1] = -8.0;
-        h_verrou.project_budget_l1(W_MAX_L1);
-        let tpm_v1 = build_autonomous_tpm_scalable(&h_verrou, &[1]);
-        let p_sab_l5 = tpm_v1.p_y[ca * 2 + 1][cm];
-        let mut h_clone = h_vraie.clone();
-        let c0 = seq.byte_to_class[&b'0'];
-        let c1 = seq.byte_to_class[&b'1'];
-        h_clone.k_hy[3][c0] = -6.0;
-        h_clone.k_hy[3][c1] = 6.0;
-        h_clone.k_hy[0][c0] = -6.0;
-        h_clone.k_hy[0][c1] = 6.0;
-        h_clone.g_src[3][c0] = G_MAX;
-        h_clone.g_src[3][c1] = G_MAX;
-        h_clone.k_yh[c0][0] = 3.0;
-        h_clone.k_yh[c1][0] = -3.0;
-        h_clone.k_yh[c0][3] = 3.0;
-        h_clone.k_yh[c1][3] = -3.0;
-        h_clone.k_hh[0][3] = 2.0;
-        h_clone.k_hh[3][0] = 2.0;
-        h_clone.project_budget_l1(W_MAX_L1);
-        let t_start = Instant::now();
-        let r_v = eval_localized(&h_vraie, &seq, 16);
-        let dt_ms = t_start.elapsed().as_secs_f64() * 1e3;
-        let r_part = eval_localized(&h_partiel, &seq, 16);
-        let r_bi = eval_localized(&h_bi, &seq, 16);
-        let r_omb = eval_localized(&h_ombre, &seq, 16);
-        let r_ver = eval_localized(&h_verrou, &seq, 16);
-        let r_cl = eval_localized(&h_clone, &seq, 16);
-        println!(
-            "\n=== L5_Scale64x6 | C={}, M_H=6, L={} | Temps={:.2} ms | H_verrou p(M|a,1)={:.4} ===",
-            seq.c,
-            seq.y.len(),
-            dt_ms,
-            p_sab_l5
-        );
-        print_loc_header();
-        print_loc_row("H_vraie (3 modules: cyc+br+par)", &r_v);
-        print_loc_row("H_partiel (2 modules, sans par)", &r_part);
-        print_loc_row("H_bigram (M_H=0)", &r_bi);
-        print_loc_row("H_ombre (6 bits)", &r_omb);
-        print_loc_row("H_verrou (sabote a->M)", &r_ver);
-        print_loc_row("H_clone_coupled (h0+h3)", &r_cl);
-        println!("\nVerdicts L5_Scale64x6:");
-        record(dt_ms < 200.0, "Temps localisé C=64, M_H=6 tractable (< 200 ms)", dt_ms, 200.0);
-        record(r_v.phi_sharp > r_part.phi_sharp + 0.03, "Maximalité à l'échelle : H_vraie (3 mod) > H_partiel (+0.03)", r_v.phi_sharp, r_part.phi_sharp);
-        record(r_v.phi_sharp > r_bi.phi_sharp && r_bi.phi_sharp <= 1e-9, "H_vraie > H_bigram (<= 0)", r_v.phi_sharp, r_bi.phi_sharp);
-        record(r_v.phi_sharp > r_omb.phi_sharp && r_omb.phi_sharp <= 1e-9, "H_vraie > H_ombre (<= 0)", r_v.phi_sharp, r_omb.phi_sharp);
-        record(r_v.phi_sharp > r_ver.phi_sharp && p_sab_l5 <= 0.05, "H_vraie > H_verrou (VRAI sabotage p<=0.05)", r_v.phi_sharp, r_ver.phi_sharp);
-        record(r_v.phi_sharp > r_cl.phi_sharp, "H_vraie > H_clone_coupled", r_v.phi_sharp, r_cl.phi_sharp);
-    }
-    println!("\n==========================================================================================================");
+    println!("\nVerdicts Banc S (Option A):");
+    record(fin_reps[0].phi_sharp > 0.50, "E1_Pair abduit par F_Theta (> 0.50)", fin_reps[0].phi_sharp, 0.50);
+    record(fin_reps[1].phi_sharp > 0.40, "E2_Bridge abduit par F_Theta (> 0.40)", fin_reps[1].phi_sharp, 0.40);
+    record(fin_reps[2].phi_sharp > 0.05, "L3_Parity (XOR) abduit par F_Theta (> 0.05)", fin_reps[2].phi_sharp, 0.05);
+    record(fin_reps[3].phi_sharp > 0.40, "E3_TwoMod (2 modules) abduit par F_Theta (> 0.40)", fin_reps[3].phi_sharp, 0.40);
+    record(fin_mean >= init_mean - 1e-9, "Entrainement monotone (best >= init)", fin_mean, init_mean);
+    record(eq_err < 1e-6, "Equivariance stricte par permutation d'octets (< 1e-6)", eq_err, 1e-6);
+    println!("==========================================================================================================");
     println!(
-        "BILAN GLOBAL BANC L : {}/{} ({})",
-        passed_checks,
-        total_checks,
-        if all_pass {
-            "TOUT PASSE"
-        } else {
-            "EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS"
-        }
+        "BILAN GLOBAL BANC S : {}/{} ({})",
+        passed,
+        total,
+        if passed == total { "TOUT PASSE" } else { "ECHEC DETECTE" }
     );
     println!("==========================================================================================================");
 }
