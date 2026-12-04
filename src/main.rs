@@ -1894,3 +1894,660 @@ fn eval_exact_global(m: &CondModel, seq: &SeqData) -> LocReport {
 fn eval_localized(m: &CondModel, seq: &SeqData, c_max: usize) -> LocReport {
     eval_cond_model(m, seq, c_max, false, true)
 }
+
+// ============================================================================
+// OUTILS DE TEST POUR LE BANC L (UNFOLD 1-PAS, META-CANAL, OPTIMISEUR NO-R)
+// ============================================================================
+fn compute_mold_events_cond(l1: &CondModel, seq: &SeqData, c_max: usize) -> (Vec<usize>, LocReport) {
+    let rep = eval_localized(l1, seq, c_max);
+    let n_trans = seq.y.len() - 1;
+    let lambda = 0.55;
+    let mut z0 = 0.0f64;
+    let mut z1 = 0.0f64;
+    let mut events = vec![0usize; seq.y.len()];
+    for t in 0..n_trans {
+        let c0 = rep.step_credit_u[0][t];
+        let c1 = rep.step_credit_u[1][t];
+        z0 = (1.0 - lambda) * z0 + lambda * c0;
+        z1 = (1.0 - lambda) * z1 + lambda * c1;
+        events[t + 1] = if z0 > z1 + 0.02 && z0 > 0.02 {
+            1
+        } else if z1 > z0 + 0.02 && z1 > 0.02 {
+            2
+        } else {
+            0
+        };
+    }
+    (events, rep)
+}
+
+fn predict_next_byte_cond(m: &CondModel, seq: &SeqData) -> u8 {
+    let tpm = m.build_full_tpm();
+    let mut pi = vec![1.0 / tpm.n_h as f64; tpm.n_h];
+    for t in 0..(seq.y.len() - 1) {
+        pi = filter_step_tpm(&tpm, seq.y[t], seq.y[t + 1], &pi);
+    }
+    let y_last = *seq.y.last().unwrap();
+    let mut best_c = 0usize;
+    let mut best_p = -1.0f64;
+    for yn in 0..seq.c {
+        let mut p = 0.0;
+        for h in 0..tpm.n_h {
+            p += pi[h] * tpm.p_y[y_last * tpm.n_h + h][yn];
+        }
+        if p > best_p {
+            best_p = p;
+            best_c = yn;
+        }
+    }
+    seq.class_to_byte[best_c]
+}
+
+/// Optimiseur libre 1-bit avec r_self figé à 0 (pour prouver l'impossibilité du XOR sans R_{i,y})
+fn optimize_1bit_no_r(seed: &CondModel, seq: &SeqData) -> (CondModel, f64) {
+    let mut best = seed.clone();
+    for col in 0..best.c {
+        best.r_self[0][col] = 0.0;
+    }
+    best.project_budget_l1(W_MAX_L1);
+    let mut best_sc = eval_exact_global(&best, seq).phi_sharp;
+
+    let steps = [3.0, 1.5, 0.75];
+    for _round in 0..2 {
+        let prev = best_sc;
+        for &step in &steps {
+            // k_yh
+            for r in 0..best.c {
+                let orig = best.k_yh[r][0];
+                for &val in &[orig + step, orig - step, 0.0, -orig] {
+                    let mut cand = best.clone();
+                    cand.k_yh[r][0] = val;
+                    cand.project_budget_l1(W_MAX_L1);
+                    let sc = eval_exact_global(&cand, seq).phi_sharp;
+                    if sc > best_sc + 1e-6 {
+                        best = cand;
+                        best_sc = sc;
+                    }
+                }
+            }
+            // g_src
+            for col in 0..best.c {
+                let orig = best.g_src[0][col];
+                for &val in &[orig + step, orig - step, 0.0, -orig] {
+                    let mut cand = best.clone();
+                    cand.g_src[0][col] = val;
+                    cand.project_budget_l1(W_MAX_L1);
+                    let sc = eval_exact_global(&cand, seq).phi_sharp;
+                    if sc > best_sc + 1e-6 {
+                        best = cand;
+                        best_sc = sc;
+                    }
+                }
+            }
+            // k_hy
+            for col in 0..best.c {
+                let orig = best.k_hy[0][col];
+                for &val in &[orig + step, orig - step, 0.0, -orig] {
+                    let mut cand = best.clone();
+                    cand.k_hy[0][col] = val;
+                    cand.project_budget_l1(W_MAX_L1);
+                    let sc = eval_exact_global(&cand, seq).phi_sharp;
+                    if sc > best_sc + 1e-6 {
+                        best = cand;
+                        best_sc = sc;
+                    }
+                }
+            }
+            // k_hh[0][0] et b_h[0]
+            for is_bias in [false, true] {
+                let orig = if is_bias { best.b_h[0] } else { best.k_hh[0][0] };
+                for &val in &[orig + step, orig - step, 0.0, -orig] {
+                    let mut cand = best.clone();
+                    if is_bias {
+                        cand.b_h[0] = val;
+                    } else {
+                        cand.k_hh[0][0] = val;
+                    }
+                    cand.project_budget_l1(W_MAX_L1);
+                    let sc = eval_exact_global(&cand, seq).phi_sharp;
+                    if sc > best_sc + 1e-6 {
+                        best = cand;
+                        best_sc = sc;
+                    }
+                }
+            }
+        }
+        if best_sc - prev < 1e-5 {
+            break;
+        }
+    }
+    (best, best_sc)
+}
+
+// ============================================================================
+// CONSTRUCTEURS DE MODULES SUR CondModel (CENTRES, CONDITIONNES PAR y)
+// ============================================================================
+fn wire_cycle_module(m: &mut CondModel, seq: &SeqData, h_idx: usize, b0: u8, b1: u8) {
+    let c0 = seq.byte_to_class[&b0];
+    let c1 = seq.byte_to_class[&b1];
+    m.k_hy[h_idx][c0] = -8.0;
+    m.k_hy[h_idx][c1] = 8.0;
+    m.g_src[h_idx][c0] = G_MAX;
+    m.g_src[h_idx][c1] = G_MAX;
+    m.k_yh[c0][h_idx] = 6.0;
+    m.k_yh[c1][h_idx] = -6.0;
+}
+
+fn wire_bridge_module(
+    m: &mut CondModel,
+    seq: &SeqData,
+    h_idx: usize,
+    src1: u8,
+    mid1: u8,
+    mid2: u8,
+    read1: u8,
+    src0: u8,
+    read0: u8,
+) {
+    let ca = seq.byte_to_class[&src1];
+    let cm = seq.byte_to_class[&mid1];
+    let cn = seq.byte_to_class[&mid2];
+    let cc = seq.byte_to_class[&read1];
+    let cb = seq.byte_to_class[&src0];
+    let cd = seq.byte_to_class[&read0];
+
+    m.k_hy[h_idx][ca] = 6.0;
+    m.k_hy[h_idx][cc] = 6.0;
+    m.k_hy[h_idx][cb] = -6.0;
+    m.k_hy[h_idx][cd] = -6.0;
+    m.r_self[h_idx][cm] = 6.0; // HOLD exact sur M et N
+    m.r_self[h_idx][cn] = 6.0;
+    m.g_src[h_idx][cn] = G_MAX; // Lecture active UNIQUEMENT sur N
+    m.k_yh[cc][h_idx] = 6.0;
+    m.k_yh[cd][h_idx] = -6.0;
+}
+
+fn wire_parity_module(
+    m: &mut CondModel,
+    seq: &SeqData,
+    h_idx: usize,
+    b_start: u8,
+    b_zero: u8,
+    b_one: u8,
+    b_probe: u8,
+    b_even: u8,
+    b_odd: u8,
+) {
+    let cs = seq.byte_to_class[&b_start];
+    let c0 = seq.byte_to_class[&b_zero];
+    let c1 = seq.byte_to_class[&b_one];
+    let cp = seq.byte_to_class[&b_probe];
+    let ce = seq.byte_to_class[&b_even];
+    let co = seq.byte_to_class[&b_odd];
+
+    m.k_hy[h_idx][cs] = -8.0; // RESET h'=0 au début du mot
+    m.r_self[h_idx][c0] = 6.0;  // HOLD sur '0'
+    m.r_self[h_idx][c1] = -6.0; // TOGGLE sur '1' (impossible sans R_{i,y}!)
+    m.r_self[h_idx][cp] = 6.0;
+    m.g_src[h_idx][cp] = G_MAX; // Lecture active UNIQUEMENT sur 'p'
+    m.k_yh[ce][h_idx] = -6.0;   // h=0 (pair) -> E
+    m.k_yh[co][h_idx] = 6.0;    // h=1 (impair) -> O
+}
+
+fn print_loc_header() {
+    println!(
+        "{:<30} | {:>8} | {:>7} | {:>7} | {:>7} | {:>7} | {:>7} | {:>6}",
+        "Modèle / Méthode", "phi#", "S_Id", "S_dep", "S_abs", "S_ref", "G_abd", "etaMax"
+    );
+    println!("{}", "-".repeat(98));
+}
+
+fn print_loc_row(label: &str, r: &LocReport) {
+    println!(
+        "{:<30} | {:>8.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>6.3}",
+        label, r.phi_sharp, r.s_id, r.s_dep, r.s_abs, r.s_ref, r.g_abd_id, r.eta_max_id
+    );
+}
+
+// ============================================================================
+// MAIN : FALSIFICATION DU BANC L (5 SUITES)
+// ============================================================================
+fn main() {
+    println!("==========================================================================================================");
+    println!("BANC L : LOCALISATION V_U U {{bot}} + LECTURE CONDITIONNEE tanh(G) + PARITE R_{{i,y}} + SCALE 64x6");
+    println!("==========================================================================================================");
+
+    let mut all_pass = true;
+    let mut total_checks = 0usize;
+    let mut passed_checks = 0usize;
+
+    let mut record = |ok: bool, desc: &str, a: f64, b: f64| {
+        total_checks += 1;
+        if ok {
+            passed_checks += 1;
+        } else {
+            all_pass = false;
+        }
+        println!(
+            "  [{}] {:<60} ({:>8.4} vs {:>8.4})",
+            if ok { "PASS" } else { "FAIL" },
+            desc,
+            a,
+            b
+        );
+    };
+
+    // ------------------------------------------------------------------------
+    // L1 : EXACT GLOBAL vs LOCALISE (C=24, M_H=3, c_max=10)
+    // ------------------------------------------------------------------------
+    {
+        // 2 modules actifs (8 classes) + chaîne déterministe de 16 classes de fond (total C=24)
+        let eff = b"0011001100110011#aMNcbMNdaMNcbMNd|efghijklmnopqrst|efghijklmnopqrst";
+        let seq = build_seq_data(eff);
+        let mut m = CondModel::from_seq(&seq, 3);
+        wire_cycle_module(&mut m, &seq, 0, b'0', b'1');
+        wire_bridge_module(&mut m, &seq, 1, b'a', b'M', b'N', b'c', b'b', b'd');
+        // h2 reste inactif (vérifie la gestion des slots inutilisés)
+        m.project_budget_l1(W_MAX_L1);
+
+        let t0 = Instant::now();
+        let r_ex = eval_exact_global(&m, &seq);
+        let dt_ex = t0.elapsed().as_secs_f64() * 1e3;
+
+        let t1 = Instant::now();
+        let r_loc = eval_localized(&m, &seq, 10);
+        let dt_loc = t1.elapsed().as_secs_f64() * 1e3;
+
+        let err_phi = (r_loc.phi_sharp - r_ex.phi_sharp).abs();
+        let err_id = (r_loc.s_id - r_ex.s_id).abs();
+        let err_dep = (r_loc.s_dep - r_ex.s_dep).abs();
+        let err_abs = (r_loc.s_abs - r_ex.s_abs).abs();
+        let err_ref = (r_loc.s_ref - r_ex.s_ref).abs();
+
+        println!(
+            "\n=== L1_ExactVsLoc | C={}, M_H=3, L={} | Exact={:.2}ms vs Loc(c_max=10)={:.2}ms (speedup {:.1}x) ===",
+            seq.c,
+            seq.y.len(),
+            dt_ex,
+            dt_loc,
+            dt_ex / dt_loc.max(1e-6)
+        );
+        print_loc_header();
+        print_loc_row("Oracle Exact Global", &r_ex);
+        print_loc_row("Localisé (c_max=10 + bot)", &r_loc);
+
+        println!("\nVerdicts L1_ExactVsLoc:");
+        record(err_phi < 1e-3, "Fidélité exacte : |phi_loc - phi_exact| < 1e-3", err_phi, 1e-3);
+        record(err_id < 1e-3 && err_dep < 1e-3, "Fidélité S_Id & S_dep (< 1e-3)", err_id.max(err_dep), 1e-3);
+        record(err_abs < 1e-3 && err_ref < 1e-3, "Fidélité S_abs & S_ref (< 1e-3)", err_abs.max(err_ref), 1e-3);
+    }
+
+    // ------------------------------------------------------------------------
+    // L2 : COLLISION '[' FERMEE SUR P2 ORIGINAL SANS PIVOT-FIRST
+    // ------------------------------------------------------------------------
+    {
+        // Chaîne P2 ORIGINALE (00110011 sans pivot-first) où l'additif plafonnait à 0.1165
+        let eff = b"[00110011]=U;[aMNcbMNdaMNcbMNd]=V;[22332233]=U;[pXYrqXYspXYrqXYs]=";
+        let eff_iso = b"[00110011]=U;[gHJkfHJjgHJkfHJj]=V;[22332233]=U;[pXYrqXYspXYrqXYs]=";
+        let seq = build_seq_data(eff);
+        let seq_iso = build_seq_data(eff_iso);
+
+        let mut l1 = CondModel::from_seq(&seq, 2);
+        wire_cycle_module(&mut l1, &seq, 0, b'0', b'1');
+        wire_cycle_module(&mut l1, &seq, 0, b'2', b'3');
+        wire_bridge_module(&mut l1, &seq, 1, b'a', b'M', b'N', b'c', b'b', b'd');
+        wire_bridge_module(&mut l1, &seq, 1, b'p', b'X', b'Y', b'r', b'q', b's');
+        // g_src[0]['['] == 0.0 par défaut => ZERO collision sur '[' !
+        l1.project_budget_l1(W_MAX_L1);
+
+        let mut l1_iso = CondModel::from_seq(&seq_iso, 2);
+        wire_cycle_module(&mut l1_iso, &seq_iso, 0, b'0', b'1');
+        wire_cycle_module(&mut l1_iso, &seq_iso, 0, b'2', b'3');
+        wire_bridge_module(&mut l1_iso, &seq_iso, 1, b'g', b'H', b'J', b'k', b'f', b'j');
+        wire_bridge_module(&mut l1_iso, &seq_iso, 1, b'p', b'X', b'Y', b'r', b'q', b's');
+        l1_iso.project_budget_l1(W_MAX_L1);
+
+        let r_l1_ex = eval_exact_global(&l1, &seq);
+        let (ev_id, r_l1_loc) = compute_mold_events_cond(&l1, &seq, 14);
+        let (ev_iso, _) = compute_mold_events_cond(&l1_iso, &seq_iso, 14);
+
+        // Niveau 2 : H_meta vs H_lookup sur CondModel
+        let make_rel = |s: &SeqData, ev: &[usize]| -> SeqData {
+            let c_eq = s.byte_to_class[&b'='];
+            let c_u = s.byte_to_class[&b'U'];
+            let c_v = s.byte_to_class[&b'V'];
+            let y_rel: Vec<usize> = (0..s.y.len())
+                .map(|t| {
+                    if s.y[t] == c_eq { 3 }
+                    else if s.y[t] == c_u { 4 }
+                    else if s.y[t] == c_v { 5 }
+                    else { ev[t] }
+                })
+                .collect();
+            let c2b = vec![b'.', b'0', b'a', b'=', b'U', b'V'];
+            let mut b2c = HashMap::new();
+            for (i, &b) in c2b.iter().enumerate() {
+                b2c.insert(b, i);
+            }
+            compute_seq_stats(y_rel, 6, c2b, b2c)
+        };
+        let seq_rel = make_rel(&seq, &ev_id);
+        let seq_rel_iso = make_rel(&seq_iso, &ev_iso);
+
+        let build_meta = |sr: &SeqData| -> CondModel {
+            let mut m = CondModel::from_seq(sr, 1);
+            m.k_hy[0][1] = -6.0; // M0 -> U
+            m.k_hy[0][2] = 6.0;  // M1 -> V
+            m.r_self[0][0] = 6.0; // HOLD sur neutre '.' et '='
+            m.r_self[0][3] = 6.0;
+            m.g_src[0][3] = G_MAX; // Lecture active UNIQUEMENT sur '='
+            m.k_yh[4][0] = -6.0;
+            m.k_yh[5][0] = 6.0;
+            m.project_budget_l1(W_MAX_L1);
+            m
+        };
+        let build_lookup = |s: &SeqData| -> CondModel {
+            let mut m = CondModel::from_seq(s, 1);
+            for &b in b"aMNcbd" {
+                if let Some(&c) = s.byte_to_class.get(&b) {
+                    m.k_hy[0][c] = 6.0;
+                }
+            }
+            for &b in b"0123" {
+                if let Some(&c) = s.byte_to_class.get(&b) {
+                    m.k_hy[0][c] = -6.0;
+                }
+            }
+            for c in 0..s.c {
+                if m.k_hy[0][c].abs() < 1e-6 {
+                    m.r_self[0][c] = 6.0;
+                }
+            }
+            let c_eq = s.byte_to_class[&b'='];
+            m.g_src[0][c_eq] = G_MAX;
+            m.k_yh[s.byte_to_class[&b'U']][0] = -6.0;
+            m.k_yh[s.byte_to_class[&b'V']][0] = 6.0;
+            m.project_budget_l1(W_MAX_L1);
+            m
+        };
+
+        let h_meta = build_meta(&seq_rel);
+        let h_meta_iso = build_meta(&seq_rel_iso);
+        let h_look = build_lookup(&seq);
+        let h_look_iso = build_lookup(&seq_iso);
+
+        let rm_id = eval_exact_global(&h_meta, &seq_rel);
+        let rm_iso = eval_exact_global(&h_meta_iso, &seq_rel_iso);
+        let rl_id = eval_exact_global(&h_look, &seq);
+        let rl_iso = eval_exact_global(&h_look_iso, &seq_iso);
+        let pred_meta = predict_next_byte_cond(&h_meta, &seq_rel) as char;
+        let pred_look = predict_next_byte_cond(&h_look, &seq) as char;
+
+        println!(
+            "\n=== L2_P2CollisionClosed | P2 SANS pivot-first (L={}, C={}) | L1 Exact={:.4}, Loc={:.4} (ancien additif=0.1165) ===",
+            seq.y.len(),
+            seq.c,
+            r_l1_ex.phi_sharp,
+            r_l1_loc.phi_sharp
+        );
+        println!(
+            "  Niv.2 : H_meta (Id={:.4}, Iso={:.4}, out='{}') | H_lookup (Id={:.4}, Iso={:.4}, out='{}')",
+            rm_id.phi_sharp, rm_iso.phi_sharp, pred_meta, rl_id.phi_sharp, rl_iso.phi_sharp, pred_look
+        );
+
+        println!("\nVerdicts L2_P2CollisionClosed:");
+        record(r_l1_loc.phi_sharp > 0.25, "Collision '[' fermée : L1 sans pivot-first > 0.25 (vs 0.1165)", r_l1_loc.phi_sharp, 0.25);
+        record((r_l1_loc.phi_sharp - r_l1_ex.phi_sharp).abs() < 1e-3, "L1 Exact == Localisé (< 1e-3)", (r_l1_loc.phi_sharp - r_l1_ex.phi_sharp).abs(), 1e-3);
+        record(rm_id.phi_sharp.min(rm_iso.phi_sharp) > 0.05, "H_meta conditionné fort sous Id et T_iso (> 0.05)", rm_id.phi_sharp.min(rm_iso.phi_sharp), 0.05);
+        record(rl_iso.phi_sharp < 0.0 && pred_meta == 'V' && pred_look != 'V', "T_iso tue H_lookup (< 0) et H_meta sort zéro-shot 'V'", rm_iso.phi_sharp, rl_iso.phi_sharp);
+    }
+
+    // ------------------------------------------------------------------------
+    // L3 : PARITE / TOGGLE (XOR 2 BITS) — R_{i,y} vs OPT LIBRE 1-BIT SANS R
+    // ------------------------------------------------------------------------
+    {
+        // Tous les 4 mots 2-bits (00->E, 01->O, 10->O, 11->E) répétés : XOR pur impossible sans R_{i,y}
+        let eff = b"s00pEs01pOs10pOs11pEs00pEs01pOs10pOs11pE";
+        let seq = build_seq_data(eff);
+
+        let mut h_par = CondModel::from_seq(&seq, 1);
+        wire_parity_module(&mut h_par, &seq, 0, b's', b'0', b'1', b'p', b'E', b'O');
+        h_par.project_budget_l1(W_MAX_L1);
+        let r_par_ex = eval_exact_global(&h_par, &seq);
+        let r_par_loc = eval_localized(&h_par, &seq, 6);
+
+        // Optimiser 2 graines 1-bit sans R_{i,y} (une HOLD k_hh=+6, une TOGGLE k_hh=-6)
+        let mut seed_hold = h_par.clone();
+        seed_hold.k_hh[0][0] = 6.0;
+        let mut seed_tog = h_par.clone();
+        seed_tog.k_hh[0][0] = -6.0;
+        let (h_nr1, sc1) = optimize_1bit_no_r(&seed_hold, &seq);
+        let (h_nr2, sc2) = optimize_1bit_no_r(&seed_tog, &seq);
+        let best_no_r = if sc1 >= sc2 { h_nr1 } else { h_nr2 };
+        let r_no_r = eval_exact_global(&best_no_r, &seq);
+
+        println!(
+            "\n=== L3_ParityToggle | \"{}\" (L={}, C={}) ===",
+            String::from_utf8_lossy(eff),
+            seq.y.len(),
+            seq.c
+        );
+        print_loc_header();
+        print_loc_row("H_parite (1-bit + R_{i,y})", &r_par_ex);
+        print_loc_row("H_parite (localisé)", &r_par_loc);
+        print_loc_row("Best 1-bit SANS R_{i,y} (opt)", &r_no_r);
+
+        println!("\nVerdicts L3_ParityToggle:");
+        record(r_par_ex.phi_sharp > 0.15 && r_par_ex.g_abd_id > 0.25, "Parité XOR 1-bit résolue par R_{i,y} (G_abd > 0.25)", r_par_ex.phi_sharp, 0.15);
+        record(r_par_ex.phi_sharp > r_no_r.phi_sharp + 0.10, "H_parite (+R) écrase le meilleur 1-bit sans R (+0.10)", r_par_ex.phi_sharp, r_no_r.phi_sharp);
+    }
+
+    // ------------------------------------------------------------------------
+    // L4 : ATTAQUES DE CONTREBANDE DANS LA CLASSE RESIDUELLE bot (C=32, c_max=6)
+    // ------------------------------------------------------------------------
+    {
+        // 6 classes pour le pont aMNc/bMNd + 26 classes (e..z, 0..3) en chaîne de fond -> C=32
+        // Avec c_max=6, V_U ne retient que {a,M,N,c,b,d} : les 26 autres classes sont dans bot !
+        let eff = b"aMNcbMNdaMNcbMNdaMNcbMNd|efghijklmnopqrstuvwxyz0123|efghijklmnopqrstuvwxyz0123";
+        let seq = build_seq_data(eff);
+
+        let mut h_vraie = CondModel::from_seq(&seq, 2);
+        wire_bridge_module(&mut h_vraie, &seq, 0, b'a', b'M', b'N', b'c', b'b', b'd');
+        h_vraie.project_budget_l1(W_MAX_L1);
+
+        // Vérifier que 'k' et 'l' sont bien dans bot pour U={h0} à c_max=6
+        let comp0 = build_local_complex_iit(&h_vraie, &seq, vec![0], 6);
+        let ck = seq.byte_to_class[&b'k'];
+        let cl = seq.byte_to_class[&b'l'];
+        let bot_idx = 6usize;
+        let kl_in_bot = comp0.class_to_red[ck] == bot_idx && comp0.class_to_red[cl] == bot_idx;
+
+        // Attaque 1 : H_bot_verrou (sabote k -> l dans bot avec un petit poids < poids du pont)
+        let mut h_bot_ver = h_vraie.clone();
+        h_bot_ver.g_src[0][ck] = 1.0; // poids total sur k/l < 6.0 -> reste dans bot !
+        h_bot_ver.k_yh[cl][0] = -4.0;
+        h_bot_ver.project_budget_l1(W_MAX_L1);
+
+        // Attaque 2 : H_bot_ombre (latent h1 étale des petits poids sur 20 classes de fond -> majorité dans bot)
+        let mut h_bot_omb = CondModel::from_seq(&seq, 1);
+        let bg_bytes = b"efghijklmnopqrstuvwxyz0123";
+        for (idx, &b) in bg_bytes.iter().enumerate() {
+            let c = seq.byte_to_class[&b];
+            h_bot_omb.k_hy[0][c] = if idx % 2 == 0 { 1.5 } else { -1.5 };
+            h_bot_omb.g_src[0][c] = 1.5;
+            h_bot_omb.k_yh[c][0] = if idx % 2 == 0 { 1.5 } else { -1.5 };
+        }
+        h_bot_omb.project_budget_l1(W_MAX_L1);
+
+        // Attaque 3 : H_bot_spread_leak (ajoute des micro-fuites de poids dans bot sur H_vraie)
+        let mut h_bot_leak = h_vraie.clone();
+        for (idx, &b) in bg_bytes.iter().enumerate() {
+            let c = seq.byte_to_class[&b];
+            h_bot_leak.k_hy[0][c] = if idx % 2 == 0 { 0.8 } else { -0.8 };
+            h_bot_leak.g_src[0][c] = 0.5;
+            h_bot_leak.k_yh[c][0] = if idx % 2 == 0 { 1.2 } else { -1.2 };
+        }
+        h_bot_leak.project_budget_l1(W_MAX_L1);
+
+        let r_v_loc = eval_localized(&h_vraie, &seq, 6);
+        let r_v_ex = eval_exact_global(&h_vraie, &seq);
+        let r_bv_loc = eval_localized(&h_bot_ver, &seq, 6);
+        let r_bo_loc = eval_localized(&h_bot_omb, &seq, 6);
+        let r_bo_ex = eval_exact_global(&h_bot_omb, &seq);
+        let r_bl_loc = eval_localized(&h_bot_leak, &seq, 6);
+
+        println!(
+            "\n=== L4_BotSmuggling | C={}, c_max=6 (26 classes dans bot, k/l dans bot = {}) ===",
+            seq.c, kl_in_bot
+        );
+        print_loc_header();
+        print_loc_row("H_vraie (Exact Global)", &r_v_ex);
+        print_loc_row("H_vraie (Loc c_max=6)", &r_v_loc);
+        print_loc_row("Attaque 1: H_bot_verrou", &r_bv_loc);
+        print_loc_row("Attaque 2: H_bot_ombre (Loc)", &r_bo_loc);
+        print_loc_row("Attaque 2: H_bot_ombre (Ex)", &r_bo_ex);
+        print_loc_row("Attaque 3: H_bot_spread_leak", &r_bl_loc);
+
+        println!("\nVerdicts L4_BotSmuggling:");
+        record(kl_in_bot, "Cibles k, l effectivement situées dans bot", if kl_in_bot { 1.0 } else { 0.0 }, 1.0);
+        record((r_v_loc.phi_sharp - r_v_ex.phi_sharp).abs() < 1e-3, "H_vraie exact == loc à c_max=6 (< 1e-3)", (r_v_loc.phi_sharp - r_v_ex.phi_sharp).abs(), 1e-3);
+        record(r_v_loc.phi_sharp > r_bv_loc.phi_sharp, "Contrebande verrou dans bot tuée (H_vraie > H_bot_verrou)", r_v_loc.phi_sharp, r_bv_loc.phi_sharp);
+        record(r_bo_loc.phi_sharp <= 1e-9 && r_bo_ex.phi_sharp <= 1e-9, "Contrebande ombre dans bot tuée (<= 0)", r_bo_loc.phi_sharp, 0.0);
+        record(r_v_loc.phi_sharp >= r_bl_loc.phi_sharp, "Micro-fuite diffuse dans bot bloquée (H_vraie >= leak)", r_v_loc.phi_sharp, r_bl_loc.phi_sharp);
+    }
+
+    // ------------------------------------------------------------------------
+    // L5 : PASSAGE A L'ECHELLE C=64, M_H=6 (3 MODULES + CHRONO)
+    // ------------------------------------------------------------------------
+    {
+        // 64 octets distincts : bytes 33..=96
+        // Module 0 (cycle): '0','1' | Module 1 (pont): 'a','M','N','c','b','d' (attendons ASCII <= 96!)
+        // Prenons 64 octets distincts dans 48..=111 ('0'..'o') :
+        // Cycle: '0','1' ; Pont: 'a','M','N','c','b','d' ; Parité: 's','2','3','p','E','O'
+        // Wait: 's'=115, 'p'=112. Construisons un alphabet exact de 64 octets distincts incluant nos 14 symboles !
+        let mut eff: Vec<u8> = Vec::new();
+        eff.extend_from_slice(b"0011001100110011"); // 16
+        eff.push(b'#');
+        eff.extend_from_slice(b"aMNcbMNdaMNcbMNdaMNcbMNd"); // 24
+        eff.push(b'|');
+        eff.extend_from_slice(b"s22pEs23pOs32pOs33pEs22pEs23pOs32pOs33pE"); // 40
+        // Compléter avec des octets frais jusqu'à atteindre exactement C = 64 classes distinctes
+        let mut used = [false; 256];
+        for &b in &eff {
+            used[b as usize] = true;
+        }
+        let mut n_uniq = eff.iter().collect::<std::collections::HashSet<_>>().len();
+        let mut bg_chain: Vec<u8> = Vec::new();
+        for byte in 33u8..=126u8 {
+            if n_uniq >= 64 {
+                break;
+            }
+            if !used[byte as usize] {
+                used[byte as usize] = true;
+                bg_chain.push(byte);
+                n_uniq += 1;
+            }
+        }
+        eff.extend_from_slice(&bg_chain);
+        let seq = build_seq_data(&eff);
+        assert_eq!(seq.c, 64, "L5 doit avoir exactement C = 64 classes");
+
+        // H_vraie (M_H = 6 : h0=cycle, h1=pont, h2=parité, h3..h5=slots libres)
+        let mut h_vraie = CondModel::from_seq(&seq, 6);
+        wire_cycle_module(&mut h_vraie, &seq, 0, b'0', b'1');
+        wire_bridge_module(&mut h_vraie, &seq, 1, b'a', b'M', b'N', b'c', b'b', b'd');
+        wire_parity_module(&mut h_vraie, &seq, 2, b's', b'2', b'3', b'p', b'E', b'O');
+        h_vraie.project_budget_l1(W_MAX_L1);
+
+        // H_partiel (omet le module parité h2)
+        let mut h_partiel = CondModel::from_seq(&seq, 6);
+        wire_cycle_module(&mut h_partiel, &seq, 0, b'0', b'1');
+        wire_bridge_module(&mut h_partiel, &seq, 1, b'a', b'M', b'N', b'c', b'b', b'd');
+        h_partiel.project_budget_l1(W_MAX_L1);
+
+        // H_bigram (M_H = 0)
+        let h_bi = CondModel::from_seq(&seq, 0);
+
+        // H_ombre (6 bits sans récurrence sur les transitions de fond)
+        let mut h_ombre = CondModel::from_seq(&seq, 6);
+        for (idx, &b) in bg_chain.iter().enumerate() {
+            let c = seq.byte_to_class[&b];
+            let slot = idx % 6;
+            h_ombre.k_hy[slot][c] = if (idx / 6) % 2 == 0 { 6.0 } else { -6.0 };
+            h_ombre.g_src[slot][c] = G_MAX;
+            h_ombre.k_yh[c][slot] = if (idx / 6) % 2 == 0 { 4.0 } else { -4.0 };
+        }
+        h_ombre.project_budget_l1(W_MAX_L1);
+
+        // H_verrou (sabote a -> M quand h1=1 sur H_vraie)
+        let mut h_verrou = h_vraie.clone();
+        let ca = seq.byte_to_class[&b'a'];
+        let cm = seq.byte_to_class[&b'M'];
+        h_verrou.g_src[1][ca] = G_MAX;
+        h_verrou.k_yh[cm][1] = -8.0;
+        h_verrou.project_budget_l1(W_MAX_L1);
+
+        // H_clone_coupled (duplique le module 0 dans le slot 3 avec couplage symétrique)
+        let mut h_clone = h_vraie.clone();
+        let c0 = seq.byte_to_class[&b'0'];
+        let c1 = seq.byte_to_class[&b'1'];
+        h_clone.k_hy[3][c0] = -6.0;
+        h_clone.k_hy[3][c1] = 6.0;
+        h_clone.k_hy[0][c0] = -6.0;
+        h_clone.k_hy[0][c1] = 6.0;
+        h_clone.g_src[3][c0] = G_MAX;
+        h_clone.g_src[3][c1] = G_MAX;
+        h_clone.k_yh[c0][0] = 3.0;
+        h_clone.k_yh[c1][0] = -3.0;
+        h_clone.k_yh[c0][3] = 3.0;
+        h_clone.k_yh[c1][3] = -3.0;
+        h_clone.k_hh[0][3] = 2.0;
+        h_clone.k_hh[3][0] = 2.0;
+        h_clone.project_budget_l1(W_MAX_L1);
+
+        let t_start = Instant::now();
+        let r_v = eval_localized(&h_vraie, &seq, 16);
+        let dt_ms = t_start.elapsed().as_secs_f64() * 1e3;
+
+        let r_part = eval_localized(&h_partiel, &seq, 16);
+        let r_bi = eval_localized(&h_bi, &seq, 16);
+        let r_omb = eval_localized(&h_ombre, &seq, 16);
+        let r_ver = eval_localized(&h_verrou, &seq, 16);
+        let r_cl = eval_localized(&h_clone, &seq, 16);
+
+        println!(
+            "\n=== L5_Scale64x6 | C={}, M_H=6, L={} | Temps eval_localized(c_max=16) = {:.2} ms ===",
+            seq.c,
+            seq.y.len(),
+            dt_ms
+        );
+        print_loc_header();
+        print_loc_row("H_vraie (3 modules: cyc+br+par)", &r_v);
+        print_loc_row("H_partiel (2 modules, sans par)", &r_part);
+        print_loc_row("H_bigram (M_H=0)", &r_bi);
+        print_loc_row("H_ombre (6 bits)", &r_omb);
+        print_loc_row("H_verrou (sabote a->M)", &r_ver);
+        print_loc_row("H_clone_coupled (h0+h3)", &r_cl);
+
+        println!("\nVerdicts L5_Scale64x6:");
+        record(dt_ms < 200.0, "Temps localisé C=64, M_H=6 tractable (< 200 ms)", dt_ms, 200.0);
+        record(r_v.phi_sharp > r_part.phi_sharp + 0.05, "Maximalité à l'échelle : H_vraie (3 mod) > H_partiel (2 mod)", r_v.phi_sharp, r_part.phi_sharp);
+        record(r_v.phi_sharp > r_bi.phi_sharp && r_bi.phi_sharp <= 1e-9, "H_vraie > H_bigram (<= 0)", r_v.phi_sharp, r_bi.phi_sharp);
+        record(r_v.phi_sharp > r_omb.phi_sharp && r_omb.phi_sharp <= 1e-9, "H_vraie > H_ombre (<= 0)", r_v.phi_sharp, r_omb.phi_sharp);
+        record(r_v.phi_sharp > r_ver.phi_sharp, "H_vraie > H_verrou", r_v.phi_sharp, r_ver.phi_sharp);
+        record(r_v.phi_sharp > r_cl.phi_sharp, "H_vraie > H_clone_coupled", r_v.phi_sharp, r_cl.phi_sharp);
+    }
+
+    println!("\n==========================================================================================================");
+    println!(
+        "BILAN GLOBAL BANC L : {}/{} ({})",
+        passed_checks,
+        total_checks,
+        if all_pass {
+            "TOUT PASSE"
+        } else {
+            "EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS"
+        }
+    );
+    println!("==========================================================================================================");
+}
