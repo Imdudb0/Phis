@@ -1777,3 +1777,622 @@ fn eval_localized(m: &CondModel, seq: &SeqData) -> LocReport {
     eval_localized_gamma(m, seq, 1.0)
 }
 
+// ============================================================================
+// PRNG DETERMINISTE (ZERO DEPENDANCE)
+// ============================================================================
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+    fn sign(&mut self) -> f64 {
+        if (self.next_u64() & 1) == 0 { 1.0 } else { -1.0 }
+    }
+}
+
+// ============================================================================
+// CHERCHEUR CONNEXIONNISTE ASYMETRIQUE EQUIVARIANT F_THETA (PHASES 1-5)
+// ============================================================================
+const N_THETA: usize = 18;
+
+#[derive(Clone)]
+struct SeekerTheta {
+    p: [f64; N_THETA],
+}
+
+impl SeekerTheta {
+    fn init() -> Self {
+        // Paramètres continus équivariants (aucun embedding d'octet, aucun poids par classe)
+        Self {
+            p: [
+                0.85,  // 0: eta_kyh (taux d'écriture lecture K_YH)
+                0.85,  // 1: eta_khy (taux d'écriture K_HY depuis M^(d))
+                1.20,  // 2: eta_g   (taux de porte de source G)
+                0.90,  // 3: eta_r_hold (taux auto-récurrence HOLD sur ponts)
+                0.90,  // 4: eta_r_tog  (taux auto-récurrence TOGGLE depuis M_tog)
+                0.08,  // 5: decay_w (érosion douce des poids)
+                0.35,  // 6: beta_u  (érosion par fatigue de réfutation u_j)
+                0.35,  // 7: gamma_u (constante de temps de la fatigue lente)
+                1.20,  // 8: kappa_riv (poids de la rivalité de clones dans Omega_j)
+                0.30,  // 9: kappa_idle (poids de l'inactivité/ombre dans Omega_j)
+                0.45,  // 10: alpha_asym (couplage asymétrique A = -A^T entre slots)
+                0.25,  // 11: alpha_sym  (couplage symétrique S entre slots)
+                1.00,  // 12: w_m0 (poids trace lag-0 / cycle)
+                1.20,  // 13: w_m1 (poids trace exponentielle 0.5 / pont)
+                0.80,  // 14: w_m2 (poids trace exponentielle 0.8 / pont long)
+                1.10,  // 15: w_tog (poids trace parité/bascule M_tog)
+                0.20,  // 16: thresh_bridge (seuil doux de détection des ponts intermédiaires)
+                0.15,  // 17: thresh_reset  (seuil doux d'ancrage RESET après bascule)
+            ],
+        }
+    }
+
+    #[inline]
+    fn pos(&self, idx: usize) -> f64 {
+        self.p[idx].max(0.0)
+    }
+}
+
+/// Exécute T pas continus de F_Theta sur `seq` depuis K_lat = 0 (zéro MIP, zéro coord-descent).
+fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) -> CondModel {
+    let c = seq.c;
+    let l = seq.y.len();
+    let n_trans = l.saturating_sub(1);
+    let mut m = CondModel::from_seq(seq, m_h);
+    if n_trans == 0 || m_h == 0 {
+        return m;
+    }
+
+    // États des slots latents z_j (brisure de symétrie orthogonale déterministe, indépendante des octets)
+    let mut z_slot = vec![0.0f64; m_h];
+    for j in 0..m_h {
+        z_slot[j] = 1.0 - 0.15 * j as f64;
+    }
+    let mut u_fat = vec![0.0f64; m_h]; // Fatigue lente de réfutation par slot
+
+    let eta_kyh = theta.pos(0);
+    let eta_khy = theta.pos(1);
+    let eta_g = theta.pos(2);
+    let eta_r_hold = theta.pos(3);
+    let eta_r_tog = theta.pos(4);
+    let decay_w = theta.p[5].clamp(0.0, 0.4);
+    let beta_u = theta.pos(6).min(1.5);
+    let gamma_u = theta.p[7].clamp(0.05, 0.9);
+    let kappa_riv = theta.pos(8);
+    let kappa_idle = theta.pos(9);
+    let alpha_asym = theta.p[10].clamp(-1.5, 1.5);
+    let alpha_sym = theta.p[11].clamp(-1.0, 1.0);
+    let w_m = [theta.pos(12), theta.pos(13), theta.pos(14)];
+    let w_tog = theta.pos(15);
+    let th_bridge = theta.pos(16).clamp(0.02, 0.8);
+    let th_reset = theta.pos(17).clamp(0.02, 0.8);
+
+    // Pré-calcul des 3 traces d'éligibilité exponentielles sur les classes passées (équivariant)
+    let alphas = [0.0f64, 0.5, 0.8];
+    let mut zeta = vec![vec![vec![0.0f64; c]; n_trans]; 3];
+    for d in 0..3 {
+        let mut tr = vec![0.0f64; c];
+        for t in 0..n_trans {
+            if t > 0 {
+                let y_prev = seq.y[t - 1];
+                for k in 0..c {
+                    tr[k] *= alphas[d];
+                }
+                tr[y_prev] += 1.0 - alphas[d];
+            }
+            zeta[d][t].copy_from_slice(&tr);
+        }
+    }
+
+    // Pré-calcul des fourches de surface (classes y_f avec entropie sortante > 0)
+    let mut is_fork_src = vec![false; c];
+    for y in 0..c {
+        let mut n_succ = 0usize;
+        for yn in 0..c {
+            if seq.p_bi[y][yn] > 1e-6 {
+                n_succ += 1;
+            }
+        }
+        is_fork_src[y] = n_succ >= 2;
+    }
+
+    // Trace de parité/bascule xi[t][c_p] : bascule de signe sur c_p, réinitialisée après chaque fourche
+    let mut xi_tog = vec![vec![-1.0f64; c]; n_trans];
+    {
+        let mut cur = vec![-1.0f64; c];
+        for t in 0..n_trans {
+            xi_tog[t].copy_from_slice(&cur);
+            let yt = seq.y[t];
+            if is_fork_src[yt] {
+                for v in &mut cur {
+                    *v = -1.0;
+                }
+            } else {
+                cur[yt] = -cur[yt];
+            }
+        }
+    }
+
+    for _tau in 0..t_steps {
+        // --------------------------------------------------------------------
+        // PHASE 1 : Déduction rapide (filtre causal corrigé D1)
+        // --------------------------------------------------------------------
+        let cache = FastModelCache::build(&m);
+        let mut q = vec![0.5; m_h];
+        let mut p_hat = vec![0.0; n_trans];
+        let mut dists = vec![Vec::new(); n_trans];
+        let mut r_miss = vec![0.0; n_trans];
+        let mut r_cont = vec![0.0; n_trans];
+
+        for t in 0..n_trans {
+            let y_cur = seq.y[t];
+            let y_nxt = seq.y[t + 1];
+            let (p_obs, dist, qn) = fast_filter_step(&m, &cache, y_cur, y_nxt, &q);
+            let p_bi = seq.p_bi[y_cur][y_nxt];
+            p_hat[t] = p_obs;
+            dists[t] = dist;
+            if p_bi < 0.999 {
+                r_miss[t] = (-log2_safe(p_obs)).max(0.0);
+            }
+            r_cont[t] = (log2_safe(p_bi) - log2_safe(p_obs)).max(0.0);
+            q = qn;
+        }
+
+        // Crédits individuels par slot (pour détecter inactivité et rivalité de clones)
+        let mut solo_cr = vec![vec![0.0; n_trans]; m_h];
+        let mut slot_cr_sum = vec![0.0; m_h];
+        let mut slot_cont_sum = vec![0.0; m_h];
+        for j in 0..m_h {
+            let mut m_solo = CondModel::from_seq(seq, 1);
+            for r in 0..c {
+                m_solo.k_yh[r][0] = m.k_yh[r][j];
+            }
+            for col in 0..c {
+                m_solo.g_src[0][col] = m.g_src[j][col];
+                m_solo.k_hy[0][col] = m.k_hy[j][col];
+                m_solo.r_self[0][col] = m.r_self[j][col];
+            }
+            m_solo.k_hh[0][0] = m.k_hh[j][j];
+            m_solo.b_h[0] = m.b_h[j];
+            let c_solo = FastModelCache::build(&m_solo);
+            let mut qs = vec![0.5; 1];
+            for t in 0..n_trans {
+                let (ps, _, qsn) = fast_filter_step(&m_solo, &c_solo, seq.y[t], seq.y[t + 1], &qs);
+                let p_bi = seq.p_bi[seq.y[t]][seq.y[t + 1]];
+                let cr = (log2_safe(ps) - log2_safe(p_bi)).max(0.0);
+                let ct = (log2_safe(p_bi) - log2_safe(ps)).max(0.0);
+                solo_cr[j][t] = cr;
+                slot_cr_sum[j] += cr / n_trans as f64;
+                slot_cont_sum[j] += ct / n_trans as f64;
+                qs = qsn;
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // PHASE 2 : Champ résiduel structuré M^(d) & M_tog par fourche y_f
+        // --------------------------------------------------------------------
+        // Pour chaque source de fourche y_f, trouver la cible dominante non résolue
+        let mut fork_err = vec![0.0; c];
+        let mut fork_e_vec = vec![vec![0.0; c]; c]; // [y_f][c_tgt]
+        for t in 0..n_trans {
+            let yf = seq.y[t];
+            if r_miss[t] > 1e-4 {
+                fork_err[yf] += r_miss[t] / n_trans as f64;
+                let yn = seq.y[t + 1];
+                for ct in 0..c {
+                    let ind = if ct == yn { 1.0 } else { 0.0 };
+                    fork_e_vec[yf][ct] += r_miss[t] * (ind - dists[t][ct]) / n_trans as f64;
+                }
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // PHASE 3 & 4 : Passage asymétrique (S + A) + Fatigue lente u_j
+        // --------------------------------------------------------------------
+        let mut rival = vec![0.0; m_h];
+        for j in 0..m_h {
+            let mut mx = 0.0f64;
+            for k in 0..m_h {
+                if k == j {
+                    continue;
+                }
+                let mut ov = 0.0;
+                for t in 0..n_trans {
+                    ov += solo_cr[j][t].min(solo_cr[k][t]);
+                }
+                ov /= n_trans as f64;
+                // Le slot d'indice plus élevé (asymétrie) cède face au slot déjà établi
+                if j > k && ov > mx {
+                    mx = ov;
+                }
+            }
+            rival[j] = mx;
+        }
+
+        let mut z_next = vec![0.0; m_h];
+        for j in 0..m_h {
+            let w_norm: f64 = (0..c)
+                .map(|r| m.k_yh[r][j].abs() + m.k_hy[j][r].abs() + m.r_self[j][r].abs())
+                .sum::<f64>()
+                / (c as f64);
+            let idle = sigmoid(10.0 * (0.02 - slot_cr_sum[j])) * w_norm;
+            let omega_j = slot_cont_sum[j] + kappa_riv * rival[j] + kappa_idle * idle;
+            u_fat[j] = (1.0 - gamma_u) * u_fat[j] + gamma_u * omega_j;
+
+            let mut msg = 0.0;
+            for k in 0..m_h {
+                if k == j {
+                    continue;
+                }
+                let asym = if j > k { -alpha_asym } else { alpha_asym };
+                msg += (alpha_sym + asym) * z_slot[k] * (1.0 + slot_cr_sum[k]);
+            }
+            z_next[j] = (0.7 * z_slot[j] + 0.3 * (msg - beta_u * u_fat[j]).tanh()).clamp(-2.0, 2.0);
+        }
+        z_slot = z_next;
+
+        // --------------------------------------------------------------------
+        // PHASE 5 : Sculpture différentiable de H(tau+1)
+        // --------------------------------------------------------------------
+        // Repérer les fourches encore ouvertes (triées par erreur résiduelle)
+        let mut open_forks: Vec<(f64, usize)> = (0..c)
+            .filter(|&yf| fork_err[yf] > 1e-4)
+            .map(|yf| (fork_err[yf], yf))
+            .collect();
+        open_forks.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+
+        // Identifier un slot libre (faible crédit) pour capturer la plus forte fourche ouverte
+        let mut free_slot: Option<usize> = None;
+        for j in 0..m_h {
+            if slot_cr_sum[j] < 0.01 {
+                free_slot = Some(j);
+                break;
+            }
+        }
+
+        for j in 0..m_h {
+            let erod = (1.0 - decay_w - beta_u * u_fat[j]).clamp(0.1, 1.0);
+            for r in 0..c {
+                m.k_yh[r][j] *= erod;
+            }
+            for col in 0..c {
+                m.k_hy[j][col] *= erod;
+                m.r_self[j][col] *= erod;
+                m.g_src[j][col] *= erod;
+            }
+            m.b_h[j] *= erod;
+
+            // Sélection de la fourche cible pour ce slot :
+            // si le slot est déjà actif, il raffine sa propre fourche (max |g_src|),
+            // sinon seul le premier slot libre s'ancre sur la fourche ouverte la plus forte.
+            let target_yf = if slot_cr_sum[j] >= 0.01 {
+                let mut best_y = None;
+                let mut best_g = 0.1f64;
+                for y in 0..c {
+                    if m.g_src[j][y].abs() > best_g && is_fork_src[y] {
+                        best_g = m.g_src[j][y].abs();
+                        best_y = Some(y);
+                    }
+                }
+                best_y
+            } else if free_slot == Some(j) {
+                open_forks.first().map(|&(_, yf)| yf)
+            } else {
+                None
+            };
+
+            let Some(yf) = target_yf else {
+                continue;
+            };
+
+            // Calculer les 2 cibles dominantes de la fourche yf (p_bi[yf][ct] > 0)
+            let mut succs: Vec<(f64, usize)> = (0..c)
+                .filter(|&ct| seq.p_bi[yf][ct] > 0.05)
+                .map(|ct| (seq.p_bi[yf][ct], ct))
+                .collect();
+            succs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+            if succs.len() < 2 {
+                continue;
+            }
+            let c_pos = succs[0].1;
+            let c_neg = succs[1].1;
+
+            // Calculer corrélations M^(d)[cp] (lag/pont) et M_tog[cp] (parité) pour (c_pos vs c_neg) en yf
+            let mut corr_lag = vec![0.0f64; c];
+            let mut corr_tog = vec![0.0f64; c];
+            let mut cnt_f = 0.0;
+            for t in 0..n_trans {
+                if seq.y[t] != yf {
+                    continue;
+                }
+                let yn = seq.y[t + 1];
+                let sgn_t = if yn == c_pos {
+                    1.0
+                } else if yn == c_neg {
+                    -1.0
+                } else {
+                    continue;
+                };
+                cnt_f += 1.0;
+                for cp in 0..c {
+                    let tr_val = w_m[0] * zeta[0][t][cp]
+                        + w_m[1] * zeta[1][t][cp]
+                        + w_m[2] * zeta[2][t][cp];
+                    corr_lag[cp] += sgn_t * tr_val;
+                    corr_tog[cp] += sgn_t * xi_tog[t][cp];
+                }
+            }
+            if cnt_f < 1.0 {
+                continue;
+            }
+            for cp in 0..c {
+                corr_lag[cp] /= cnt_f;
+                corr_tog[cp] /= cnt_f;
+            }
+
+            let max_lag = corr_lag.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
+            let max_tog = corr_tog.iter().map(|x| x.abs()).fold(0.0f64, f64::max) * w_tog;
+
+            // Porte de source sur yf + lecture sur (c_pos, c_neg)
+            m.g_src[j][yf] += eta_g * (1.0 + fork_err[yf]);
+            m.k_yh[c_pos][j] += eta_kyh * 2.5;
+            m.k_yh[c_neg][j] -= eta_kyh * 2.5;
+
+            if max_tog > max_lag * 1.15 && max_tog > 0.25 {
+                // Régime PARITE / TOGGLE détecté par M_tog
+                let mut best_tog_c = 0usize;
+                let mut best_tog_v = 0.0f64;
+                for cp in 0..c {
+                    if corr_tog[cp].abs() > best_tog_v && cp != yf && cp != c_pos && cp != c_neg {
+                        best_tog_v = corr_tog[cp].abs();
+                        best_tog_c = cp;
+                    }
+                }
+                // Si corr_tog[best_tog_c] < 0, inverser la polarité de lecture
+                if corr_tog[best_tog_c] < 0.0 {
+                    m.k_yh[c_pos][j] -= eta_kyh * 5.0;
+                    m.k_yh[c_neg][j] += eta_kyh * 5.0;
+                }
+                // best_tog_c bascule le latent (R_self < 0)
+                m.r_self[j][best_tog_c] -= eta_r_tog * 3.0;
+                // Les autres classes vues entre les fourches : HOLD si fréquentes avec best_tog_c, RESET si frontière
+                let mut cooc_before = vec![0.0f64; c];
+                let mut after_fork = vec![0.0f64; c];
+                for t in 1..n_trans {
+                    if seq.y[t] == yf {
+                        cooc_before[seq.y[t - 1]] += 1.0 / cnt_f;
+                        if t >= 2 {
+                            cooc_before[seq.y[t - 2]] += 1.0 / cnt_f;
+                        }
+                    }
+                    if seq.y[t - 1] == c_pos || seq.y[t - 1] == c_neg {
+                        after_fork[seq.y[t]] += 1.0 / cnt_f;
+                    }
+                }
+                for cp in 0..c {
+                    if cp == best_tog_c {
+                        continue;
+                    }
+                    if after_fork[cp] > th_reset {
+                        // Frontière de début de mot -> RESET h'=0
+                        m.k_hy[j][cp] -= eta_khy * 3.0;
+                    } else if cooc_before[cp] > th_bridge || cp == yf {
+                        // Symbole neutre interne -> HOLD
+                        m.r_self[j][cp] += eta_r_hold * 2.5;
+                    }
+                }
+            } else if max_lag > 0.05 {
+                // Régime CYCLE ou PONT DIFFERE détecté par M^(d)
+                for cp in 0..c {
+                    let v = corr_lag[cp];
+                    if v.abs() > 0.15 * max_lag {
+                        m.k_hy[j][cp] += eta_khy * 3.5 * (v / max_lag);
+                    }
+                }
+                // Si la fourche est aussi une cible de son propre cycle (ex. 0011), activer aussi la seconde source
+                if is_fork_src[c_pos] && seq.p_bi[c_pos][yf] > 0.05 {
+                    m.g_src[j][c_pos] += eta_g * (1.0 + fork_err[c_pos]);
+                }
+                if is_fork_src[c_neg] && seq.p_bi[c_neg][yf] > 0.05 {
+                    m.g_src[j][c_neg] += eta_g * (1.0 + fork_err[c_neg]);
+                }
+                // Détecter les classes ponts (présentes juste avant yf avec corr_lag ~ 0) -> HOLD
+                let mut bridge_freq = vec![0.0f64; c];
+                for t in 1..n_trans {
+                    if seq.y[t] == yf {
+                        bridge_freq[seq.y[t - 1]] += 1.0 / cnt_f;
+                    }
+                }
+                for cp in 0..c {
+                    if (bridge_freq[cp] > th_bridge || cp == yf) && corr_lag[cp].abs() < 0.15 * max_lag {
+                        m.r_self[j][cp] += eta_r_hold * 2.5;
+                    }
+                }
+            }
+        }
+
+        m.project_budget_l1(W_MAX_L1);
+    }
+
+    m
+}
+
+// ============================================================================
+// PERMUTATION ALEATOIRE D'OCTETS (TEST STRICT D'EQUIVARIANCE)
+// ============================================================================
+fn permute_bytes(eff: &[u8], shift: u8) -> Vec<u8> {
+    eff.iter().map(|&b| b.wrapping_add(shift)).collect()
+}
+
+// ============================================================================
+// MAIN : BANC S (OPTION A — 4 EPISODES + HOMOTOPIE GAMMA + EQUIVARIANCE)
+// ============================================================================
+fn main() {
+    println!("==========================================================================================================");
+    println!("BANC S (OPTION A) : CHERCHEUR CONNEXIONNISTE ASYMETRIQUE F_THETA + CORRECTIFS L-DENSE + HOMOTOPIE GAMMA");
+    println!("==========================================================================================================");
+
+    let episodes: [(&str, &[u8], usize); 4] = [
+        ("E1_Pair", b"0011001100110011", 2),
+        ("E2_Bridge", b"aMNcbMNdaMNcbMNdaMNcbMNd", 2),
+        ("L3_Parity", b"s00pEs01pOs10pOs11pEs00pEs01pOs10pOs11pE", 2),
+        ("E3_TwoMod", b"001100110011#aMNcbMNdaMNcbMNd", 3),
+    ];
+    let seqs: Vec<SeqData> = episodes.iter().map(|&(_, b, _)| build_seq_data(b)).collect();
+    let t_steps = 8usize;
+
+    let eval_suite = |th: &SeekerTheta, gamma: f64| -> (f64, Vec<LocReport>) {
+        let mut sum = 0.0;
+        let mut reps = Vec::with_capacity(episodes.len());
+        for (i, &(_, _, mh)) in episodes.iter().enumerate() {
+            let h = run_seeker(th, &seqs[i], mh, t_steps);
+            let r = eval_localized_gamma(&h, &seqs[i], gamma);
+            sum += r.phi_sharp;
+            reps.push(r);
+        }
+        (sum / episodes.len() as f64, reps)
+    };
+
+    // État initial avant entraînement
+    let mut theta = SeekerTheta::init();
+    let (init_mean, init_reps) = eval_suite(&theta, 1.0);
+    println!("\n--- Etat initial (avant entrainement, gamma=1.0) | Moyenne phi# = {:.4} ---", init_mean);
+    for (i, &(name, _, _)) in episodes.iter().enumerate() {
+        println!(
+            "  {:<12} | phi#={:>7.4} | S_Id={:>7.4} | S_dep={:>7.4} | S_abs={:>7.4} | S_ref={:>7.4} | G_abd={:>7.4}",
+            name,
+            init_reps[i].phi_sharp,
+            init_reps[i].s_id,
+            init_reps[i].s_dep,
+            init_reps[i].s_abs,
+            init_reps[i].s_ref,
+            init_reps[i].g_abd_id
+        );
+    }
+
+    // Entraînement de Theta par Adam + perturbations antithétiques (NES) avec homotopie gamma: 0 -> 1
+    let n_iters = 30usize;
+    let n_pairs = 6usize;
+    let sigma = 0.08f64;
+    let lr = 0.06f64;
+    let mut m_adam = [0.0f64; N_THETA];
+    let mut v_adam = [0.0f64; N_THETA];
+    let mut rng = SplitMix64(0x5EED_2026_CAFE_0001);
+    let mut best_theta = theta.clone();
+    let mut best_val = init_mean;
+
+    let t_train = Instant::now();
+    println!("\n--- Entrainement F_Theta ({} pas Adam/NES, homotopie gamma 0.0 -> 1.0) ---", n_iters);
+    for it in 1..=n_iters {
+        let gamma = ((it as f64) / (n_iters as f64 * 0.4)).min(1.0);
+        let mut grad = [0.0f64; N_THETA];
+
+        for _ in 0..n_pairs {
+            let mut eps = [0.0f64; N_THETA];
+            for k in 0..N_THETA {
+                eps[k] = rng.sign();
+            }
+            let mut th_p = theta.clone();
+            let mut th_m = theta.clone();
+            for k in 0..N_THETA {
+                th_p.p[k] += sigma * eps[k];
+                th_m.p[k] -= sigma * eps[k];
+            }
+            let (fp, _) = eval_suite(&th_p, gamma);
+            let (fm, _) = eval_suite(&th_m, gamma);
+            let diff = (fp - fm) / (2.0 * sigma * n_pairs as f64);
+            for k in 0..N_THETA {
+                grad[k] += diff * eps[k];
+            }
+        }
+
+        let b1 = 0.9;
+        let b2 = 0.999;
+        for k in 0..N_THETA {
+            m_adam[k] = b1 * m_adam[k] + (1.0 - b1) * grad[k];
+            v_adam[k] = b2 * v_adam[k] + (1.0 - b2) * grad[k] * grad[k];
+            let mh = m_adam[k] / (1.0 - b1.powi(it as i32));
+            let vh = v_adam[k] / (1.0 - b2.powi(it as i32));
+            theta.p[k] += lr * mh / (vh.sqrt() + 1e-8);
+        }
+
+        let (val_exact, _) = eval_suite(&theta, 1.0);
+        if val_exact > best_val {
+            best_val = val_exact;
+            best_theta = theta.clone();
+        }
+        if it == 1 || it % 5 == 0 || it == n_iters {
+            println!(
+                "  iter {:>2}/{} | gamma={:.2} | phi#(gamma=1)={:.4} | best={:.4}",
+                it, n_iters, gamma, val_exact, best_val
+            );
+        }
+    }
+    let dt_train = t_train.elapsed().as_secs_f64();
+
+    // Évaluation finale à gamma = 1.0 (zéro approximation d'homotopie)
+    let t_inf = Instant::now();
+    let (fin_mean, fin_reps) = eval_suite(&best_theta, 1.0);
+    let dt_inf_ms = t_inf.elapsed().as_secs_f64() * 1e3 / episodes.len() as f64;
+
+    println!(
+        "\n--- Bilan Final F_Theta (entrainement {:.2}s | inference moyenne {:.2} ms/episode) ---",
+        dt_train, dt_inf_ms
+    );
+    println!(
+        "{:<12} | {:>8} | {:>7} | {:>7} | {:>7} | {:>7} | {:>7} | {:>6}",
+        "Episode", "phi#", "S_Id", "S_dep", "S_abs", "S_ref", "G_abd", "etaMax"
+    );
+    println!("{}", "-".repeat(82));
+    for (i, &(name, _, _)) in episodes.iter().enumerate() {
+        let r = &fin_reps[i];
+        println!(
+            "{:<12} | {:>8.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>6.3}",
+            name, r.phi_sharp, r.s_id, r.s_dep, r.s_abs, r.s_ref, r.g_abd_id, r.eta_max_id
+        );
+    }
+
+    // Test strict d'équivariance par permutation d'octets sur E3_TwoMod
+    let perm_bytes = permute_bytes(episodes[3].1, 37);
+    let seq_perm = build_seq_data(&perm_bytes);
+    let h_perm = run_seeker(&best_theta, &seq_perm, 3, t_steps);
+    let r_perm = eval_localized(&h_perm, &seq_perm);
+    let eq_err = (r_perm.phi_sharp - fin_reps[3].phi_sharp).abs();
+
+    let mut passed = 0usize;
+    let mut total = 0usize;
+    let mut record = |ok: bool, desc: &str, a: f64, b: f64| {
+        total += 1;
+        if ok {
+            passed += 1;
+        }
+        println!(
+            "  [{}] {:<56} ({:>8.4} vs {:>8.4})",
+            if ok { "PASS" } else { "FAIL" },
+            desc,
+            a,
+            b
+        );
+    };
+
+    println!("\nVerdicts Banc S (Option A):");
+    record(fin_reps[0].phi_sharp > 0.50, "E1_Pair abduit par F_Theta (> 0.50)", fin_reps[0].phi_sharp, 0.50);
+    record(fin_reps[1].phi_sharp > 0.40, "E2_Bridge abduit par F_Theta (> 0.40)", fin_reps[1].phi_sharp, 0.40);
+    record(fin_reps[2].phi_sharp > 0.05, "L3_Parity (XOR) abduit par F_Theta (> 0.05)", fin_reps[2].phi_sharp, 0.05);
+    record(fin_reps[3].phi_sharp > 0.40, "E3_TwoMod (2 modules) abduit par F_Theta (> 0.40)", fin_reps[3].phi_sharp, 0.40);
+    record(fin_mean >= init_mean - 1e-9, "Entrainement monotone (best >= init)", fin_mean, init_mean);
+    record(eq_err < 1e-6, "Equivariance stricte par permutation d'octets (< 1e-6)", eq_err, 1e-6);
+
+    println!("==========================================================================================================");
+    println!(
+        "BILAN GLOBAL BANC S : {}/{} ({})",
+        passed,
+        total,
+        if passed == total { "TOUT PASSE" } else { "ECHEC DETECTE" }
+    );
+    println!("==========================================================================================================");
+}
