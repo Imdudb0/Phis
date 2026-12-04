@@ -1931,7 +1931,7 @@ fn print_loc_row(label: &str, r: &LocReport) {
         label, r.phi_sharp, r.s_id, r.s_dep, r.s_abs, r.s_ref, r.g_abd_id, r.eta_max_id
     );
 }
-fn main() {
+fn l() {
     println!("==========================================================================================================");
     println!("BANC L : LOCALISATION V_U U {{bot}} + LECTURE CONDITIONNEE tanh(G) + PARITE R_{{i,y}} + SCALE 64x6");
     println!("==========================================================================================================");
@@ -1987,9 +1987,6 @@ fn main() {
         record(err_id < 1e-3 && err_dep < 1e-3, "Fidélité S_Id & S_dep (< 1e-3)", err_id.max(err_dep), 1e-3);
         record(err_abs < 1e-3 && err_ref < 1e-3, "Fidélité S_abs & S_ref (< 1e-3)", err_abs.max(err_ref), 1e-3);
     }
-    // ------------------------------------------------------------------------
-    // L2 : COLLISION '[' FERMEE SUR P2 ORIGINAL SANS PIVOT-FIRST
-    // ------------------------------------------------------------------------
     {
         // Chaîne P2 ORIGINALE (00110011 sans pivot-first) où l'additif plafonnait à 0.1165
         let eff = b"[00110011]=U;[aMNcbMNdaMNcbMNd]=V;[22332233]=U;[pXYrqXYspXYrqXYs]=";
@@ -2104,10 +2101,6 @@ fn main() {
         record(rm_id.phi_sharp.min(rm_iso.phi_sharp) > 0.02, "H_meta conditionné fort sous Id et T_iso (> 0.02)", rm_id.phi_sharp.min(rm_iso.phi_sharp), 0.02);
         record(rl_iso.phi_sharp < 0.0 && pred_meta == 'V' && pred_look != 'V', "T_iso tue H_lookup (< 0) et H_meta sort zéro-shot 'V'", rm_iso.phi_sharp, rl_iso.phi_sharp);
     }
-
-    // ------------------------------------------------------------------------
-    // L3 : PARITE / TOGGLE (XOR 2 BITS) — R_{i,y} vs OPT LIBRE 1-BIT SANS R
-    // ------------------------------------------------------------------------
     {
         let eff = b"s00pEs01pOs10pOs11pEs00pEs01pOs10pOs11pE";
         let seq = build_seq_data(eff);
@@ -2142,10 +2135,6 @@ fn main() {
         record(r_par_ex.phi_sharp > 0.06 && r_par_ex.g_abd_id > 0.19, "Parité XOR 1-bit résolue par R_{i,y} (>95% plafond 0.08)", r_par_ex.phi_sharp, 0.06);
         record(r_par_ex.phi_sharp > r_no_r.phi_sharp + 0.05, "H_parite (+R) écrase le meilleur 1-bit sans R", r_par_ex.phi_sharp, r_no_r.phi_sharp);
     }
-
-    // ------------------------------------------------------------------------
-    // L4 : ATTAQUES DE CONTREBANDE DANS LA CLASSE RESIDUELLE bot (C=33, c_max=6)
-    // ------------------------------------------------------------------------
     {
         let eff = b"aMNcbMNdaMNcbMNdaMNcbMNd|efghijklmnopqrstuvwxyz0123|efghijklmnopqrstuvwxyz0123";
         let seq = build_seq_data(eff);
@@ -2215,10 +2204,6 @@ fn main() {
         record(r_bo_loc.phi_sharp <= 1e-9 && r_bo_ex.phi_sharp <= 1e-9, "Contrebande ombre dans bot tuée (<= 0)", r_bo_loc.phi_sharp, 0.0);
         record(r_v_loc.phi_sharp >= r_bl_loc.phi_sharp, "Micro-fuite diffuse dans bot bloquée (H_vraie >= leak)", r_v_loc.phi_sharp, r_bl_loc.phi_sharp);
     }
-
-    // ------------------------------------------------------------------------
-    // L5 : PASSAGE A L'ECHELLE C=64, M_H=6 (3 MODULES + CHRONO)
-    // ------------------------------------------------------------------------
     {
         let mut eff: Vec<u8> = Vec::new();
         eff.extend_from_slice(b"0011001100110011");
@@ -2342,4 +2327,242 @@ fn main() {
         }
     );
     println!("==========================================================================================================");
+}
+// ============================================================================
+// PRNG DETERMINISTE POUR D1 (ZERO DEPENDANCE)
+// ============================================================================
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+    fn uniform(&mut self, lo: f64, hi: f64) -> f64 {
+        let u = (self.next_u64() >> 11) as f64 / ((1u64 << 53) as f64);
+        lo + (hi - lo) * u
+    }
+}
+
+fn fill_dense_random(m: &mut CondModel, rng: &mut SplitMix64, amp: f64) {
+    for r in 0..m.c {
+        for j in 0..m.m_h {
+            m.k_yh[r][j] += rng.uniform(-amp, amp);
+        }
+    }
+    for i in 0..m.m_h {
+        m.b_h[i] += rng.uniform(-1.0, 1.0);
+        for col in 0..m.c {
+            m.g_src[i][col] += rng.uniform(-2.5, 2.5);
+            m.k_hy[i][col] += rng.uniform(-amp, amp);
+            m.r_self[i][col] += rng.uniform(-amp * 0.5, amp * 0.5);
+        }
+        for j in 0..m.m_h {
+            m.k_hh[i][j] += rng.uniform(-amp * 0.6, amp * 0.6);
+        }
+    }
+    m.project_budget_l1(W_MAX_L1);
+}
+
+fn main() {
+    println!("==========================================================================================================");
+    println!("BANC L-DENSE : AUDIT DES 4 APPROXIMATIONS DORMANTE (EXACT GLOBAL vs LOCALISE EN REGIME DENSE)");
+    println!("==========================================================================================================");
+
+    // ------------------------------------------------------------------------
+    // D1 : DENSE TOUT-A-TOUT (C=12, M_H=6, c_max=6) -> TOUTES LES 4 APPROX ACTIVES
+    // ------------------------------------------------------------------------
+    {
+        let eff = b"aMNcbMNdaMNcbMNd|001100110011|efgh|efgh";
+        let seq = build_seq_data(eff);
+        let c_max = 6usize;
+        println!(
+            "\n=== D1_DenseAllToAll | C={}, M_H=6, L={}, c_max={} (mean-field + Walsh16 + Probit + bot) ===",
+            seq.c,
+            seq.y.len(),
+            c_max
+        );
+        println!(
+            "{:<28} | {:>9} | {:>9} | {:>10} | {:>8} | {:>8}",
+            "Modèle dense", "phi_exact", "phi_loc", "loc - ex", "t_ex(ms)", "t_loc"
+        );
+        println!("{}", "-".repeat(86));
+
+        let mut rng = SplitMix64(0xCAFE_BABE_1234_5678);
+        let mut max_abs = 0.0f64;
+        let mut max_opt = f64::NEG_INFINITY;
+        let mut min_pess = f64::INFINITY;
+
+        for idx in 0..6 {
+            let mut m = CondModel::from_seq(&seq, 6);
+            let label = if idx == 0 {
+                // Semi-structuré : vrai pont + bruit dense sur les 6 bits
+                wire_bridge_module(&mut m, &seq, 0, b'a', b'M', b'N', b'c', b'b', b'd');
+                wire_cycle_module(&mut m, &seq, 1, b'0', b'1');
+                fill_dense_random(&mut m, &mut rng, 1.2);
+                "D1_semi_struct + dense(1.2)".to_string()
+            } else {
+                fill_dense_random(&mut m, &mut rng, 2.5);
+                format!("D1_random_dense_{}", idx)
+            };
+
+            let t0 = Instant::now();
+            let r_ex = eval_exact_global(&m, &seq);
+            let dt_ex = t0.elapsed().as_secs_f64() * 1e3;
+
+            let t1 = Instant::now();
+            let r_loc = eval_localized(&m, &seq, c_max);
+            let dt_loc = t1.elapsed().as_secs_f64() * 1e3;
+
+            let diff = r_loc.phi_sharp - r_ex.phi_sharp;
+            max_abs = max_abs.max(diff.abs());
+            max_opt = max_opt.max(diff);
+            min_pess = min_pess.min(diff);
+
+            println!(
+                "{:<28} | {:>9.4} | {:>9.4} | {:>+10.4} | {:>8.1} | {:>8.1}",
+                label, r_ex.phi_sharp, r_loc.phi_sharp, diff, dt_ex, dt_loc
+            );
+        }
+        println!(
+            "  => Bilan D1 : max|loc - ex| = {:.4} | pire biais OPTIMISTE (loc - ex) = {:+.4} | pire PESSIMISTE = {:+.4}",
+            max_abs, max_opt, min_pess
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // D2 : SYNERGIE TRIPLE IRREDUCTIBLE (REGISTRE A DECALAGE 3 BITS h0->h1->h2->Y)
+    // ------------------------------------------------------------------------
+    {
+        let eff = b"aXYZcbXYZdaXYZcbXYZdaXYZcbXYZdaXYZcbXYZd";
+        let seq = build_seq_data(eff);
+        let mut m = CondModel::from_seq(&seq, 3);
+        let ca = seq.byte_to_class[&b'a'];
+        let cb = seq.byte_to_class[&b'b'];
+        let cz = seq.byte_to_class[&b'Z'];
+        let cc = seq.byte_to_class[&b'c'];
+        let cd = seq.byte_to_class[&b'd'];
+
+        // h0 lit a/b, h1 copie h0, h2 copie h1, h2 lit c/d sur Z (aucun singleton ni paire ne suffit)
+        m.k_hy[0][ca] = 6.0;
+        m.k_hy[0][cb] = -6.0;
+        m.k_hh[1][0] = 6.0;
+        m.k_hh[2][1] = 6.0;
+        m.g_src[2][cz] = G_MAX;
+        m.k_yh[cc][2] = 6.0;
+        m.k_yh[cd][2] = -6.0;
+        m.project_budget_l1(W_MAX_L1);
+
+        let r_ex = eval_exact_global(&m, &seq);
+        let r_loc = eval_localized(&m, &seq, seq.c);
+
+        println!("\n=== D2_TripleSynergy | Registre 3-bits h0->h1->h2->Y sur \"{}\" ===", String::from_utf8_lossy(eff));
+        print_loc_header();
+        print_loc_row("Exact Global (inclut triple)", &r_ex);
+        print_loc_row("Localisé (singletons+paires)", &r_loc);
+        println!(
+            "  => Bilan D2 : diff (loc - ex) = {:+.4} (perte de sous-estimation sur synergie triple)",
+            r_loc.phi_sharp - r_ex.phi_sharp
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // D3 : MOULE LARGE > c_max (FAUX NEGATIF) & MODULE COHERENT CACHE DANS bot
+    // ------------------------------------------------------------------------
+    {
+        // 3 blocs ponts disjoints (18 classes) + 2 séparateurs = C=20, avec c_max=6
+        let eff = b"aMNcbMNdaMNcbMNd#pXYrqXYspXYrqXYs|eFGhfFGieFGhfFGi";
+        let seq = build_seq_data(eff);
+
+        // D3a : un seul moule réutilisable h0 couvrant 18 classes (> c_max = 6)
+        let mut m_wide = CondModel::from_seq(&seq, 1);
+        wire_bridge_module(&mut m_wide, &seq, 0, b'a', b'M', b'N', b'c', b'b', b'd');
+        wire_bridge_module(&mut m_wide, &seq, 0, b'p', b'X', b'Y', b'r', b'q', b's');
+        wire_bridge_module(&mut m_wide, &seq, 0, b'e', b'F', b'G', b'h', b'f', b'i');
+        m_wide.project_budget_l1(W_MAX_L1);
+
+        let r_w_ex = eval_exact_global(&m_wide, &seq);
+        let r_w_loc6 = eval_localized(&m_wide, &seq, 6);
+        let r_w_loc18 = eval_localized(&m_wide, &seq, 18);
+
+        // D3b : h0 a un pont fort (6 classes -> remplit V_U) + un 2e pont plus faible poussé dans bot
+        let mut m_hid = CondModel::from_seq(&seq, 1);
+        wire_bridge_module(&mut m_hid, &seq, 0, b'a', b'M', b'N', b'c', b'b', b'd');
+        let cp = seq.byte_to_class[&b'p'];
+        let cx = seq.byte_to_class[&b'X'];
+        let cy = seq.byte_to_class[&b'Y'];
+        let cr = seq.byte_to_class[&b'r'];
+        let cq = seq.byte_to_class[&b'q'];
+        let cs = seq.byte_to_class[&b's'];
+        m_hid.k_hy[0][cp] = 3.0;
+        m_hid.k_hy[0][cr] = 3.0;
+        m_hid.k_hy[0][cq] = -3.0;
+        m_hid.k_hy[0][cs] = -3.0;
+        m_hid.r_self[0][cx] = 3.0;
+        m_hid.r_self[0][cy] = 3.0;
+        m_hid.g_src[0][cy] = 2.0;
+        m_hid.k_yh[cr][0] = 3.0;
+        m_hid.k_yh[cs][0] = -3.0;
+        m_hid.project_budget_l1(W_MAX_L1);
+
+        let r_h_ex = eval_exact_global(&m_hid, &seq);
+        let r_h_loc6 = eval_localized(&m_hid, &seq, 6);
+
+        println!("\n=== D3_BotWideAndHidden | C={}, c_max=6 ===", seq.c);
+        print_loc_header();
+        print_loc_row("D3a Moule large 18cl (Exact)", &r_w_ex);
+        print_loc_row("D3a Moule large 18cl (cmax=6)", &r_w_loc6);
+        print_loc_row("D3a Moule large 18cl (cmax=18)", &r_w_loc18);
+        print_loc_row("D3b 2e pont dans bot (Exact)", &r_h_ex);
+        print_loc_row("D3b 2e pont dans bot (cmax=6)", &r_h_loc6);
+        println!(
+            "  => Bilan D3a (moule large c_max=6) : diff = {:+.4} | D3b (caché dans bot) : diff = {:+.4}",
+            r_w_loc6.phi_sharp - r_w_ex.phi_sharp,
+            r_h_loc6.phi_sharp - r_h_ex.phi_sharp
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // D4 : CORRELATION 2-BITS DANS fast_filter_step (ISOLEMENT PUR DU FILTRE)
+    // ------------------------------------------------------------------------
+    {
+        let eff = b"aMNcbMNdaMNcbMNdaMNcbMNd";
+        let seq = build_seq_data(eff);
+        let mut m = CondModel::from_seq(&seq, 2);
+        let ca = seq.byte_to_class[&b'a'];
+        let cb = seq.byte_to_class[&b'b'];
+        let cm = seq.byte_to_class[&b'M'];
+        let cn = seq.byte_to_class[&b'N'];
+        let cc = seq.byte_to_class[&b'c'];
+        let cd = seq.byte_to_class[&b'd'];
+
+        // 2 bits fortement couplés (h0 et h1 s'influencent mutuellement et lisent ensemble sur N)
+        m.k_hy[0][ca] = 5.0;
+        m.k_hy[0][cb] = -5.0;
+        m.k_hh[0][1] = 3.0;
+        m.k_hh[1][0] = -3.0;
+        m.r_self[0][cm] = 3.0;
+        m.r_self[1][cm] = 3.0;
+        m.g_src[0][cn] = G_MAX;
+        m.g_src[1][cn] = G_MAX;
+        m.k_yh[cc][0] = 4.0;
+        m.k_yh[cd][0] = -4.0;
+        m.k_yh[cc][1] = -3.0;
+        m.k_yh[cd][1] = 3.0;
+        m.project_budget_l1(W_MAX_L1);
+
+        let r_ex = eval_cond_model(&m, &seq, seq.c, true, false);
+        let r_fast = eval_cond_model(&m, &seq, seq.c, true, true);
+
+        println!("\n=== D4_Correlated2BitFilter | C={}, M_H=2 (exact complexes, seul fast_filter varie) ===", seq.c);
+        print_loc_header();
+        print_loc_row("Filtre Exact Conjoint", &r_ex);
+        print_loc_row("Filtre Rapide Marginalisé", &r_fast);
+        println!(
+            "  => Bilan D4 : diff (fast - exact) = {:+.4}",
+            r_fast.phi_sharp - r_ex.phi_sharp
+        );
+    }
 }
