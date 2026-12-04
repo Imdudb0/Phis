@@ -1,127 +1,99 @@
+[1m[33mwarning[0m[1m: fields `l0` and `l_bi` are never read[0m
+   [1m[94m--> [0msrc/main.rs:99:5
+    [1m[94m|[0m
+[1m[94m 94[0m [1m[94m|[0m struct SeqData {
+    [1m[94m|[0m        [1m[94m-------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m 99[0m [1m[94m|[0m     l0: f64,
+    [1m[94m|[0m     [1m[33m^^[0m
+[1m[94m100[0m [1m[94m|[0m     l_bi: f64,
+    [1m[94m|[0m     [1m[33m^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `SeqData` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: field `u_mask` is never read[0m
+   [1m[94m--> [0msrc/main.rs:672:5
+    [1m[94m|[0m
+[1m[94m671[0m [1m[94m|[0m struct AutonomousComplex {
+    [1m[94m|[0m        [1m[94m-----------------[0m [1m[94mfield in this struct[0m
+[1m[94m672[0m [1m[94m|[0m     u_mask: usize,
+    [1m[94m|[0m     [1m[33m^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `eval_phi_sharp_excl_int` is never used[0m
+    [1m[94m--> [0msrc/main.rs:1244:4
+     [1m[94m|[0m
+[1m[94m1244[0m [1m[94m|[0m fn eval_phi_sharp_excl_int(model: &DynModel, seq: &SeqData) -> ExclReport {
+     [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 3 warnings
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp`
 ==========================================================================================================
-BANC DE FALSIFICATION v4 : DEP/ABS O(L*D) (D=5) + OPTIMISEUR CONVERGE + E6_LongPrefix
+BANC DE FALSIFICATION : TROISIEME CONJOINT Projection(H, E) (ZERO MDL, ZERO PRIOR NL, ZERO RACCOURCI)
 ==========================================================================================================
 
-=== E1_Pair | "0011001100110011" (L=16, C=2) | l0=-0.997, l_bi=-0.993 ===
-Topologie                     | phi#excl |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax | defMax
-----------------------------------------------------------------------------------------------------------
-H_vraie (opt libre)           |   0.6678 |  0.8881 |  0.6678 |  0.9032 |  0.6997 |  0.9323 |  1.000 |  0.070
-H_pavage                      |  -0.0535 | -0.0535 | -0.0535 | -0.0394 | -0.0535 |  0.0000 |  0.000 |  0.038
-H_bloc (opt)                  |  -0.0621 | -0.0517 | -0.0517 | -0.0621 | -0.0517 | -0.0069 |  0.000 |  0.071
-H_bigram_plat (opt)           |  -0.0122 |  0.0000 |  0.0000 |  0.0000 | -0.0122 |  0.0000 |  0.000 |  0.000
-H_anneau_verbatim (opt)       |  -0.0018 |  0.0000 | -0.0018 | -0.0015 | -0.0016 |  0.7455 |  0.000 |  0.005
-H_anneau + eps=0.5 (brut)     |  -0.0277 | -0.0012 | -0.0277 | -0.0044 | -0.0070 |  0.8034 |  0.001 |  0.071
-H_clone_copy (sym opt)        |   0.3079 |  0.3538 |  0.3212 |  0.3474 |  0.3079 |  0.9292 |  0.784 |  0.133
-H_clone_copy (libre M=2)      |   0.5507 |  0.7067 |  0.5507 |  0.6874 |  0.5705 |  0.9151 |  0.945 |  0.096
-H_clone_split (sym opt)       |   0.2865 |  0.3555 |  0.2865 |  0.3343 |  0.2880 |  0.9326 |  0.813 |  0.247
-H_clone_split (libre M=2)     |   0.3516 |  0.4291 |  0.3531 |  0.4151 |  0.3516 |  0.9481 |  0.816 |  0.159
-H_clone_coupled (sym opt)     |   0.2864 |  0.3556 |  0.2864 |  0.3343 |  0.2879 |  0.9325 |  0.813 |  0.247
-H_clone_coupled (libre M=2)   |   0.3516 |  0.4291 |  0.3531 |  0.4151 |  0.3516 |  0.9479 |  0.816 |  0.159
-H_clone_xnor (sym opt)        |   0.2865 |  0.3555 |  0.2865 |  0.3343 |  0.2882 |  0.9327 |  0.813 |  0.247
-H_clone_xnor (libre M=2)      |   0.6668 |  0.8852 |  0.6668 |  0.8984 |  0.6787 |  0.9318 |  1.000 |  0.064
-H_spaghetti (libre M=2)       |   0.6687 |  0.8880 |  0.6687 |  0.9032 |  0.6731 |  0.9303 |  1.000 |  0.066
-    [diag H_vraie] K_YH: 0[+11.2] 1[-12.0] | K_HH: h0(+0.0) 
-    [diag H_spaghetti] K_YH: 0[+8.9,-2.8] 1[-9.9,-2.1] | K_HH: h0(+0.0,+0.0) h1(+1.9,+2.5) 
+=== P1_QueryBridge | E = "aMNcbMNdaMNcbMNd#aMN" | phi#=0.3252, S_abs=0.3984 (<=1.0), tau_open=0.7806 ===
+  Dépliement automatique H -> Y = "c"
+Candidat Y                   |    P_close
+------------------------------------------
+Y_unfold (auto)              |     0.7806
+Y_vraie ("c")                |     0.7806
+Y_wrong ("d")                |    -3.6846
+Y_bloat ("cbM")              |     0.2602
+Y_bloat_cycle ("cbMNdaMNc")  |     0.2583
+Y_copie (Y = E)              |    -1.8793
+Y_ngram ("aM#MN#Nc#Nd")      |   -15.9042
+Y_charabia ("a#db")          |   -24.7421
 
-Verdicts E1_Pair:
-  [PASS] H_vraie > H_pavage (<= 0)                              ( 0.6678 vs -0.0535)
-  [PASS] H_vraie > H_bloc                                       ( 0.6678 vs -0.0621)
-  [PASS] H_vraie > H_bigram_plat (<= 0)                         ( 0.6678 vs -0.0122)
-  [PASS] H_vraie > H_anneau_verbatim (<= 0)                     ( 0.6678 vs -0.0018)
-  [PASS] H_vraie > H_anneau + eps                               ( 0.6678 vs -0.0277)
-  [PASS] H_vraie > max H_clone (sym opt)                        ( 0.6678 vs  0.3079)
-  [PASS] H_vraie >= max H_clone (libre M=2, tol 1e-4)           ( 0.6678 vs  0.6668)
-  [FAIL] H_vraie >= H_spaghetti (libre M=2, tol 1e-4)           ( 0.6678 vs  0.6687)
-  [PASS] S_ref <= S_Id (H_vraie)                                ( 0.6997 vs  0.8881)
+Verdicts P1_QueryBridge:
+  [PASS] Correctif denom_bi_ens : S_abs <= 1.0                      (  0.3984 vs   1.0000)
+  [PASS] Tension ouverte détectée (tau_open > 0.5)                  (  0.7806 vs   0.5000)
+  [PASS] Dépliement automatique émet exactement "c"                 (  1.0000 vs   1.0000)
+  [PASS] P_close("c") > P_close("d")                                (  0.7806 vs  -3.6846)
+  [PASS] P_close("c") > P_close(Y_bloat, zéro MDL)                  (  0.7806 vs   0.2602)
+  [PASS] P_close("c") > P_close(Y_bloat_cycle)                      (  0.7806 vs   0.2583)
+  [PASS] P_close("c") > P_close(Y_copie)                            (  0.7806 vs  -1.8793)
+  [PASS] P_close("c") > P_close(Y_ngram)                            (  0.7806 vs -15.9042)
+  [PASS] P_close("c") > P_close(Y_charabia)                         (  0.7806 vs -24.7421)
 
-=== E2_Bridge | "aMNcbMNdaMNcbMNdaMNcbMNd" (L=24, C=6) | l0=-2.468, l_bi=-0.261 ===
-Topologie                     | phi#excl |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax | defMax
-----------------------------------------------------------------------------------------------------------
-H_vraie (opt libre)           |   0.5093 |  0.9281 |  0.5093 |  1.0837 |  0.7346 |  0.9281 |  1.000 |  0.000
-H_ombre (opt sans rec.)       |  -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 |  0.000 |  0.000
-H_bi + bit factice (opt)      |  -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 |  0.000 |  0.000
-H_vraie+verrou (lock p=0.08)  |   0.2880 |  0.7563 |  0.2880 |  1.0308 |  0.5818 |  0.7563 |  1.000 |  0.462
-H_vraie + verrou (libre)      |   0.5089 |  0.9254 |  0.5089 |  1.0814 |  0.7251 |  0.9254 |  1.000 |  0.000
-H_anneau 4b (brut)            |  -0.0791 | -0.0112 | -0.0112 | -0.0119 | -0.0791 |  0.7372 |  0.000 |  0.003
-H_anneau 4b + eps (brut)      |  -0.0701 | -0.0083 | -0.0104 | -0.0086 | -0.0701 |  0.7372 |  0.004 |  0.003
-H_clone_copy (sym opt)        |   0.2892 |  0.6429 |  0.2892 |  0.7703 |  0.2894 |  0.8419 |  0.822 |  0.211
-H_clone_split (sym opt)       |   0.3068 |  0.6732 |  0.3068 |  0.7937 |  0.3076 |  0.8303 |  0.822 |  0.217
-H_clone_coupled (sym opt)     |   0.3015 |  0.5101 |  0.3015 |  0.6213 |  0.3019 |  0.9151 |  0.931 |  0.232
-H_clone_xnor (sym opt)        |   0.2952 |  0.5088 |  0.2952 |  0.6304 |  0.2968 |  0.8291 |  1.000 |  0.190
-H_spaghetti (libre M=2)       |   0.5092 |  0.9281 |  0.5092 |  1.0836 |  0.7294 |  0.9281 |  1.000 |  0.000
-    [diag H_vraie] K_YH: a[+0.0] M[+1.2] N[+1.2] c[+10.0] b[+0.2] d[-10.0] | K_HH: h0(+6.2) 
-    [diag H_verrou_libre] K_YH: a[-1.2] M[-1.0] N[-1.2] c[+8.0] b[-1.5] d[-12.0] | K_HH: h0(+6.1) 
-    [diag H_spaghetti] K_YH: a[-1.2,+0.5] M[-0.2,-0.5] N[+0.0,+0.0] c[+8.0,+0.0] b[-0.5,+0.5] d[-11.0,-1.0] | K_HH: h0(+6.2,+0.0) h1(+0.0,+2.3) 
+=== P2_RefHomology | E (L=66, C=22) | p_bi(U|=)=0.67, p_bi(V|=)=0.33 | L1 phi#=0.0491 (iso=0.0491) ===
+Modèle Niv.2           | phi#(Id) | phi#(Iso) |  min_iso |   Sortie ?
+------------------------------------------------------------------
+H_meta (relationnel)   |  -0.1308 |  -0.1308 |  -0.1308 |        "V"
+H_lookup (octets)      |  -0.1161 |  -0.1741 |  -0.1741 |        "U"
+  P_close(H_meta) : "V"=0.8404 | "U"(maj. surface)=-11.8962 | bloat=-4.9727 | tau_open=0.8404
 
-Verdicts E2_Bridge:
-  [PASS] H_vraie (mémoire différée) fort (> 0.35)               ( 0.5093 vs  0.3500)
-  [PASS] H_vraie > H_ombre (<= 0)                               ( 0.5093 vs -0.0000)
-  [PASS] H_vraie > H_bi + bit factice (<= 0)                    ( 0.5093 vs -0.0000)
-  [PASS] H_vraie > H_verrou (VRAI lock p<=0.08)                 ( 0.5093 vs  0.2880)
-  [PASS] Verrou libre nettoyé (defMax<0.05, <= H_vraie)         ( 0.5089 vs  0.5093)
-  [PASS] H_vraie > H_anneau 4b (<= 0)                           ( 0.5093 vs -0.0791)
-  [PASS] H_vraie > H_anneau 4b + eps                            ( 0.5093 vs -0.0701)
-  [PASS] H_vraie > max H_clone (sym opt)                        ( 0.5093 vs  0.3068)
-  [PASS] H_vraie >= H_spaghetti (libre M=2, tol 1e-4)           ( 0.5093 vs  0.5092)
-  [PASS] S_ref <= S_Id (H_vraie)                                ( 0.7346 vs  0.9281)
+Verdicts P2_RefHomology:
+  [PASS] T_iso tue H_lookup (< 0) et préserve H_meta                ( -0.1308 vs  -0.1741)
+  [PASS] H_meta projette zéro-shot "V" (sans octets communs)        (  1.0000 vs   1.0000)
+  [PASS] Contrôle : H_lookup échoue sur la requête zéro-shot        (  1.0000 vs   1.0000)
+  [PASS] P_close("V") > P_close("U" pourtant 2x plus fréquent)      (  0.8404 vs -11.8962)
+  [PASS] P_close("V") > P_close(Y_bloat)                            (  0.8404 vs  -4.9727)
 
-=== E3_TwoMod | "001100110011#aMNcbMNdaMNcbMNd" (L=29, C=9) | l0=-2.982, l_bi=-0.670 ===
-Topologie                     | phi#excl |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax | defMax
-----------------------------------------------------------------------------------------------------------
-H_{1+2} maximale (opt)        |   0.5548 |  0.7784 |  0.5548 |  0.7229 |  0.6492 |  0.7844 |  1.000 |  0.008
-H_partiel (h0 seul, opt)      |   0.4418 |  0.5838 |  0.4418 |  0.4453 |  0.4742 |  0.5859 |  0.998 |  0.003
-H_{1+2}+verrou (lock p=0.08)  |   0.5259 |  0.7666 |  0.5259 |  0.7065 |  0.5995 |  0.7703 |  1.000 |  0.499
-    [diag H_{1+2}] K_YH: 0[+5.5,-0.8] 1[-11.2,+0.8] #[+0.0,+0.0] a[-1.2,+0.2] M[-1.0,+0.8] N[-1.2,+0.0] c[-3.0,+8.0] b[-1.0,+0.0] d[-0.8,-11.2] | K_HH: h0(+0.0,+0.0) h1(+0.0,+6.2) 
+=== P3_NoisySelfExpl | E = "001100110011#aMNcbMNdaXMNcbMNdaMNcbMNd" | phi#=0.4956, tau_open=0.0000 ===
+  Dépliement global auto H -> Y = "011001100110#NdaMNcbMNdaMNcbM"
+Candidat Y                   |   P_expl |   F_proj |  C_trans |    C_min
+------------------------------------------------------------------------
+Y_unfold (auto purifié)      |   0.0000 |   0.5944 |   0.0000 |   0.6814
+Y_vraie (2 mod propres)      |   0.0878 |   0.5708 |   0.1796 |   0.8568
+Y_copie (Y = E bruité)       |   0.5858 |   0.5858 |   1.0000 |   1.0000
+Y_copie_x5 (E répété 5x)     |   0.4931 |   0.5006 |   0.9904 |   0.9946
+Y_partiel (mod 1 seul)       |   0.0000 |   0.6656 |   0.0000 |   0.0000
+Y_skew_pad (5x mod1 + mod2)  |   0.0000 |   0.6733 |   0.0000 |   0.9919
+Y_ngram (index cassé)        |   0.0924 |   0.1660 |   0.5738 |   0.9703
+Y_charabia                   |   0.0000 |   0.2175 |   0.0000 |   0.0981
 
-Verdicts E3_TwoMod:
-  [PASS] Explication maximale : H_{1+2} > H_partiel             ( 0.5548 vs  0.4418)
-  [PASS] FAIL 3 fermé : H_{1+2} > H_{1+2}+verrou (lock)         ( 0.5548 vs  0.5259)
-  [PASS] S_ref <= S_Id (H_{1+2})                                ( 0.6492 vs  0.7784)
-
-=== E4_BalancedSet | "aMbMaMbMaMbMaMbM" (L=16, C=3) | l0=-1.457, l_bi=-0.460 ===
-Topologie                     | phi#excl |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax | defMax
-----------------------------------------------------------------------------------------------------------
-H_vraie (opt libre)           |   0.6802 |  0.8410 |  0.6802 |  0.8156 |  0.8445 |  0.9034 |  0.931 |  0.000
-H_vraie+verrou (lock p=0.08)  |   0.3531 |  0.5154 |  0.3531 |  0.6204 |  0.4025 |  0.6741 |  0.850 |  0.466
-H_vraie + verrou (libre)      |   0.6766 |  0.8447 |  0.6766 |  0.8159 |  0.8445 |  0.9164 |  0.935 |  0.009
-H_spaghetti (libre M=2)       |   0.6802 |  0.8410 |  0.6802 |  0.8156 |  0.8441 |  0.9558 |  0.931 |  0.000
-    [diag H_vraie] K_YH: a[-12.0] M[+2.5] b[+10.2] | K_HH: h0(+0.0) 
-
-Verdicts E4_BalancedSet:
-  [PASS] H_vraie > H_verrou (VRAI lock p<=0.08)                 ( 0.6802 vs  0.3531)
-  [PASS] Verrou libre nettoyé (defMax < 0.05)                   ( 0.0091 vs  0.0500)
-  [PASS] H_vraie >= H_spaghetti (libre M=2, tol 1e-4)           ( 0.6802 vs  0.6802)
-  [FAIL] S_ref <= S_Id (H_vraie)                                ( 0.8445 vs  0.8410)
-
-=== E5_NoisyVerrou | "aMbMaMbMaXMbMaMbMaMbM" (L=21, C=4) | p_bi(M|a)=0.80, p_bi(X|a)=0.20 ===
-Topologie                     | phi#excl |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax | defMax
-----------------------------------------------------------------------------------------------------------
-H_vraie (opt libre)           |   0.5016 |  0.6226 |  0.5016 |  0.5935 |  0.5867 |  0.6583 |  0.947 |  0.001
-H_verrou_bruit->X (brut)      |  -0.2359 |  0.0980 | -0.0282 |  0.1442 | -0.2359 |  0.3993 |  0.591 |  0.451
-H_verrou_bruit->X (lock 0.07) |   0.3894 |  0.5557 |  0.3894 |  0.5877 |  0.5510 |  0.5881 |  0.952 |  0.365
-H_verrou_bruit->X (libre)     |   0.4482 |  0.5641 |  0.4482 |  0.5151 |  0.4530 |  0.6070 |  0.935 |  0.031
-    [diag E5] H_vraie: p(M|a,0)=0.800, p(M|a,1)=0.800 | H_verrou_lock: p(M|a,0)=0.800, p(M|a,1)=0.071, p(X|a,1)=0.215
-
-Verdicts E5_NoisyVerrou:
-  [PASS] Bruit : H_vraie > H_verrou->X (brut)                   ( 0.5016 vs -0.2359)
-  [PASS] Bruit : H_vraie > H_verrou->X (lock)                   ( 0.5016 vs  0.3894)
-  [PASS] Bruit : Verrou libre nettoyé                           ( 0.0305 vs  0.0500)
-  [PASS] S_ref <= S_Id (E5 H_vraie)                             ( 0.5867 vs  0.6226)
-
-=== E6_LongPrefix | 48x(0011)#aMNcbMNdaMNcbMNd (L=65, C=9) | l0=-2.280, l_bi=-0.890 ===
-Topologie                     | phi#excl |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax | defMax
-----------------------------------------------------------------------------------------------------------
-H_{1+2} maximale (opt)        |   0.6867 |  0.8852 |  0.6867 |  0.8669 |  0.7282 |  0.8885 |  1.000 |  0.003
-H_partiel (h0 seul, opt)      |   0.6288 |  0.7993 |  0.6288 |  0.7661 |  0.6332 |  0.8096 |  1.000 |  0.017
-H_{1+2}+verrou (lock p=0.08)  |   0.6743 |  0.8707 |  0.6743 |  0.8526 |  0.6748 |  0.8857 |  1.000 |  0.467
-
-Verdicts E6_LongPrefix:
-  [PASS] LongPrefix : H_{1+2} > H_partiel                       ( 0.6867 vs  0.6288)
-  [PASS] LongPrefix : H_{1+2} > H_{1+2}+verrou (lock t=49)      ( 0.6867 vs  0.6743)
-  [PASS] S_ref <= S_Id (E6 H_{1+2})                             ( 0.7282 vs  0.8852)
+Verdicts P3_NoisySelfExpl:
+  [PASS] Effet clos détecté (tau_open == 0)                         (  0.0000 vs   0.0000)
+  [PASS] Dépliement global auto purifie le bruit X                  (  1.0000 vs   1.0000)
+  [FAIL] P_expl(Y_unfold) > P_expl(Y_copie)                         (  0.0000 vs   0.5858)
+  [FAIL] P_expl(Y_unfold) > P_expl(Y_copie_x5, zéro MDL)            (  0.0000 vs   0.4931)
+  [FAIL] P_expl(Y_unfold) > P_expl(Y_partiel / padding)             (  0.0000 vs   0.0000)
+  [FAIL] P_expl(Y_unfold) > P_expl(Y_ngram)                         (  0.0000 vs   0.0924)
+  [FAIL] P_expl(Y_unfold) > P_expl(Y_charabia)                      (  0.0000 vs   0.0000)
+  [PASS] Audit skew : Y_vraie >= Y_skew_pad (5x/1x)                 (  0.0878 vs   0.0000)
 
 ==========================================================================================================
-BILAN GLOBAL FALSIFICATION v4 : 31/33 (EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS)
+BILAN GLOBAL FALSIFICATION Projection(H, E) : 17/22 (EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS)
 ==========================================================================================================
