@@ -1192,7 +1192,7 @@ fn eval_phi_sharp_internal(model: &DynModel, seq: &SeqData, interior: bool) -> E
     let ev_abs = eval_score_on_mode(&full_tpm, seq, &complexes, k_abs, None);
 
     let mut s_ref = f64::INFINITY;
-    let mut eta_ref_min = vec![1.0; complexes.len()];
+    let mut eta_ref_min = vec![1.0f64; complexes.len()];
     for &sgn in &[1.0, -1.0] {
         let m_ref = model.perturbed_ref(sgn);
         let t_ref = m_ref.build_tpm();
