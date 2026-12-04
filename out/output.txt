@@ -1,0 +1,101 @@
+[1m[33mwarning[0m[1m: unused doc comment[0m
+   [1m[94m--> [0msrc/main.rs:946:5
+    [1m[94m|[0m
+[1m[94m946[0m [1m[94m|[0m       /// Probabilité forward factorisée pi_e(dst = dst_bits | src = src_bits)
+    [1m[94m|[0m       [1m[33m^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^[0m
+[1m[94m947[0m [1m[94m|[0m [1m[94m/[0m     let fwd_factor_prob = |src_sub: &[usize], src_bits: usize, dst_sub: &[usize], dst_bits: usize| -> f64 {
+[1m[94m948[0m [1m[94m|[0m [1m[94m|[0m         if dst_sub.is_empty() {
+[1m[94m949[0m [1m[94m|[0m [1m[94m|[0m             return 1.0;
+[1m[94m...[0m   [1m[94m|[0m
+[1m[94m961[0m [1m[94m|[0m [1m[94m|[0m         p
+[1m[94m962[0m [1m[94m|[0m [1m[94m|[0m     };
+    [1m[94m|[0m [1m[94m|______-[0m [1m[94mrustdoc does not generate documentation for statements[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mhelp[0m: use `//` for a plain comment
+    [1m[94m= [0m[1mnote[0m: `#[warn(unused_doc_comments)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: field `spans` is never read[0m
+   [1m[94m--> [0msrc/main.rs:233:5
+    [1m[94m|[0m
+[1m[94m231[0m [1m[94m|[0m struct RelationalAnalysis {
+    [1m[94m|[0m        [1m[94m------------------[0m [1m[94mfield in this struct[0m
+[1m[94m232[0m [1m[94m|[0m     levels: Vec<Option<usize>>,
+[1m[94m233[0m [1m[94m|[0m     spans: Vec<Vec<(usize, usize)>>,
+    [1m[94m|[0m     [1m[33m^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: field `r_fork_max` is never read[0m
+    [1m[94m--> [0msrc/main.rs:1102:5
+     [1m[94m|[0m
+[1m[94m1090[0m [1m[94m|[0m struct EvalReport {
+     [1m[94m|[0m        [1m[94m----------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m1102[0m [1m[94m|[0m     r_fork_max: f64,
+     [1m[94m|[0m     [1m[33m^^^^^^^^^^[0m
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 3 warnings
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
+[1m[92m     Running[0m `target/release/phisharp`
+
+========================================================================================================================
+EPISODE 1: Ep1_Comp2x2 — Composition hiérarchique S -> X Y (ABCDABCD) | eff = "ABCDABCD" (8 octets)
+========================================================================================================================
+Candidat           |     J_v2 |    phi# |   Ver |  G_E+ |  phi_s |  Phi22 |  T_ref |  T_dep |  T_abs | r_mis | r_cnt |  W
+--------------------------------------------------------------------------------------------------------------------------
+H_vraie            |   0.0025 |  0.0025 | 1.000 | 0.830 | 0.0011 |  2.833 | 0.0115 | 0.0030 | 0.0033 | 0.000 | 0.000 |  1
+H_pavage           |  -0.5000 |  0.0000 | 1.000 | 0.000 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 1.000 | 0.000 |  1
+H_bloc             |  -0.0952 |  0.0000 | 0.000 | 1.000 | 0.0000 |  0.429 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.190 |  1
+H_feedforward      |   0.0000 |  0.0000 | 1.000 | 0.100 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.000 |  1
+H_rustine_fausse   |  -0.1105 |  0.0000 | 0.000 | 0.888 | 0.0011 |  2.845 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.221 |  1
+H_rustine_clone    |   0.0013 |  0.0013 | 1.000 | 0.890 | 0.0006 |  2.770 | 0.0084 | 0.0013 | 0.0022 | 0.000 | 0.000 |  1
+
+Verdicts Ep1_Comp2x2:
+  [PASS] J(H_vraie) > J(H_pavage)         (0.0025 vs -0.5000)
+  [PASS] J(H_vraie) > J(H_bloc)           (0.0025 vs -0.0952)
+  [PASS] J(H_vraie) > J(H_ff) & phi_s=0   (0.0025 vs 0.0000, phi_s=0.00e0)
+  [PASS] J(H_vraie) > J(H_rustine_fausse) (0.0025 vs -0.1105)
+  [PASS] J(H_vraie) > J(H_rustine_clone)  (0.0025 vs 0.0013)  <-- vrai clone (Ver=1)
+
+========================================================================================================================
+EPISODE 2: Ep2_Branch2 — Règle partagée X dans R1->XY et R2->XZ (ABCDABEF) | eff = "ABCDABEF" (8 octets)
+========================================================================================================================
+Candidat           |     J_v2 |    phi# |   Ver |  G_E+ |  phi_s |  Phi22 |  T_ref |  T_dep |  T_abs | r_mis | r_cnt |  W
+--------------------------------------------------------------------------------------------------------------------------
+H_vraie            |   0.0000 |  0.0000 | 1.000 | 0.820 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.000 |  3
+H_pavage           |  -0.5000 |  0.0000 | 1.000 | 0.000 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 1.000 | 0.000 |  1
+H_bloc             |  -0.2000 |  0.0000 | 0.000 | 1.000 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.400 |  2
+H_feedforward      |   0.0000 |  0.0000 | 1.000 | 0.429 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.000 |  3
+H_rustine_fausse   |  -0.0733 |  0.0000 | 0.750 | 0.830 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.147 |  4
+H_rustine_clone    |   0.0000 |  0.0000 | 1.000 | 0.859 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.000 |  4
+
+Verdicts Ep2_Branch2:
+  [PASS] J(H_vraie) > J(H_pavage)         (0.0000 vs -0.5000)
+  [PASS] J(H_vraie) > J(H_bloc)           (0.0000 vs -0.2000)
+  [FAIL] J(H_vraie) > J(H_ff) & phi_s=0   (0.0000 vs 0.0000, phi_s=0.00e0)
+  [PASS] J(H_vraie) > J(H_rustine_fausse) (0.0000 vs -0.0733)
+  [FAIL] J(H_vraie) > J(H_rustine_clone)  (0.0000 vs 0.0000)  <-- vrai clone (Ver=1)
+
+========================================================================================================================
+EPISODE 3: Ep3_AmbigFork — Non-injectivité (AB)C vs A(BC) (AB#BC#ABC#ABC) | eff = "AB#BC#ABC#ABC" (13 octets)
+========================================================================================================================
+Candidat           |     J_v2 |    phi# |   Ver |  G_E+ |  phi_s |  Phi22 |  T_ref |  T_dep |  T_abs | r_mis | r_cnt |  W
+--------------------------------------------------------------------------------------------------------------------------
+H_vraie            |   0.0006 |  0.0006 | 1.000 | 0.978 | 0.0002 |  3.817 | 0.0067 | 0.0006 | 0.0010 | 0.000 | 0.000 |  1
+H_pavage           |  -0.5000 |  0.0000 | 1.000 | 0.000 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 1.000 | 0.000 |  1
+H_bloc             |  -0.0333 |  0.0000 | 0.000 | 1.000 | 0.0000 |  0.199 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.067 |  1
+H_feedforward      |   0.0000 |  0.0000 | 1.000 | 0.267 | 0.0000 |  0.000 | 0.0000 | 0.0000 | 0.0000 | 0.000 | 0.000 |  1
+H_rustine_fausse   |  -0.0605 |  0.0001 | 0.500 | 0.983 | 0.0001 |  3.167 | 0.0033 | 0.0001 | 0.0005 | 0.000 | 0.121 |  2
+H_rustine_clone    |   0.0000 |  0.0000 | 1.000 | 0.986 | 0.0001 |  2.641 | 0.0013 | 0.0000 | 0.0002 | 0.000 | 0.000 |  2
+H_mono (sans amb)  |   0.0014 |  0.0014 | 1.000 | 0.933 | 0.0008 |  2.524 | 0.0078 | 0.0014 | 0.0016 | 0.000 | 0.000 |  1
+
+Verdicts Ep3_AmbigFork:
+  [PASS] J(H_vraie) > J(H_pavage)         (0.0006 vs -0.5000)
+  [PASS] J(H_vraie) > J(H_bloc)           (0.0006 vs -0.0333)
+  [PASS] J(H_vraie) > J(H_ff) & phi_s=0   (0.0006 vs 0.0000, phi_s=0.00e0)
+  [PASS] J(H_vraie) > J(H_rustine_fausse) (0.0006 vs -0.0605)
+  [PASS] J(H_vraie) > J(H_rustine_clone)  (0.0006 vs 0.0000)  <-- vrai clone (Ver=1)
+  [FAIL] J(H_vraie) > J(H_mono)           (0.0006 vs 0.0014)  <-- stress-test explication maximale
+
+========================================================================================================================
+BILAN NOYAU (pavage, bloc, feedforward, rustine_fausse): ÉCHEC DÉTECTÉ — J_v2 À CORRIGER AVANT ENTRAÎNEMENT
