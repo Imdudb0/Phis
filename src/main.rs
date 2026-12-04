@@ -2160,6 +2160,20 @@ fn main() {
             b
         );
     };
+    {
+        let h_br = run_seeker(&best_theta, &seqs[1], episodes[1].2, t_steps);
+        println!("\n--- Diagnostic poids F_Theta sur E2_Bridge ---");
+        for j in 0..h_br.m_h {
+            println!("  Slot h{}: b_h={:+.2}", j, h_br.b_h[j]);
+            for c in 0..seqs[1].c {
+                let ch = seqs[1].class_to_byte[c] as char;
+                println!(
+                    "    '{}' | k_hy={:+6.2} | r_self={:+6.2} | g_src={:+6.2} | k_yh={:+6.2}",
+                    ch, h_br.k_hy[j][c], h_br.r_self[j][c], h_br.g_src[j][c], h_br.k_yh[c][j]
+                );
+            }
+        }
+    }
     println!("\nVerdicts Banc S (Option A):");
     record(fin_reps[0].phi_sharp > 0.50, "E1_Pair abduit par F_Theta (> 0.50)", fin_reps[0].phi_sharp, 0.50);
     record(fin_reps[1].phi_sharp > 0.40, "E2_Bridge abduit par F_Theta (> 0.40)", fin_reps[1].phi_sharp, 0.40);
