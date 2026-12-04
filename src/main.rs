@@ -498,10 +498,10 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
                         }
                     }
                     (Some(_), Some(_)) => {
-                        // Horizontale (même niveau) : réalisée par adjacence dirigée ou égalité
+                        // Horizontale (même niveau) : adjacence dirigée A_adj uniquement
+                        // (évite qu'une clique de clones identiques se valide par eq)
                         let (adj, _) = v_adj_realized(&spans[src], &spans[dst]);
-                        let eq = v_eq_content(&spans[src], &spans[dst], eff);
-                        tau[dst][src] = adj.max(eq) * node_ver[src].min(node_ver[dst]);
+                        tau[dst][src] = adj * node_ver[src].min(node_ver[dst]);
                     }
                     _ => {
                         tau[dst][src] = 0.0;
@@ -673,6 +673,9 @@ fn state_trans_prob(tpm_row: &[f64], s_next: usize) -> f64 {
     p
 }
 
+/// Trouve s_H* comme l'état latent auto-cohérent maximal (vraisemblance jointe de point fixe
+/// sur la TPM sachant s_E = ve_obs), ce qui propage l'évidence aux niveaux hiérarchiques >= 2.
+/// Retourne (s_star, G_E+) où G_E+ reste calculé STRICTEMENT sur les nœuds observés S_E.
 fn find_best_state_and_g_plus(
     tpm: &[Vec<f64>],
     n: usize,
@@ -692,7 +695,7 @@ fn find_best_state_and_g_plus(
     let num_vh = 1usize << vh_local.len();
 
     let mut best_state = base_state;
-    let mut best_geom = -1.0f64;
+    let mut best_joint = -1.0f64;
 
     for h_bits in 0..num_vh {
         let mut s = base_state;
@@ -701,19 +704,22 @@ fn find_best_state_and_g_plus(
                 s |= 1usize << loc;
             }
         }
-        let mut prod = 1.0;
-        for (&loc, &obs) in ve_local.iter().zip(ve_obs.iter()) {
-            let p1 = tpm[s][loc];
-            prod *= if obs { p1 } else { 1.0 - p1 };
-        }
-        let geom = prod.powf(1.0 / (ve_local.len() as f64));
-        if geom > best_geom {
-            best_geom = geom;
+        // Vraisemblance jointe P(s' = s | s) sur toute la fenêtre
+        let joint = state_trans_prob(&tpm[s], s);
+        if joint > best_joint {
+            best_joint = joint;
             best_state = s;
         }
     }
 
-    let g_plus = ((best_geom - 0.5).max(0.0)) * 2.0;
+    // G_E+ évalué STRICTEMENT sur les nœuds observés S_E à l'état s*
+    let mut prod_ve = 1.0;
+    for (&loc, &obs) in ve_local.iter().zip(ve_obs.iter()) {
+        let p1 = tpm[best_state][loc];
+        prod_ve *= if obs { p1 } else { 1.0 - p1 };
+    }
+    let geom_ve = prod_ve.powf(1.0 / (ve_local.len() as f64));
+    let g_plus = ((geom_ve - 0.5).max(0.0)) * 2.0;
     (best_state, g_plus)
 }
 
@@ -1603,40 +1609,17 @@ fn build_ep3_mono(eff: &[u8]) -> GraphH {
 
 fn print_header() {
     println!(
-        "{:<18} | {:>8} | {:>7} | {:>5} | {:>5} | {:>6} | {:>6} | {:>6} | {:>6} | {:>5} | {:>5} | {:>5} | {:>2}",
-        "Candidat",
-        "J_v2",
-        "phi#",
-        "Ver",
-        "G_E+",
-        "phi_s",
-        "Phi22",
-        "T_ref",
-        "T_abs",
-        "r_mis",
-        "r_cnt",
-        "r_frk",
-        "W"
+        "{:<18} | {:>8} | {:>7} | {:>5} | {:>5} | {:>6} | {:>6} | {:>6} | {:>6} | {:>6} | {:>5} | {:>5} | {:>2}",
+        "Candidat", "J_v2", "phi#", "Ver", "G_E+", "phi_s", "Phi22", "T_ref", "T_dep", "T_abs", "r_mis", "r_cnt", "W"
     );
-    println!("{}", "-".repeat(120));
+    println!("{}", "-".repeat(122));
 }
 
 fn print_row(label: &str, r: &EvalReport) {
     println!(
-        "{:<18} | {:>8.4} | {:>7.4} | {:>5.3} | {:>5.3} | {:>6.4} | {:>6.3} | {:>6.4} | {:>6.4} | {:>5.3} | {:>5.3} | {:>5.3} | {:>2}",
-        label,
-        r.j_v2,
-        r.phi_sharp_avg,
-        r.ver_avg,
-        r.g_plus_avg,
-        r.phi_s_avg,
-        r.phi_2_2_avg,
-        r.t_ref_avg,
-        r.t_abs_avg,
-        r.r_miss,
-        r.r_cont,
-        r.r_fork_max,
-        r.num_windows
+        "{:<18} | {:>8.4} | {:>7.4} | {:>5.3} | {:>5.3} | {:>6.4} | {:>6.3} | {:>6.4} | {:>6.4} | {:>6.4} | {:>5.3} | {:>5.3} | {:>2}",
+        label, r.j_v2, r.phi_sharp_avg, r.ver_avg, r.g_plus_avg, r.phi_s_avg, r.phi_2_2_avg,
+        r.t_ref_avg, r.t_dep_avg, r.t_abs_avg, r.r_miss, r.r_cont, r.num_windows
     );
 }
 
