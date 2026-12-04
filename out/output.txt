@@ -1,90 +1,99 @@
 [1m[33mwarning[0m[1m: fields `l0` and `l_bi` are never read[0m
-  [1m[94m--> [0msrc/main.rs:81:5
-   [1m[94m|[0m
-[1m[94m76[0m [1m[94m|[0m struct SeqData {
-   [1m[94m|[0m        [1m[94m-------[0m [1m[94mfields in this struct[0m
+   [1m[94m--> [0msrc/main.rs:101:5
+    [1m[94m|[0m
+[1m[94m 96[0m [1m[94m|[0m struct SeqData {
+    [1m[94m|[0m        [1m[94m-------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m81[0m [1m[94m|[0m     l0: f64,
-   [1m[94m|[0m     [1m[33m^^[0m
-[1m[94m82[0m [1m[94m|[0m     l_bi: f64,
-   [1m[94m|[0m     [1m[33m^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `SeqData` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
-   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+[1m[94m101[0m [1m[94m|[0m     l0: f64,
+    [1m[94m|[0m     [1m[33m^^[0m
+[1m[94m102[0m [1m[94m|[0m     l_bi: f64,
+    [1m[94m|[0m     [1m[33m^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `SeqData` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 1 warning
+[1m[33mwarning[0m[1m: field `m_h` is never read[0m
+   [1m[94m--> [0msrc/main.rs:374:5
+    [1m[94m|[0m
+[1m[94m372[0m [1m[94m|[0m struct FullTpm {
+    [1m[94m|[0m        [1m[94m-------[0m [1m[94mfield in this struct[0m
+[1m[94m373[0m [1m[94m|[0m     c: usize,
+[1m[94m374[0m [1m[94m|[0m     m_h: usize,
+    [1m[94m|[0m     [1m[33m^^^[0m
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 2 warnings
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp`
 ==========================================================================================================
-BANC DE FALSIFICATION v2 : Projection(H, E) (P2 STRICT > 0, P3 FORWARD-BACKWARD SANS GREFFE NI MDL)
+BANC L : LOCALISATION V_U U {bot} + LECTURE CONDITIONNEE tanh(G) + PARITE R_{i,y} + SCALE 64x6
 ==========================================================================================================
 
-=== P1_QueryBridge | E = "aMNcbMNdaMNcbMNd#aMN" | phi#=0.3253, S_abs=0.4268 (<=1.0), tau_open=0.8458 ===
-  Dépliement automatique H -> Y = "c"
-Candidat Y                   |    P_close
-------------------------------------------
-Y_unfold (auto)              |     0.8458
-Y_vraie ("c")                |     0.8458
-Y_wrong ("d")                |    -3.6088
-Y_bloat ("cbM")              |     0.2819
-Y_bloat_cycle ("cbMNdaMNc")  |     0.2807
-Y_copie (Y = E)              |    -2.2892
-Y_ngram ("aM#MN#Nc#Nd")      |   -20.0276
-Y_charabia ("a#db")          |   -29.9031
+=== L1_ExactVsLoc | C=26, M_H=3, L=67 | Exact=13.13ms vs Loc(c_max=10)=1.42ms (speedup 9.3x) ===
+Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
+--------------------------------------------------------------------------------------------------
+Oracle Exact Global            |   0.2304 |  0.4248 |  0.2304 |  0.2991 |  0.5030 |  0.4740 |  1.000
+Localisé (c_max=10 + bot)      |   0.2304 |  0.4248 |  0.2304 |  0.2991 |  0.5030 |  0.4740 |  1.000
 
-Verdicts P1_QueryBridge:
-  [PASS] S_abs <= 1.0                                                 (  0.4268 vs   1.0000)
-  [PASS] Tension ouverte détectée (tau_open > 0.5)                    (  0.8458 vs   0.5000)
-  [PASS] Dépliement automatique émet exactement "c"                   (  1.0000 vs   1.0000)
-  [PASS] P_close("c") > P_close("d")                                  (  0.8458 vs  -3.6088)
-  [PASS] P_close("c") > P_close(Y_bloat)                              (  0.8458 vs   0.2819)
-  [PASS] P_close("c") > P_close(Y_bloat_cycle)                        (  0.8458 vs   0.2807)
-  [PASS] P_close("c") > P_close(Y_copie)                              (  0.8458 vs  -2.2892)
-  [PASS] P_close("c") > P_close(Y_ngram)                              (  0.8458 vs -20.0276)
-  [PASS] P_close("c") > P_close(Y_charabia)                           (  0.8458 vs -29.9031)
+Verdicts L1_ExactVsLoc:
+  [PASS] Fidélité exacte : |phi_loc - phi_exact| < 1e-3               (  0.0000 vs   0.0010)
+  [PASS] Fidélité S_Id & S_dep (< 1e-3)                               (  0.0000 vs   0.0010)
+  [PASS] Fidélité S_abs & S_ref (< 1e-3)                              (  0.0000 vs   0.0010)
 
-=== P2_RefHomology | E (L=74, C=24) | p_bi(U|=)=0.67, p_bi(V|=)=0.33 | L1 phi#=0.2501 (iso=0.2501) ===
-Modèle Niv.2           | phi#(Id) | phi#(Iso) |  min_iso |   Sortie ?
-------------------------------------------------------------------
-H_meta (relationnel)   |   0.0332 |   0.0332 |   0.0332 |        "V"
-H_lookup (octets)      |   0.0204 |  -0.0067 |  -0.0067 |        "?"
-  P_close(H_meta) : "V"=0.8714 | "U"(2x surface)=-11.8962 | bloat=-8.3657
+=== L2_P2CollisionClosed | P2 SANS pivot-first (L=66, C=22) | L1 Exact=0.0163, Loc=0.0163 (ancien additif=0.1165) ===
+  Niv.2 : H_meta (Id=0.0297, Iso=0.0297, out='V') | H_lookup (Id=0.0224, Iso=-0.0494, out='U')
 
-Verdicts P2_RefHomology:
-  [FAIL] L1 (moules réutilisables) strictement fort (> 0.35)          (  0.2501 vs   0.3500)
-  [PASS] H_meta strictement > bigramme sous Id ET T_iso (> 0.02)      (  0.0332 vs   0.0200)
-  [PASS] T_iso tue H_lookup (< 0) et préserve H_meta                  (  0.0332 vs  -0.0067)
-  [PASS] H_meta projette zéro-shot "V" (sans octets communs)          (  1.0000 vs   1.0000)
-  [PASS] Contrôle : H_lookup échoue sur la requête zéro-shot          (  1.0000 vs   1.0000)
-  [PASS] P_close("V") > max(P_close("U"), P_close(bloat))             (  0.8714 vs  -8.3657)
+Verdicts L2_P2CollisionClosed:
+  [FAIL] Collision '[' fermée : L1 sans pivot-first > 0.25 (vs 0.1165) (  0.0163 vs   0.2500)
+  [PASS] L1 Exact == Localisé (< 1e-3)                                (  0.0000 vs   0.0010)
+  [FAIL] H_meta conditionné fort sous Id et T_iso (> 0.05)            (  0.0297 vs   0.0500)
+  [PASS] T_iso tue H_lookup (< 0) et H_meta sort zéro-shot 'V'        (  0.0297 vs  -0.0494)
 
-=== P3_NoisySelfExpl | E = "001100110011#aMNcbMNdaXMNcbMNdaMNcbMNd|PQPQPQPQ" | phi#=0.4356, tau_open=0.0000 ===
-  Dépliement global auto H -> Y = "0011001100110011#aMNcbMNdaMNcbMNd"
-Candidat Y                    |   P_expl |  Q_pure |   D_act |   C_mod |   B_mod
--------------------------------------------------------------------------------
-Y_unfold (auto purifié)       |   0.6173 |  0.8866 |  0.7949 |  0.8788 |  0.9966
-Y_vraie (équilibré propre)    |   0.6173 |  0.8866 |  0.7949 |  0.8788 |  0.9966
-Y_copie_noloop (bruit X seul) |   0.5150 |  0.8718 |  0.7150 |  0.8959 |  0.9221
-Y_copie (Y = E complet)       |   0.4059 |  0.8746 |  0.5618 |  0.8959 |  0.9221
-Y_copie_x5 (E répété 5x)      |   0.3285 |  0.5998 |  0.6240 |  0.8991 |  0.9763
-Y_det_pad (vraie + 3x PQ)     |   0.3381 |  0.9192 |  0.4200 |  0.8788 |  0.9966
-Y_skew_pad (3x mod1 + mod2)   |   0.5108 |  0.8963 |  0.9040 |  0.8376 |  0.7527
-Y_partiel (mod 1 seul)        |   0.0000 |  0.9164 |  1.0000 |  0.0000 |  0.1551
-Y_ngram (index cassé)         |   0.0000 |  0.0000 |  0.3864 |  0.2077 |  0.8161
-Y_charabia                    |   0.0000 |  0.0000 |  0.8484 |  0.0000 |  0.9011
+=== L3_ParityToggle | "s00pEs01pOs10pOs11pEs00pEs01pOs10pOs11pE" (L=40, C=6) ===
+Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
+--------------------------------------------------------------------------------------------------
+H_parite (1-bit + R_{i,y})     |   0.0757 |  0.1985 |  0.0757 |  0.1215 |  0.1916 |  0.1985 |  1.000
+H_parite (localisé)            |   0.0757 |  0.1985 |  0.0757 |  0.1215 |  0.1916 |  0.1985 |  1.000
+Best 1-bit SANS R_{i,y} (opt)  |  -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 |  0.000
 
-Verdicts P3_NoisySelfExpl:
-  [PASS] Effet clos détecté (tau_open == 0)                           (  0.0000 vs   0.0000)
-  [PASS] Dépliement auto purifie le bruit X ET le padding PQ          (  1.0000 vs   1.0000)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_copie bruit X seul)              (  0.6173 vs   0.5150)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_copie complet)                   (  0.6173 vs   0.4059)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_copie_x5, zéro MDL)              (  0.6173 vs   0.3285)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_det_pad surface pure)            (  0.6173 vs   0.3381)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_skew_pad 3x/1x)                  (  0.6173 vs   0.5108)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_partiel)                         (  0.6173 vs   0.0000)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_ngram)                           (  0.6173 vs   0.0000)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_charabia)                        (  0.6173 vs   0.0000)
+Verdicts L3_ParityToggle:
+  [FAIL] Parité XOR 1-bit résolue par R_{i,y} (G_abd > 0.25)          (  0.0757 vs   0.1500)
+  [FAIL] H_parite (+R) écrase le meilleur 1-bit sans R (+0.10)        (  0.0757 vs  -0.0000)
+
+=== L4_BotSmuggling | C=33, c_max=6 (26 classes dans bot, k/l dans bot = true) ===
+Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
+--------------------------------------------------------------------------------------------------
+H_vraie (Exact Global)         |   0.3780 |  0.6804 |  0.3780 |  0.5412 |  0.6595 |  0.6804 |  1.000
+H_vraie (Loc c_max=6)          |   0.3780 |  0.6804 |  0.3780 |  0.5412 |  0.6595 |  0.6804 |  1.000
+Attaque 1: H_bot_verrou        |   0.3780 |  0.6804 |  0.3780 |  0.5412 |  0.6594 |  0.6804 |  1.000
+Attaque 2: H_bot_ombre (Loc)   |  -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 |  0.000
+Attaque 2: H_bot_ombre (Ex)    |  -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 |  0.000
+Attaque 3: H_bot_spread_leak   |   0.3780 |  0.6804 |  0.3780 |  0.5412 |  0.6594 |  0.6804 |  1.000
+
+Verdicts L4_BotSmuggling:
+  [PASS] Cibles k, l effectivement situées dans bot                   (  1.0000 vs   1.0000)
+  [PASS] H_vraie exact == loc à c_max=6 (< 1e-3)                      (  0.0000 vs   0.0010)
+  [PASS] Contrebande verrou dans bot tuée (H_vraie > H_bot_verrou)    (  0.3780 vs   0.3780)
+  [PASS] Contrebande ombre dans bot tuée (<= 0)                       ( -0.0000 vs   0.0000)
+  [PASS] Micro-fuite diffuse dans bot bloquée (H_vraie >= leak)       (  0.3780 vs   0.3780)
+
+=== L5_Scale64x6 | C=64, M_H=6, L=130 | Temps eval_localized(c_max=16) = 7.21 ms ===
+Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
+--------------------------------------------------------------------------------------------------
+H_vraie (3 modules: cyc+br+par) |   0.1429 |  0.2878 |  0.1429 |  0.1845 |  0.3108 |  0.3073 |  1.000
+H_partiel (2 modules, sans par) |   0.0983 |  0.1775 |  0.0983 |  0.1227 |  0.2044 |  0.1958 |  1.000
+H_bigram (M_H=0)               |  -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 |  0.0000 |  0.000
+H_ombre (6 bits)               |  -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 |  0.000
+H_verrou (sabote a->M)         |   0.1426 |  0.2869 |  0.1426 |  0.1836 |  0.3108 |  0.3070 |  1.000
+H_clone_coupled (h0+h3)        |   0.1509 |  0.2400 |  0.1509 |  0.1571 |  0.2468 |  0.3418 |  0.990
+
+Verdicts L5_Scale64x6:
+  [PASS] Temps localisé C=64, M_H=6 tractable (< 200 ms)              (  7.2125 vs 200.0000)
+  [FAIL] Maximalité à l'échelle : H_vraie (3 mod) > H_partiel (2 mod) (  0.1429 vs   0.0983)
+  [PASS] H_vraie > H_bigram (<= 0)                                    (  0.1429 vs  -0.0000)
+  [PASS] H_vraie > H_ombre (<= 0)                                     (  0.1429 vs  -0.0000)
+  [PASS] H_vraie > H_verrou                                           (  0.1429 vs   0.1426)
+  [FAIL] H_vraie > H_clone_coupled                                    (  0.1429 vs   0.1509)
 
 ==========================================================================================================
-BILAN GLOBAL FALSIFICATION Projection(H, E) v2 : 24/25 (EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS)
+BILAN GLOBAL BANC L : 14/20 (EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS)
 ==========================================================================================================
