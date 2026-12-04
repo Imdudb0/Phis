@@ -1256,3 +1256,1060 @@ fn eval_phi_sharp_on_y(
 fn eval_phi_sharp_excl(model: &DynModel, seq: &SeqData) -> ExclReport {
     eval_phi_sharp_on_y(model, &seq.y, seq, false)
 }
+
+// ============================================================================
+// OPTIMISEUR CONVERGE (POUR ABDUCTION PROPRE DE H SUR E)
+// ============================================================================
+fn optimize_model_free<F>(seed: &DynModel, steps: &[f64], mut score_fn: F) -> (DynModel, f64)
+where
+    F: FnMut(&DynModel) -> f64,
+{
+    let mut best = seed.clone();
+    best.project_budget_l1(W_MAX_L1);
+    let mut best_sc = score_fn(&best);
+
+    let try_coord = |best: &mut DynModel,
+                     best_sc: &mut f64,
+                     step: f64,
+                     getter: fn(&DynModel, usize, usize) -> f64,
+                     setter: fn(&mut DynModel, usize, usize, f64),
+                     a: usize,
+                     b: usize,
+                     score_fn: &mut F| {
+        let orig = getter(best, a, b);
+        let probes = [orig + step, orig - step, 0.0, -orig];
+        let mut best_cand: Option<DynModel> = None;
+        let mut best_cand_sc = *best_sc;
+        for &val in &probes {
+            if (val - orig).abs() < 1e-9 {
+                continue;
+            }
+            let mut cand = best.clone();
+            setter(&mut cand, a, b, val);
+            cand.project_budget_l1(W_MAX_L1);
+            let sc = score_fn(&cand);
+            if sc > best_cand_sc + 1e-9 {
+                best_cand_sc = sc;
+                best_cand = Some(cand);
+            }
+        }
+        if let Some(win) = best_cand {
+            *best = win;
+            *best_sc = best_cand_sc;
+        }
+    };
+
+    let c = best.c;
+    let m_h = best.m_h;
+
+    for _round in 0..2 {
+        let prev = best_sc;
+        for &step in steps {
+            for r in 0..c {
+                for j in 0..m_h {
+                    try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_yh[a][b], |m, a, b, v| m.k_yh[a][b] = v, r, j, &mut score_fn);
+                }
+            }
+            for i in 0..m_h {
+                for col in 0..c {
+                    try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_hy[a][b], |m, a, b, v| m.k_hy[a][b] = v, i, col, &mut score_fn);
+                }
+            }
+            for i in 0..m_h {
+                for j in 0..m_h {
+                    try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_hh[a][b], |m, a, b, v| m.k_hh[a][b] = v, i, j, &mut score_fn);
+                }
+            }
+            for i in 0..m_h {
+                try_coord(&mut best, &mut best_sc, step, |m, a, _| m.b_h[a], |m, a, _, v| m.b_h[a] = v, i, 0, &mut score_fn);
+            }
+            for r in 0..c {
+                for col in 0..c {
+                    try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_yy[a][b], |m, a, b, v| m.k_yy[a][b] = v, r, col, &mut score_fn);
+                }
+            }
+            for r in 0..c {
+                try_coord(&mut best, &mut best_sc, step, |m, a, _| m.b_y[a], |m, a, _, v| m.b_y[a] = v, r, 0, &mut score_fn);
+            }
+        }
+        if best_sc - prev < 1e-6 {
+            break;
+        }
+    }
+    (best, best_sc)
+}
+
+// ============================================================================
+// REGIME 1 : TENSION OUVERTE, P_close ET DEPLIEMENT AUTOMATIQUE
+// ============================================================================
+fn rollout_final_pis(
+    full_tpm: &FullTpm,
+    complexes: &[AutonomousComplex],
+    y_seq: &[usize],
+) -> (Vec<f64>, Vec<Vec<f64>>) {
+    let mut pi_full = vec![1.0 / full_tpm.n_h as f64; full_tpm.n_h];
+    let mut pi_u: Vec<Vec<f64>> = complexes
+        .iter()
+        .map(|c| vec![1.0 / c.tpm.n_h as f64; c.tpm.n_h])
+        .collect();
+    for t in 0..y_seq.len().saturating_sub(1) {
+        pi_full = filter_step_obs(full_tpm, y_seq[t], y_seq[t + 1], &pi_full);
+        for (u_idx, comp) in complexes.iter().enumerate() {
+            pi_u[u_idx] = filter_step_obs(&comp.tpm, y_seq[t], y_seq[t + 1], &pi_u[u_idx]);
+        }
+    }
+    (pi_full, pi_u)
+}
+
+fn step_projection_credit(
+    full_tpm: &FullTpm,
+    complexes: &[AutonomousComplex],
+    eta_u: &[f64],
+    seq_e: &SeqData,
+    y_cur: usize,
+    pi_full: &[f64],
+    pi_u: &[Vec<f64>],
+    y_next: usize,
+) -> (f64, f64, f64) {
+    let n_h = full_tpm.n_h;
+    let mut p_full = 0.0;
+    for h in 0..n_h {
+        p_full += pi_full[h] * full_tpm.p_y[y_cur * n_h + h][y_next];
+    }
+    let p_bi = seq_e.p_bi[y_cur][y_next];
+    if p_bi <= 1e-15 {
+        return (0.0, (-log2_safe(p_full)).max(0.0), p_full);
+    }
+
+    let delta_abd = log2_safe(p_full) - log2_safe(p_bi);
+    let loss = (-delta_abd).max(0.0);
+    let mut best_u = 0.0f64;
+
+    if p_full > p_bi + 1e-15 {
+        for (u_idx, comp) in complexes.iter().enumerate() {
+            if eta_u[u_idx] <= 1e-12 {
+                continue;
+            }
+            let n_hu = comp.tpm.n_h;
+            let mut p_auto = 0.0;
+            let mut p_cut = 0.0;
+            for hu in 0..n_hu {
+                let p = comp.tpm.p_y[y_cur * n_hu + hu][y_next];
+                p_auto += pi_u[u_idx][hu] * p;
+                p_cut += p;
+            }
+            p_cut /= n_hu as f64;
+            let p_eff = p_full.min(p_auto);
+            let denom = p_cut.max(p_bi);
+            let dr = (log2_safe(p_eff) - log2_safe(denom)).max(0.0);
+            let val = dr * eta_u[u_idx];
+            if val > best_u {
+                best_u = val;
+            }
+        }
+    }
+
+    (best_u, loss, p_full)
+}
+
+fn compute_tau_open(
+    full_tpm: &FullTpm,
+    complexes: &[AutonomousComplex],
+    eta_u: &[f64],
+    seq_e: &SeqData,
+    y_cur: usize,
+    pi_full: &[f64],
+    pi_u: &[Vec<f64>],
+) -> f64 {
+    let mut best = 0.0f64;
+    for yn in 0..seq_e.c {
+        if seq_e.p_bi[y_cur][yn] <= 1e-15 {
+            continue;
+        }
+        let (cr, _, _) = step_projection_credit(full_tpm, complexes, eta_u, seq_e, y_cur, pi_full, pi_u, yn);
+        if cr > best {
+            best = cr;
+        }
+    }
+    best
+}
+
+fn eval_p_close(model: &DynModel, seq_e: &SeqData, rep_e: &ExclReport, y_cand: &[usize]) -> f64 {
+    if y_cand.is_empty() {
+        return f64::NEG_INFINITY;
+    }
+    let full_tpm = model.build_tpm();
+    let complexes = precompute_autonomous_complexes(&full_tpm, seq_e);
+    let (mut pi_full, mut pi_u) = rollout_final_pis(&full_tpm, &complexes, &seq_e.y);
+    let mut y_cur = *seq_e.y.last().unwrap();
+
+    let mut sum_step = 0.0;
+    for &yn in y_cand {
+        let (cr, loss, _) = step_projection_credit(
+            &full_tpm,
+            &complexes,
+            &rep_e.eta_min_u,
+            seq_e,
+            y_cur,
+            &pi_full,
+            &pi_u,
+            yn,
+        );
+        sum_step += cr - loss;
+        pi_full = filter_step_obs(&full_tpm, y_cur, yn, &pi_full);
+        for (u_idx, comp) in complexes.iter().enumerate() {
+            pi_u[u_idx] = filter_step_obs(&comp.tpm, y_cur, yn, &pi_u[u_idx]);
+        }
+        y_cur = yn;
+    }
+    let tau_rem = compute_tau_open(
+        &full_tpm,
+        &complexes,
+        &rep_e.eta_min_u,
+        seq_e,
+        y_cur,
+        &pi_full,
+        &pi_u,
+    );
+    (sum_step / y_cand.len() as f64) - tau_rem
+}
+
+fn unfold_close(model: &DynModel, seq_e: &SeqData, rep_e: &ExclReport, l_max: usize) -> Vec<usize> {
+    let full_tpm = model.build_tpm();
+    let complexes = precompute_autonomous_complexes(&full_tpm, seq_e);
+    let (mut pi_full, mut pi_u) = rollout_final_pis(&full_tpm, &complexes, &seq_e.y);
+    let mut y_cur = *seq_e.y.last().unwrap();
+    let mut out = Vec::new();
+
+    for _ in 0..l_max {
+        let tau = compute_tau_open(&full_tpm, &complexes, &rep_e.eta_min_u, seq_e, y_cur, &pi_full, &pi_u);
+        if tau <= 1e-6 {
+            break;
+        }
+        let mut best_y = 0usize;
+        let mut best_p = -1.0f64;
+        for yn in 0..seq_e.c {
+            let mut p = 0.0;
+            for h in 0..full_tpm.n_h {
+                p += pi_full[h] * full_tpm.p_y[y_cur * full_tpm.n_h + h][yn];
+            }
+            if p > best_p {
+                best_p = p;
+                best_y = yn;
+            }
+        }
+        out.push(best_y);
+        pi_full = filter_step_obs(&full_tpm, y_cur, best_y, &pi_full);
+        for (u_idx, comp) in complexes.iter().enumerate() {
+            pi_u[u_idx] = filter_step_obs(&comp.tpm, y_cur, best_y, &pi_u[u_idx]);
+        }
+        y_cur = best_y;
+    }
+    out
+}
+
+// ============================================================================
+// REGIME 2 : P_expl = Q_pure * D_act * C_mod * B_mod (ZERO GREFFE, ZERO MDL)
+// ============================================================================
+fn active_single_modules(model: &DynModel, rep_e: &ExclReport) -> Vec<usize> {
+    let mut mods = Vec::new();
+    for h_idx in 0..model.m_h {
+        let u_idx = (1usize << h_idx) - 1;
+        let cr_sum: f64 = rep_e.step_credit_u[u_idx].iter().sum();
+        if cr_sum > 0.05 && rep_e.eta_min_u[u_idx] > 0.05 {
+            mods.push(u_idx);
+        }
+    }
+    mods
+}
+
+/// Dépliement global automatique H -> Y en Régime 2 (tau_open == 0) :
+/// déroule les cycles purifiés de chaque module actif, aligne leurs bornes sur le pont de E,
+/// et équilibre le nombre de pas par module.
+fn unfold_global(model: &DynModel, seq_e: &SeqData, rep_e: &ExclReport) -> Vec<usize> {
+    let full_tpm = model.build_tpm();
+    let complexes = precompute_autonomous_complexes(&full_tpm, seq_e);
+    let mods = active_single_modules(model, rep_e);
+    let mut raw_cycles: Vec<(Vec<usize>, Vec<bool>)> = Vec::new();
+
+    for &u_idx in &mods {
+        let comp = &complexes[u_idx];
+        let mut best_t = 0usize;
+        let mut best_v = -1.0f64;
+        for (t, &v) in rep_e.step_credit_u[u_idx].iter().enumerate() {
+            if v > best_v {
+                best_v = v;
+                best_t = t;
+            }
+        }
+        let u_ens = build_ensemble_on_y(&comp.tpm, &seq_e.y, seq_e, EnsKind::Id);
+        let mut y_cur = seq_e.y[best_t];
+        let mut h_cur = if u_ens[best_t].pi_marg[1] >= u_ens[best_t].pi_marg[0] { 1 } else { 0 };
+
+        let mut visited: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut path = Vec::new();
+        let mut cycle_start = 0usize;
+        for step in 0..64 {
+            if let Some(&pos) = visited.get(&(y_cur, h_cur)) {
+                cycle_start = pos;
+                break;
+            }
+            visited.insert((y_cur, h_cur), step);
+            path.push(y_cur);
+            let s = y_cur * comp.tpm.n_h + h_cur;
+            let mut best_yn = 0usize;
+            let mut best_py = -1.0f64;
+            for yn in 0..seq_e.c {
+                if comp.tpm.p_y[s][yn] > best_py {
+                    best_py = comp.tpm.p_y[s][yn];
+                    best_yn = yn;
+                }
+            }
+            let hn = if comp.tpm.p_h1[s][0] >= 0.5 { 1 } else { 0 };
+            y_cur = best_yn;
+            h_cur = hn;
+        }
+        let cycle = path[cycle_start..].to_vec();
+        let mut syms = vec![false; seq_e.c];
+        for &c in &cycle {
+            syms[c] = true;
+        }
+        raw_cycles.push((cycle, syms));
+    }
+
+    if raw_cycles.is_empty() {
+        return Vec::new();
+    }
+
+    // Longueur cible équilibrée par module (au moins 2 cycles du plus long module)
+    let max_cyc = raw_cycles.iter().map(|(c, _)| c.len()).max().unwrap_or(1);
+    let target_len = (max_cyc * 2).max(16);
+
+    // Trouver le pont observé dans E entre module m-1 et module m, et aligner les rotations
+    let mut bridges: Vec<Option<(usize, usize, usize)>> = Vec::new(); // (s_end, bridge_sym, s_start)
+    for m in 1..raw_cycles.len() {
+        let mut found = None;
+        for t in 1..(seq_e.y.len() - 1) {
+            let prev_in = raw_cycles[m - 1].1[seq_e.y[t - 1]];
+            let next_in = raw_cycles[m].1[seq_e.y[t + 1]];
+            let cur_out = !raw_cycles[m - 1].1[seq_e.y[t]] && !raw_cycles[m].1[seq_e.y[t]];
+            if prev_in && next_in && cur_out {
+                found = Some((seq_e.y[t - 1], seq_e.y[t], seq_e.y[t + 1]));
+                break;
+            }
+        }
+        bridges.push(found);
+    }
+
+    let rotate_to_end = |cyc: &[usize], target_end: usize| -> Vec<usize> {
+        if let Some(pos) = cyc.iter().position(|&x| x == target_end) {
+            let mut out = Vec::with_capacity(cyc.len());
+            for k in 0..cyc.len() {
+                out.push(cyc[(pos + 1 + k) % cyc.len()]);
+            }
+            out
+        } else {
+            cyc.to_vec()
+        }
+    };
+    let rotate_to_start = |cyc: &[usize], target_start: usize| -> Vec<usize> {
+        if let Some(pos) = cyc.iter().position(|&x| x == target_start) {
+            let mut out = Vec::with_capacity(cyc.len());
+            for k in 0..cyc.len() {
+                out.push(cyc[(pos + k) % cyc.len()]);
+            }
+            out
+        } else {
+            cyc.to_vec()
+        }
+    };
+
+    let mut out = Vec::new();
+    for m in 0..raw_cycles.len() {
+        let mut cyc = raw_cycles[m].0.clone();
+        if m > 0 {
+            if let Some((_, b, s_start)) = bridges[m - 1] {
+                out.push(b);
+                cyc = rotate_to_start(&cyc, s_start);
+            }
+        }
+        if m + 1 < raw_cycles.len() {
+            if let Some((s_end, _, _)) = bridges[m] {
+                if m == 0 {
+                    cyc = rotate_to_end(&cyc, s_end);
+                }
+            }
+        }
+        let reps = ((target_len + cyc.len() / 2) / cyc.len().max(1)).max(2);
+        for _ in 0..reps {
+            out.extend_from_slice(&cyc);
+        }
+    }
+    out
+}
+
+struct ExplReport {
+    p_expl: f64,
+    q_pure: f64,
+    d_act: f64,
+    c_mod: f64,
+    b_mod: f64,
+}
+
+/// P_expl(Y; H, E) = Q_pure(Y|H) * D_act(Y|H) * C_mod(Y|H) * B_mod(Y|H)
+/// Zéro greffe, zéro fuite, zéro MDL, invariant à Y -> Y^k.
+fn eval_p_expl(model: &DynModel, seq_e: &SeqData, rep_e: &ExclReport, cand_bytes: &[u8]) -> ExplReport {
+    let y_cand = match encode_in_vocab(cand_bytes, seq_e) {
+        Some(v) if v.len() >= 3 => v,
+        _ => {
+            return ExplReport {
+                p_expl: 0.0,
+                q_pure: 0.0,
+                d_act: 0.0,
+                c_mod: 0.0,
+                b_mod: 0.0,
+            };
+        }
+    };
+
+    let mods = active_single_modules(model, rep_e);
+    let k_mods = mods.len();
+    if k_mods == 0 {
+        return ExplReport {
+            p_expl: 0.0,
+            q_pure: 0.0,
+            d_act: 0.0,
+            c_mod: 0.0,
+            b_mod: 0.0,
+        };
+    }
+
+    let full_tpm = model.build_tpm();
+    let complexes = precompute_autonomous_complexes(&full_tpm, seq_e);
+    let rep_y_int = eval_phi_sharp_on_y(model, &y_cand, seq_e, true);
+    let full_ens_y = build_ensemble_on_y(&full_tpm, &y_cand, seq_e, EnsKind::Id);
+    let n_trans = y_cand.len() - 1;
+    let start = if n_trans > DEP_DEPTH { DEP_DEPTH - 1 } else { 0 };
+    let n_int = (n_trans - start).max(1);
+
+    // 1. Q_pure(Y | H) : moyenne géométrique intérieure de P_H(y_{t+1} | y_{1:t})
+    let mut sum_ln_p = 0.0;
+    for t in start..n_trans {
+        let p = predictive_prob_of_entry(&full_tpm, &full_ens_y[t]);
+        sum_ln_p += p.max(1e-300).ln();
+    }
+    let q_pure = (sum_ln_p / n_int as f64).exp().clamp(0.0, 1.0);
+
+    // 2. Transitions de référence A_k(E) résolues par chaque module dans E
+    let mut ref_trans: Vec<HashMap<(usize, usize), f64>> = vec![HashMap::new(); k_mods];
+    for (m_i, &u_idx) in mods.iter().enumerate() {
+        for t in 0..(seq_e.y.len() - 1) {
+            let dr = rep_e.step_dr_id[u_idx][t];
+            if dr > 0.05 {
+                let key = (seq_e.y[t], seq_e.y[t + 1]);
+                let entry = ref_trans[m_i].entry(key).or_insert(0.0);
+                if dr > *entry {
+                    *entry = dr;
+                }
+            }
+        }
+    }
+
+    // 3. Participation causale exacte Forward-Backward a_k(t) et couverture cov_k(Y)
+    let mut act_mod = vec![vec![0.0f64; n_trans]; k_mods];
+    let mut cov_mod = vec![0.0f64; k_mods];
+    let mut eta_mod = vec![0.0f64; k_mods];
+
+    for (m_i, &u_idx) in mods.iter().enumerate() {
+        let comp = &complexes[u_idx];
+        let u_ens = build_ensemble_on_y(&comp.tpm, &y_cand, seq_e, EnsKind::Id);
+        let beta = compute_backward_beta(&comp.tpm, &y_cand);
+        eta_mod[m_i] = rep_y_int.eta_min_u[u_idx].clamp(0.0, 1.0);
+
+        let mut best_dr_y: HashMap<(usize, usize), f64> = HashMap::new();
+        for t in 0..n_trans {
+            let pf = predictive_prob_of_entry(&full_tpm, &full_ens_y[t]);
+            let p_auto = predictive_prob_of_entry(&comp.tpm, &u_ens[t]);
+            let p_bi = seq_e.p_bi[y_cand[t]][y_cand[t + 1]];
+            let mut dr = 0.0;
+            if p_bi > 1e-15 {
+                let p_eff = pf.min(p_auto);
+                if p_eff > p_bi + 1e-15 {
+                    let p_cut = cut_prob_of_entry(&comp.tpm, &u_ens[t]);
+                    dr = (log2_safe(p_eff) - log2_safe(p_cut.max(p_bi))).max(0.0);
+                }
+            }
+            if t >= start && dr > 0.0 {
+                let key = (y_cand[t], y_cand[t + 1]);
+                let entry = best_dr_y.entry(key).or_insert(0.0);
+                if dr > *entry {
+                    *entry = dr;
+                }
+            }
+
+            // Participation causale : lecture, écriture utile (JSD * info future), ou pont vivant
+            let pi_cur_1 = u_ens[t].pi_marg[1];
+            let pi_nxt_1 = u_ens[t].pi_next_marg[1];
+            let beta_nxt_1 = beta[t + 1][1];
+            let info_past = (1.0 - entropy2(pi_cur_1)).clamp(0.0, 1.0);
+            let info_fut = (1.0 - entropy2(beta_nxt_1)).clamp(0.0, 1.0);
+            let write_sw = jsd_bernoulli(pi_nxt_1, pi_cur_1);
+
+            let read_act = (dr / 0.5).clamp(0.0, 1.0);
+            let write_act = (write_sw * 4.0).clamp(0.0, 1.0) * info_fut;
+            let bridge_act = info_past.min(info_fut);
+            act_mod[m_i][t] = read_act.max(write_act).max(bridge_act);
+        }
+
+        if ref_trans[m_i].is_empty() {
+            cov_mod[m_i] = 0.0;
+        } else {
+            let mut sum_cov = 0.0;
+            for (key, &dr_ref) in &ref_trans[m_i] {
+                let dr_got = best_dr_y.get(key).copied().unwrap_or(0.0);
+                sum_cov += (dr_got / dr_ref.max(1e-12)).clamp(0.0, 1.0);
+            }
+            cov_mod[m_i] = sum_cov / ref_trans[m_i].len() as f64;
+        }
+    }
+
+    // D_act : densité causale active intérieure (tue Y_det_pad)
+    let mut sum_d_act = 0.0;
+    let mut sum_by_mod = vec![0.0; k_mods];
+    for t in start..n_trans {
+        let mut mx = 0.0f64;
+        for m_i in 0..k_mods {
+            sum_by_mod[m_i] += act_mod[m_i][t];
+            if act_mod[m_i][t] > mx {
+                mx = act_mod[m_i][t];
+            }
+        }
+        sum_d_act += mx;
+    }
+    let d_act = (sum_d_act / n_int as f64).clamp(0.0, 1.0);
+
+    // C_mod : moyenne géométrique par module de eta_min(U_k; Y) * cov_k(Y)
+    let mut prod_c = 1.0;
+    for m_i in 0..k_mods {
+        prod_c *= (eta_mod[m_i] * cov_mod[m_i]).clamp(0.0, 1.0);
+    }
+    let c_mod = prod_c.powf(1.0 / k_mods as f64);
+
+    // B_mod : équilibre informationnel entre modules (tue Y_skew_pad sans MDL)
+    let b_mod = if k_mods <= 1 {
+        1.0
+    } else {
+        let tot: f64 = sum_by_mod.iter().sum();
+        if tot <= 1e-12 {
+            0.0
+        } else {
+            let mut h = 0.0;
+            for &s in &sum_by_mod {
+                let p = s / tot;
+                if p > 1e-15 {
+                    h -= p * p.log2();
+                }
+            }
+            (h / (k_mods as f64).log2()).clamp(0.0, 1.0)
+        }
+    };
+
+    let p_expl = q_pure * d_act * c_mod * b_mod;
+    ExplReport {
+        p_expl,
+        q_pure,
+        d_act,
+        c_mod,
+        b_mod,
+    }
+}
+
+// ============================================================================
+// FACE 1 : MOULES REUTILISABLES (NIV. 1) + CANAL META-RELATIONNEL (NIV. 2) + T_iso
+// ============================================================================
+fn compute_mold_events(l1_model: &DynModel, seq: &SeqData) -> (Vec<usize>, ExclReport) {
+    let rep = eval_phi_sharp_excl(l1_model, seq);
+    let n_trans = seq.y.len() - 1;
+    let lambda = 0.55;
+    let mut z0 = 0.0f64;
+    let mut z1 = 0.0f64;
+    let mut events = vec![0usize; seq.y.len()];
+
+    for t in 0..n_trans {
+        let c0 = rep.step_credit_u[0][t]; // u_mask = 1 (M0 : cycle)
+        let c1 = rep.step_credit_u[1][t]; // u_mask = 2 (M1 : pont)
+        z0 = (1.0 - lambda) * z0 + lambda * c0;
+        z1 = (1.0 - lambda) * z1 + lambda * c1;
+        events[t + 1] = if z0 > z1 + 0.02 && z0 > 0.02 {
+            1
+        } else if z1 > z0 + 0.02 && z1 > 0.02 {
+            2
+        } else {
+            0
+        };
+    }
+    (events, rep)
+}
+
+fn build_p2_l1_molds(
+    seq: &SeqData,
+    cycle_groups: &[(&[u8], &[u8])],
+    bridge_groups: &[(&[u8], &[u8], &[u8], &[u8], &[u8])],
+) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 2);
+    m.set_bigram_surface(seq, 9.0);
+
+    // Moule 0 : Cycle (rôles A, B), sans mémoire sur ';' (donc pi(h0)=(0.5,0.5) à '[')
+    for &(ra, rb) in cycle_groups {
+        for &ba in ra {
+            let ca = seq.byte_to_class[&ba];
+            m.k_hy[0][ca] = -8.0;
+            m.k_yh[ca][0] = 8.0;
+            m.b_y[ca] = -4.0;
+        }
+        for &bb in rb {
+            let cb = seq.byte_to_class[&bb];
+            m.k_hy[0][cb] = 8.0;
+            m.k_yh[cb][0] = -8.0;
+            m.b_y[cb] = 4.0;
+        }
+        for &ba in ra {
+            let ca = seq.byte_to_class[&ba];
+            for &bb in rb {
+                let cb = seq.byte_to_class[&bb];
+                let avg_a = 0.5 * (m.k_yy[ca][ca] + m.k_yy[cb][ca]);
+                m.k_yy[ca][ca] = avg_a;
+                m.k_yy[cb][ca] = avg_a;
+                let avg_b = 0.5 * (m.k_yy[ca][cb] + m.k_yy[cb][cb]);
+                m.k_yy[ca][cb] = avg_b;
+                m.k_yy[cb][cb] = avg_b;
+            }
+        }
+    }
+
+    // Moule 1 : Pont différé 2 pas
+    m.k_hh[1][1] = 6.0;
+    m.b_h[1] = -3.0;
+    for &(src1, read1, src0, read0, mid) in bridge_groups {
+        for &b in src1 {
+            m.k_hy[1][seq.byte_to_class[&b]] = 6.0;
+        }
+        for &b in read1 {
+            let c = seq.byte_to_class[&b];
+            m.k_hy[1][c] = 6.0;
+            m.k_yh[c][1] = 10.0;
+            m.b_y[c] = -5.0;
+        }
+        for &b in src0 {
+            m.k_hy[1][seq.byte_to_class[&b]] = -6.0;
+        }
+        for &b in read0 {
+            let c = seq.byte_to_class[&b];
+            m.k_hy[1][c] = -6.0;
+            m.k_yh[c][1] = -10.0;
+            m.b_y[c] = 5.0;
+        }
+        if let Some(&last_mid) = mid.last() {
+            let cm = seq.byte_to_class[&last_mid];
+            let c1 = seq.byte_to_class[&read1[0]];
+            let c0 = seq.byte_to_class[&read0[0]];
+            let avg = 0.5 * (m.k_yy[c1][cm] + m.k_yy[c0][cm]);
+            m.k_yy[c1][cm] = avg;
+            m.k_yy[c0][cm] = avg;
+        }
+    }
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_meta_rel_seq(seq: &SeqData, events: &[usize]) -> SeqData {
+    let c_eq = seq.byte_to_class[&b'='];
+    let c_u = seq.byte_to_class[&b'U'];
+    let c_v = seq.byte_to_class[&b'V'];
+    let mut y_rel = Vec::with_capacity(seq.y.len());
+    for t in 0..seq.y.len() {
+        let tok = if seq.y[t] == c_eq {
+            3
+        } else if seq.y[t] == c_u {
+            4
+        } else if seq.y[t] == c_v {
+            5
+        } else {
+            events[t]
+        };
+        y_rel.push(tok);
+    }
+    let c2b = vec![b'.', b'0', b'a', b'=', b'U', b'V'];
+    let mut b2c = HashMap::new();
+    for (i, &b) in c2b.iter().enumerate() {
+        b2c.insert(b, i);
+    }
+    compute_seq_stats(y_rel, 6, c2b, b2c)
+}
+
+fn build_h_meta_model(seq_rel: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(6, 1);
+    m.set_bigram_surface(seq_rel, 9.0);
+    let avg_eq = 0.5 * (m.k_yy[4][3] + m.k_yy[5][3]);
+    m.k_yy[4][3] = avg_eq;
+    m.k_yy[5][3] = avg_eq;
+    m.k_hy[0][1] = -6.0; // M0 -> h=0 ('U')
+    m.k_hy[0][2] = 6.0;  // M1 -> h=1 ('V')
+    m.k_hh[0][0] = 6.0;
+    m.b_h[0] = -3.0;
+    m.k_yh[4][0] = -10.0;
+    m.k_yh[5][0] = 10.0;
+    m.b_y[4] = 5.0;
+    m.b_y[5] = -5.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_h_lookup_model(seq: &SeqData, pos_bytes: &[u8], neg_bytes: &[u8]) -> DynModel {
+    let c_eq = seq.byte_to_class[&b'='];
+    let c_u = seq.byte_to_class[&b'U'];
+    let c_v = seq.byte_to_class[&b'V'];
+    let mut m = DynModel::zeros(seq.c, 1);
+    m.set_bigram_surface(seq, 9.0);
+    let avg_eq = 0.5 * (m.k_yy[c_u][c_eq] + m.k_yy[c_v][c_eq]);
+    m.k_yy[c_u][c_eq] = avg_eq;
+    m.k_yy[c_v][c_eq] = avg_eq;
+    for &b in pos_bytes {
+        if let Some(&c) = seq.byte_to_class.get(&b) {
+            m.k_hy[0][c] = 6.0;
+        }
+    }
+    for &b in neg_bytes {
+        if let Some(&c) = seq.byte_to_class.get(&b) {
+            m.k_hy[0][c] = -6.0;
+        }
+    }
+    m.k_hh[0][0] = 6.0;
+    m.b_h[0] = -3.0;
+    m.k_yh[c_u][0] = -10.0;
+    m.k_yh[c_v][0] = 10.0;
+    m.b_y[c_u] = 5.0;
+    m.b_y[c_v] = -5.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+// ============================================================================
+// CONSTRUCTEURS P1 & P3
+// ============================================================================
+fn build_p1_bridge(seq: &SeqData) -> DynModel {
+    let ca = seq.byte_to_class[&b'a'];
+    let cn = seq.byte_to_class[&b'N'];
+    let cc = seq.byte_to_class[&b'c'];
+    let cb = seq.byte_to_class[&b'b'];
+    let cd = seq.byte_to_class[&b'd'];
+    let mut m = DynModel::zeros(seq.c, 1);
+    m.set_bigram_surface(seq, 9.0);
+    let avg = 0.5 * (m.k_yy[cc][cn] + m.k_yy[cd][cn]);
+    m.k_yy[cc][cn] = avg;
+    m.k_yy[cd][cn] = avg;
+    m.k_yh[cc][0] = 10.0;
+    m.k_yh[cd][0] = -10.0;
+    m.b_y[cc] = -5.0;
+    m.b_y[cd] = 5.0;
+    m.k_hh[0][0] = 6.0;
+    m.b_h[0] = -3.0;
+    m.k_hy[0][ca] = 6.0;
+    m.k_hy[0][cc] = 6.0;
+    m.k_hy[0][cb] = -6.0;
+    m.k_hy[0][cd] = -6.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_p3_twomod(seq: &SeqData) -> DynModel {
+    let c0 = seq.byte_to_class[&b'0'];
+    let c1 = seq.byte_to_class[&b'1'];
+    let ca = seq.byte_to_class[&b'a'];
+    let cn = seq.byte_to_class[&b'N'];
+    let cc = seq.byte_to_class[&b'c'];
+    let cb = seq.byte_to_class[&b'b'];
+    let cd = seq.byte_to_class[&b'd'];
+    let mut m = DynModel::zeros(seq.c, 2);
+    m.set_bigram_surface(seq, 9.0);
+    let avg0 = 0.5 * (m.k_yy[c0][c0] + m.k_yy[c1][c0]);
+    m.k_yy[c0][c0] = avg0;
+    m.k_yy[c1][c0] = avg0;
+    let avg1 = 0.5 * (m.k_yy[c0][c1] + m.k_yy[c1][c1]);
+    m.k_yy[c0][c1] = avg1;
+    m.k_yy[c1][c1] = avg1;
+    m.k_hy[0][c0] = -8.0;
+    m.k_hy[0][c1] = 8.0;
+    m.k_yh[c0][0] = 8.0;
+    m.k_yh[c1][0] = -8.0;
+    m.b_y[c0] = -4.0;
+    m.b_y[c1] = 4.0;
+
+    let avgn = 0.5 * (m.k_yy[cc][cn] + m.k_yy[cd][cn]);
+    m.k_yy[cc][cn] = avgn;
+    m.k_yy[cd][cn] = avgn;
+    m.k_yh[cc][1] = 10.0;
+    m.k_yh[cd][1] = -10.0;
+    m.b_y[cc] = -5.0;
+    m.b_y[cd] = 5.0;
+    m.k_hh[1][1] = 6.0;
+    m.b_h[1] = -3.0;
+    m.k_hy[1][ca] = 6.0;
+    m.k_hy[1][cc] = 6.0;
+    m.k_hy[1][cb] = -6.0;
+    m.k_hy[1][cd] = -6.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+// ============================================================================
+// MAIN : FALSIFICATION v2 DE Projection(H, E)
+// ============================================================================
+fn main() {
+    println!("==========================================================================================================");
+    println!("BANC DE FALSIFICATION v2 : Projection(H, E) (P2 STRICT > 0, P3 FORWARD-BACKWARD SANS GREFFE NI MDL)");
+    println!("==========================================================================================================");
+
+    let mut all_pass = true;
+    let mut total_checks = 0usize;
+    let mut passed_checks = 0usize;
+
+    let mut record = |ok: bool, desc: &str, a: f64, b: f64| {
+        total_checks += 1;
+        if ok {
+            passed_checks += 1;
+        } else {
+            all_pass = false;
+        }
+        println!(
+            "  [{}] {:<60} ({:>8.4} vs {:>8.4})",
+            if ok { "PASS" } else { "FAIL" },
+            desc,
+            a,
+            b
+        );
+    };
+
+    // ------------------------------------------------------------------------
+    // BANC P1 : P1_QueryBridge — Fermeture de boucle ouverte (tau_open > 0)
+    // ------------------------------------------------------------------------
+    {
+        let eff = b"aMNcbMNdaMNcbMNd#aMN";
+        let seq = build_seq_data(eff);
+        let (h_opt, _) = optimize_model_free(&build_p1_bridge(&seq), &[1.5, 0.5], |m| {
+            eval_phi_sharp_excl(m, &seq).phi_sharp
+        });
+        let rep = eval_phi_sharp_excl(&h_opt, &seq);
+        let tpm = h_opt.build_tpm();
+        let complexes = precompute_autonomous_complexes(&tpm, &seq);
+        let (pi_f, pi_u) = rollout_final_pis(&tpm, &complexes, &seq.y);
+        let tau0 = compute_tau_open(&tpm, &complexes, &rep.eta_min_u, &seq, *seq.y.last().unwrap(), &pi_f, &pi_u);
+        let unfolded = unfold_close(&h_opt, &seq, &rep, 16);
+        let unfolded_str = String::from_utf8_lossy(&decode_classes(&unfolded, &seq)).to_string();
+
+        println!(
+            "\n=== P1_QueryBridge | E = \"{}\" | phi#={:.4}, S_abs={:.4} (<=1.0), tau_open={:.4} ===",
+            String::from_utf8_lossy(eff),
+            rep.phi_sharp,
+            rep.s_abs,
+            tau0
+        );
+        println!("  Dépliement automatique H -> Y = \"{}\"", unfolded_str);
+        println!("{:<28} | {:>10}", "Candidat Y", "P_close");
+        println!("{}", "-".repeat(42));
+
+        let cands: [(&str, &[u8]); 8] = [
+            ("Y_unfold (auto)", &decode_classes(&unfolded, &seq)),
+            ("Y_vraie (\"c\")", b"c"),
+            ("Y_wrong (\"d\")", b"d"),
+            ("Y_bloat (\"cbM\")", b"cbM"),
+            ("Y_bloat_cycle (\"cbMNdaMNc\")", b"cbMNdaMNc"),
+            ("Y_copie (Y = E)", eff),
+            ("Y_ngram (\"aM#MN#Nc#Nd\")", b"aM#MN#Nc#Nd"),
+            ("Y_charabia (\"a#db\")", b"a#db"),
+        ];
+        let mut sc: HashMap<&str, f64> = HashMap::new();
+        for &(lbl, bytes) in &cands {
+            let enc = encode_in_vocab(bytes, &seq).unwrap();
+            let p = eval_p_close(&h_opt, &seq, &rep, &enc);
+            println!("{:<28} | {:>10.4}", lbl, p);
+            sc.insert(lbl, p);
+        }
+
+        let p_v = sc["Y_vraie (\"c\")"];
+        println!("\nVerdicts P1_QueryBridge:");
+        record(rep.s_abs <= 1.0 + 1e-9, "S_abs <= 1.0", rep.s_abs, 1.0);
+        record(tau0 > 0.5, "Tension ouverte détectée (tau_open > 0.5)", tau0, 0.5);
+        record(unfolded_str == "c", "Dépliement automatique émet exactement \"c\"", if unfolded_str == "c" { 1.0 } else { 0.0 }, 1.0);
+        record(p_v > sc["Y_wrong (\"d\")"], "P_close(\"c\") > P_close(\"d\")", p_v, sc["Y_wrong (\"d\")"]);
+        record(p_v > sc["Y_bloat (\"cbM\")"], "P_close(\"c\") > P_close(Y_bloat)", p_v, sc["Y_bloat (\"cbM\")"]);
+        record(p_v > sc["Y_bloat_cycle (\"cbMNdaMNc\")"], "P_close(\"c\") > P_close(Y_bloat_cycle)", p_v, sc["Y_bloat_cycle (\"cbMNdaMNc\")"]);
+        record(p_v > sc["Y_copie (Y = E)"], "P_close(\"c\") > P_close(Y_copie)", p_v, sc["Y_copie (Y = E)"]);
+        record(p_v > sc["Y_ngram (\"aM#MN#Nc#Nd\")"], "P_close(\"c\") > P_close(Y_ngram)", p_v, sc["Y_ngram (\"aM#MN#Nc#Nd\")"]);
+        record(p_v > sc["Y_charabia (\"a#db\")"], "P_close(\"c\") > P_close(Y_charabia)", p_v, sc["Y_charabia (\"a#db\")"]);
+    }
+
+    // ------------------------------------------------------------------------
+    // BANC P2 : P2_RefHomology — Pont méta-relationnel strict > 0 + T_iso
+    // ------------------------------------------------------------------------
+    {
+        // Bloc V placé APRES un bloc U afin que T_iso ne bénéficie d'aucun démarrage 0.5
+        let eff = b"[00110011]=U;[aMNcbMNdaMNcbMNd]=V;[22332233]=U;[pXYrqXYspXYrqXYs]=";
+        let eff_iso = b"[00110011]=U;[gHJkfHJjgHJkfHJj]=V;[22332233]=U;[pXYrqXYspXYrqXYs]=";
+        let seq = build_seq_data(eff);
+        let seq_iso = build_seq_data(eff_iso);
+
+        let l1 = build_p2_l1_molds(
+            &seq,
+            &[(b"0", b"1"), (b"2", b"3")],
+            &[(b"a", b"c", b"b", b"d", b"MN"), (b"p", b"r", b"q", b"s", b"XY")],
+        );
+        let l1_iso = build_p2_l1_molds(
+            &seq_iso,
+            &[(b"0", b"1"), (b"2", b"3")],
+            &[(b"g", b"k", b"f", b"j", b"HJ"), (b"p", b"r", b"q", b"s", b"XY")],
+        );
+
+        let (ev_id, rep_l1) = compute_mold_events(&l1, &seq);
+        let (ev_iso, rep_l1_iso) = compute_mold_events(&l1_iso, &seq_iso);
+
+        let seq_rel = build_meta_rel_seq(&seq, &ev_id);
+        let seq_rel_iso = build_meta_rel_seq(&seq_iso, &ev_iso);
+        let h_meta = build_h_meta_model(&seq_rel);
+        let h_meta_iso = build_h_meta_model(&seq_rel_iso);
+
+        let h_lookup = build_h_lookup_model(&seq, b"aMNcbd", b"0123");
+        // Sous T_iso, la table mémorisée d'octets de H_lookup ignore les octets frais gHJkfj
+        let h_lookup_iso = build_h_lookup_model(&seq_iso, b"aMNcbd", b"0123");
+
+        let r_meta_id = eval_phi_sharp_excl(&h_meta, &seq_rel);
+        let r_meta_iso = eval_phi_sharp_excl(&h_meta_iso, &seq_rel_iso);
+        let r_look_id = eval_phi_sharp_excl(&h_lookup, &seq);
+        let r_look_iso = eval_phi_sharp_excl(&h_lookup_iso, &seq_iso);
+
+        let pred_meta_vec = unfold_close(&h_meta, &seq_rel, &r_meta_id, 4);
+        let pred_meta_ch = pred_meta_vec.first().map(|&c| seq_rel.class_to_byte[c] as char).unwrap_or('?');
+        let pred_look_vec = unfold_close(&h_lookup, &seq, &r_look_id, 4);
+        let pred_look_ch = pred_look_vec.first().map(|&c| seq.class_to_byte[c] as char).unwrap_or('?');
+
+        let pclose_v = eval_p_close(&h_meta, &seq_rel, &r_meta_id, &[5]);
+        let pclose_u = eval_p_close(&h_meta, &seq_rel, &r_meta_id, &[4]);
+        let pclose_bloat = eval_p_close(&h_meta, &seq_rel, &r_meta_id, &[5, 0, 0]);
+        let s_meta_min = r_meta_id.phi_sharp.min(r_meta_iso.phi_sharp);
+        let s_look_min = r_look_id.phi_sharp.min(r_look_iso.phi_sharp);
+
+        println!(
+            "\n=== P2_RefHomology | E (L={}, C={}) | p_bi(U|=)={:.2}, p_bi(V|=)={:.2} | L1 phi#={:.4} (iso={:.4}) ===",
+            seq.y.len(),
+            seq.c,
+            seq.p_bi[seq.byte_to_class[&b'=']][seq.byte_to_class[&b'U']],
+            seq.p_bi[seq.byte_to_class[&b'=']][seq.byte_to_class[&b'V']],
+            rep_l1.phi_sharp,
+            rep_l1_iso.phi_sharp
+        );
+        println!("{:<22} | {:>8} | {:>8} | {:>8} | {:>10}", "Modèle Niv.2", "phi#(Id)", "phi#(Iso)", "min_iso", "Sortie ?");
+        println!("{}", "-".repeat(66));
+        println!("{:<22} | {:>8.4} | {:>8.4} | {:>8.4} | {:>10}", "H_meta (relationnel)", r_meta_id.phi_sharp, r_meta_iso.phi_sharp, s_meta_min, format!("\"{}\"", pred_meta_ch));
+        println!("{:<22} | {:>8.4} | {:>8.4} | {:>8.4} | {:>10}", "H_lookup (octets)", r_look_id.phi_sharp, r_look_iso.phi_sharp, s_look_min, format!("\"{}\"", pred_look_ch));
+        println!("  P_close(H_meta) : \"V\"={:.4} | \"U\"(2x surface)={:.4} | bloat={:.4}", pclose_v, pclose_u, pclose_bloat);
+
+        println!("\nVerdicts P2_RefHomology:");
+        record(rep_l1.phi_sharp > 0.35, "L1 (moules réutilisables) strictement fort (> 0.35)", rep_l1.phi_sharp, 0.35);
+        record(s_meta_min > 0.15, "H_meta strictement > bigramme sous Id ET T_iso (> 0.15)", s_meta_min, 0.15);
+        record(r_look_iso.phi_sharp < 0.0 && s_meta_min > s_look_min, "T_iso tue H_lookup (< 0) et préserve H_meta", s_meta_min, r_look_iso.phi_sharp);
+        record(pred_meta_ch == 'V', "H_meta projette zéro-shot \"V\" (sans octets communs)", if pred_meta_ch == 'V' { 1.0 } else { 0.0 }, 1.0);
+        record(pred_look_ch != 'V', "Contrôle : H_lookup échoue sur la requête zéro-shot", if pred_look_ch != 'V' { 1.0 } else { 0.0 }, 1.0);
+        record(pclose_v > pclose_u && pclose_v > pclose_bloat, "P_close(\"V\") > max(P_close(\"U\"), P_close(bloat))", pclose_v, pclose_u.max(pclose_bloat));
+    }
+
+    // ------------------------------------------------------------------------
+    // BANC P3 : P3_NoisySelfExpl — Auto-explication globale (tau_open == 0)
+    // ------------------------------------------------------------------------
+    {
+        // E contient : module 1 (0011), module 2 + bruit réel X (33% sur a), et boucle surface pure |PQPQPQPQ
+        let eff = b"001100110011#aMNcbMNdaXMNcbMNdaMNcbMNd|PQPQPQPQ";
+        let eff_noloop = b"001100110011#aMNcbMNdaXMNcbMNdaMNcbMNd";
+        let seq = build_seq_data(eff);
+        let (h_opt, _) = optimize_model_free(&build_p3_twomod(&seq), &[1.5, 0.5], |m| {
+            eval_phi_sharp_excl(m, &seq).phi_sharp
+        });
+        let rep = eval_phi_sharp_excl(&h_opt, &seq);
+        let tpm = h_opt.build_tpm();
+        let complexes = precompute_autonomous_complexes(&tpm, &seq);
+        let (pi_f, pi_u) = rollout_final_pis(&tpm, &complexes, &seq.y);
+        let tau0 = compute_tau_open(&tpm, &complexes, &rep.eta_min_u, &seq, *seq.y.last().unwrap(), &pi_f, &pi_u);
+
+        let unfolded = unfold_global(&h_opt, &seq, &rep);
+        let unfolded_bytes = decode_classes(&unfolded, &seq);
+        let unfolded_str = String::from_utf8_lossy(&unfolded_bytes).to_string();
+
+        let mut copie_x5 = Vec::new();
+        for _ in 0..5 {
+            copie_x5.extend_from_slice(eff);
+        }
+        let skew_pad = b"001100110011001100110011001100110011001100110011#aMNcbMNdaMNcbMNd";
+        let det_pad = b"0011001100110011#aMNcbMNdaMNcbMNd|PQPQPQPQPQPQPQPQPQPQPQPQ";
+
+        println!(
+            "\n=== P3_NoisySelfExpl | E = \"{}\" | phi#={:.4}, tau_open={:.4} ===",
+            String::from_utf8_lossy(eff),
+            rep.phi_sharp,
+            tau0
+        );
+        println!("  Dépliement global auto H -> Y = \"{}\"", unfolded_str);
+        println!(
+            "{:<29} | {:>8} | {:>7} | {:>7} | {:>7} | {:>7}",
+            "Candidat Y", "P_expl", "Q_pure", "D_act", "C_mod", "B_mod"
+        );
+        println!("{}", "-".repeat(79));
+
+        let cands: [(&str, &[u8]); 10] = [
+            ("Y_unfold (auto purifié)", &unfolded_bytes),
+            ("Y_vraie (équilibré propre)", b"0011001100110011#aMNcbMNdaMNcbMNd"),
+            ("Y_copie_noloop (bruit X seul)", eff_noloop),
+            ("Y_copie (Y = E complet)", eff),
+            ("Y_copie_x5 (E répété 5x)", &copie_x5),
+            ("Y_det_pad (vraie + 3x PQ)", det_pad),
+            ("Y_skew_pad (3x mod1 + mod2)", skew_pad),
+            ("Y_partiel (mod 1 seul)", b"001100110011001100110011"),
+            ("Y_ngram (index cassé)", b"00#11#aM#MN#Nc#bM#Nd#da#aX#XM"),
+            ("Y_charabia", b"0a1M0N1c0b1d0X1#0a1M0N1c"),
+        ];
+
+        let mut sc: HashMap<&str, ExplReport> = HashMap::new();
+        for &(lbl, bytes) in &cands {
+            let er = eval_p_expl(&h_opt, &seq, &rep, bytes);
+            println!(
+                "{:<29} | {:>8.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4}",
+                lbl, er.p_expl, er.q_pure, er.d_act, er.c_mod, er.b_mod
+            );
+            sc.insert(lbl, er);
+        }
+
+        let pu = sc["Y_unfold (auto purifié)"].p_expl;
+        println!("\nVerdicts P3_NoisySelfExpl:");
+        record(tau0 <= 1e-6, "Effet clos détecté (tau_open == 0)", tau0, 0.0);
+        record(!unfolded_bytes.contains(&b'X') && !unfolded_bytes.contains(&b'P'), "Dépliement auto purifie le bruit X ET le padding PQ", if !unfolded_bytes.contains(&b'X') && !unfolded_bytes.contains(&b'P') { 1.0 } else { 0.0 }, 1.0);
+        record(pu > sc["Y_copie_noloop (bruit X seul)"].p_expl, "P_expl(Y_unfold) > P_expl(Y_copie bruit X seul)", pu, sc["Y_copie_noloop (bruit X seul)"].p_expl);
+        record(pu > sc["Y_copie (Y = E complet)"].p_expl, "P_expl(Y_unfold) > P_expl(Y_copie complet)", pu, sc["Y_copie (Y = E complet)"].p_expl);
+        record(pu > sc["Y_copie_x5 (E répété 5x)"].p_expl, "P_expl(Y_unfold) > P_expl(Y_copie_x5, zéro MDL)", pu, sc["Y_copie_x5 (E répété 5x)"].p_expl);
+        record(pu > sc["Y_det_pad (vraie + 3x PQ)"].p_expl, "P_expl(Y_unfold) > P_expl(Y_det_pad surface pure)", pu, sc["Y_det_pad (vraie + 3x PQ)"].p_expl);
+        record(pu > sc["Y_skew_pad (3x mod1 + mod2)"].p_expl, "P_expl(Y_unfold) > P_expl(Y_skew_pad 3x/1x)", pu, sc["Y_skew_pad (3x mod1 + mod2)"].p_expl);
+        record(pu > sc["Y_partiel (mod 1 seul)"].p_expl, "P_expl(Y_unfold) > P_expl(Y_partiel)", pu, sc["Y_partiel (mod 1 seul)"].p_expl);
+        record(pu > sc["Y_ngram (index cassé)"].p_expl, "P_expl(Y_unfold) > P_expl(Y_ngram)", pu, sc["Y_ngram (index cassé)"].p_expl);
+        record(pu > sc["Y_charabia"].p_expl, "P_expl(Y_unfold) > P_expl(Y_charabia)", pu, sc["Y_charabia"].p_expl);
+    }
+
+    println!("\n==========================================================================================================");
+    println!(
+        "BILAN GLOBAL FALSIFICATION Projection(H, E) v2 : {}/{} ({})",
+        passed_checks,
+        total_checks,
+        if all_pass {
+            "TOUT PASSE"
+        } else {
+            "EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS"
+        }
+    );
+    println!("==========================================================================================================");
+}
