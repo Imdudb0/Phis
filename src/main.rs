@@ -1754,8 +1754,10 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
         is_fork_src[y] = n_succ >= 2;
     }
     let mut xi_tog = vec![vec![-1.0f64; c]; n_trans];
+    let mut max_seg_cnt = vec![0usize; c];
     {
         let mut cur = vec![-1.0f64; c];
+        let mut seg_cnt = vec![0usize; c];
         for t in 0..n_trans {
             xi_tog[t].copy_from_slice(&cur);
             let yt = seq.y[t];
@@ -1763,8 +1765,15 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                 for v in &mut cur {
                     *v = -1.0;
                 }
+                for v in &mut seg_cnt {
+                    *v = 0;
+                }
             } else {
                 cur[yt] = -cur[yt];
+                seg_cnt[yt] += 1;
+                if seg_cnt[yt] > max_seg_cnt[yt] {
+                    max_seg_cnt[yt] = seg_cnt[yt];
+                }
             }
         }
     }
@@ -1869,12 +1878,11 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
         z_slot = z_next;
         let mut open_forks: Vec<(f64, usize)> = (0..c)
             .filter(|&yf| fork_err[yf] > 1e-4)
-            .map(|yf| {
+            .filter(|&yf| {
                 let claimed: f64 = (0..m_h).map(|k| m.g_src[k][yf].abs()).sum();
-                let eff_err = fork_err[yf] * (-3.0 * claimed).exp();
-                (eff_err, yf)
+                claimed < 0.25
             })
-            .filter(|&(eff_err, _)| eff_err > 1e-3)
+            .map(|yf| (fork_err[yf], yf))
             .collect();
         open_forks.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
         let mut free_slot: Option<usize> = None;
@@ -1952,7 +1960,11 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             }
             for cp in 0..c {
                 corr_lag[cp] /= cnt_f;
-                corr_tog[cp] /= cnt_f;
+                corr_tog[cp] = if max_seg_cnt[cp] >= 2 {
+                    corr_tog[cp] / cnt_f
+                } else {
+                    0.0
+                };
             }
             let max_lag = corr_lag.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
             let max_tog = corr_tog.iter().map(|x| x.abs()).fold(0.0f64, f64::max) * w_tog;
