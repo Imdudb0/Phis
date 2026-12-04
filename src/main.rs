@@ -228,6 +228,7 @@ impl GraphH {
 // 3. ANCRAGE RELATIONNEL PUR (A_adj, A_eq) ET VÉRACITÉ DE RÉALISABILITÉ
 // ============================================================================
 
+#[allow(dead_code)]
 struct RelationalAnalysis {
     levels: Vec<Option<usize>>,
     spans: Vec<Vec<(usize, usize)>>,
@@ -262,8 +263,6 @@ fn span_purity(spans: &[(usize, usize)], eff: &[u8]) -> f64 {
     eq_pairs as f64 / ((spans.len() * spans.len()) as f64)
 }
 
-/// Adjacence dirigée A_adj : existe-t-il au moins une réalisation contiguë src -> dst dans E ?
-/// Retourne (réalisé in {0.0, 1.0}, ensemble des spans joints)
 fn v_adj_realized(src_spans: &[(usize, usize)], dst_spans: &[(usize, usize)]) -> (f64, Vec<(usize, usize)>) {
     if src_spans.is_empty() || dst_spans.is_empty() {
         return (0.0, Vec::new());
@@ -285,7 +284,6 @@ fn v_adj_realized(src_spans: &[(usize, usize)], dst_spans: &[(usize, usize)]) ->
     }
 }
 
-/// Égalité de support exact (même ensemble de spans dans E, ex: deux dérivations d'un span ambigu)
 fn v_same_spans(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -296,7 +294,6 @@ fn v_same_spans(a: &[(usize, usize)], b: &[(usize, usize)]) -> f64 {
     (2 * inter) as f64 / ((sa.len() + sb.len()) as f64)
 }
 
-/// Égalité de contenu d'octets entre deux ensembles de spans (via A_eq)
 fn v_eq_content(a: &[(usize, usize)], b: &[(usize, usize)], eff: &[u8]) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
@@ -312,7 +309,6 @@ fn v_eq_content(a: &[(usize, usize)], b: &[(usize, usize)], eff: &[u8]) -> f64 {
     eq as f64 / ((a.len() * b.len()) as f64)
 }
 
-/// Recherche exacte d'une chaîne conjonctive contiguë couvrant tous les enfants de C(h)
 fn find_best_conjunctive_chain(
     children: &[usize],
     all_spans: &[Vec<(usize, usize)>],
@@ -396,7 +392,7 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
         node_ver[i] = span_purity(&spans[i], eff);
     }
 
-    // Propagation ascendante par niveaux (sans aucune étiquette cachée)
+    // Propagation ascendante par niveaux (sans étiquettes cachées)
     for round in 1..=h.m_h {
         let mut newly_grounded = Vec::new();
         for node in h.m_e..m {
@@ -417,10 +413,8 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
                 continue;
             }
 
-            // Moule 1 : Composition contiguë par conjonction (A_adj)
             let (coh_comp, spans_comp) = find_best_conjunctive_chain(&down, &spans);
 
-            // Moule 2 : Alternative / Fourche / Équivalence (même support de spans dans E)
             let mut coh_alt = 1.0f64;
             for i in 0..down.len() {
                 for j in (i + 1)..down.len() {
@@ -464,7 +458,7 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
         }
     }
 
-    // Calcul de la véracité signée tau[dst][src] pour chaque arête src -> dst
+    // Véracité signée tau[dst][src] pour chaque arête src -> dst
     let mut tau = vec![vec![0.0; m]; m];
     for dst in 0..m {
         for src in 0..m {
@@ -473,8 +467,6 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
                 continue;
             }
             if w < 0.0 {
-                // Arête inhibitrice : vérifiée ssi deux dérivations latentes distinctes
-                // (enfants différents) sont en compétition sur un même span d'effet
                 if src >= h.m_e && dst >= h.m_e {
                     let overlap = v_same_spans(&spans[src], &spans[dst]);
                     let distinct_derivations = children_down[src] != children_down[dst]
@@ -499,7 +491,6 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
                     }
                     (Some(_), Some(_)) => {
                         // Horizontale (même niveau) : adjacence dirigée A_adj uniquement
-                        // (évite qu'une clique de clones identiques se valide par eq)
                         let (adj, _) = v_adj_realized(&spans[src], &spans[dst]);
                         tau[dst][src] = adj * node_ver[src].min(node_ver[dst]);
                     }
@@ -511,7 +502,6 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
         }
     }
 
-    // Observation vérifiée sur V_E : pur ET au moins une arête entrante vérifiée
     let mut s_obs_ve = vec![false; h.m_e];
     for i in 0..h.m_e {
         let mut has_verified_in = false;
@@ -524,7 +514,6 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
         s_obs_ve[i] = node_ver[i] >= 0.5 && has_verified_in;
     }
 
-    // Résidu relationnel global : fraction des adjacences (i, i+1) de E non expliquées
     let num_adj = eff.len().saturating_sub(1);
     let mut explained_adj = vec![false; num_adj];
     for pos in 0..num_adj {
@@ -569,7 +558,6 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
         1.0 - (covered_count as f64 / num_adj as f64)
     };
 
-    // Taux pondéré d'arêtes fausses affirmées par K
     let mut sum_abs_k = 0.0;
     let mut sum_false_k = 0.0;
     for dst in 0..m {
@@ -587,7 +575,6 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
         sum_false_k / sum_abs_k
     };
 
-    // Diagnostic r_fork (suffisance individuelle sur les parents excitateurs vérifiés)
     let mut r_fork_max = 0.0f64;
     for dst in 0..m {
         let mut suffs = Vec::new();
@@ -674,8 +661,8 @@ fn state_trans_prob(tpm_row: &[f64], s_next: usize) -> f64 {
 }
 
 /// Trouve s_H* comme l'état latent auto-cohérent maximal (vraisemblance jointe de point fixe
-/// sur la TPM sachant s_E = ve_obs), ce qui propage l'évidence aux niveaux hiérarchiques >= 2.
-/// Retourne (s_star, G_E+) où G_E+ reste calculé STRICTEMENT sur les nœuds observés S_E.
+/// sur la TPM sachant s_E = ve_obs), propageant l'évidence aux niveaux >= 2.
+/// G_E+ reste calculé STRICTEMENT sur les nœuds observés S_E.
 fn find_best_state_and_g_plus(
     tpm: &[Vec<f64>],
     n: usize,
@@ -704,7 +691,6 @@ fn find_best_state_and_g_plus(
                 s |= 1usize << loc;
             }
         }
-        // Vraisemblance jointe P(s' = s | s) sur toute la fenêtre
         let joint = state_trans_prob(&tpm[s], s);
         if joint > best_joint {
             best_joint = joint;
@@ -712,7 +698,6 @@ fn find_best_state_and_g_plus(
         }
     }
 
-    // G_E+ évalué STRICTEMENT sur les nœuds observés S_E à l'état s*
     let mut prod_ve = 1.0;
     for (&loc, &obs) in ve_local.iter().zip(ve_obs.iter()) {
         let p1 = tpm[best_state][loc];
@@ -724,9 +709,6 @@ fn find_best_state_and_g_plus(
 }
 
 /// Calcul 100% EXACT de phi_s normalisé (IIT 4.0) sur toutes les 3*(2^(N-1)-1) bipartitions
-/// Utilise la vraie informativité forward IIT 4.0 :
-///   phi_e(s, theta) = p_e(s'_e | s) * [log2( p_e(s'_e | s) / p_e^theta(s'_e | s) )]_+
-///   phi_c(s, theta) = p_c(s'_c | s) * [log2( p_e(s | s'_c) / p_e^theta(s | s'_c) )]_+
 fn compute_phi_s_norm_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
     if n < 2 {
         return 0.0;
@@ -735,7 +717,6 @@ fn compute_phi_s_norm_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
     let full_mask = num_states - 1;
     let inv_states = 1.0 / (num_states as f64);
 
-    // 1. Répertoire d'effet intact p_e(s' | s*) et distribution non contrainte p_e(s')
     let mut pe_intact = vec![0.0; num_states];
     let mut pe_unc = vec![0.0; num_states];
     for s_next in 0..num_states {
@@ -759,7 +740,6 @@ fn compute_phi_s_norm_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
     }
     let pe_star = pe_intact[s_e_star];
 
-    // 2. Répertoire de cause intact p_c(s_prev | s*) et probabilités forward p_e(s* | s_prev)
     let mut fwd_to_sstar = vec![0.0; num_states];
     let mut col_sum = 0.0;
     for s_prev in 0..num_states {
@@ -785,7 +765,6 @@ fn compute_phi_s_norm_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
     let pc_star = pc_intact[s_c_star];
     let fwd_sc_intact = fwd_to_sstar[s_c_star];
 
-    // Probabilités intactes par nœud à s_star -> s_e_star (effet) et s_c_star -> s_star (cause)
     let mut intact_e_node = vec![0.0; n];
     let mut intact_c_node = vec![0.0; n];
     for i in 0..n {
@@ -795,7 +774,6 @@ fn compute_phi_s_norm_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
         intact_c_node[i] = if ((s_star >> i) & 1) == 1 { p1_c } else { 1.0 - p1_c };
     }
 
-    // 3. Énumération exacte des 3*(2^(N-1) - 1) bipartitions directionnelles
     let half = 1usize << (n - 1);
     let mut min_phi_norm = f64::INFINITY;
     let mut acc = vec![0.0; num_states];
@@ -818,7 +796,6 @@ fn compute_phi_s_norm_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
             let bit_star = ((s_star >> i) & 1) == 1;
             let bit_e = ((s_e_star >> i) & 1) == 1;
             if ((mask_b >> i) & 1) == 1 {
-                // Cible i in B, marginalisation sur A (pour A ↛ B)
                 acc.fill(0.0);
                 for s in 0..num_states {
                     acc[s & mask_b] += tpm[s][i];
@@ -828,7 +805,6 @@ fn compute_phi_s_norm_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
                 let p1_c = acc[s_c_star & mask_b] * scale_over_a;
                 cut_a_to_b_c[i] = if bit_star { p1_c } else { 1.0 - p1_c };
             } else {
-                // Cible i in A, marginalisation sur B (pour B ↛ A)
                 acc.fill(0.0);
                 for s in 0..num_states {
                     acc[s & mask_a] += tpm[s][i];
@@ -841,8 +817,8 @@ fn compute_phi_s_norm_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
         }
 
         for cut_type in 0..3 {
-            let cut_b = cut_type == 0 || cut_type == 2; // A ↛ B
-            let cut_a = cut_type == 1 || cut_type == 2; // B ↛ A
+            let cut_b = cut_type == 0 || cut_type == 2;
+            let cut_a = cut_type == 1 || cut_type == 2;
             let norm = if cut_type == 2 { norm_bi } else { norm_uni };
 
             let mut pe_cut = 1.0;
@@ -943,7 +919,6 @@ fn compute_phi_2_2_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
         sb
     };
 
-    /// Probabilité forward factorisée pi_e(dst = dst_bits | src = src_bits)
     let fwd_factor_prob = |src_sub: &[usize], src_bits: usize, dst_sub: &[usize], dst_bits: usize| -> f64 {
         if dst_sub.is_empty() {
             return 1.0;
@@ -1073,7 +1048,7 @@ fn compute_phi_2_2_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
 }
 
 // ============================================================================
-// 5. ÉVALUATION COMPLÈTE DE J_v2 (FENÊTRES <= 10 + TRANSFORMATIONS T)
+// 5. ÉVALUATION COMPLÈTE DE J_v2 (FENÊTRES CONNEXES <= 10 + TRANSFORMATIONS T)
 // ============================================================================
 
 struct WindowScore {
@@ -1087,6 +1062,7 @@ struct WindowScore {
     phi_sharp: f64,
 }
 
+#[allow(dead_code)]
 struct EvalReport {
     j_v2: f64,
     phi_sharp_avg: f64,
@@ -1109,6 +1085,7 @@ fn eval_single_tpm_bundle(
     ve_local: &[usize],
     ve_obs: &[bool],
     veracity: f64,
+    eps_gate: f64,
 ) -> (f64, f64, f64, f64) {
     let (s_star, g_plus) = find_best_state_and_g_plus(tpm, n, ve_local, ve_obs);
     if g_plus <= 1e-15 || veracity <= 1e-15 {
@@ -1119,7 +1096,12 @@ fn eval_single_tpm_bundle(
         return (g_plus, 0.0, 0.0, 0.0);
     }
     let phi_2_2 = compute_phi_2_2_exact(tpm, n, s_star);
-    let score = veracity * g_plus * phi_s * phi_2_2;
+    let integration_gate = if eps_gate <= 0.0 {
+        phi_s
+    } else {
+        phi_s / (phi_s + eps_gate)
+    };
+    let score = veracity * g_plus * integration_gate * phi_2_2;
     (g_plus, phi_s, phi_2_2, score)
 }
 
@@ -1141,6 +1123,7 @@ fn eval_window(
     rel: &RelationalAnalysis,
     win: &[usize],
     alt_b_ext: Option<&[f64]>,
+    eps_gate: f64,
 ) -> WindowScore {
     let n = win.len();
     assert!(n <= 10, "Fenêtre > 10 interdite");
@@ -1179,7 +1162,7 @@ fn eval_window(
     let veracity = window_veracity(h, rel, win);
     let tpm_id = build_tpm_node(&k_sub, &b_sub);
     let (g_plus, phi_s, phi_2_2, id_score) =
-        eval_single_tpm_bundle(&tpm_id, n, &ve_local, &ve_obs, veracity);
+        eval_single_tpm_bundle(&tpm_id, n, &ve_local, &ve_obs, veracity, eps_gate);
 
     // T_ref : atténuation de 25% des arêtes + dérive antagoniste sur les biais latents
     let mut k_ref = k_sub.clone();
@@ -1194,7 +1177,7 @@ fn eval_window(
     }
     let tpm_ref = build_tpm_node(&k_ref, &b_ref);
     let (_, _, _, t_ref_score) =
-        eval_single_tpm_bundle(&tpm_ref, n, &ve_local, &ve_obs, veracity);
+        eval_single_tpm_bundle(&tpm_ref, n, &ve_local, &ve_obs, veracity, eps_gate);
 
     // T_dep : déplacement de contexte
     let mut b_dep = b_sub.clone();
@@ -1214,7 +1197,7 @@ fn eval_window(
     }
     let tpm_dep = build_tpm_node(&k_sub, &b_dep);
     let (_, _, _, t_dep_score) =
-        eval_single_tpm_bundle(&tpm_dep, n, &ve_local, &ve_obs, veracity);
+        eval_single_tpm_bundle(&tpm_dep, n, &ve_local, &ve_obs, veracity, eps_gate);
 
     // T_abs : pire ablation (marginalisation causale exacte) d'une feuille observée u in S_E
     let t_abs_score = if ve_local.len() < 2 {
@@ -1239,7 +1222,7 @@ fn eval_window(
             }
             let ver_abs = window_veracity(h, rel, &win_abs);
             let (_, _, _, sc) =
-                eval_single_tpm_bundle(&tpm_abs, n - 1, &ve_local_abs, &ve_obs_abs, ver_abs);
+                eval_single_tpm_bundle(&tpm_abs, n - 1, &ve_local_abs, &ve_obs_abs, ver_abs, eps_gate);
             if sc < worst_abs {
                 worst_abs = sc;
             }
@@ -1261,6 +1244,7 @@ fn eval_window(
     }
 }
 
+/// Construit des fenêtres connexes de taille <= 10 par expansion gloutonne (type Prim)
 fn build_windows(h: &GraphH) -> Vec<Vec<usize>> {
     let m = h.m();
     if m <= 10 {
@@ -1270,24 +1254,41 @@ fn build_windows(h: &GraphH) -> Vec<Vec<usize>> {
     let mut seen: BTreeSet<Vec<usize>> = BTreeSet::new();
 
     for center in 0..m {
-        let mut scored: Vec<(f64, usize)> = (0..m)
-            .map(|u| {
-                let s = if u == center {
-                    1e9
-                } else {
-                    h.k[u][center].abs() + h.k[center][u].abs()
-                };
-                (s, u)
-            })
-            .collect();
-        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+        let mut win: Vec<usize> = vec![center];
+        let mut in_win = vec![false; m];
+        in_win[center] = true;
 
-        let mut win: Vec<usize> = scored.iter().take(10).map(|&(_, u)| u).collect();
-        let ve_count = win.iter().filter(|&&u| u < h.m_e).count();
-        if ve_count < 2 {
+        while win.len() < 10 {
+            let mut best_u: Option<usize> = None;
+            let mut best_score = -1.0f64;
+            for u in 0..m {
+                if in_win[u] {
+                    continue;
+                }
+                let mut s = 0.0;
+                for &w in &win {
+                    s += h.k[u][w].abs() + h.k[w][u].abs();
+                }
+                if s > best_score {
+                    best_score = s;
+                    best_u = Some(u);
+                }
+            }
+            if let Some(u) = best_u {
+                in_win[u] = true;
+                win.push(u);
+            } else {
+                break;
+            }
+        }
+
+        if win.iter().filter(|&&u| u < h.m_e).count() < 2 {
             for ve in 0..h.m_e {
-                if !win.contains(&ve) {
-                    win.pop();
+                if !in_win[ve] {
+                    if let Some(last) = win.pop() {
+                        in_win[last] = false;
+                    }
+                    in_win[ve] = true;
                     win.push(ve);
                     if win.iter().filter(|&&u| u < h.m_e).count() >= 2 {
                         break;
@@ -1303,7 +1304,7 @@ fn build_windows(h: &GraphH) -> Vec<Vec<usize>> {
     windows
 }
 
-fn eval_j_v2(h: &GraphH, eff: &[u8]) -> EvalReport {
+fn eval_j_v2(h: &GraphH, eff: &[u8], eps_gate: f64) -> EvalReport {
     let rel = analyze_relations(h, eff);
     let windows = build_windows(h);
 
@@ -1347,7 +1348,7 @@ fn eval_j_v2(h: &GraphH, eff: &[u8]) -> EvalReport {
         } else {
             None
         };
-        let ws = eval_window(h, &rel, win, alt);
+        let ws = eval_window(h, &rel, win, alt, eps_gate);
         sum_phi_sharp += ws.phi_sharp;
         sum_ver += ws.veracity;
         sum_g += ws.g_plus;
@@ -1438,8 +1439,6 @@ fn make_rustine_fausse(vraie: &GraphH, bad_c1: usize, bad_c2: usize) -> GraphH {
     h
 }
 
-/// VRAI clone véridique (Ver = 1.000) : duplique uniquement les boucles enfants de `orig_lat`
-/// (sans corrompre les parents de `orig_lat`) -> stress-test pur d'anti-redondance IIT !
 fn make_rustine_clone_vrai(vraie: &GraphH, eff: &[u8], orig_lat: usize) -> GraphH {
     let rel = analyze_relations(vraie, eff);
     let mut h = vraie.clone();
@@ -1458,7 +1457,6 @@ fn make_rustine_clone_vrai(vraie: &GraphH, eff: &[u8], orig_lat: usize) -> Graph
     h
 }
 
-// --- Episode 1: ABCDABCD ---
 fn build_ep1_vraie(eff: &[u8]) -> GraphH {
     let anchors = vec![
         byte_positions(eff, b'A'),
@@ -1467,22 +1465,19 @@ fn build_ep1_vraie(eff: &[u8]) -> GraphH {
         byte_positions(eff, b'D'),
     ];
     let mut h = GraphH::new(4, 3, vec!["A", "B", "C", "D", "X", "Y", "S"], anchors);
-    // Transition inter-blocs S -> S (D -> A) non couverte par X, Y, S
     h.set_edge(3, 0, 1.0);
-    // Boucles causales synergiques (sans redondance OU sur V_E)
-    h.add_loop(4, 0, 2.2, 2.2); // X <-> A
-    h.add_loop(4, 1, 2.2, 2.2); // X <-> B
-    h.add_loop(5, 2, 2.2, 2.2); // Y <-> C
-    h.add_loop(5, 3, 2.2, 2.2); // Y <-> D
-    h.add_loop(6, 4, 2.4, 2.4); // S <-> X
-    h.add_loop(6, 5, 2.4, 2.4); // S <-> Y
+    h.add_loop(4, 0, 2.2, 2.2);
+    h.add_loop(4, 1, 2.2, 2.2);
+    h.add_loop(5, 2, 2.2, 2.2);
+    h.add_loop(5, 3, 2.2, 2.2);
+    h.add_loop(6, 4, 2.4, 2.4);
+    h.add_loop(6, 5, 2.4, 2.4);
     h.set_latent_bias(4, -2.2);
     h.set_latent_bias(5, -2.2);
     h.set_latent_bias(6, -2.4);
     h
 }
 
-// --- Episode 2: ABCDABEF ---
 fn build_ep2_vraie(eff: &[u8]) -> GraphH {
     let anchors = vec![
         byte_positions(eff, b'A'),
@@ -1498,28 +1493,24 @@ fn build_ep2_vraie(eff: &[u8]) -> GraphH {
         vec!["A", "B", "C", "D", "E", "F", "X", "Y", "Z", "R1", "R2"],
         anchors,
     );
-    // Transition inter-règles R1 -> R2 (D -> A)
     h.set_edge(3, 0, 1.0);
-    h.add_loop(6, 0, 2.2, 2.2);  // X <-> A
-    h.add_loop(6, 1, 2.2, 2.2);  // X <-> B
-    h.add_loop(7, 2, 2.2, 2.2);  // Y <-> C
-    h.add_loop(7, 3, 2.2, 2.2);  // Y <-> D
-    h.add_loop(8, 4, 2.2, 2.2);  // Z <-> E
-    h.add_loop(8, 5, 2.2, 2.2);  // Z <-> F
-    h.add_loop(9, 6, 2.4, 2.4);  // R1 <-> X
-    h.add_loop(9, 7, 2.4, 2.4);  // R1 <-> Y
-    h.add_loop(10, 6, 2.4, 2.4); // R2 <-> X
-    h.add_loop(10, 8, 2.4, 2.4); // R2 <-> Z
+    h.add_loop(6, 0, 2.2, 2.2);
+    h.add_loop(6, 1, 2.2, 2.2);
+    h.add_loop(7, 2, 2.2, 2.2);
+    h.add_loop(7, 3, 2.2, 2.2);
+    h.add_loop(8, 4, 2.2, 2.2);
+    h.add_loop(8, 5, 2.2, 2.2);
+    h.add_loop(9, 6, 2.4, 2.4);
+    h.add_loop(9, 7, 2.4, 2.4);
+    h.add_loop(10, 6, 2.4, 2.4);
+    h.add_loop(10, 8, 2.4, 2.4);
     for lat in 6..11 {
         h.set_latent_bias(lat, -2.2);
     }
     h
 }
 
-// --- Episode 3: AB#BC#ABC#ABC ---
 fn build_ep3_vraie(eff: &[u8]) -> GraphH {
-    // V_E: 0:A, 1:B, 2:C, 3:#
-    // V_H: 4:L(AB), 5:R(BC), 6:S1(LC), 7:S2(AR), 8:M_amb(S1|S2), 9:Seg(# M_amb)
     let anchors = vec![
         byte_positions(eff, b'A'),
         byte_positions(eff, b'B'),
@@ -1532,34 +1523,28 @@ fn build_ep3_vraie(eff: &[u8]) -> GraphH {
         vec!["A", "B", "C", "#", "L", "R", "S1", "S2", "M_amb", "Seg"],
         anchors,
     );
-    // Transitions autour du séparateur #
-    h.set_edge(1, 3, 1.0); // B -> #
-    h.set_edge(3, 1, 1.0); // # -> B
-    h.set_edge(2, 3, 1.0); // C -> #
+    h.set_edge(1, 3, 1.0);
+    h.set_edge(3, 1, 1.0);
+    h.set_edge(2, 3, 1.0);
 
-    // Niveau 1 : L = AB, R = BC
-    h.add_loop(4, 0, 2.2, 2.2); // L <-> A
-    h.add_loop(4, 1, 2.2, 2.2); // L <-> B
-    h.add_loop(5, 1, 2.2, 2.2); // R <-> B
-    h.add_loop(5, 2, 2.2, 2.2); // R <-> C
+    h.add_loop(4, 0, 2.2, 2.2);
+    h.add_loop(4, 1, 2.2, 2.2);
+    h.add_loop(5, 1, 2.2, 2.2);
+    h.add_loop(5, 2, 2.2, 2.2);
 
-    // Niveau 2 : deux dérivations concurrentes de "ABC"
-    h.add_loop(6, 4, 2.2, 2.2); // S1 <-> L
-    h.add_loop(6, 2, 2.2, 2.2); // S1 <-> C
-    h.add_loop(7, 0, 2.2, 2.2); // S2 <-> A
-    h.add_loop(7, 5, 2.2, 2.2); // S2 <-> R
+    h.add_loop(6, 4, 2.2, 2.2);
+    h.add_loop(6, 2, 2.2, 2.2);
+    h.add_loop(7, 0, 2.2, 2.2);
+    h.add_loop(7, 5, 2.2, 2.2);
 
-    // Compétition inhibitrice vérifiée entre S1 et S2
     h.set_edge(6, 7, -0.8);
     h.set_edge(7, 6, -0.8);
 
-    // Niveau 3 : méta-nœud de non-injectivité M_amb chapeautant S1 et S2
-    h.add_loop(8, 6, 2.5, 2.2); // M_amb <-> S1
-    h.add_loop(8, 7, 2.5, 2.2); // M_amb <-> S2
+    h.add_loop(8, 6, 2.5, 2.2);
+    h.add_loop(8, 7, 2.5, 2.2);
 
-    // Niveau 4 : ancrage du séparateur # avec M_amb
-    h.add_loop(9, 3, 2.2, 2.2); // Seg <-> #
-    h.add_loop(9, 8, 2.2, 2.2); // Seg <-> M_amb
+    h.add_loop(9, 3, 2.2, 2.2);
+    h.add_loop(9, 8, 2.2, 2.2);
 
     h.set_latent_bias(4, -2.0);
     h.set_latent_bias(5, -2.0);
@@ -1604,7 +1589,7 @@ fn build_ep3_mono(eff: &[u8]) -> GraphH {
 }
 
 // ============================================================================
-// 7. EXÉCUTION DU BANC DE FALSIFICATION
+// 7. EXÉCUTION DU BANC DE FALSIFICATION + BALAYAGE HONNÊTE DE eps_gate
 // ============================================================================
 
 fn print_header() {
@@ -1625,19 +1610,21 @@ fn print_row(label: &str, r: &EvalReport) {
 
 fn main() {
     let episodes = generate_episodes();
+    let default_eps_gate = 1e-4;
     let mut all_core_pass = true;
 
     for (ep_idx, ep) in episodes.iter().enumerate() {
-        println!("\n========================================================================================================================");
+        println!("\n==========================================================================================================================");
         println!(
-            "EPISODE {}: {} — {} | eff = \"{}\" ({} octets)",
+            "EPISODE {}: {} — {} | eff = \"{}\" ({} octets) | eps_gate = {:.1e}",
             ep_idx + 1,
             ep.name,
             ep.description,
             String::from_utf8_lossy(&ep.eff),
-            ep.eff.len()
+            ep.eff.len(),
+            default_eps_gate
         );
-        println!("========================================================================================================================");
+        println!("==========================================================================================================================");
         print_header();
 
         let (h_vraie, bad_pair, clone_idx) = match ep_idx {
@@ -1669,7 +1656,7 @@ fn main() {
 
         let mut scores: HashMap<&str, EvalReport> = HashMap::new();
         for (label, cand) in &candidates {
-            let rep = eval_j_v2(cand, &ep.eff);
+            let rep = eval_j_v2(cand, &ep.eff, default_eps_gate);
             print_row(label, &rep);
             scores.insert(*label, rep);
         }
@@ -1710,9 +1697,48 @@ fn main() {
         }
     }
 
-    println!("\n========================================================================================================================");
+    println!("\n==========================================================================================================================");
     println!(
         "BILAN NOYAU (pavage, bloc, feedforward, rustine_fausse): {}",
         if all_core_pass { "TOUT PASSE" } else { "ÉCHEC DÉTECTÉ — J_v2 À CORRIGER AVANT ENTRAÎNEMENT" }
     );
+
+    println!("\n==========================================================================================================================");
+    println!("BALAYAGE HONNÊTE DE SENSIBILITÉ SUR eps_gate (0.0 = produit linéaire, >0 = porte phi_s/(phi_s+eps))");
+    println!("==========================================================================================================================");
+    println!(
+        "{:<10} | {:>16} | {:>16} | {:>16} | {:>16}",
+        "eps_gate", "Ep1 vra>clone", "Ep2 vra>clone", "Ep3 vra>clone", "Ep3 vra>mono"
+    );
+    println!("{}", "-".repeat(86));
+
+    for &eg in &[0.0, 1e-3, 3e-4, 1e-4, 3e-5, 1e-5] {
+        let mut cells = Vec::new();
+        for (ep_idx, ep) in episodes.iter().enumerate() {
+            let (h_v, clone_idx) = match ep_idx {
+                0 => (build_ep1_vraie(&ep.eff), 4),
+                1 => (build_ep2_vraie(&ep.eff), 6),
+                _ => (build_ep3_vraie(&ep.eff), 4),
+            };
+            let jv = eval_j_v2(&h_v, &ep.eff, eg).j_v2;
+            let jc = eval_j_v2(&make_rustine_clone_vrai(&h_v, &ep.eff, clone_idx), &ep.eff, eg).j_v2;
+            cells.push(format!(
+                "{} ({:+.3})",
+                if jv > jc { "PASS" } else { "FAIL" },
+                jv - jc
+            ));
+            if ep_idx == 2 {
+                let jm = eval_j_v2(&build_ep3_mono(&ep.eff), &ep.eff, eg).j_v2;
+                cells.push(format!(
+                    "{} ({:+.3})",
+                    if jv > jm { "PASS" } else { "FAIL" },
+                    jv - jm
+                ));
+            }
+        }
+        println!(
+            "{:<10.1e} | {:>16} | {:>16} | {:>16} | {:>16}",
+            eg, cells[0], cells[1], cells[2], cells[3]
+        );
+    }
 }
