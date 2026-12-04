@@ -27,7 +27,7 @@ jobs:
 
       - name: Run Phisharp
         run: |
-          cargo run --release > out/output.txt 2>&1
+          cargo run --release -- train --steps 200 --batch 2 --eval-every 25 --out out/sharp.phis > out/train.txt 2>&1
           #cargo run --release -- train --pure-micro --layers 2 --hidden-dim 16 --steps 5000 --lr 2e-3 --log-every 250 --out out/sharp_l2_v3.phis
           #cargo run --release -- inspect --model out/sharp.phis
           #cargo run --release -- ask --model out/sharp_d1_v36.phis --file perceived.eff --show-trace
