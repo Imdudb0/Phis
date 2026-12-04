@@ -1,9 +1,12 @@
-[1m[33mwarning[0m[1m: fields `l0` and `l_bi` are never read[0m
-  [1m[94m--> [0msrc/main.rs:87:5
+[1m[33mwarning[0m[1m: fields `class_to_byte`, `l0`, and `l_bi` are never read[0m
+  [1m[94m--> [0msrc/main.rs:85:5
    [1m[94m|[0m
 [1m[94m82[0m [1m[94m|[0m struct SeqData {
    [1m[94m|[0m        [1m[94m-------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
+[1m[94m85[0m [1m[94m|[0m     class_to_byte: Vec<u8>,
+   [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^[0m
+[1m[94m86[0m [1m[94m|[0m     byte_to_class: HashMap<u8, usize>,
 [1m[94m87[0m [1m[94m|[0m     l0: f64,
    [1m[94m|[0m     [1m[33m^^[0m
 [1m[94m88[0m [1m[94m|[0m     l_bi: f64,
@@ -21,79 +24,74 @@
 [1m[94m337[0m [1m[94m|[0m     m_h: usize,
     [1m[94m|[0m     [1m[33m^^^[0m
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 2 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[33mwarning[0m[1m: function `compute_mold_events_cond` is never used[0m
+    [1m[94m--> [0msrc/main.rs:1742:4
+     [1m[94m|[0m
+[1m[94m1742[0m [1m[94m|[0m fn compute_mold_events_cond(l1: &CondModel, seq: &SeqData, c_max: usize) -> (Vec<usize>, LocReport) {
+     [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `predict_next_byte_cond` is never used[0m
+    [1m[94m--> [0msrc/main.rs:1764:4
+     [1m[94m|[0m
+[1m[94m1764[0m [1m[94m|[0m fn predict_next_byte_cond(m: &CondModel, seq: &SeqData) -> u8 {
+     [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `optimize_1bit_no_r` is never used[0m
+    [1m[94m--> [0msrc/main.rs:1785:4
+     [1m[94m|[0m
+[1m[94m1785[0m [1m[94m|[0m fn optimize_1bit_no_r(seed: &CondModel, seq: &SeqData) -> (CondModel, f64) {
+     [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `wire_parity_module` is never used[0m
+    [1m[94m--> [0msrc/main.rs:1896:4
+     [1m[94m|[0m
+[1m[94m1896[0m [1m[94m|[0m fn wire_parity_module(
+     [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `l` is never used[0m
+    [1m[94m--> [0msrc/main.rs:1934:4
+     [1m[94m|[0m
+[1m[94m1934[0m [1m[94m|[0m fn l() {
+     [1m[94m|[0m    [1m[33m^[0m
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 7 warnings
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp`
 ==========================================================================================================
-BANC L : LOCALISATION V_U U {bot} + LECTURE CONDITIONNEE tanh(G) + PARITE R_{i,y} + SCALE 64x6
+BANC L-DENSE : AUDIT DES 4 APPROXIMATIONS DORMANTE (EXACT GLOBAL vs LOCALISE EN REGIME DENSE)
 ==========================================================================================================
 
-=== L1_ExactVsLoc | C=26, M_H=3, L=67 | Exact=14.24ms vs Loc(c_max=10)=2.37ms (speedup 6.0x) ===
+=== D1_DenseAllToAll | C=13, M_H=6, L=39, c_max=6 (mean-field + Walsh16 + Probit + bot) ===
+Modèle dense                 | phi_exact |   phi_loc |   loc - ex | t_ex(ms) |    t_loc
+--------------------------------------------------------------------------------------
+D1_semi_struct + dense(1.2)  |    0.3948 |   -0.0197 |    -0.4146 |    603.4 |     18.0
+D1_random_dense_1            |   -0.4429 |   -1.5017 |    -1.0588 |    587.9 |     17.1
+D1_random_dense_2            |   -0.7940 |   -2.1641 |    -1.3701 |    589.9 |     16.6
+D1_random_dense_3            |   -0.6649 |   -1.7522 |    -1.0873 |    582.0 |     17.0
+D1_random_dense_4            |   -0.4895 |   -1.0525 |    -0.5630 |    580.3 |     17.9
+D1_random_dense_5            |   -0.6332 |   -1.4356 |    -0.8023 |    588.5 |     17.0
+  => Bilan D1 : max|loc - ex| = 1.3701 | pire biais OPTIMISTE (loc - ex) = -0.4146 | pire PESSIMISTE = -1.3701
+
+=== D2_TripleSynergy | Registre 3-bits h0->h1->h2->Y sur "aXYZcbXYZdaXYZcbXYZdaXYZcbXYZdaXYZcbXYZd" ===
 Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
 --------------------------------------------------------------------------------------------------
-Oracle Exact Global            |   0.4673 |  0.6614 |  0.4673 |  0.5823 |  0.6542 |  0.6949 |  1.000
-Localisé (c_max=10 + bot)      |   0.4673 |  0.6614 |  0.4673 |  0.5823 |  0.6542 |  0.6949 |  1.000
+Exact Global (inclut triple)   |   0.1171 |  0.2276 |  0.1171 |  0.1789 |  0.2430 |  0.9871 |  0.232
+Localisé (singletons+paires)   |  -0.0019 | -0.0015 | -0.0019 | -0.0012 | -0.0015 |  0.9871 |  0.000
+  => Bilan D2 : diff (loc - ex) = -0.1191 (perte de sous-estimation sur synergie triple)
 
-Verdicts L1_ExactVsLoc:
-  [PASS] Fidélité exacte : |phi_loc - phi_exact| < 1e-3               (  0.0000 vs   0.0010)
-  [PASS] Fidélité S_Id & S_dep (< 1e-3)                               (  0.0000 vs   0.0010)
-  [PASS] Fidélité S_abs & S_ref (< 1e-3)                              (  0.0000 vs   0.0010)
-
-=== L2_P2CollisionClosed | P2 SANS pivot-first (L=66, C=22) | L1 Exact=0.2842, Loc=0.2842 (ancien additif=0.1165) ===
-  Niv.2 : H_meta (Id=0.0295, Iso=0.0295, out='V') | H_lookup (Id=0.0204, Iso=-0.0515, out='U')
-
-Verdicts L2_P2CollisionClosed:
-  [PASS] Collision '[' fermée : L1 sans pivot-first > 0.25 (vs 0.1165) (  0.2842 vs   0.2500)
-  [PASS] L1 Exact == Localisé (< 1e-3)                                (  0.0000 vs   0.0010)
-  [PASS] H_meta conditionné fort sous Id et T_iso (> 0.02)            (  0.0295 vs   0.0200)
-  [PASS] T_iso tue H_lookup (< 0) et H_meta sort zéro-shot 'V'        (  0.0295 vs  -0.0515)
-
-=== L3_ParityToggle | "s00pEs01pOs10pOs11pEs00pEs01pOs10pOs11pE" (L=40, C=6) ===
+=== D3_BotWideAndHidden | C=20, c_max=6 ===
 Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
 --------------------------------------------------------------------------------------------------
-H_parite (1-bit + R_{i,y})     |   0.0754 |  0.1982 |  0.0754 |  0.1212 |  0.1912 |  0.1982 |  1.000
-H_parite (localisé)            |   0.0754 |  0.1982 |  0.0754 |  0.1212 |  0.1912 |  0.1982 |  1.000
-Best 1-bit SANS R_{i,y} (opt)  |  -0.0002 | -0.0002 | -0.0002 | -0.0002 | -0.0002 | -0.0002 |  0.000
+D3a Moule large 18cl (Exact)   |   0.4258 |  0.7402 |  0.4258 |  0.6342 |  0.7162 |  0.7402 |  1.000
+D3a Moule large 18cl (cmax=6)  |  -0.0035 | -0.0029 | -0.0035 | -0.0024 | -0.0029 |  0.7402 |  0.000
+D3a Moule large 18cl (cmax=18) |   0.4258 |  0.7402 |  0.4258 |  0.6342 |  0.7162 |  0.7402 |  1.000
+D3b 2e pont dans bot (Exact)   |   0.2570 |  0.4588 |  0.2570 |  0.3414 |  0.4127 |  0.4588 |  1.000
+D3b 2e pont dans bot (cmax=6)  |   0.1683 |  0.2453 |  0.2448 |  0.1683 |  0.2184 |  0.4588 |  0.538
+  => Bilan D3a (moule large c_max=6) : diff = -0.4293 | D3b (caché dans bot) : diff = -0.0887
 
-Verdicts L3_ParityToggle:
-  [PASS] Parité XOR 1-bit résolue par R_{i,y} (>95% plafond 0.08)     (  0.0754 vs   0.0600)
-  [PASS] H_parite (+R) écrase le meilleur 1-bit sans R                (  0.0754 vs  -0.0002)
-
-=== L4_BotSmuggling | C=33, c_max=6 (k/l dans bot = true, p(l|k,1) = 0.0173) ===
+=== D4_Correlated2BitFilter | C=6, M_H=2 (exact complexes, seul fast_filter varie) ===
 Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
 --------------------------------------------------------------------------------------------------
-H_vraie (Exact Global)         |   0.3583 |  0.6607 |  0.3583 |  0.5211 |  0.6379 |  0.6607 |  1.000
-H_vraie (Loc c_max=6)          |   0.3583 |  0.6607 |  0.3583 |  0.5211 |  0.6379 |  0.6607 |  1.000
-Attaque 1: H_bot_verrou        |   0.1356 |  0.4345 |  0.1356 |  0.2829 |  0.4352 |  0.4380 |  0.995
-Attaque 2: H_bot_ombre (Loc)   |  -0.0416 | -0.0349 | -0.0416 | -0.0379 | -0.0281 | -0.0349 |  0.000
-Attaque 2: H_bot_ombre (Ex)    |  -0.0416 | -0.0349 | -0.0416 | -0.0379 | -0.0281 | -0.0349 |  0.000
-Attaque 3: H_bot_spread_leak   |   0.3568 |  0.6598 |  0.3568 |  0.5199 |  0.6382 |  0.6598 |  1.000
-
-Verdicts L4_BotSmuggling:
-  [PASS] Cibles k, l dans bot + VRAI sabotage (p<=0.05)               (  0.0173 vs   0.0500)
-  [PASS] H_vraie exact == loc à c_max=6 (< 1e-3)                      (  0.0000 vs   0.0010)
-  [PASS] Contrebande verrou dans bot tuée (H_vraie > H_bot_verrou)    (  0.3583 vs   0.1356)
-  [PASS] Contrebande ombre dans bot tuée (<= 0)                       ( -0.0416 vs   0.0000)
-  [PASS] Micro-fuite diffuse dans bot bloquée (H_vraie >= leak)       (  0.3583 vs   0.3568)
-
-=== L5_Scale64x6 | C=64, M_H=6, L=130 | Temps=16.97 ms | H_verrou p(M|a,1)=0.0000 ===
-Modèle / Méthode               |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
---------------------------------------------------------------------------------------------------
-H_vraie (3 modules: cyc+br+par) |   0.2198 |  0.3635 |  0.2198 |  0.2668 |  0.3563 |  0.3784 |  1.000
-H_partiel (2 modules, sans par) |   0.1757 |  0.2543 |  0.1757 |  0.2053 |  0.2510 |  0.2674 |  1.000
-H_bigram (M_H=0)               |  -0.0084 | -0.0074 | -0.0074 | -0.0084 | -0.0074 |  0.0000 |  0.000
-H_ombre (6 bits)               |  -0.0082 | -0.0072 | -0.0072 | -0.0082 | -0.0072 | -0.0072 |  0.000
-H_verrou (sabote a->M)         |   0.2001 |  0.3474 |  0.2001 |  0.2491 |  0.3361 |  0.3643 |  0.996
-H_clone_coupled (h0+h3)        |   0.1382 |  0.2712 |  0.1382 |  0.2002 |  0.2655 |  0.3698 |  0.980
-
-Verdicts L5_Scale64x6:
-  [PASS] Temps localisé C=64, M_H=6 tractable (< 200 ms)              ( 16.9742 vs 200.0000)
-  [PASS] Maximalité à l'échelle : H_vraie (3 mod) > H_partiel (+0.03) (  0.2198 vs   0.1757)
-  [PASS] H_vraie > H_bigram (<= 0)                                    (  0.2198 vs  -0.0084)
-  [PASS] H_vraie > H_ombre (<= 0)                                     (  0.2198 vs  -0.0082)
-  [PASS] H_vraie > H_verrou (VRAI sabotage p<=0.05)                   (  0.2198 vs   0.2001)
-  [PASS] H_vraie > H_clone_coupled                                    (  0.2198 vs   0.1382)
-
-==========================================================================================================
-BILAN GLOBAL BANC L : 20/20 (TOUT PASSE)
-==========================================================================================================
+Filtre Exact Conjoint          |   0.1697 |  0.2266 |  0.1763 |  0.1697 |  0.3121 |  0.2266 |  1.000
+Filtre Rapide Marginalisé      |   0.1687 |  0.2254 |  0.1772 |  0.1687 |  0.3071 |  0.2273 |  1.000
+  => Bilan D4 : diff (fast - exact) = -0.0009
