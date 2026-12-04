@@ -226,6 +226,12 @@ impl ParamLayout {
         }
     }
 }
+fn fill_mat(data: &mut [f64], rng: &mut Rng64, off: usize, rows: usize, cols: usize, scale: f64) {
+    let std = scale / (cols.max(1) as f64).sqrt();
+    for i in 0..(rows * cols) {
+        data[off + i] = rng.next_normal() * std;
+    }
+}
 #[derive(Clone)]
 pub struct Params {
     pub cfg: ModelConfig,
@@ -284,12 +290,6 @@ impl Params {
     data[layout.out_mix_he_raw] = 0.0;
     Self { cfg, layout, data }
 }
-    fn fill_mat(data: &mut [f64], rng: &mut Rng64, off: usize, rows: usize, cols: usize, scale: f64) {
-    let std = scale / (cols.max(1) as f64).sqrt();
-    for i in 0..(rows * cols) {
-        data[off + i] = rng.next_normal() * std;
-    }
-    }
     pub fn to_vars(&self, tape: &mut Tape) -> ParamsVar {
         let mut vars = Vec::with_capacity(self.data.len());
         for &v in &self.data {
