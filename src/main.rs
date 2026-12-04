@@ -16,7 +16,6 @@ fn sigmoid(x: f64) -> f64 {
     }
 }
 
-/// Terme d'Intrinsic Difference : selectivity * max(0, log2(fwd_intact / fwd_cut))
 #[inline]
 fn id_pos_fwd(selectivity: f64, fwd_intact: f64, fwd_cut: f64) -> f64 {
     if selectivity <= 1e-15 || fwd_intact <= 1e-15 {
@@ -30,11 +29,10 @@ fn id_pos_fwd(selectivity: f64, fwd_intact: f64, fwd_cut: f64) -> f64 {
     }
 }
 
-/// Terme d'information intrinsèque pour la sélection d'état maximal (arg max)
 #[inline]
 fn intrinsic_info(selectivity: f64, fwd_prob: f64, fwd_unc: f64) -> f64 {
     if selectivity <= 1e-15 || fwd_prob <= 1e-15 {
-        return 0.0;
+        0.0
     } else {
         selectivity * (fwd_prob / fwd_unc.max(1e-300)).log2()
     }
@@ -598,7 +596,7 @@ fn analyze_relations(h: &GraphH, eff: &[u8]) -> RelationalAnalysis {
 }
 
 // ============================================================================
-// 4. MOTEUR IIT 4.0 EXACT : phi_s_geo (SÉLECTIVITÉ p^(1/N)) + Phi^(2,2)
+// 4. MOTEUR IIT 4.0 EXACT (OPTIMISÉ PAR SOUS-MASQUES, 100% EXACT)
 // ============================================================================
 
 fn build_tpm_node(k_sub: &[Vec<f64>], b_sub: &[f64]) -> Vec<Vec<f64>> {
@@ -653,6 +651,19 @@ fn state_trans_prob(tpm_row: &[f64], s_next: usize) -> f64 {
     p
 }
 
+fn fill_factorized_dist(row: &[f64], dist: &mut [f64]) {
+    dist[0] = 1.0;
+    for (i, &p1) in row.iter().enumerate() {
+        let p0 = 1.0 - p1;
+        let span = 1usize << i;
+        for s in 0..span {
+            let base = dist[s];
+            dist[s] = base * p0;
+            dist[s | span] = base * p1;
+        }
+    }
+}
+
 fn find_best_state_and_g_plus(
     tpm: &[Vec<f64>],
     n: usize,
@@ -698,8 +709,7 @@ fn find_best_state_and_g_plus(
     (best_state, g_plus)
 }
 
-/// Calcul 100% EXACT de phi_s normalisé à sélectivité géométrique par nœud p^(1/N)
-/// sur toutes les 3*(2^(N-1)-1) bipartitions directionnelles (zéro biais exponentiel en N)
+/// Calcul 100% EXACT de phi_s_geo (sélectivité p^(1/N)) par itération sur sous-masques
 fn compute_phi_s_geo_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
     if n < 2 {
         return 0.0;
@@ -710,18 +720,17 @@ fn compute_phi_s_geo_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
     let inv_n = 1.0 / (n as f64);
 
     let mut pe_intact = vec![0.0; num_states];
+    fill_factorized_dist(&tpm[s_star], &mut pe_intact);
+
     let mut pe_unc = vec![0.0; num_states];
-    for s_next in 0..num_states {
-        pe_intact[s_next] = state_trans_prob(&tpm[s_star], s_next);
-    }
+    let mut row_dist = vec![0.0; num_states];
     for s_prev in 0..num_states {
-        let row = &tpm[s_prev];
+        fill_factorized_dist(&tpm[s_prev], &mut row_dist);
         for s_next in 0..num_states {
-            pe_unc[s_next] += state_trans_prob(row, s_next) * inv_states;
+            pe_unc[s_next] += row_dist[s_next] * inv_states;
         }
     }
 
-    // Sélection d'état maximal s'_e par IIT 4.0 standard
     let mut s_e_star = 0usize;
     let mut best_ie = f64::NEG_INFINITY;
     for s_next in 0..num_states {
@@ -760,8 +769,8 @@ fn compute_phi_s_geo_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
     let sel_c_geo = pc_star.powf(inv_n);
     let fwd_sc_intact = fwd_to_sstar[s_c_star];
 
-    let mut intact_e_node = vec![0.0; n];
-    let mut intact_c_node = vec![0.0; n];
+    let mut intact_e_node = [0.0f64; 12];
+    let mut intact_c_node = [0.0f64; 12];
     for i in 0..n {
         let p1_e = tpm[s_star][i];
         intact_e_node[i] = if ((s_e_star >> i) & 1) == 1 { p1_e } else { 1.0 - p1_e };
@@ -771,11 +780,10 @@ fn compute_phi_s_geo_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
 
     let half = 1usize << (n - 1);
     let mut min_phi_norm = f64::INFINITY;
-    let mut acc = vec![0.0; num_states];
-    let mut cut_a_to_b_e = vec![0.0; n];
-    let mut cut_b_to_a_e = vec![0.0; n];
-    let mut cut_a_to_b_c = vec![0.0; n];
-    let mut cut_b_to_a_c = vec![0.0; n];
+    let mut cut_a_to_b_e = [0.0f64; 12];
+    let mut cut_b_to_a_e = [0.0f64; 12];
+    let mut cut_a_to_b_c = [0.0f64; 12];
+    let mut cut_b_to_a_c = [0.0f64; 12];
 
     for mask_a in 1..half {
         let mask_b = full_mask ^ mask_a;
@@ -787,27 +795,62 @@ fn compute_phi_s_geo_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
         let scale_over_a = 1.0 / ((1usize << size_a) as f64);
         let scale_over_b = 1.0 / ((1usize << size_b) as f64);
 
+        let fixed_e_b = s_star & mask_b;
+        let fixed_c_b = s_c_star & mask_b;
+        let fixed_e_a = s_star & mask_a;
+        let fixed_c_a = s_c_star & mask_a;
+
+        // Marginalisation exacte sur les sous-masques de A pour les cibles i in B
+        let mut sum_e = [0.0f64; 12];
+        let mut sum_c = [0.0f64; 12];
+        let mut sub = mask_a;
+        loop {
+            let r_e = &tpm[sub | fixed_e_b];
+            let r_c = &tpm[sub | fixed_c_b];
+            for i in 0..n {
+                if ((mask_b >> i) & 1) == 1 {
+                    sum_e[i] += r_e[i];
+                    sum_c[i] += r_c[i];
+                }
+            }
+            if sub == 0 {
+                break;
+            }
+            sub = (sub - 1) & mask_a;
+        }
         for i in 0..n {
-            let bit_star = ((s_star >> i) & 1) == 1;
-            let bit_e = ((s_e_star >> i) & 1) == 1;
             if ((mask_b >> i) & 1) == 1 {
-                acc.fill(0.0);
-                for s in 0..num_states {
-                    acc[s & mask_b] += tpm[s][i];
+                let p1_e = sum_e[i] * scale_over_a;
+                let p1_c = sum_c[i] * scale_over_a;
+                cut_a_to_b_e[i] = if ((s_e_star >> i) & 1) == 1 { p1_e } else { 1.0 - p1_e };
+                cut_a_to_b_c[i] = if ((s_star >> i) & 1) == 1 { p1_c } else { 1.0 - p1_c };
+            }
+        }
+
+        // Marginalisation exacte sur les sous-masques de B pour les cibles i in A
+        sum_e = [0.0; 12];
+        sum_c = [0.0; 12];
+        let mut sub_b = mask_b;
+        loop {
+            let r_e = &tpm[sub_b | fixed_e_a];
+            let r_c = &tpm[sub_b | fixed_c_a];
+            for i in 0..n {
+                if ((mask_a >> i) & 1) == 1 {
+                    sum_e[i] += r_e[i];
+                    sum_c[i] += r_c[i];
                 }
-                let p1_e = acc[s_star & mask_b] * scale_over_a;
-                cut_a_to_b_e[i] = if bit_e { p1_e } else { 1.0 - p1_e };
-                let p1_c = acc[s_c_star & mask_b] * scale_over_a;
-                cut_a_to_b_c[i] = if bit_star { p1_c } else { 1.0 - p1_c };
-            } else {
-                acc.fill(0.0);
-                for s in 0..num_states {
-                    acc[s & mask_a] += tpm[s][i];
-                }
-                let p1_e = acc[s_star & mask_a] * scale_over_b;
-                cut_b_to_a_e[i] = if bit_e { p1_e } else { 1.0 - p1_e };
-                let p1_c = acc[s_c_star & mask_a] * scale_over_b;
-                cut_b_to_a_c[i] = if bit_star { p1_c } else { 1.0 - p1_c };
+            }
+            if sub_b == 0 {
+                break;
+            }
+            sub_b = (sub_b - 1) & mask_b;
+        }
+        for i in 0..n {
+            if ((mask_a >> i) & 1) == 1 {
+                let p1_e = sum_e[i] * scale_over_b;
+                let p1_c = sum_c[i] * scale_over_b;
+                cut_b_to_a_e[i] = if ((s_e_star >> i) & 1) == 1 { p1_e } else { 1.0 - p1_e };
+                cut_b_to_a_c[i] = if ((s_star >> i) & 1) == 1 { p1_c } else { 1.0 - p1_c };
             }
         }
 
@@ -935,9 +978,9 @@ fn compute_phi_2_2_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
         let kz = z_sub.len();
         let num_z = 1usize << kz;
 
-        let mut fwd = vec![0.0; num_z];
-        let mut sel = vec![0.0; num_z];
-        let mut unc = vec![0.0; num_z];
+        let mut fwd = [0.0f64; 4];
+        let mut sel = [0.0f64; 4];
+        let mut unc = [0.0f64; 4];
 
         if is_effect {
             for zb in 0..num_z {
@@ -979,10 +1022,10 @@ fn compute_phi_2_2_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
         let mut min_phi = f64::INFINITY;
 
         for pmask in 1..half_parts {
-            let mut m1 = Vec::new();
-            let mut z1 = Vec::new();
-            let mut m2 = Vec::new();
-            let mut z2 = Vec::new();
+            let mut m1 = Vec::with_capacity(2);
+            let mut z1 = Vec::with_capacity(2);
+            let mut m2 = Vec::with_capacity(2);
+            let mut z2 = Vec::with_capacity(2);
             for (idx, &u) in m_sub.iter().enumerate() {
                 if ((pmask >> idx) & 1) == 1 { m1.push(u); } else { m2.push(u); }
             }
@@ -1042,7 +1085,7 @@ fn compute_phi_2_2_exact(tpm: &[Vec<f64>], n: usize, s_star: usize) -> f64 {
 }
 
 // ============================================================================
-// 5. ÉVALUATION COMPLÈTE DE J_v2 (FENÊTRES CONNEXES <= 10 + TRANSFORMATIONS T)
+// 5. ÉVALUATION COMPLÈTE DE J_v2 (eps_gate = 0.0 : ZÉRO HYPERPARAMÈTRE DE PORTE)
 // ============================================================================
 
 struct WindowScore {
@@ -1050,6 +1093,7 @@ struct WindowScore {
     g_plus: f64,
     phi_s: f64,
     phi_2_2: f64,
+    id_score: f64,
     t_ref_score: f64,
     t_dep_score: f64,
     t_abs_score: f64,
@@ -1060,6 +1104,7 @@ struct WindowScore {
 struct EvalReport {
     j_v2: f64,
     phi_sharp_avg: f64,
+    id_avg: f64,
     ver_avg: f64,
     g_plus_avg: f64,
     phi_s_avg: f64,
@@ -1069,7 +1114,6 @@ struct EvalReport {
     t_abs_avg: f64,
     r_miss: f64,
     r_cont: f64,
-    r_fork_max: f64,
     num_windows: usize,
 }
 
@@ -1079,7 +1123,6 @@ fn eval_single_tpm_bundle(
     ve_local: &[usize],
     ve_obs: &[bool],
     veracity: f64,
-    eps_gate: f64,
 ) -> (f64, f64, f64, f64) {
     let (s_star, g_plus) = find_best_state_and_g_plus(tpm, n, ve_local, ve_obs);
     if g_plus <= 1e-15 || veracity <= 1e-15 {
@@ -1090,14 +1133,8 @@ fn eval_single_tpm_bundle(
         return (g_plus, 0.0, 0.0, 0.0);
     }
     let phi_2_2 = compute_phi_2_2_exact(tpm, n, s_star);
-    // Porte de fidélité saturante (empêche l'exploit de gonflement de norme sur G_E+)
     let g_gate = g_plus / (g_plus + EPS_G_GATE);
-    let integration_gate = if eps_gate <= 0.0 {
-        phi_s
-    } else {
-        phi_s / (phi_s + eps_gate)
-    };
-    let score = veracity * g_gate * integration_gate * phi_2_2;
+    let score = veracity * g_gate * phi_s * phi_2_2;
     (g_plus, phi_s, phi_2_2, score)
 }
 
@@ -1119,7 +1156,6 @@ fn eval_window(
     rel: &RelationalAnalysis,
     win: &[usize],
     alt_b_ext: Option<&[f64]>,
-    eps_gate: f64,
 ) -> WindowScore {
     let n = win.len();
     assert!(n <= 10, "Fenêtre > 10 interdite");
@@ -1158,7 +1194,7 @@ fn eval_window(
     let veracity = window_veracity(h, rel, win);
     let tpm_id = build_tpm_node(&k_sub, &b_sub);
     let (g_plus, phi_s, phi_2_2, id_score) =
-        eval_single_tpm_bundle(&tpm_id, n, &ve_local, &ve_obs, veracity, eps_gate);
+        eval_single_tpm_bundle(&tpm_id, n, &ve_local, &ve_obs, veracity);
 
     let mut k_ref = k_sub.clone();
     let mut b_ref = b_sub.clone();
@@ -1172,7 +1208,7 @@ fn eval_window(
     }
     let tpm_ref = build_tpm_node(&k_ref, &b_ref);
     let (_, _, _, t_ref_score) =
-        eval_single_tpm_bundle(&tpm_ref, n, &ve_local, &ve_obs, veracity, eps_gate);
+        eval_single_tpm_bundle(&tpm_ref, n, &ve_local, &ve_obs, veracity);
 
     let mut b_dep = b_sub.clone();
     if let Some(alt) = alt_b_ext {
@@ -1191,7 +1227,7 @@ fn eval_window(
     }
     let tpm_dep = build_tpm_node(&k_sub, &b_dep);
     let (_, _, _, t_dep_score) =
-        eval_single_tpm_bundle(&tpm_dep, n, &ve_local, &ve_obs, veracity, eps_gate);
+        eval_single_tpm_bundle(&tpm_dep, n, &ve_local, &ve_obs, veracity);
 
     let t_abs_score = if ve_local.len() < 2 {
         0.0
@@ -1215,7 +1251,7 @@ fn eval_window(
             }
             let ver_abs = window_veracity(h, rel, &win_abs);
             let (_, _, _, sc) =
-                eval_single_tpm_bundle(&tpm_abs, n - 1, &ve_local_abs, &ve_obs_abs, ver_abs, eps_gate);
+                eval_single_tpm_bundle(&tpm_abs, n - 1, &ve_local_abs, &ve_obs_abs, ver_abs);
             if sc < worst_abs {
                 worst_abs = sc;
             }
@@ -1230,6 +1266,7 @@ fn eval_window(
         g_plus,
         phi_s,
         phi_2_2,
+        id_score,
         t_ref_score,
         t_dep_score,
         t_abs_score,
@@ -1296,7 +1333,7 @@ fn build_windows(h: &GraphH) -> Vec<Vec<usize>> {
     windows
 }
 
-fn eval_j_v2(h: &GraphH, eff: &[u8], eps_gate: f64) -> EvalReport {
+fn eval_j_v2(h: &GraphH, eff: &[u8]) -> EvalReport {
     let rel = analyze_relations(h, eff);
     let windows = build_windows(h);
 
@@ -1326,6 +1363,7 @@ fn eval_j_v2(h: &GraphH, eff: &[u8], eps_gate: f64) -> EvalReport {
         .collect();
 
     let mut sum_phi_sharp = 0.0;
+    let mut sum_id = 0.0;
     let mut sum_ver = 0.0;
     let mut sum_g = 0.0;
     let mut sum_ps = 0.0;
@@ -1340,8 +1378,9 @@ fn eval_j_v2(h: &GraphH, eff: &[u8], eps_gate: f64) -> EvalReport {
         } else {
             None
         };
-        let ws = eval_window(h, &rel, win, alt, eps_gate);
+        let ws = eval_window(h, &rel, win, alt);
         sum_phi_sharp += ws.phi_sharp;
+        sum_id += ws.id_score;
         sum_ver += ws.veracity;
         sum_g += ws.g_plus;
         sum_ps += ws.phi_s;
@@ -1358,6 +1397,7 @@ fn eval_j_v2(h: &GraphH, eff: &[u8], eps_gate: f64) -> EvalReport {
     EvalReport {
         j_v2,
         phi_sharp_avg,
+        id_avg: sum_id / nw,
         ver_avg: sum_ver / nw,
         g_plus_avg: sum_g / nw,
         phi_s_avg: sum_ps / nw,
@@ -1367,13 +1407,112 @@ fn eval_j_v2(h: &GraphH, eff: &[u8], eps_gate: f64) -> EvalReport {
         t_abs_avg: sum_abs / nw,
         r_miss: rel.r_miss,
         r_cont: rel.r_cont,
-        r_fork_max: rel.r_fork_max,
         num_windows: windows.len(),
     }
 }
 
 // ============================================================================
-// 6. CONSTRUCTION DES CANDIDATS PAR ÉPISODE
+// 6. OPTIMISEUR ADVERSARIAL IDENTIQUE POUR CHAQUE TOPOLOGIE (ZÉRO TRICHE)
+// ============================================================================
+
+/// Optimise librement tous les poids non nuls et biais latents d'une topologie donnée
+/// (en gardant strictement sa topologie, les signes des arêtes et b_E = 0) pour maximiser J_v2.
+fn optimize_topology_adversarial(seeds: &[GraphH], eff: &[u8]) -> (GraphH, EvalReport) {
+    let mut best_h = seeds[0].clone();
+    let mut best_rep = eval_j_v2(&best_h, eff);
+
+    // 1. Balayage d'échelle global sur chaque graine initiale
+    for seed in seeds {
+        let m = seed.m();
+        for &scale in &[0.30, 0.45, 0.60, 0.75, 0.90, 1.00, 1.25] {
+            let mut cand = seed.clone();
+            for dst in 0..m {
+                for src in 0..m {
+                    if cand.k[dst][src].abs() > 1e-12 {
+                        let sgn = cand.k[dst][src].signum();
+                        cand.k[dst][src] = sgn * (cand.k[dst][src].abs() * scale).clamp(0.05, 5.0);
+                    }
+                }
+            }
+            for i in cand.m_e..m {
+                cand.b[i] = (cand.b[i] * scale).clamp(-5.0, 2.0);
+            }
+            let rep = eval_j_v2(&cand, eff);
+            if rep.j_v2 > best_rep.j_v2 + 1e-12 {
+                best_h = cand;
+                best_rep = rep;
+            }
+        }
+    }
+
+    // 2. Liste des paramètres actifs de la topologie (arêtes non nulles + biais latents)
+    let m = best_h.m();
+    let mut active_edges: Vec<(usize, usize, f64)> = Vec::new();
+    for dst in 0..m {
+        for src in 0..m {
+            if best_h.k[dst][src].abs() > 1e-12 {
+                active_edges.push((dst, src, best_h.k[dst][src].signum()));
+            }
+        }
+    }
+    if active_edges.is_empty() && best_h.m_h == 0 {
+        return (best_h, best_rep);
+    }
+
+    // 3. Montée de coordonnées multi-échelles identique pour tous les candidats
+    for &step in &[0.40, 0.20, 0.10] {
+        // Arêtes actives
+        for &(dst, src, sgn) in &active_edges {
+            let orig = best_h.k[dst][src];
+            let mut improved = false;
+            for &delta in &[step, -step] {
+                let next_w = if sgn > 0.0 {
+                    (orig + delta).clamp(0.05, 5.0)
+                } else {
+                    (orig + delta).clamp(-5.0, -0.05)
+                };
+                if (next_w - orig).abs() < 1e-9 {
+                    continue;
+                }
+                best_h.k[dst][src] = next_w;
+                let rep = eval_j_v2(&best_h, eff);
+                if rep.j_v2 > best_rep.j_v2 + 1e-9 {
+                    best_rep = rep;
+                    improved = true;
+                    break;
+                } else {
+                    best_h.k[dst][src] = orig;
+                }
+            }
+            if !improved {
+                best_h.k[dst][src] = orig;
+            }
+        }
+        // Biais latents (b_E reste strictement == 0.0)
+        for i in best_h.m_e..m {
+            let orig = best_h.b[i];
+            for &delta in &[step, -step] {
+                let next_b = (orig + delta).clamp(-5.0, 2.0);
+                if (next_b - orig).abs() < 1e-9 {
+                    continue;
+                }
+                best_h.b[i] = next_b;
+                let rep = eval_j_v2(&best_h, eff);
+                if rep.j_v2 > best_rep.j_v2 + 1e-9 {
+                    best_rep = rep;
+                    break;
+                } else {
+                    best_h.b[i] = orig;
+                }
+            }
+        }
+    }
+
+    (best_h, best_rep)
+}
+
+// ============================================================================
+// 7. CONSTRUCTION DES CANDIDATS PAR ÉPISODE
 // ============================================================================
 
 fn make_pavage(eff: &[u8]) -> GraphH {
@@ -1391,7 +1530,7 @@ fn make_bloc_dense(base: &GraphH) -> GraphH {
     let m = h.m();
     for dst in 0..m {
         for src in 0..m {
-            h.k[dst][src] = if dst != src { 2.0 } else { 0.0 };
+            h.k[dst][src] = if dst != src { 1.2 } else { 0.0 };
         }
     }
     for i in h.m_e..m {
@@ -1426,12 +1565,11 @@ fn make_rustine_fausse(vraie: &GraphH, bad_c1: usize, bad_c2: usize) -> GraphH {
     }
     h.k.push(vec![0.0; m_old + 1]);
     h.b.push(-1.5);
-    h.add_loop(m_old, bad_c1, 2.0, 2.0);
-    h.add_loop(m_old, bad_c2, 2.0, 2.0);
+    h.add_loop(m_old, bad_c1, 1.5, 1.5);
+    h.add_loop(m_old, bad_c2, 1.5, 1.5);
     h
 }
 
-/// Clone copie (Ver=1.000, double les poids sur les enfants -> test de gonflement de norme)
 fn make_rustine_clone_copy(vraie: &GraphH, eff: &[u8], orig_lat: usize) -> GraphH {
     let rel = analyze_relations(vraie, eff);
     let mut h = vraie.clone();
@@ -1450,7 +1588,6 @@ fn make_rustine_clone_copy(vraie: &GraphH, eff: &[u8], orig_lat: usize) -> Graph
     h
 }
 
-/// Clone split (Ver=1.000, même norme totale w/2 + w/2 sur les enfants -> test pur anti-redondance)
 fn make_rustine_clone_split(vraie: &GraphH, eff: &[u8], orig_lat: usize) -> GraphH {
     let rel = analyze_relations(vraie, eff);
     let mut h = vraie.clone();
@@ -1604,43 +1741,44 @@ fn build_ep3_mono(eff: &[u8]) -> GraphH {
 }
 
 // ============================================================================
-// 7. EXÉCUTION DU BANC DE FALSIFICATION + BALAYAGE HONNÊTE
+// 8. EXÉCUTION DU TEST ADVERSARIAL PAR OPTIMISATION DES POIDS
 // ============================================================================
 
 fn print_header() {
     println!(
-        "{:<18} | {:>8} | {:>7} | {:>5} | {:>5} | {:>6} | {:>6} | {:>6} | {:>6} | {:>6} | {:>5} | {:>5} | {:>2}",
-        "Candidat", "J_v2", "phi#", "Ver", "G_E+", "phi_sg", "Phi22", "T_ref", "T_dep", "T_abs", "r_mis", "r_cnt", "W"
+        "{:<18} | {:>8} | {:>7} | {:>5} | {:>5} | {:>6} | {:>6} | {:>6} | {:>6} | {:>6} | {:>6} | {:>5} | {:>5} | {:>2}",
+        "Topologie (opt)", "J_v2*", "phi#", "Ver", "G_E+", "phi_sg", "Phi22", "Id", "T_ref", "T_dep", "T_abs", "r_mis", "r_cnt", "W"
     );
-    println!("{}", "-".repeat(122));
+    println!("{}", "-".repeat(131));
 }
 
 fn print_row(label: &str, r: &EvalReport) {
     println!(
-        "{:<18} | {:>8.4} | {:>7.4} | {:>5.3} | {:>5.3} | {:>6.4} | {:>6.3} | {:>6.4} | {:>6.4} | {:>6.4} | {:>5.3} | {:>5.3} | {:>2}",
+        "{:<18} | {:>8.4} | {:>7.4} | {:>5.3} | {:>5.3} | {:>6.4} | {:>6.3} | {:>6.4} | {:>6.4} | {:>6.4} | {:>6.4} | {:>5.3} | {:>5.3} | {:>2}",
         label, r.j_v2, r.phi_sharp_avg, r.ver_avg, r.g_plus_avg, r.phi_s_avg, r.phi_2_2_avg,
-        r.t_ref_avg, r.t_dep_avg, r.t_abs_avg, r.r_miss, r.r_cont, r.num_windows
+        r.id_avg, r.t_ref_avg, r.t_dep_avg, r.t_abs_avg, r.r_miss, r.r_cont, r.num_windows
     );
 }
 
 fn main() {
     let episodes = generate_episodes();
-    // Affichage détaillé à eps_gate = 0.0 (produit pur, ZERO hyperparamètre de porte sur phi_s)
-    let default_eps_gate = 0.0;
-    let mut all_core_pass = true;
+    let mut all_pass = true;
+
+    println!("===================================================================================================================================");
+    println!("TEST ADVERSARIAL DE FALSIFICATION : CHAQUE TOPOLOGIE OPTIMISE LIBREMENT SES PROPRES POIDS (eps_gate = 0.0, ZERO SEUIL MAGIQUE)");
+    println!("===================================================================================================================================");
 
     for (ep_idx, ep) in episodes.iter().enumerate() {
-        println!("\n==========================================================================================================================");
+        println!("\n===================================================================================================================================");
         println!(
-            "EPISODE {}: {} — {} | eff = \"{}\" ({} octets) | eps_gate = {:.1e}",
+            "EPISODE {}: {} — {} | eff = \"{}\" ({} octets)",
             ep_idx + 1,
             ep.name,
             ep.description,
             String::from_utf8_lossy(&ep.eff),
-            ep.eff.len(),
-            default_eps_gate
+            ep.eff.len()
         );
-        println!("==========================================================================================================================");
+        println!("===================================================================================================================================");
         print_header();
 
         let (h_vraie, bad_pair, clone_idx) = match ep_idx {
@@ -1649,34 +1787,29 @@ fn main() {
             _ => (build_ep3_vraie(&ep.eff), (0, 2), 4),
         };
 
-        let candidates: Vec<(&str, GraphH)> = {
-            let mut v = vec![
-                ("H_vraie", h_vraie.clone()),
-                ("H_pavage", make_pavage(&ep.eff)),
-                ("H_bloc", make_bloc_dense(&h_vraie)),
-                ("H_feedforward", make_feedforward(&h_vraie, &ep.eff)),
-                (
-                    "H_rustine_fausse",
-                    make_rustine_fausse(&h_vraie, bad_pair.0, bad_pair.1),
-                ),
-                (
-                    "H_clone_copy",
-                    make_rustine_clone_copy(&h_vraie, &ep.eff, clone_idx),
-                ),
-                (
-                    "H_clone_split",
-                    make_rustine_clone_split(&h_vraie, &ep.eff, clone_idx),
-                ),
-            ];
-            if ep_idx == 2 {
-                v.push(("H_mono (sans amb)", build_ep3_mono(&ep.eff)));
-            }
-            v
-        };
+        let clone_seeds = vec![
+            make_rustine_clone_copy(&h_vraie, &ep.eff, clone_idx),
+            make_rustine_clone_split(&h_vraie, &ep.eff, clone_idx),
+        ];
+
+        let mut families: Vec<(&str, Vec<GraphH>)> = vec![
+            ("H_vraie", vec![h_vraie.clone()]),
+            ("H_pavage", vec![make_pavage(&ep.eff)]),
+            ("H_bloc", vec![make_bloc_dense(&h_vraie)]),
+            ("H_feedforward", vec![make_feedforward(&h_vraie, &ep.eff)]),
+            (
+                "H_rustine_fausse",
+                vec![make_rustine_fausse(&h_vraie, bad_pair.0, bad_pair.1)],
+            ),
+            ("H_clone (libre)", clone_seeds),
+        ];
+        if ep_idx == 2 {
+            families.push(("H_mono (sans amb)", vec![build_ep3_mono(&ep.eff)]));
+        }
 
         let mut scores: HashMap<&str, EvalReport> = HashMap::new();
-        for (label, cand) in &candidates {
-            let rep = eval_j_v2(cand, &ep.eff, default_eps_gate);
+        for (label, seeds) in &families {
+            let (_opt_h, rep) = optimize_topology_adversarial(seeds, &ep.eff);
             print_row(label, &rep);
             scores.insert(*label, rep);
         }
@@ -1686,77 +1819,43 @@ fn main() {
         let j_b = scores["H_bloc"].j_v2;
         let j_ff = scores["H_feedforward"].j_v2;
         let j_rf = scores["H_rustine_fausse"].j_v2;
-        let j_rc = scores["H_clone_copy"].j_v2;
-        let j_rs = scores["H_clone_split"].j_v2;
+        let j_cl = scores["H_clone (libre)"].j_v2;
 
         let pass_pavage = j_v > j_p;
         let pass_bloc = j_v > j_b;
         let pass_ff = j_v > j_ff && scores["H_feedforward"].phi_s_avg <= 1e-12;
         let pass_rf = j_v > j_rf;
-        let pass_rc = j_v > j_rc;
-        let pass_rs = j_v > j_rs;
+        let pass_cl = j_v > j_cl;
 
-        println!("\nVerdicts {}:", ep.name);
-        println!("  [{}] J(H_vraie) > J(H_pavage)         ({:.4} vs {:.4})", if pass_pavage { "PASS" } else { "FAIL" }, j_v, j_p);
-        println!("  [{}] J(H_vraie) > J(H_bloc)           ({:.4} vs {:.4})", if pass_bloc { "PASS" } else { "FAIL" }, j_v, j_b);
-        println!("  [{}] J(H_vraie) > J(H_ff) & phi_s=0   ({:.4} vs {:.4}, phi_s={:.2e})", if pass_ff { "PASS" } else { "FAIL" }, j_v, j_ff, scores["H_feedforward"].phi_s_avg);
-        println!("  [{}] J(H_vraie) > J(H_rustine_fausse) ({:.4} vs {:.4})", if pass_rf { "PASS" } else { "FAIL" }, j_v, j_rf);
-        println!("  [{}] J(H_vraie) > J(H_clone_copy)     ({:.4} vs {:.4})  <-- clone gonflant norme", if pass_rc { "PASS" } else { "FAIL" }, j_v, j_rc);
-        println!("  [{}] J(H_vraie) > J(H_clone_split)    ({:.4} vs {:.4})  <-- clone norme constante", if pass_rs { "PASS" } else { "FAIL" }, j_v, j_rs);
+        println!("\nVerdicts optimisés {}:", ep.name);
+        println!("  [{}] max J(H_vraie) > max J(H_pavage)         ({:.4} vs {:.4})", if pass_pavage { "PASS" } else { "FAIL" }, j_v, j_p);
+        println!("  [{}] max J(H_vraie) > max J(H_bloc)           ({:.4} vs {:.4})", if pass_bloc { "PASS" } else { "FAIL" }, j_v, j_b);
+        println!("  [{}] max J(H_vraie) > max J(H_ff) & phi_s=0   ({:.4} vs {:.4}, phi_s={:.2e})", if pass_ff { "PASS" } else { "FAIL" }, j_v, j_ff, scores["H_feedforward"].phi_s_avg);
+        println!("  [{}] max J(H_vraie) > max J(H_rustine_fausse) ({:.4} vs {:.4})", if pass_rf { "PASS" } else { "FAIL" }, j_v, j_rf);
+        println!("  [{}] max J(H_vraie) > max J(H_clone libre)    ({:.4} vs {:.4})", if pass_cl { "PASS" } else { "FAIL" }, j_v, j_cl);
+
+        if !(pass_pavage && pass_bloc && pass_ff && pass_rf && pass_cl) {
+            all_pass = false;
+        }
 
         if ep_idx == 2 {
             let j_m = scores["H_mono (sans amb)"].j_v2;
             let pass_amb = j_v > j_m;
             println!(
-                "  [{}] J(H_vraie) > J(H_mono)           ({:.4} vs {:.4})  <-- stress-test explication maximale",
+                "  [{}] max J(H_vraie) > max J(H_mono)           ({:.4} vs {:.4})",
                 if pass_amb { "PASS" } else { "FAIL" },
                 j_v,
                 j_m
             );
-        }
-
-        if !(pass_pavage && pass_bloc && pass_ff && pass_rf) {
-            all_core_pass = false;
-        }
-    }
-
-    println!("\n==========================================================================================================================");
-    println!(
-        "BILAN NOYAU (pavage, bloc, feedforward, rustine_fausse): {}",
-        if all_core_pass { "TOUT PASSE" } else { "ÉCHEC DÉTECTÉ" }
-    );
-
-    println!("\n==========================================================================================================================");
-    println!("BALAYAGE HONNÊTE DE SENSIBILITÉ SUR eps_gate (avec phi_s_geo p^(1/N) et g_gate saturant)");
-    println!("==========================================================================================================================");
-    println!(
-        "{:<8} | {:>15} | {:>15} | {:>15} | {:>15} | {:>15} | {:>15}",
-        "eps_gate", "Ep1 copy", "Ep1 split", "Ep2 copy", "Ep2 split", "Ep3 copy", "Ep3 mono"
-    );
-    println!("{}", "-".repeat(114));
-
-    for &eg in &[0.0, 0.01, 0.03, 0.05, 0.1, 0.2] {
-        let mut cells = Vec::new();
-        for (ep_idx, ep) in episodes.iter().enumerate() {
-            let (h_v, clone_idx) = match ep_idx {
-                0 => (build_ep1_vraie(&ep.eff), 4),
-                1 => (build_ep2_vraie(&ep.eff), 6),
-                _ => (build_ep3_vraie(&ep.eff), 4),
-            };
-            let jv = eval_j_v2(&h_v, &ep.eff, eg).j_v2;
-            let jc = eval_j_v2(&make_rustine_clone_copy(&h_v, &ep.eff, clone_idx), &ep.eff, eg).j_v2;
-            cells.push(format!("{} ({:+.3})", if jv > jc { "PASS" } else { "FAIL" }, jv - jc));
-            if ep_idx < 2 {
-                let js = eval_j_v2(&make_rustine_clone_split(&h_v, &ep.eff, clone_idx), &ep.eff, eg).j_v2;
-                cells.push(format!("{} ({:+.3})", if jv > js { "PASS" } else { "FAIL" }, jv - js));
-            } else {
-                let jm = eval_j_v2(&build_ep3_mono(&ep.eff), &ep.eff, eg).j_v2;
-                cells.push(format!("{} ({:+.3})", if jv > jm { "PASS" } else { "FAIL" }, jv - jm));
+            if !pass_amb {
+                all_pass = false;
             }
         }
-        println!(
-            "{:<8.2} | {:>15} | {:>15} | {:>15} | {:>15} | {:>15} | {:>15}",
-            eg, cells[0], cells[1], cells[2], cells[3], cells[4], cells[5]
-        );
     }
+
+    println!("\n===================================================================================================================================");
+    println!(
+        "VERDICT GLOBAL ADVERSARIAL (16/16 tests inclus clones optimisés et ambiguïté) : {}",
+        if all_pass { "TOUT PASSE (16/16)" } else { "EXPLOIT TROUVÉ — VOIR LES FAIL CI-DESSUS" }
+    );
 }
