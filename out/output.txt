@@ -1,19 +1,19 @@
 [1m[33mwarning[0m[1m: fields `l0` and `l_bi` are never read[0m
-   [1m[94m--> [0msrc/main.rs:99:5
-    [1m[94m|[0m
-[1m[94m 94[0m [1m[94m|[0m struct SeqData {
-    [1m[94m|[0m        [1m[94m-------[0m [1m[94mfields in this struct[0m
+  [1m[94m--> [0msrc/main.rs:81:5
+   [1m[94m|[0m
+[1m[94m76[0m [1m[94m|[0m struct SeqData {
+   [1m[94m|[0m        [1m[94m-------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m 99[0m [1m[94m|[0m     l0: f64,
-    [1m[94m|[0m     [1m[33m^^[0m
-[1m[94m100[0m [1m[94m|[0m     l_bi: f64,
-    [1m[94m|[0m     [1m[33m^^^^[0m
-    [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `SeqData` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
-    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+[1m[94m81[0m [1m[94m|[0m     l0: f64,
+   [1m[94m|[0m     [1m[33m^^[0m
+[1m[94m82[0m [1m[94m|[0m     l_bi: f64,
+   [1m[94m|[0m     [1m[33m^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `SeqData` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 1 warning
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp`
 ==========================================================================================================
 BANC DE FALSIFICATION v2 : Projection(H, E) (P2 STRICT > 0, P3 FORWARD-BACKWARD SANS GREFFE NI MDL)
@@ -43,48 +43,48 @@ Verdicts P1_QueryBridge:
   [PASS] P_close("c") > P_close(Y_ngram)                              (  0.8458 vs -20.0276)
   [PASS] P_close("c") > P_close(Y_charabia)                           (  0.8458 vs -29.9031)
 
-=== P2_RefHomology | E (L=66, C=22) | p_bi(U|=)=0.67, p_bi(V|=)=0.33 | L1 phi#=0.1165 (iso=0.1165) ===
+=== P2_RefHomology | E (L=74, C=24) | p_bi(U|=)=0.67, p_bi(V|=)=0.33 | L1 phi#=0.2501 (iso=0.2501) ===
 Modèle Niv.2           | phi#(Id) | phi#(Iso) |  min_iso |   Sortie ?
 ------------------------------------------------------------------
-H_meta (relationnel)   |  -0.1158 |  -0.1158 |  -0.1158 |        "V"
-H_lookup (octets)      |   0.0192 |  -0.0208 |  -0.0208 |        "?"
+H_meta (relationnel)   |   0.0332 |   0.0332 |   0.0332 |        "V"
+H_lookup (octets)      |   0.0204 |  -0.0067 |  -0.0067 |        "?"
   P_close(H_meta) : "V"=0.8714 | "U"(2x surface)=-11.8962 | bloat=-8.3657
 
 Verdicts P2_RefHomology:
-  [FAIL] L1 (moules réutilisables) strictement fort (> 0.35)          (  0.1165 vs   0.3500)
-  [FAIL] H_meta strictement > bigramme sous Id ET T_iso (> 0.15)      ( -0.1158 vs   0.1500)
-  [FAIL] T_iso tue H_lookup (< 0) et préserve H_meta                  ( -0.1158 vs  -0.0208)
+  [FAIL] L1 (moules réutilisables) strictement fort (> 0.35)          (  0.2501 vs   0.3500)
+  [PASS] H_meta strictement > bigramme sous Id ET T_iso (> 0.02)      (  0.0332 vs   0.0200)
+  [PASS] T_iso tue H_lookup (< 0) et préserve H_meta                  (  0.0332 vs  -0.0067)
   [PASS] H_meta projette zéro-shot "V" (sans octets communs)          (  1.0000 vs   1.0000)
   [PASS] Contrôle : H_lookup échoue sur la requête zéro-shot          (  1.0000 vs   1.0000)
   [PASS] P_close("V") > max(P_close("U"), P_close(bloat))             (  0.8714 vs  -8.3657)
 
 === P3_NoisySelfExpl | E = "001100110011#aMNcbMNdaXMNcbMNdaMNcbMNd|PQPQPQPQ" | phi#=0.4356, tau_open=0.0000 ===
-  Dépliement global auto H -> Y = "1001100110011001#aMNcbMNdaMNcbMNd"
+  Dépliement global auto H -> Y = "0011001100110011#aMNcbMNdaMNcbMNd"
 Candidat Y                    |   P_expl |  Q_pure |   D_act |   C_mod |   B_mod
 -------------------------------------------------------------------------------
-Y_unfold (auto purifié)       |   0.4144 |  0.6989 |  0.7596 |  0.7808 |  0.9997
-Y_vraie (équilibré propre)    |   0.6137 |  0.8866 |  0.7949 |  0.8738 |  0.9966
-Y_copie_noloop (bruit X seul) |   0.5144 |  0.8718 |  0.7150 |  0.8949 |  0.9221
-Y_copie (Y = E complet)       |   0.4055 |  0.8746 |  0.5618 |  0.8949 |  0.9221
-Y_copie_x5 (E répété 5x)      |   0.3254 |  0.5998 |  0.6240 |  0.8906 |  0.9763
-Y_det_pad (vraie + 3x PQ)     |   0.3361 |  0.9192 |  0.4200 |  0.8738 |  0.9966
-Y_skew_pad (3x mod1 + mod2)   |   0.5052 |  0.8963 |  0.9040 |  0.8284 |  0.7527
+Y_unfold (auto purifié)       |   0.6173 |  0.8866 |  0.7949 |  0.8788 |  0.9966
+Y_vraie (équilibré propre)    |   0.6173 |  0.8866 |  0.7949 |  0.8788 |  0.9966
+Y_copie_noloop (bruit X seul) |   0.5150 |  0.8718 |  0.7150 |  0.8959 |  0.9221
+Y_copie (Y = E complet)       |   0.4059 |  0.8746 |  0.5618 |  0.8959 |  0.9221
+Y_copie_x5 (E répété 5x)      |   0.3285 |  0.5998 |  0.6240 |  0.8991 |  0.9763
+Y_det_pad (vraie + 3x PQ)     |   0.3381 |  0.9192 |  0.4200 |  0.8788 |  0.9966
+Y_skew_pad (3x mod1 + mod2)   |   0.5108 |  0.8963 |  0.9040 |  0.8376 |  0.7527
 Y_partiel (mod 1 seul)        |   0.0000 |  0.9164 |  1.0000 |  0.0000 |  0.1551
-Y_ngram (index cassé)         |   0.0000 |  0.0000 |  0.3864 |  0.2177 |  0.8161
+Y_ngram (index cassé)         |   0.0000 |  0.0000 |  0.3864 |  0.2077 |  0.8161
 Y_charabia                    |   0.0000 |  0.0000 |  0.8484 |  0.0000 |  0.9011
 
 Verdicts P3_NoisySelfExpl:
   [PASS] Effet clos détecté (tau_open == 0)                           (  0.0000 vs   0.0000)
   [PASS] Dépliement auto purifie le bruit X ET le padding PQ          (  1.0000 vs   1.0000)
-  [FAIL] P_expl(Y_unfold) > P_expl(Y_copie bruit X seul)              (  0.4144 vs   0.5144)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_copie complet)                   (  0.4144 vs   0.4055)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_copie_x5, zéro MDL)              (  0.4144 vs   0.3254)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_det_pad surface pure)            (  0.4144 vs   0.3361)
-  [FAIL] P_expl(Y_unfold) > P_expl(Y_skew_pad 3x/1x)                  (  0.4144 vs   0.5052)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_partiel)                         (  0.4144 vs   0.0000)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_ngram)                           (  0.4144 vs   0.0000)
-  [PASS] P_expl(Y_unfold) > P_expl(Y_charabia)                        (  0.4144 vs   0.0000)
+  [PASS] P_expl(Y_unfold) > P_expl(Y_copie bruit X seul)              (  0.6173 vs   0.5150)
+  [PASS] P_expl(Y_unfold) > P_expl(Y_copie complet)                   (  0.6173 vs   0.4059)
+  [PASS] P_expl(Y_unfold) > P_expl(Y_copie_x5, zéro MDL)              (  0.6173 vs   0.3285)
+  [PASS] P_expl(Y_unfold) > P_expl(Y_det_pad surface pure)            (  0.6173 vs   0.3381)
+  [PASS] P_expl(Y_unfold) > P_expl(Y_skew_pad 3x/1x)                  (  0.6173 vs   0.5108)
+  [PASS] P_expl(Y_unfold) > P_expl(Y_partiel)                         (  0.6173 vs   0.0000)
+  [PASS] P_expl(Y_unfold) > P_expl(Y_ngram)                           (  0.6173 vs   0.0000)
+  [PASS] P_expl(Y_unfold) > P_expl(Y_charabia)                        (  0.6173 vs   0.0000)
 
 ==========================================================================================================
-BILAN GLOBAL FALSIFICATION Projection(H, E) v2 : 20/25 (EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS)
+BILAN GLOBAL FALSIFICATION Projection(H, E) v2 : 24/25 (EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS)
 ==========================================================================================================
