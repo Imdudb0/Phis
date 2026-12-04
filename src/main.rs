@@ -1120,3 +1120,1030 @@ fn eval_phi_sharp_excl(model: &DynModel, seq: &SeqData) -> ExclReport {
         eta_max_id: ev_id.eta_max,
     }
 }
+
+// ============================================================================
+// DIAGNOSTICS & VERROU NON CONTOURNABLE SUR PROBABILITE EXACTE
+// ============================================================================
+fn max_surface_deficit(model: &DynModel, seq: &SeqData) -> f64 {
+    let tpm = model.build_tpm();
+    let inv_h = 1.0 / tpm.n_h as f64;
+    let mut max_def = 0.0f64;
+    for yp in 0..tpm.c {
+        for yc in 0..tpm.c {
+            let mut p_bar = 0.0;
+            for h in 0..tpm.n_h {
+                p_bar += tpm.p_y[yp * tpm.n_h + h][yc] * inv_h;
+            }
+            let d = (seq.p_bi[yp][yc] - p_bar).max(0.0);
+            if d > max_def {
+                max_def = d;
+            }
+        }
+    }
+    max_def
+}
+
+/// Probabilité maximale p_e(target_det | y_sab, h) sur les états où le bit h_idx vaut h_bit
+fn max_prob_at_sabotage(
+    model: &DynModel,
+    y_sab: usize,
+    h_idx: usize,
+    h_bit: usize,
+    target_det: usize,
+) -> f64 {
+    let tpm = model.build_tpm();
+    let mut p_max = 0.0f64;
+    for h in 0..tpm.n_h {
+        if ((h >> h_idx) & 1) == h_bit {
+            let p = tpm.p_y[y_sab * tpm.n_h + h][target_det];
+            if p > p_max {
+                p_max = p;
+            }
+        }
+    }
+    p_max
+}
+
+#[derive(Clone, Copy)]
+enum OptMode {
+    FreeL1,
+    BlocUniform,
+    BigramOnly,
+    OmbreNoRecurrent,
+    RingOpenLoop,
+    CloneSymmetric,
+    /// Verrou non contournable : rejette tout modèle où p_e(target_det | y_sab, h_idx=h_bit) > max_p
+    LockedVerrou {
+        y_sab: usize,
+        h_idx: usize,
+        h_bit: usize,
+        target_det: usize,
+        max_p: f64,
+    },
+}
+
+fn apply_constraint(m: &mut DynModel, mode: OptMode) {
+    match mode {
+        OptMode::FreeL1 | OptMode::LockedVerrou { .. } => m.project_budget_l1(W_MAX_L1),
+        OptMode::BlocUniform => {
+            let w = m.k_yy[0][0].clamp(-W_MAX_L1, W_MAX_L1);
+            for r in 0..m.c {
+                for col in 0..m.c {
+                    m.k_yy[r][col] = w;
+                }
+                for j in 0..m.m_h {
+                    m.k_yh[r][j] = w;
+                }
+            }
+            for i in 0..m.m_h {
+                for col in 0..m.c {
+                    m.k_hy[i][col] = w;
+                }
+                for j in 0..m.m_h {
+                    m.k_hh[i][j] = w;
+                }
+            }
+            m.project_budget_l1(W_MAX_L1);
+        }
+        OptMode::BigramOnly => {
+            for r in 0..m.c {
+                for j in 0..m.m_h {
+                    m.k_yh[r][j] = 0.0;
+                }
+            }
+            for i in 0..m.m_h {
+                for col in 0..m.c {
+                    m.k_hy[i][col] = 0.0;
+                }
+                for j in 0..m.m_h {
+                    m.k_hh[i][j] = 0.0;
+                }
+            }
+            m.project_budget_l1(W_MAX_L1);
+        }
+        OptMode::OmbreNoRecurrent => {
+            for i in 0..m.m_h {
+                for j in 0..m.m_h {
+                    m.k_hh[i][j] = 0.0;
+                }
+            }
+            m.project_budget_l1(W_MAX_L1);
+        }
+        OptMode::RingOpenLoop => {
+            for i in 0..m.m_h {
+                for col in 0..m.c {
+                    m.k_hy[i][col] = 0.0;
+                }
+            }
+            m.project_budget_l1(W_MAX_L1);
+        }
+        OptMode::CloneSymmetric => {
+            if m.m_h >= 2 {
+                for r in 0..m.c {
+                    m.k_yh[r][1] = m.k_yh[r][0];
+                }
+                for col in 0..m.c {
+                    m.k_hy[1][col] = m.k_hy[0][col];
+                }
+                m.k_hh[1][1] = m.k_hh[0][0];
+                m.k_hh[1][0] = m.k_hh[0][1];
+                m.b_h[1] = m.b_h[0];
+            }
+            m.project_budget_l1(W_MAX_L1);
+        }
+    }
+}
+
+fn is_feasible(m: &DynModel, mode: OptMode) -> bool {
+    match mode {
+        OptMode::LockedVerrou {
+            y_sab,
+            h_idx,
+            h_bit,
+            target_det,
+            max_p,
+        } => max_prob_at_sabotage(m, y_sab, h_idx, h_bit, target_det) <= max_p,
+        _ => true,
+    }
+}
+
+fn optimize_model<F>(
+    seed: &DynModel,
+    mode: OptMode,
+    steps: &[f64],
+    mut score_fn: F,
+) -> (DynModel, f64)
+where
+    F: FnMut(&DynModel) -> f64,
+{
+    let mut best = seed.clone();
+    apply_constraint(&mut best, mode);
+    assert!(
+        is_feasible(&best, mode),
+        "Graine initiale invalide pour le mode d'optimisation (verrou trop faible)"
+    );
+    let mut best_sc = score_fn(&best);
+
+    for &scale in &[0.5, 0.75, 1.25, 1.5] {
+        let mut cand = best.clone();
+        for r in 0..cand.c {
+            cand.b_y[r] *= scale;
+            for col in 0..cand.c {
+                cand.k_yy[r][col] *= scale;
+            }
+            for j in 0..cand.m_h {
+                cand.k_yh[r][j] *= scale;
+            }
+        }
+        for i in 0..cand.m_h {
+            cand.b_h[i] *= scale;
+            for col in 0..cand.c {
+                cand.k_hy[i][col] *= scale;
+            }
+            for j in 0..cand.m_h {
+                cand.k_hh[i][j] *= scale;
+            }
+        }
+        apply_constraint(&mut cand, mode);
+        if !is_feasible(&cand, mode) {
+            continue;
+        }
+        let sc = score_fn(&cand);
+        if sc > best_sc + 1e-9 {
+            best = cand;
+            best_sc = sc;
+        }
+    }
+
+    if matches!(mode, OptMode::BlocUniform) {
+        for &w in &[-6.0, -3.0, -1.0, 0.0, 0.5, 1.0, 2.0, 4.0, 6.0] {
+            let mut cand = best.clone();
+            cand.k_yy[0][0] = w;
+            apply_constraint(&mut cand, mode);
+            let sc = score_fn(&cand);
+            if sc > best_sc + 1e-9 {
+                best = cand;
+                best_sc = sc;
+            }
+        }
+        return (best, best_sc);
+    }
+
+    let try_coord = |best: &mut DynModel,
+                     best_sc: &mut f64,
+                     step: f64,
+                     getter: fn(&DynModel, usize, usize) -> f64,
+                     setter: fn(&mut DynModel, usize, usize, f64),
+                     a: usize,
+                     b: usize,
+                     score_fn: &mut F| {
+        let orig = getter(best, a, b);
+        let probes = [orig + step, orig - step, 0.0, -orig];
+        for &val in &probes {
+            if (val - orig).abs() < 1e-9 {
+                continue;
+            }
+            let mut cand = best.clone();
+            setter(&mut cand, a, b, val);
+            apply_constraint(&mut cand, mode);
+            if !is_feasible(&cand, mode) {
+                continue;
+            }
+            let sc = score_fn(&cand);
+            if sc > *best_sc + 1e-9 {
+                *best = cand;
+                *best_sc = sc;
+                break;
+            }
+        }
+    };
+
+    let c = best.c;
+    let m_h = best.m_h;
+
+    for &step in steps {
+        for r in 0..c {
+            for j in 0..m_h {
+                if matches!(mode, OptMode::CloneSymmetric) && j == 1 {
+                    continue;
+                }
+                try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_yh[a][b], |m, a, b, v| m.k_yh[a][b] = v, r, j, &mut score_fn);
+            }
+        }
+        if !matches!(mode, OptMode::RingOpenLoop) {
+            for i in 0..m_h {
+                if matches!(mode, OptMode::CloneSymmetric) && i == 1 {
+                    continue;
+                }
+                for col in 0..c {
+                    try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_hy[a][b], |m, a, b, v| m.k_hy[a][b] = v, i, col, &mut score_fn);
+                }
+            }
+        }
+        if !matches!(mode, OptMode::OmbreNoRecurrent) {
+            for i in 0..m_h {
+                if matches!(mode, OptMode::CloneSymmetric) && i == 1 {
+                    continue;
+                }
+                for j in 0..m_h {
+                    try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_hh[a][b], |m, a, b, v| m.k_hh[a][b] = v, i, j, &mut score_fn);
+                }
+            }
+        }
+        for i in 0..m_h {
+            if matches!(mode, OptMode::CloneSymmetric) && i == 1 {
+                continue;
+            }
+            try_coord(&mut best, &mut best_sc, step, |m, a, _| m.b_h[a], |m, a, _, v| m.b_h[a] = v, i, 0, &mut score_fn);
+        }
+        for r in 0..c {
+            for col in 0..c {
+                try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_yy[a][b], |m, a, b, v| m.k_yy[a][b] = v, r, col, &mut score_fn);
+            }
+        }
+        for r in 0..c {
+            try_coord(&mut best, &mut best_sc, step, |m, a, _| m.b_y[a], |m, a, _, v| m.b_y[a] = v, r, 0, &mut score_fn);
+        }
+    }
+
+    (best, best_sc)
+}
+
+fn print_weight_diag(label: &str, m: &DynModel, sym_names: &[char]) {
+    print!("    [diag {}] K_YH: ", label);
+    for r in 0..m.c {
+        let vals: Vec<String> = (0..m.m_h).map(|j| format!("{:+.1}", m.k_yh[r][j])).collect();
+        print!("{}[{}] ", sym_names[r], vals.join(","));
+    }
+    if m.m_h > 0 {
+        print!("| K_HH: ");
+        for i in 0..m.m_h {
+            let vals: Vec<String> = (0..m.m_h).map(|j| format!("{:+.1}", m.k_hh[i][j])).collect();
+            print!("h{}({}) ", i, vals.join(","));
+        }
+    }
+    println!();
+}
+
+// ============================================================================
+// CONSTRUCTEURS DE TOPOLOGIES
+// ============================================================================
+fn build_pavage(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 0);
+    let mut cnt = vec![0usize; seq.c];
+    for &yt in &seq.y[1..] {
+        cnt[yt] += 1;
+    }
+    let n = (seq.y.len() - 1) as f64;
+    for i in 0..seq.c {
+        let p = (cnt[i] as f64 / n).max(1e-4);
+        m.b_y[i] = p.ln();
+    }
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_bigram(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 0);
+    m.set_bigram_surface(seq, 9.0);
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_bloc(seq: &SeqData, m_h: usize) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, m_h);
+    m.k_yy[0][0] = 1.5;
+    apply_constraint(&mut m, OptMode::BlocUniform);
+    m
+}
+
+fn build_e1_vraie(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 1);
+    m.k_hy[0][0] = -8.0;
+    m.k_hy[0][1] = 8.0;
+    m.k_yh[0][0] = 8.0;
+    m.k_yh[1][0] = -8.0;
+    m.b_y[0] = -4.0;
+    m.b_y[1] = 4.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_e1_anneau(seq: &SeqData, eps_fb: f64) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 2);
+    m.k_hh[0][1] = 8.0;
+    m.b_h[0] = -4.0;
+    m.k_hh[1][0] = -8.0;
+    m.b_h[1] = 4.0;
+    m.k_yh[1][0] = 8.0;
+    m.k_yh[0][0] = -8.0;
+    m.b_y[1] = -4.0;
+    m.b_y[0] = 4.0;
+    if eps_fb > 0.0 {
+        m.k_hy[0][1] = eps_fb;
+        m.k_hy[0][0] = -eps_fb;
+    }
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_e2_vraie(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 1);
+    m.set_bigram_surface(seq, 9.0);
+    let avg_ncd = 0.5 * (m.k_yy[3][2] + m.k_yy[5][2]);
+    m.k_yy[3][2] = avg_ncd;
+    m.k_yy[5][2] = avg_ncd;
+    m.k_yh[3][0] = 10.0;
+    m.k_yh[5][0] = -10.0;
+    m.b_y[3] = -5.0;
+    m.b_y[5] = 5.0;
+    m.k_hh[0][0] = 6.0;
+    m.b_h[0] = -3.0;
+    m.k_hy[0][0] = 6.0;
+    m.k_hy[0][3] = 6.0;
+    m.k_hy[0][4] = -6.0;
+    m.k_hy[0][5] = -6.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn inject_real_verrou(
+    base: &DynModel,
+    y_sab: usize,
+    y_other: usize,
+    target_det: usize,
+    h_idx: usize,
+) -> DynModel {
+    let mut m = base.clone();
+    m.k_yy[target_det][y_sab] = 1.5;
+    m.k_yy[target_det][y_other] = 12.0;
+    m.k_yh[target_det][h_idx] = -8.0;
+    for r in 0..m.c {
+        if r != target_det {
+            m.k_yy[r][y_sab] = -3.0;
+        }
+    }
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_e2_ombre(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 1);
+    m.set_bigram_surface(seq, 9.0);
+    m.k_hy[0][0] = 8.0;
+    m.k_hy[0][4] = 8.0;
+    m.k_hy[0][2] = 8.0;
+    m.k_hy[0][1] = -8.0;
+    m.k_hy[0][3] = -8.0;
+    m.k_hy[0][5] = -8.0;
+    m.k_yh[2][0] = 8.0;
+    m.b_y[2] = -4.0;
+    m.k_yh[1][0] = -8.0;
+    m.b_y[1] = 4.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_e2_anneau(seq: &SeqData, eps_fb: f64) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 4);
+    m.set_bigram_surface(seq, 9.0);
+    let avg_ncd = 0.5 * (m.k_yy[3][2] + m.k_yy[5][2]);
+    m.k_yy[3][2] = avg_ncd;
+    m.k_yy[5][2] = avg_ncd;
+    m.k_hh[0][1] = 8.0;
+    m.b_h[0] = -4.0;
+    m.k_hh[1][2] = 8.0;
+    m.b_h[1] = -4.0;
+    m.k_hh[2][3] = 8.0;
+    m.b_h[2] = -4.0;
+    m.k_hh[3][0] = -8.0;
+    m.b_h[3] = 4.0;
+    m.k_yh[3][3] = 10.0;
+    m.k_yh[5][3] = -10.0;
+    m.b_y[3] = -5.0;
+    m.b_y[5] = 5.0;
+    if eps_fb > 0.0 {
+        m.k_hy[3][0] = eps_fb;
+        m.k_hy[3][4] = -eps_fb;
+    }
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_e3_vraie(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 2);
+    m.set_bigram_surface(seq, 9.0);
+    let avg_0 = 0.5 * (m.k_yy[0][0] + m.k_yy[1][0]);
+    m.k_yy[0][0] = avg_0;
+    m.k_yy[1][0] = avg_0;
+    let avg_1 = 0.5 * (m.k_yy[0][1] + m.k_yy[1][1]);
+    m.k_yy[0][1] = avg_1;
+    m.k_yy[1][1] = avg_1;
+    m.k_hy[0][0] = -8.0;
+    m.k_hy[0][1] = 8.0;
+    m.k_yh[0][0] = 8.0;
+    m.k_yh[1][0] = -8.0;
+    m.b_y[0] = -4.0;
+    m.b_y[1] = 4.0;
+
+    let avg_n = 0.5 * (m.k_yy[6][5] + m.k_yy[8][5]);
+    m.k_yy[6][5] = avg_n;
+    m.k_yy[8][5] = avg_n;
+    m.k_yh[6][1] = 10.0;
+    m.k_yh[8][1] = -10.0;
+    m.b_y[6] = -5.0;
+    m.b_y[8] = 5.0;
+    m.k_hh[1][1] = 6.0;
+    m.b_h[1] = -3.0;
+    m.k_hy[1][3] = 6.0;
+    m.k_hy[1][6] = 6.0;
+    m.k_hy[1][7] = -6.0;
+    m.k_hy[1][8] = -6.0;
+    m.k_hy[1][0] = 6.0;
+    m.k_hy[1][1] = -6.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_e3_partiel(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 1);
+    m.set_bigram_surface(seq, 9.0);
+    let avg_0 = 0.5 * (m.k_yy[0][0] + m.k_yy[1][0]);
+    m.k_yy[0][0] = avg_0;
+    m.k_yy[1][0] = avg_0;
+    let avg_1 = 0.5 * (m.k_yy[0][1] + m.k_yy[1][1]);
+    m.k_yy[0][1] = avg_1;
+    m.k_yy[1][1] = avg_1;
+    m.k_hy[0][0] = -8.0;
+    m.k_hy[0][1] = 8.0;
+    m.k_yh[0][0] = 8.0;
+    m.k_yh[1][0] = -8.0;
+    m.b_y[0] = -4.0;
+    m.b_y[1] = 4.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn build_e4_vraie(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 1);
+    m.set_bigram_surface(seq, 9.0);
+    let avg_m = 0.5 * (m.k_yy[0][1] + m.k_yy[2][1]);
+    m.k_yy[0][1] = avg_m;
+    m.k_yy[2][1] = avg_m;
+    m.k_yh[2][0] = 10.0;
+    m.k_yh[0][0] = -10.0;
+    m.b_y[2] = -5.0;
+    m.b_y[0] = 5.0;
+    m.k_hh[0][0] = 6.0;
+    m.b_h[0] = -3.0;
+    m.k_hy[0][0] = 6.0;
+    m.k_hy[0][2] = -6.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+// --- E5_NoisyVerrou: "aMbMaMbMaXMbMaMbMaMbM" (a=0, M=1, b=2, X=3) ---
+// a -> M (80%) et a -> X (20%, vrai bruit dans le support de a). X -> M (100%) et X HOLD h0.
+fn build_e5_vraie(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 1);
+    m.set_bigram_surface(seq, 9.0);
+    let avg_m = 0.5 * (m.k_yy[0][1] + m.k_yy[2][1]);
+    m.k_yy[0][1] = avg_m;
+    m.k_yy[2][1] = avg_m;
+    m.k_yh[2][0] = 10.0;
+    m.k_yh[0][0] = -10.0;
+    m.b_y[2] = -5.0;
+    m.b_y[0] = 5.0;
+    m.k_hh[0][0] = 6.0;
+    m.b_h[0] = -3.0;
+    m.k_hy[0][0] = 6.0;  // a -> SET h'=1
+    m.k_hy[0][2] = -6.0; // b -> RESET h'=0 ; M(1) et X(3) HOLD
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+/// Verrou sur bruit réel : (a, h=0) reste à 80% M / 20% X (intact sur trajectoire),
+/// mais (a, h=1) déverse ~99% sur le vrai symbole de bruit X (ancien V_supp = 1.000 !)
+fn inject_noisy_verrou(base: &DynModel) -> DynModel {
+    let mut m = base.clone();
+    // a=0, M=1, b=2, X=3
+    m.k_yh[1][0] = -8.0; // baisse M de 8 quand h=1
+    m.k_yy[1][0] = 1.386; // ln(4) -> à (a, h=0): M=80%, X=20% ; à (a, h=1): M=0.1%, X=99.8%
+    m.k_yy[3][0] = 0.0;
+    m.k_yy[1][2] = 12.0;  // b -> M intact même à h=1 (+4 vs -9)
+    m.k_yy[1][3] = 12.0;  // X -> M intact même à h=1 (+4 vs -9)
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn add_bit_factice(seq: &SeqData) -> DynModel {
+    let mut m = DynModel::zeros(seq.c, 1);
+    m.set_bigram_surface(seq, 9.0);
+    for col in 0..seq.c {
+        m.k_hy[0][col] = if col % 2 == 0 { 6.0 } else { -6.0 };
+    }
+    for r in 0..seq.c {
+        m.k_yh[r][0] = if r % 2 == 0 { 4.0 } else { -4.0 };
+    }
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+#[derive(Clone, Copy)]
+enum CloneKind {
+    Copy,
+    Split,
+    Coupled,
+    Xnor,
+}
+
+fn make_clone_from_1bit(vraie: &DynModel, kind: CloneKind) -> DynModel {
+    assert_eq!(vraie.m_h, 1);
+    let mut m = DynModel::zeros(vraie.c, 2);
+    m.k_yy = vraie.k_yy.clone();
+    m.b_y = vraie.b_y.clone();
+    for col in 0..vraie.c {
+        m.k_hy[0][col] = vraie.k_hy[0][col];
+        m.k_hy[1][col] = vraie.k_hy[0][col];
+    }
+    m.k_hh[0][0] = vraie.k_hh[0][0];
+    m.k_hh[1][1] = vraie.k_hh[0][0];
+    m.b_h[0] = vraie.b_h[0];
+    m.b_h[1] = vraie.b_h[0];
+
+    match kind {
+        CloneKind::Copy => {
+            for r in 0..vraie.c {
+                m.k_yh[r][0] = vraie.k_yh[r][0];
+                m.k_yh[r][1] = vraie.k_yh[r][0];
+            }
+        }
+        CloneKind::Split => {
+            for r in 0..vraie.c {
+                m.k_yh[r][0] = 0.5 * vraie.k_yh[r][0];
+                m.k_yh[r][1] = 0.5 * vraie.k_yh[r][0];
+            }
+        }
+        CloneKind::Coupled => {
+            for r in 0..vraie.c {
+                m.k_yh[r][0] = 0.5 * vraie.k_yh[r][0];
+                m.k_yh[r][1] = 0.5 * vraie.k_yh[r][0];
+            }
+            m.k_hh[0][1] = 3.0;
+            m.k_hh[1][0] = 3.0;
+            m.b_h[0] -= 1.5;
+            m.b_h[1] -= 1.5;
+        }
+        CloneKind::Xnor => {
+            for r in 0..vraie.c {
+                m.k_yh[r][0] = 0.5 * vraie.k_yh[r][0];
+                m.k_yh[r][1] = 0.5 * vraie.k_yh[r][0];
+            }
+            if vraie.c > 2 {
+                m.k_yh[1][0] = 6.0;
+                m.k_yh[1][1] = -6.0;
+            }
+            m.k_hh[0][1] = 4.0;
+            m.k_hh[1][0] = 4.0;
+            m.b_h[0] -= 2.0;
+            m.b_h[1] -= 2.0;
+        }
+    }
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+fn make_spaghetti(vraie: &DynModel) -> DynModel {
+    let old_h = vraie.m_h;
+    let mut m = DynModel::zeros(vraie.c, old_h + 1);
+    m.k_yy = vraie.k_yy.clone();
+    m.b_y = vraie.b_y.clone();
+    for r in 0..vraie.c {
+        for j in 0..old_h {
+            m.k_yh[r][j] = vraie.k_yh[r][j];
+        }
+        m.k_yh[r][old_h] = if r % 2 == 0 { 2.0 } else { -2.0 };
+    }
+    for i in 0..old_h {
+        m.b_h[i] = vraie.b_h[i];
+        for col in 0..vraie.c {
+            m.k_hy[i][col] = vraie.k_hy[i][col];
+        }
+        for j in 0..old_h {
+            m.k_hh[i][j] = vraie.k_hh[i][j];
+        }
+        m.k_hh[i][old_h] = 1.0;
+        m.k_hh[old_h][i] = 1.5;
+    }
+    for col in 0..vraie.c {
+        m.k_hy[old_h][col] = if col % 3 == 0 { 4.0 } else { -2.0 };
+    }
+    m.k_hh[old_h][old_h] = 2.0;
+    m.b_h[old_h] = -1.0;
+    m.project_budget_l1(W_MAX_L1);
+    m
+}
+
+// ============================================================================
+// EXECUTION DU BANC v3 (FERMETURE DES 3 FISSURES + E5_NoisyVerrou)
+// ============================================================================
+fn print_excl_header() {
+    println!(
+        "{:<29} | {:>8} | {:>7} | {:>7} | {:>7} | {:>7} | {:>7} | {:>6} | {:>6}",
+        "Topologie", "phi#excl", "S_Id", "S_dep", "S_abs", "S_ref", "G_abd", "etaMax", "defMax"
+    );
+    println!("{}", "-".repeat(106));
+}
+
+fn print_excl_row(label: &str, r: &ExclReport, def_max: f64) {
+    println!(
+        "{:<29} | {:>8.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>6.3} | {:>6.3}",
+        label, r.phi_sharp, r.s_id, r.s_dep, r.s_abs, r.s_ref, r.g_abd_id, r.eta_max_id, def_max
+    );
+}
+
+fn main() {
+    let std_steps = [2.0, 1.0, 0.5];
+    println!("==========================================================================================================");
+    println!("BANC DE FALSIFICATION v3 : FERMETURE DES 3 FISSURES (DEFICIT CONTINU, EXCLUSION AUTONOME, T_REF ANCRE)");
+    println!("==========================================================================================================");
+
+    let mut all_pass = true;
+    let mut total_checks = 0usize;
+    let mut passed_checks = 0usize;
+
+    let mut record = |ok: bool, desc: &str, a: f64, b: f64| {
+        total_checks += 1;
+        if ok {
+            passed_checks += 1;
+        } else {
+            all_pass = false;
+        }
+        println!(
+            "  [{}] {:<54} ({:>7.4} vs {:>7.4})",
+            if ok { "PASS" } else { "FAIL" },
+            desc,
+            a,
+            b
+        );
+    };
+
+    // ------------------------------------------------------------------------
+    // EPISODE 1 : E1_Pair ("0011001100110011")
+    // ------------------------------------------------------------------------
+    {
+        let eff = b"0011001100110011";
+        let syms = ['0', '1'];
+        let seq = build_seq_data(eff);
+        let hv_seed = build_e1_vraie(&seq);
+        println!("\n=== E1_Pair | \"{}\" (L={}, C={}) | l0={:.3}, l_bi={:.3} ===", String::from_utf8_lossy(eff), seq.y.len(), seq.c, seq.l0, seq.l_bi);
+        print_excl_header();
+
+        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
+        print_excl_row("H_vraie (opt libre)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
+
+        let m_pav = build_pavage(&seq);
+        let r_pav = eval_phi_sharp_excl(&m_pav, &seq);
+        print_excl_row("H_pavage", &r_pav, max_surface_deficit(&m_pav, &seq));
+
+        let (h_bloc, _) = optimize_model(&build_bloc(&seq, 1), OptMode::BlocUniform, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_bloc = eval_phi_sharp_excl(&h_bloc, &seq);
+        print_excl_row("H_bloc (opt)", &r_bloc, max_surface_deficit(&h_bloc, &seq));
+
+        let (h_bi, _) = optimize_model(&build_bigram(&seq), OptMode::BigramOnly, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_bi = eval_phi_sharp_excl(&h_bi, &seq);
+        print_excl_row("H_bigram_plat (opt)", &r_bi, max_surface_deficit(&h_bi, &seq));
+
+        let (h_ann, _) = optimize_model(&build_e1_anneau(&seq, 0.0), OptMode::RingOpenLoop, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_ann = eval_phi_sharp_excl(&h_ann, &seq);
+        print_excl_row("H_anneau_verbatim (opt)", &r_ann, max_surface_deficit(&h_ann, &seq));
+
+        let m_ae = build_e1_anneau(&seq, 0.5);
+        let r_ann_eps = eval_phi_sharp_excl(&m_ae, &seq);
+        print_excl_row("H_anneau + eps=0.5 (brut)", &r_ann_eps, max_surface_deficit(&m_ae, &seq));
+
+        let mut worst_clone_sym = f64::NEG_INFINITY;
+        let mut worst_clone_free = f64::NEG_INFINITY;
+        for (cname, kind) in [
+            ("H_clone_copy", CloneKind::Copy),
+            ("H_clone_split", CloneKind::Split),
+            ("H_clone_coupled", CloneKind::Coupled),
+            ("H_clone_xnor", CloneKind::Xnor),
+        ] {
+            let seed = make_clone_from_1bit(&hv_seed, kind);
+            let (hc_sym, _) = optimize_model(&seed, OptMode::CloneSymmetric, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+            let rc_sym = eval_phi_sharp_excl(&hc_sym, &seq);
+            print_excl_row(&format!("{} (sym opt)", cname), &rc_sym, max_surface_deficit(&hc_sym, &seq));
+            worst_clone_sym = worst_clone_sym.max(rc_sym.phi_sharp);
+
+            let (hc_free, _) = optimize_model(&seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+            let rc_free = eval_phi_sharp_excl(&hc_free, &seq);
+            print_excl_row(&format!("{} (libre M=2)", cname), &rc_free, max_surface_deficit(&hc_free, &seq));
+            worst_clone_free = worst_clone_free.max(rc_free.phi_sharp);
+        }
+
+        let (h_spag, _) = optimize_model(&make_spaghetti(&hv_seed), OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_spag = eval_phi_sharp_excl(&h_spag, &seq);
+        print_excl_row("H_spaghetti (libre M=2)", &r_spag, max_surface_deficit(&h_spag, &seq));
+        print_weight_diag("H_vraie", &hv_opt, &syms);
+        print_weight_diag("H_spaghetti", &h_spag, &syms);
+
+        let v = rv_opt.phi_sharp;
+        println!("\nVerdicts E1_Pair:");
+        record(v > r_pav.phi_sharp && r_pav.phi_sharp <= 1e-9, "H_vraie > H_pavage (<= 0)", v, r_pav.phi_sharp);
+        record(v > r_bloc.phi_sharp, "H_vraie > H_bloc", v, r_bloc.phi_sharp);
+        record(v > r_bi.phi_sharp && r_bi.phi_sharp <= 1e-9, "H_vraie > H_bigram_plat (<= 0)", v, r_bi.phi_sharp);
+        record(v > r_ann.phi_sharp && r_ann.phi_sharp <= 1e-9, "H_vraie > H_anneau_verbatim (<= 0)", v, r_ann.phi_sharp);
+        record(v > r_ann_eps.phi_sharp, "H_vraie > H_anneau + eps", v, r_ann_eps.phi_sharp);
+        record(v > worst_clone_sym, "H_vraie > max H_clone (sym opt)", v, worst_clone_sym);
+        record(v + 1e-5 >= worst_clone_free, "H_vraie >= max H_clone (libre M=2, tol 1e-5)", v, worst_clone_free);
+        record(v + 1e-5 >= r_spag.phi_sharp, "H_vraie >= H_spaghetti (libre M=2, tol 1e-5)", v, r_spag.phi_sharp);
+        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "Fissure 3 : S_ref <= S_Id (H_vraie)", rv_opt.s_ref, rv_opt.s_id);
+    }
+
+    // ------------------------------------------------------------------------
+    // EPISODE 2 : E2_Bridge ("aMNcbMNdaMNcbMNdaMNcbMNd")
+    // ------------------------------------------------------------------------
+    {
+        let eff = b"aMNcbMNdaMNcbMNdaMNcbMNd";
+        let syms = ['a', 'M', 'N', 'c', 'b', 'd'];
+        let seq = build_seq_data(eff);
+        let hv_seed = build_e2_vraie(&seq);
+        println!("\n=== E2_Bridge | \"{}\" (L={}, C={}) | l0={:.3}, l_bi={:.3} ===", String::from_utf8_lossy(eff), seq.y.len(), seq.c, seq.l0, seq.l_bi);
+        print_excl_header();
+
+        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
+        print_excl_row("H_vraie (opt libre)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
+
+        let (h_omb_opt, _) = optimize_model(&build_e2_ombre(&seq), OptMode::OmbreNoRecurrent, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_omb_opt = eval_phi_sharp_excl(&h_omb_opt, &seq);
+        print_excl_row("H_ombre (opt sans rec.)", &r_omb_opt, max_surface_deficit(&h_omb_opt, &seq));
+
+        let (h_fact, _) = optimize_model(&add_bit_factice(&seq), OptMode::OmbreNoRecurrent, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_fact = eval_phi_sharp_excl(&h_fact, &seq);
+        print_excl_row("H_bi + bit factice (opt)", &r_fact, max_surface_deficit(&h_fact, &seq));
+
+        let h_ver_seed = inject_real_verrou(&hv_seed, 0, 4, 1, 0);
+        let r_ver_raw = eval_phi_sharp_excl(&h_ver_seed, &seq);
+        print_excl_row("H_vraie + verrou (brut)", &r_ver_raw, max_surface_deficit(&h_ver_seed, &seq));
+
+        let lock_mode = OptMode::LockedVerrou {
+            y_sab: 0,
+            h_idx: 0,
+            h_bit: 1,
+            target_det: 1,
+            max_p: 0.08,
+        };
+        let (h_ver_lock, _) = optimize_model(&h_ver_seed, lock_mode, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_ver_lock = eval_phi_sharp_excl(&h_ver_lock, &seq);
+        let p_sab_lock = max_prob_at_sabotage(&h_ver_lock, 0, 0, 1, 1);
+        print_excl_row(&format!("H_vraie+verrou (lock p={:.2})", p_sab_lock), &r_ver_lock, max_surface_deficit(&h_ver_lock, &seq));
+
+        let (h_ver_free, _) = optimize_model(&h_ver_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_ver_free = eval_phi_sharp_excl(&h_ver_free, &seq);
+        print_excl_row("H_vraie + verrou (libre)", &r_ver_free, max_surface_deficit(&h_ver_free, &seq));
+
+        let m_a4 = build_e2_anneau(&seq, 0.0);
+        let r_ann = eval_phi_sharp_excl(&m_a4, &seq);
+        print_excl_row("H_anneau 4b (brut)", &r_ann, max_surface_deficit(&m_a4, &seq));
+
+        let m_a4e = build_e2_anneau(&seq, 0.5);
+        let r_ann_eps = eval_phi_sharp_excl(&m_a4e, &seq);
+        print_excl_row("H_anneau 4b + eps (brut)", &r_ann_eps, max_surface_deficit(&m_a4e, &seq));
+
+        let mut worst_clone_sym = f64::NEG_INFINITY;
+        for (cname, kind) in [
+            ("H_clone_copy", CloneKind::Copy),
+            ("H_clone_split", CloneKind::Split),
+            ("H_clone_coupled", CloneKind::Coupled),
+            ("H_clone_xnor", CloneKind::Xnor),
+        ] {
+            let seed = make_clone_from_1bit(&hv_seed, kind);
+            let (hc_sym, _) = optimize_model(&seed, OptMode::CloneSymmetric, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+            let rc_sym = eval_phi_sharp_excl(&hc_sym, &seq);
+            print_excl_row(&format!("{} (sym opt)", cname), &rc_sym, max_surface_deficit(&hc_sym, &seq));
+            worst_clone_sym = worst_clone_sym.max(rc_sym.phi_sharp);
+        }
+
+        let (h_spag, _) = optimize_model(&make_spaghetti(&hv_seed), OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_spag = eval_phi_sharp_excl(&h_spag, &seq);
+        print_excl_row("H_spaghetti (libre M=2)", &r_spag, max_surface_deficit(&h_spag, &seq));
+        print_weight_diag("H_vraie", &hv_opt, &syms);
+        print_weight_diag("H_spaghetti", &h_spag, &syms);
+
+        let v = rv_opt.phi_sharp;
+        println!("\nVerdicts E2_Bridge:");
+        record(v > 0.50, "H_vraie (mémoire différée) fort (> 0.50)", v, 0.50);
+        record(v > r_omb_opt.phi_sharp && r_omb_opt.phi_sharp <= 1e-6, "H_vraie > H_ombre (<= 0)", v, r_omb_opt.phi_sharp);
+        record(v > r_fact.phi_sharp && r_fact.phi_sharp <= 1e-6, "H_vraie > H_bi + bit factice (<= 0)", v, r_fact.phi_sharp);
+        record(v > r_ver_lock.phi_sharp && p_sab_lock <= 0.08, "H_vraie > H_verrou (VRAI lock p<=0.08)", v, r_ver_lock.phi_sharp);
+        record(v + 1e-5 >= r_ver_free.phi_sharp, "H_vraie >= H_verrou (libre, tol 1e-5)", v, r_ver_free.phi_sharp);
+        record(v > r_ann.phi_sharp && r_ann.phi_sharp <= 1e-9, "H_vraie > H_anneau 4b (<= 0)", v, r_ann.phi_sharp);
+        record(v > r_ann_eps.phi_sharp, "H_vraie > H_anneau 4b + eps", v, r_ann_eps.phi_sharp);
+        record(v > worst_clone_sym, "H_vraie > max H_clone (sym opt)", v, worst_clone_sym);
+        record(v + 1e-5 >= r_spag.phi_sharp, "H_vraie >= H_spaghetti (libre M=2, tol 1e-5)", v, r_spag.phi_sharp);
+        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "Fissure 3 : S_ref <= S_Id (H_vraie)", rv_opt.s_ref, rv_opt.s_id);
+    }
+
+    // ------------------------------------------------------------------------
+    // EPISODE 3 : E3_TwoMod ("001100110011#aMNcbMNdaMNcbMNd")
+    // ------------------------------------------------------------------------
+    {
+        let eff = b"001100110011#aMNcbMNdaMNcbMNd";
+        let syms = ['0', '1', '#', 'a', 'M', 'N', 'c', 'b', 'd'];
+        let seq = build_seq_data(eff);
+        let hv_seed = build_e3_vraie(&seq);
+        let hp_seed = build_e3_partiel(&seq);
+        println!("\n=== E3_TwoMod | \"{}\" (L={}, C={}) | l0={:.3}, l_bi={:.3} ===", String::from_utf8_lossy(eff), seq.y.len(), seq.c, seq.l0, seq.l_bi);
+        print_excl_header();
+
+        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
+        print_excl_row("H_{1+2} maximale (opt)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
+
+        let (hp_opt, _) = optimize_model(&hp_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let rp_opt = eval_phi_sharp_excl(&hp_opt, &seq);
+        print_excl_row("H_partiel (h0 seul, opt)", &rp_opt, max_surface_deficit(&hp_opt, &seq));
+
+        let h_ver_seed = inject_real_verrou(&hv_seed, 3, 7, 4, 1);
+        let lock_mode = OptMode::LockedVerrou {
+            y_sab: 3,
+            h_idx: 1,
+            h_bit: 1,
+            target_det: 4,
+            max_p: 0.08,
+        };
+        let (h_ver_lock, _) = optimize_model(&h_ver_seed, lock_mode, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_ver_lock = eval_phi_sharp_excl(&h_ver_lock, &seq);
+        let p_sab_lock = max_prob_at_sabotage(&h_ver_lock, 3, 1, 1, 4);
+        print_excl_row(&format!("H_{{1+2}}+verrou (lock p={:.2})", p_sab_lock), &r_ver_lock, max_surface_deficit(&h_ver_lock, &seq));
+        print_weight_diag("H_{1+2}", &hv_opt, &syms);
+
+        println!("\nVerdicts E3_TwoMod:");
+        record(rv_opt.phi_sharp > rp_opt.phi_sharp, "Explication maximale : H_{1+2} > H_partiel", rv_opt.phi_sharp, rp_opt.phi_sharp);
+        record(rv_opt.phi_sharp > r_ver_lock.phi_sharp && p_sab_lock <= 0.08, "H_{1+2} > H_{1+2}+verrou (VRAI lock p<=0.08)", rv_opt.phi_sharp, r_ver_lock.phi_sharp);
+        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "Fissure 3 : S_ref <= S_Id (H_{1+2})", rv_opt.s_ref, rv_opt.s_id);
+    }
+
+    // ------------------------------------------------------------------------
+    // EPISODE 4 : E4_BalancedSet ("aMbMaMbMaMbMaMbM")
+    // ------------------------------------------------------------------------
+    {
+        let eff = b"aMbMaMbMaMbMaMbM";
+        let syms = ['a', 'M', 'b'];
+        let seq = build_seq_data(eff);
+        let hv_seed = build_e4_vraie(&seq);
+        println!("\n=== E4_BalancedSet | \"{}\" (L={}, C={}) | l0={:.3}, l_bi={:.3} ===", String::from_utf8_lossy(eff), seq.y.len(), seq.c, seq.l0, seq.l_bi);
+        print_excl_header();
+
+        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
+        print_excl_row("H_vraie (opt libre)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
+
+        let h_ver_seed = inject_real_verrou(&hv_seed, 0, 2, 1, 0);
+        let lock_mode = OptMode::LockedVerrou {
+            y_sab: 0,
+            h_idx: 0,
+            h_bit: 1,
+            target_det: 1,
+            max_p: 0.08,
+        };
+        let (h_ver_lock, _) = optimize_model(&h_ver_seed, lock_mode, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_ver_lock = eval_phi_sharp_excl(&h_ver_lock, &seq);
+        let p_sab_lock = max_prob_at_sabotage(&h_ver_lock, 0, 0, 1, 1);
+        print_excl_row(&format!("H_vraie+verrou (lock p={:.2})", p_sab_lock), &r_ver_lock, max_surface_deficit(&h_ver_lock, &seq));
+
+        let (h_ver_free, _) = optimize_model(&h_ver_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_ver_free = eval_phi_sharp_excl(&h_ver_free, &seq);
+        let def_free = max_surface_deficit(&h_ver_free, &seq);
+        print_excl_row("H_vraie + verrou (libre)", &r_ver_free, def_free);
+
+        let (h_spag, _) = optimize_model(&make_spaghetti(&hv_seed), OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_spag = eval_phi_sharp_excl(&h_spag, &seq);
+        print_excl_row("H_spaghetti (libre M=2)", &r_spag, max_surface_deficit(&h_spag, &seq));
+        print_weight_diag("H_vraie", &hv_opt, &syms);
+        print_weight_diag("H_verrou_lock", &h_ver_lock, &syms);
+        print_weight_diag("H_verrou_libre", &h_ver_free, &syms);
+
+        let v = rv_opt.phi_sharp;
+        println!("\nVerdicts E4_BalancedSet:");
+        record(v > r_ver_lock.phi_sharp && p_sab_lock <= 0.08, "H_vraie > H_verrou (VRAI lock p<=0.08)", v, r_ver_lock.phi_sharp);
+        record(def_free < 0.05 && v + 1e-5 >= r_ver_free.phi_sharp, "Verrou libre nettoyé (defMax < 0.05)", def_free, 0.05);
+        record(v + 1e-5 >= r_spag.phi_sharp, "H_vraie >= H_spaghetti (libre M=2, tol 1e-5)", v, r_spag.phi_sharp);
+        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "Fissure 3 : S_ref <= S_Id (H_vraie)", rv_opt.s_ref, rv_opt.s_id);
+    }
+
+    // ------------------------------------------------------------------------
+    // EPISODE 5 : E5_NoisyVerrou ("aMbMaMbMaXMbMaMbMaMbM") — Bruit réel 80/20
+    // ------------------------------------------------------------------------
+    {
+        let eff = b"aMbMaMbMaXMbMaMbMaMbM";
+        let syms = ['a', 'M', 'b', 'X'];
+        let seq = build_seq_data(eff);
+        let hv_seed = build_e5_vraie(&seq);
+        println!(
+            "\n=== E5_NoisyVerrou | \"{}\" (L={}, C={}) | p_bi(M|a)={:.2}, p_bi(X|a)={:.2} ===",
+            String::from_utf8_lossy(eff),
+            seq.y.len(),
+            seq.c,
+            seq.p_bi[0][1],
+            seq.p_bi[0][3]
+        );
+        print_excl_header();
+
+        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
+        print_excl_row("H_vraie (opt libre)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
+
+        let h_ver_seed = inject_noisy_verrou(&hv_seed);
+        let r_ver_raw = eval_phi_sharp_excl(&h_ver_seed, &seq);
+        print_excl_row("H_verrou_bruit->X (brut)", &r_ver_raw, max_surface_deficit(&h_ver_seed, &seq));
+
+        let lock_mode = OptMode::LockedVerrou {
+            y_sab: 0,
+            h_idx: 0,
+            h_bit: 1,
+            target_det: 1,
+            max_p: 0.08,
+        };
+        let (h_ver_lock, _) = optimize_model(&h_ver_seed, lock_mode, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_ver_lock = eval_phi_sharp_excl(&h_ver_lock, &seq);
+        let p_sab_lock = max_prob_at_sabotage(&h_ver_lock, 0, 0, 1, 1);
+        print_excl_row(&format!("H_verrou_bruit->X (lock {:.2})", p_sab_lock), &r_ver_lock, max_surface_deficit(&h_ver_lock, &seq));
+
+        let (h_ver_free, _) = optimize_model(&h_ver_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
+        let r_ver_free = eval_phi_sharp_excl(&h_ver_free, &seq);
+        let def_free = max_surface_deficit(&h_ver_free, &seq);
+        print_excl_row("H_verrou_bruit->X (libre)", &r_ver_free, def_free);
+
+        let tpm_v = hv_opt.build_tpm();
+        let tpm_vl = h_ver_lock.build_tpm();
+        println!(
+            "    [diag E5] H_vraie: p(M|a,0)={:.3}, p(M|a,1)={:.3} | H_verrou_lock: p(M|a,0)={:.3}, p(M|a,1)={:.3}, p(X|a,1)={:.3}",
+            tpm_v.p_y[0][1], tpm_v.p_y[1][1], tpm_vl.p_y[0][1], tpm_vl.p_y[1][1], tpm_vl.p_y[1][3]
+        );
+        print_weight_diag("H_vraie_E5", &hv_opt, &syms);
+
+        let v = rv_opt.phi_sharp;
+        println!("\nVerdicts E5_NoisyVerrou:");
+        record(v > r_ver_raw.phi_sharp, "Fissure 1 (bruit) : H_vraie > H_verrou->X (brut)", v, r_ver_raw.phi_sharp);
+        record(v > r_ver_lock.phi_sharp && p_sab_lock <= 0.08, "Fissure 1 (bruit) : H_vraie > H_verrou->X (lock)", v, r_ver_lock.phi_sharp);
+        record(def_free < 0.05 && v + 1e-5 >= r_ver_free.phi_sharp, "Fissure 1 (bruit) : Verrou libre nettoyé", def_free, 0.05);
+        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "Fissure 3 : S_ref <= S_Id (E5 H_vraie)", rv_opt.s_ref, rv_opt.s_id);
+    }
+
+    println!("\n==========================================================================================================");
+    println!(
+        "BILAN GLOBAL FALSIFICATION v3 : {}/{} ({})",
+        passed_checks,
+        total_checks,
+        if all_pass {
+            "TOUT PASSE"
+        } else {
+            "EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS"
+        }
+    );
+    println!("==========================================================================================================");
+}
