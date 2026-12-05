@@ -52,7 +52,7 @@ fn format_bytes_preview(bytes: &[u8]) -> String {
     }
     s
 }
-pub fn run_posthoc_eval(params: &Params, lambda_proj: f64, eval_seed: u64) -> f64 {
+pub fn run_posthoc_eval(params: &Params, lambda_proj: f64, lambda_res: f64, eval_seed: u64) -> f64 {
     let suite = canonical_eval_suite();
     let cfg = params.cfg;
     let mut sum_j = 0.0;
@@ -128,7 +128,7 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
     );
     println!("===================================================================================================================");
     println!("\n[Évaluation initiale — étape 0]");
-    let mut best_eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.lambda_res, tcfg.seed ^ 0xDEAD_BEEF)
+    let mut best_eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.lambda_res, tcfg.seed ^ 0xDEAD_BEEF);
     params.save(&tcfg.out_path)?;
     println!("  [save] Modèle initial sauvegardé -> {}", tcfg.out_path.display());
     let t_start = Instant::now();
@@ -183,7 +183,8 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
             );
             let scaled_proj = tape.scale(p_proj_var, tcfg.lambda_proj);
             let scaled_res = tape.scale(g_var, tcfg.lambda_res);
-            let j_var = tape.add(tape.add(phi_var, scaled_proj), scaled_res);
+            let j_phi_proj = tape.add(phi_var, scaled_proj);
+            let j_var = tape.add(j_phi_proj, scaled_res);
             
             let j_val = tape.val(j_var);
             let tape_grads = tape.backward(j_var);
@@ -240,7 +241,7 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
                 step,
                 t_start.elapsed().as_secs_f64()
             );
-            let eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.lambda_res, tcfg.seed ^ 0xDEAD_BEEF)
+            let eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.lambda_res, tcfg.seed ^ 0xDEAD_BEEF);
             if eval_j >= best_eval_j {
                 best_eval_j = eval_j;
                 params.save(&tcfg.out_path)?;
