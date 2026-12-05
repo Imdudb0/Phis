@@ -3,11 +3,13 @@ use std::time::Instant;
 
 use crate::autodiff::{AdamW, Rng64, Tape};
 use crate::model::{infer_mh_for_seq, infer_span_slots_for_seq, ModelConfig, Params};
-use crate::phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64};
+use crate::phi_sharp::{eval_generativity_differentiable, eval_phi_sharp_differentiable, eval_phi_sharp_f64};
 use crate::projection::{eval_projection_differentiable, eval_projection_f64};
 use crate::ptgrs::{canonical_eval_suite, sample_ptgrs_episode, PtgrsEpisode};
 use crate::seeker::{seek_differentiable, seek_fast};
 use crate::seq::{HardSoftSeq, SoftSeq};
+
+const GEN_WEIGHT: f64 = 2.0;
 
 #[derive(Clone, Debug)]
 pub struct TrainConfig {
@@ -133,7 +135,7 @@ fn posthoc_once(
             m_h,
             eval_seed ^ ((idx as u64 + 101).wrapping_mul(0x517C_C1B7)),
         );
-        let j = rep.phi_sharp + lambda_proj * proj.p_proj;
+        let j = rep.phi_sharp + lambda_proj * proj.p_proj + GEN_WEIGHT * rep.g_abd_avg;
         sum_j += j;
         if print {
             println!(
@@ -224,6 +226,7 @@ fn run_episode(params: &Params, task: &EpTask, lambda_proj: f64) -> EpOut {
         &mut rng_seek,
     );
     let (phi_var, _weak_var, rep_e) = eval_phi_sharp_differentiable(&mut tape, &cause_e, &cfg, 0);
+    let gen_var = eval_generativity_differentiable(&mut tape, &cause_e, &cfg, 0);
     let (p_proj_var, rep_proj) = eval_projection_differentiable(
         &mut tape,
         params,
@@ -236,7 +239,9 @@ fn run_episode(params: &Params, task: &EpTask, lambda_proj: f64) -> EpOut {
         task.reread_seed,
     );
     let scaled_proj = tape.scale(p_proj_var, lambda_proj);
-    let j_var = tape.add(phi_var, scaled_proj);
+    let scaled_gen = tape.scale(gen_var, GEN_WEIGHT);
+    let j_part = tape.add(phi_var, scaled_proj);
+    let j_var = tape.add(j_part, scaled_gen);
     let j_val = tape.val(j_var);
     let tape_grads = tape.backward(j_var);
     let g = p_vars.extract_grads(&tape_grads);
