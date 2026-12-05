@@ -144,7 +144,8 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
         let frac = step as f64 / tcfg.steps.max(1) as f64;
         let anneal = tcfg.aux_floor + (1.0 - tcfg.aux_floor) * (1.0 - frac).max(0.0);
         let w_aux = tcfg.lambda_aux * anneal;
-        let w_stop = tcfg.lambda_stop * anneal;
+        let stop_ramp = (step as f64 / 150.0).min(1.0);
+        let w_stop = tcfg.lambda_stop * anneal * stop_ramp;
         let mut grad_acc = vec![0.0f64; params.data.len()];
         let mut sum_j = 0.0;
         let mut sum_phi = 0.0;
