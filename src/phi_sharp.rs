@@ -1739,35 +1739,6 @@ fn eval_mode_f64(
         },
     }
 }
-fn replay_residual_window_on_tape(
-    tape: &mut Tape,
-    cause: &SculptedCauseVar,
-    win: &CausalWindow,
-    wseq: &WindowSeq,
-    id_denom_bits: f64,
-    dep_depth: usize,
-) -> Var {
-    let zero = tape.constant(0.0);
-    if wseq.valid_trans_count == 0 || win.h_nodes.is_empty() || win.win_c < 2 {
-        return zero;
-    }
-    let full_tpm = build_window_tpm_var(tape, cause, win, 1.0, 0.0);
-    let ens = build_ensemble_var(tape, &full_tpm, wseq, EnsKind::Id, dep_depth);
-    if ens.is_empty() {
-        return zero;
-    }
-    let valid_f = wseq.valid_trans_count as f64;
-    let mut acc = zero;
-    for e in &ens {
-        let pf = predictive_prob_var(tape, &full_tpm, e);
-        let l_pf = tape.log2_safe(pf);
-        let l_ref = log2_safe_f64(e.p_bi_ref);
-        let da = tape.add_const(l_pf, -l_ref);
-        let wda = tape.scale(da, e.w);
-        acc = tape.add(acc, wda);
-    }
-    tape.scale(acc, valid_f / id_denom_bits)
-}
 fn replay_window_on_tape(
     tape: &mut Tape,
     cause: &SculptedCauseVar,
@@ -2119,7 +2090,6 @@ struct WindowFullEval {
     s_ref: f64,
     g_abd_id: f64,
     eta_max_id: f64,
-    id_denom_bits: f64,
     worst_trace: ModeDanskinTrace,
 }
 fn eval_single_window_f64(
@@ -2204,7 +2174,6 @@ fn eval_single_window_f64(
         worst_sc = s_ref;
         worst_kind = ref_kind;
     }
-    let id_denom_bits = ev_id.trace.denom_bits;
     let worst_trace = match worst_kind {
         RegimeKind::Id => ev_id.trace,
         RegimeKind::Dep => ev_dep.trace,
@@ -2221,7 +2190,6 @@ fn eval_single_window_f64(
         s_ref,
         g_abd_id: ev_id.g_abd,
         eta_max_id: ev_id.eta_max,
-        id_denom_bits,
         worst_trace,
     }
 }
@@ -2297,7 +2265,7 @@ pub fn eval_phi_sharp_differentiable(
     cause: &SculptedCauseVar,
     cfg: &ModelConfig,
     eval_start_unit: usize,
-) -> (Var, Var, Var, PhiSharpReport) {
+) -> (Var, Var, PhiSharpReport) {
     let cause_f64 = cause.to_f64(tape);
     let windows = build_causal_windows(&cause_f64, cfg, eval_start_unit);
     let evals: Vec<WindowFullEval> = windows
@@ -2307,23 +2275,22 @@ pub fn eval_phi_sharp_differentiable(
     let report = summarize_windows(&evals);
     if evals.is_empty() {
         let z = tape.constant(0.0);
-        return (z, z, z, report);
+        return (z, z, report);
     }
     let mut win_vars = Vec::with_capacity(evals.len());
-    let mut res_vars = Vec::with_capacity(evals.len());
     for ev in &evals {
-        win_vars.push(replay_window_on_tape(
-            tape, cause, &ev.window, &ev.wseq, &ev.worst_trace, cfg.dep_depth,
-        ));
-        res_vars.push(replay_residual_window_on_tape(
-            tape, cause, &ev.window, &ev.wseq, ev.id_denom_bits, cfg.dep_depth,
-        ));
+        let v = replay_window_on_tape(
+            tape,
+            cause,
+            &ev.window,
+            &ev.wseq,
+            &ev.worst_trace,
+            cfg.dep_depth,
+        );
+        win_vars.push(v);
     }
-    let inv_n = 1.0 / evals.len() as f64;
     let sum_v = tape.sum(&win_vars);
-    let avg_v = tape.scale(sum_v, inv_n);
+    let avg_v = tape.scale(sum_v, 1.0 / evals.len() as f64);
     let weak_v = win_vars[report.weakest_window_idx];
-    let sum_g = tape.sum(&res_vars);
-    let avg_g = tape.scale(sum_g, inv_n);
-    (avg_v, weak_v, avg_g, report)
+    (avg_v, weak_v, report)
 }
