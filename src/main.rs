@@ -92,7 +92,6 @@ fn run_self_tests() -> Result<(), String> {
         let diff_phi = (rep_f64.phi_sharp - tape.val(phi_var)).abs();
         let diff_weak = (rep_f64.weakest_window_score - tape.val(weak_var)).abs();
         let diff_g = (rep_f64.g_abd_avg - tape.val(g_var)).abs();
-
         println!(
             "  [Test 1] {:<16} (Mh={}, W={}) : f64={:.8}, tape={:.8}, |diff|={:.2e}, |diff_weak|={:.2e}",
             ep.hidden.family, m_h, rep_var.num_windows, rep_f64.phi_sharp, tape.val(phi_var), diff_phi, diff_weak
@@ -181,7 +180,6 @@ fn run_self_tests() -> Result<(), String> {
         let sseq2 = SoftSeq::from_seq_data(&mut tape2, &ep.seq);
         let mut r2 = Rng64::new(seek_seed);
         let cause2 = seek_differentiable(&mut tape2, &p_vars2, &sseq2, m_span, m_h, cfg.t_seek, &mut r2);
-        
         let (phi_v, _, g_v, rep_e) = eval_phi_sharp_differentiable(&mut tape2, &cause2, &cfg, 0);
         let (proj_v, rep_p) = eval_projection_differentiable(
             &mut tape2,
@@ -300,24 +298,12 @@ fn main() {
                         i += 1;
                         tcfg.lr = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(tcfg.lr);
                     }
-                    "--lr-min" => {
-                        i += 1;
-                        tcfg.lr_min = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(tcfg.lr_min);
-                    }
-                    "--max-grad-norm" => {
-                        i += 1;
-                        tcfg.max_grad_norm = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(tcfg.max_grad_norm);
-                    }
                     "--lambda-proj" => {
                         i += 1;
                         tcfg.lambda_proj = args
                             .get(i)
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(tcfg.lambda_proj);
-                    }
-                    "--lambda-res" => {
-                        i += 1;
-                        tcfg.lambda_res = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(tcfg.lambda_res);
                     }
                     "--eval-every" => {
                         i += 1;
