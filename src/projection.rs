@@ -2,7 +2,9 @@ use crate::autodiff::{Rng64, Tape, Var};
 use crate::model::{ParamLayout, Params, ParamsVar, SculptedCauseF64, SculptedCauseVar};
 use crate::phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64, PhiSharpReport};
 use crate::seeker::{seek_differentiable, seek_fast};
-use crate::seq::{HardSoftSeq, SeqData, SoftSeq};
+use crate::seq::{log2_safe_f64, HardSoftSeq, SeqData, SoftSeq};
+const RESIDUAL_STOP_BITS: f64 = 0.05;
+const REF_SMOOTH: f64 = 0.25;
 const LATENT_ROUTING_STEPS: usize = 2;
 #[inline]
 fn sigmoid_f64(x: f64) -> f64 {
@@ -113,9 +115,9 @@ pub fn unfold_differentiable(
     let ge_s = tape.scale(ge_sig, 0.65);
     let gamma_e = tape.add_const(ge_s, 0.30);
     let one_m_ge = tape.sub(one, gamma_e);
-    let ks_sp = softplus_var(tape, p.vars[lay.out_kappa_stop_raw]);
-    let kappa_stop = tape.add_const(ks_sp, 0.25);
-    let theta_stop = p.vars[lay.out_theta_stop];
+    //let ks_sp = softplus_var(tape, p.vars[lay.out_kappa_stop_raw]);
+    //let kappa_stop = tape.add_const(ks_sp, 0.25);
+    //let theta_stop = p.vars[lay.out_theta_stop];
     let mix_ee = tape.sigmoid(p.vars[lay.out_mix_ee_raw]);
     let mix_he = tape.sigmoid(p.vars[lay.out_mix_he_raw]);
     let mut s_e = Vec::with_capacity(m_e);
@@ -152,7 +154,13 @@ pub fn unfold_differentiable(
     };
     let mut v_e = vec![zero; m_e];
     let mut v_h = vec![zero; m_h];
-    let mut alpha_alive = one;
+    let mut ref_cnt = vec![vec![0.0f64; c_bytes]; c_bytes];
+    let mut ref_row = vec![0.0f64; c_bytes];
+    let mut ref_uni = vec![0.0f64; c_bytes];
+    let mut ref_uni_tot = 0.0f64;
+    let mut prev_class: Option<usize> = None;
+    let mut stop = false;
+    //let mut alpha_alive = one;
     let mut b_y: Vec<Vec<Var>> = Vec::with_capacity(max_out_bytes);
     let mut emitted_classes: Vec<usize> = Vec::with_capacity(max_out_bytes);
     let mut emitted_bytes: Vec<u8> = Vec::with_capacity(max_out_bytes);
@@ -204,14 +212,6 @@ pub fn unfold_differentiable(
             l_e_scaled.push(tape.div(acc, tau_e));
         }
         w_e = tape.softmax(&l_e_scaled);
-        let force_d = tape.logsumexp(&l_e_raw);
-        let diff_d = tape.sub(force_d, theta_stop);
-        let gate_in = tape.mul(kappa_stop, diff_d);
-        let step_alive = tape.sigmoid(gate_in);
-        alpha_alive = tape.mul(alpha_alive, step_alive);
-        if step > 0 && tape.val(alpha_alive) < 0.5 {
-            break;
-        }
         let w_e_st = tape.straight_through_onehot(&w_e);
         let mut m_star = 0usize;
         for m in 0..m_e {
@@ -223,6 +223,7 @@ pub fn unfold_differentiable(
         let span_len = cause.unit_seq.unit_lens[m_star].max(1);
         for off in 0..span_len {
             if b_y.len() >= max_out_bytes {
+                stop = true;
                 break;
             }
             let mut q_byte = Vec::with_capacity(c_bytes);
@@ -247,13 +248,50 @@ pub fn unfold_differentiable(
                     break;
                 }
             }
-            let row: Vec<Var> = one_hot_c
-                .into_iter()
-                .map(|v| tape.mul(v, alpha_alive))
-                .collect();
-            b_y.push(row);
+            // p_cause souple de l'octet émis (pour le gain, pas pour l'émission)
+            let mut p_cause = zero;
+            for m in 0..m_e {
+                let prof_m = &cause.unit_seq.unit_profiles[m];
+                let off_m = off.min(prof_m.len() - 1);
+                let coef = prof_m[off_m][best_c];
+                if coef > 1e-12 {
+                    let t = tape.scale(w_e[m], coef);
+                    p_cause = tape.add(p_cause, t);
+                }
+            }
+            let p_ref = match prev_class {
+                Some(pc) => {
+                    (ref_cnt[pc][best_c] + REF_SMOOTH)
+                        / (ref_row[pc] + REF_SMOOTH * c_bytes as f64)
+                }
+                None => {
+                    (ref_uni[best_c] + REF_SMOOTH)
+                        / (ref_uni_tot + REF_SMOOTH * c_bytes as f64)
+                }
+            };
+            let l_pc = tape.log2_safe(p_cause);
+            let gain = tape.add_const(l_pc, -log2_safe_f64(p_ref));
+            if !emitted_bytes.is_empty() && tape.val(gain) < RESIDUAL_STOP_BITS {
+                stop = true;
+                break;
+            }
+            b_y.push(one_hot_c);
             emitted_classes.push(best_c);
             emitted_bytes.push(seq.class_to_byte[best_c]);
+            match prev_class {
+                Some(pc) => {
+                    ref_cnt[pc][best_c] += 1.0;
+                    ref_row[pc] += 1.0;
+                }
+                None => {
+                    ref_uni[best_c] += 1.0;
+                    ref_uni_tot += 1.0;
+                }
+            }
+            prev_class = Some(best_c);
+        }
+        if stop {
+            break;
         }
         for m in 0..m_e {
             let keep = tape.mul(one_m_ge, v_e[m]);
@@ -287,8 +325,8 @@ pub fn unfold_fast(
     let beta_e = softplus_f64(p.data[lay.out_beta_e_raw]);
     let gamma_h = 0.05 + 0.40 * sigmoid_f64(p.data[lay.out_gamma_h_raw]);
     let gamma_e = 0.30 + 0.65 * sigmoid_f64(p.data[lay.out_gamma_e_raw]);
-    let kappa_stop = softplus_f64(p.data[lay.out_kappa_stop_raw]) + 0.25;
-    let theta_stop = p.data[lay.out_theta_stop];
+    //let kappa_stop = softplus_f64(p.data[lay.out_kappa_stop_raw]) + 0.25;
+    //let theta_stop = p.data[lay.out_theta_stop];
     let mix_ee = sigmoid_f64(p.data[lay.out_mix_ee_raw]);
     let mix_he = sigmoid_f64(p.data[lay.out_mix_he_raw]);
     let mut s_e = vec![0.0; m_e];
@@ -321,7 +359,13 @@ pub fn unfold_fast(
     }
     let mut v_e = vec![0.0; m_e];
     let mut v_h = vec![0.0; m_h];
-    let mut alpha_alive = 1.0;
+    let mut ref_cnt = vec![vec![0.0f64; c_bytes]; c_bytes];
+    let mut ref_row = vec![0.0f64; c_bytes];
+    let mut ref_uni = vec![0.0f64; c_bytes];
+    let mut ref_uni_tot = 0.0f64;
+    let mut prev_class: Option<usize> = None;
+    let mut stop = false;
+    //let mut alpha_alive = 1.0;
     let mut b_y: Vec<Vec<f64>> = Vec::with_capacity(max_out_bytes);
     let mut emitted_classes: Vec<usize> = Vec::with_capacity(max_out_bytes);
     let mut emitted_bytes: Vec<u8> = Vec::with_capacity(max_out_bytes);
@@ -365,11 +409,6 @@ pub fn unfold_fast(
             l_e_scaled[m] = acc / tau_e;
         }
         softmax_f64(&l_e_scaled, &mut w_e);
-        let force_d = logsumexp_f64(&l_e_raw);
-        alpha_alive *= sigmoid_f64(kappa_stop * (force_d - theta_stop));
-        if step > 0 && alpha_alive < 0.5 {
-            break;
-        }
         let mut m_star = 0usize;
         let mut best_w = f64::NEG_INFINITY;
         for m in 0..m_e {
@@ -382,6 +421,7 @@ pub fn unfold_fast(
         let prof_m = &cause.unit_seq.unit_profiles[m_star];
         for off in 0..span_len {
             if b_y.len() >= max_out_bytes {
+                stop = true;
                 break;
             }
             let off_m = off.min(prof_m.len() - 1);
@@ -394,11 +434,49 @@ pub fn unfold_fast(
                     best_c = c;
                 }
             }
+            let mut p_cause = 0.0f64;
+            for m in 0..m_e {
+                let pm = &cause.unit_seq.unit_profiles[m];
+                let om = off.min(pm.len() - 1);
+                let coef = pm[om][best_c];
+                if coef > 1e-12 {
+                    p_cause += w_e[m] * coef;
+                }
+            }
+            let p_ref = match prev_class {
+                Some(pc) => {
+                    (ref_cnt[pc][best_c] + REF_SMOOTH)
+                        / (ref_row[pc] + REF_SMOOTH * c_bytes as f64)
+                }
+                None => {
+                    (ref_uni[best_c] + REF_SMOOTH)
+                        / (ref_uni_tot + REF_SMOOTH * c_bytes as f64)
+                }
+            };
+            let gain = log2_safe_f64(p_cause) - log2_safe_f64(p_ref);
+            if !emitted_bytes.is_empty() && gain < RESIDUAL_STOP_BITS {
+                stop = true;
+                break;
+            }
             let mut row = vec![0.0; c_bytes];
-            row[best_c] = alpha_alive;
+            row[best_c] = 1.0;
             b_y.push(row);
             emitted_classes.push(best_c);
             emitted_bytes.push(seq.class_to_byte[best_c]);
+            match prev_class {
+                Some(pc) => {
+                    ref_cnt[pc][best_c] += 1.0;
+                    ref_row[pc] += 1.0;
+                }
+                None => {
+                    ref_uni[best_c] += 1.0;
+                    ref_uni_tot += 1.0;
+                }
+            }
+            prev_class = Some(best_c);
+        }
+        if stop {
+            break;
         }
         for m in 0..m_e {
             v_e[m] = (1.0 - gamma_e) * v_e[m] + w_e[m];
