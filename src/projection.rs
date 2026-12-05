@@ -23,8 +23,6 @@ fn row_renorm_f64(row: &[f64]) -> Vec<f64> {
     let s: f64 = row.iter().sum::<f64>() + 1e-12;
     row.iter().map(|&v| v / s).collect()
 }
-
-// Scores de pointeur relationnels (invariants par permutation d'alphabet).
 fn ptr_scores_var(
     tape: &mut Tape, cause: &SculptedCauseVar, seq: &SeqData,
     m_star: usize, w_h: &[Var], tau: Var,
@@ -42,7 +40,8 @@ fn ptr_scores_var(
         }
     }
     let inv_sqrt_d = 1.0 / (d as f64).sqrt();
-    let inv_tau = tape.div(tape.constant(1.0), tau);
+    let one_c = tape.constant(1.0);
+    let inv_tau = tape.div(one_c, tau);
     let mut out = Vec::with_capacity(occs.len());
     for &e in occs {
         let s = e + 1 - len_m;
@@ -51,20 +50,25 @@ fn ptr_scores_var(
         if e + 1 < l {
             let nk = seq.y[e + 1];
             sc = tape.add(sc, cause.k_ee[nk][m_star]);
-            for k in 0..d { key[k] = tape.add(key[k], cause.z_e[nk][k]); }
+            for k in 0..d {
+                key[k] = tape.add(key[k], cause.z_e[nk][k]);
+            }
         }
         if s > 0 {
             let pk = seq.y[s - 1];
             sc = tape.add(sc, cause.k_ee[m_star][pk]);
-            for k in 0..d { key[k] = tape.add(key[k], cause.z_e[pk][k]); }
+            for k in 0..d {
+                key[k] = tape.add(key[k], cause.z_e[pk][k]);
+            }
         }
         let dot = tape.dot(&ctx, &key);
-        sc = tape.add(sc, tape.scale(dot, inv_sqrt_d));
-        out.push(tape.mul(sc, inv_tau));
+        let dot_s = tape.scale(dot, inv_sqrt_d);
+        sc = tape.add(sc, dot_s);
+        let scored = tape.mul(sc, inv_tau);
+        out.push(scored);
     }
     out
 }
-
 fn ptr_scores_f64(
     cause: &SculptedCauseF64, seq: &SeqData,
     m_star: usize, w_h: &[f64], tau: f64,
@@ -106,7 +110,6 @@ fn rep_e_of(seq: &SeqData) -> f64 {
     let same = (0..seq.y.len() - 1).filter(|&t| seq.y[t] == seq.y[t + 1]).count();
     same as f64 / n as f64
 }
-
 fn projection_aux_var(
     tape: &mut Tape, b_y: &[Vec<Var>], alphas: &[Var], seq: &SeqData, max_out: usize,
 ) -> (Var, Var, ProjAuxStats) {
@@ -128,20 +131,30 @@ fn projection_aux_var(
         h_y = tape.sub(h_y, t);
     }
     let h_e = (-seq.l0).max(1e-6);
-    let div = tape.clamp(tape.div(h_y, tape.constant(h_e)), 0.0, 1.0);
-    let div_hinge = tape.relu(tape.sub(tape.constant(0.85), div));
+    let h_e_c = tape.constant(h_e);
+    let div_raw = tape.div(h_y, h_e_c);
+    let div = tape.clamp(div_raw, 0.0, 1.0);
+    let div_target = tape.constant(0.85);
+    let div_gap = tape.sub(div_target, div);
+    let div_hinge = tape.relu(div_gap);
     let mut rep_y = zero;
     if ly >= 2 {
         for t in 0..ly - 1 {
             let mut dot = zero;
-            for k in 0..c { let p = tape.mul(r[t][k], r[t + 1][k]); dot = tape.add(dot, p); }
+            for k in 0..c {
+                let p = tape.mul(r[t][k], r[t + 1][k]);
+                dot = tape.add(dot, p);
+            }
             rep_y = tape.add(rep_y, dot);
         }
         rep_y = tape.scale(rep_y, 1.0 / (ly - 1) as f64);
     }
     let rep_e = rep_e_of(seq);
-    let rep_excess = tape.relu(tape.add_const(rep_y, -(rep_e + 0.10)));
-    let aux_collapse = tape.neg(tape.add(div_hinge, tape.scale(rep_excess, 0.5)));
+    let rep_shift = tape.add_const(rep_y, -(rep_e + 0.10));
+    let rep_excess = tape.relu(rep_shift);
+    let rep_w = tape.scale(rep_excess, 0.5);
+    let collapse_sum = tape.add(div_hinge, rep_w);
+    let aux_collapse = tape.neg(collapse_sum);
     let mut not_cov = vec![one; c];
     let mut stop_pen = zero;
     let mut alive_sum = zero;
@@ -149,7 +162,10 @@ fn projection_aux_var(
         alive_sum = tape.add(alive_sum, alphas[t]);
         if t >= 1 {
             let mut nov = zero;
-            for k in 0..c { let p = tape.mul(r[t][k], not_cov[k]); nov = tape.add(nov, p); }
+            for k in 0..c {
+                let p = tape.mul(r[t][k], not_cov[k]);
+                nov = tape.add(nov, p);
+            }
             let waste = tape.sub(one, nov);
             let pen = tape.mul(alphas[t], waste);
             stop_pen = tape.add(stop_pen, pen);
@@ -162,15 +178,19 @@ fn projection_aux_var(
     let n_pen = ly.saturating_sub(1).max(1) as f64;
     stop_pen = tape.scale(stop_pen, 1.0 / n_pen);
     let alive_frac = tape.scale(alive_sum, 1.0 / max_out.max(1) as f64);
-    let aux_stop = tape.neg(tape.add(stop_pen, tape.scale(alive_frac, 0.02)));
+    let alive_w = tape.scale(alive_frac, 0.02);
+    let stop_sum = tape.add(stop_pen, alive_w);
+    let aux_stop = tape.neg(stop_sum);
     let stats = ProjAuxStats {
-        div_score: tape.val(div), rep_excess: tape.val(rep_excess),
-        stop_pen: tape.val(stop_pen), alive_frac: tape.val(alive_frac),
-        aux_collapse: tape.val(aux_collapse), aux_stop: tape.val(aux_stop),
+        div_score: tape.val(div),
+        rep_excess: tape.val(rep_excess),
+        stop_pen: tape.val(stop_pen),
+        alive_frac: tape.val(alive_frac),
+        aux_collapse: tape.val(aux_collapse),
+        aux_stop: tape.val(aux_stop),
     };
     (aux_collapse, aux_stop, stats)
 }
-
 fn projection_aux_f64(
     b_y: &[Vec<f64>], alphas: &[f64], seq: &SeqData, max_out: usize,
 ) -> (f64, f64, ProjAuxStats) {
@@ -709,6 +729,7 @@ pub fn eval_projection_differentiable(
         y_len: ly,
         y_bytes: unfold.emitted_bytes,
         re_read_report: rep_ye,
+        aux: aux_stats,
     };
     (p_proj_var, aux_c_var, aux_s_var, report)
 }
