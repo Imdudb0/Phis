@@ -106,6 +106,7 @@ pub struct ProjectionReport {
     pub c_e_given_y: f64,
     pub c_e_alone: f64,
     pub c_e_given_e: f64,
+    pub c_e_seed_matched: f64,
     pub base_ref: f64,
     pub y_len: usize,
     pub y_bytes: Vec<u8>,
@@ -592,13 +593,20 @@ pub fn eval_projection_differentiable(
         .unwrap_or(0);
     let rep_ee = eval_phi_sharp_f64(&cause_ee, &cfg, eval_start_ee);
     let c_e_given_e = closure_score_f64(&rep_ee);
-    let base_ref = c_e_alone.max(c_e_given_e);
+    let seq_e0 = HardSoftSeq::from_seq_data(seq);
+    let mut rng_e0 = Rng64::new(reread_seed);
+    let cause_e0 = seek_fast(params_raw, &seq_e0, m_span, m_h, cfg.t_seek, &mut rng_e0);
+    let rep_e0 = eval_phi_sharp_f64(&cause_e0, &cfg, 0);
+    let c_e_seed_matched = closure_score_f64(&rep_e0);
+
+    let base_ref = c_e_seed_matched;
     let p_proj_var = tape.add_const(c_ye_var, -base_ref);
     let report = ProjectionReport {
         p_proj: c_e_given_y - base_ref,
         c_e_given_y,
         c_e_alone,
         c_e_given_e,
+        c_e_seed_matched,
         base_ref,
         y_len: ly,
         y_bytes: unfold.emitted_bytes,
@@ -643,12 +651,20 @@ pub fn eval_projection_f64(
         .unwrap_or(0);
     let rep_ee = eval_phi_sharp_f64(&cause_ee, &cfg, eval_start_ee);
     let c_e_given_e = closure_score_f64(&rep_ee);
-    let base_ref = c_e_alone.max(c_e_given_e);
+    
+    let seq_e0 = HardSoftSeq::from_seq_data(seq);
+    let mut rng_e0 = Rng64::new(reread_seed);
+    let cause_e0 = seek_fast(params, &seq_e0, m_span, m_h, cfg.t_seek, &mut rng_e0);
+    let rep_e0 = eval_phi_sharp_f64(&cause_e0, &cfg, 0);
+    let c_e_seed_matched = closure_score_f64(&rep_e0);
+
+    let base_ref = c_e_seed_matched;
     ProjectionReport {
         p_proj: c_e_given_y - base_ref,
         c_e_given_y,
         c_e_alone,
         c_e_given_e,
+        c_e_seed_matched,
         base_ref,
         y_len: ly,
         y_bytes: unfold.emitted_bytes,
