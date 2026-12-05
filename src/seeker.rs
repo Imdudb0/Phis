@@ -528,15 +528,15 @@ pub fn seek_differentiable(
     }
     for r in 0..m_e {
         for j in 0..m_h {
-            k_eh[r][j] = tape.constant(rng.next_normal() * 0.15);
+            k_eh[r][j] = tape.constant(rng.next_normal() * 0.40);
         }
     }
     for i in 0..m_h {
         for c in 0..m_e {
-            k_he[i][c] = tape.constant(rng.next_normal() * 0.15);
+            k_he[i][c] = tape.constant(rng.next_normal() * 0.40);
         }
         for j in 0..m_h {
-            k_hh[i][j] = tape.constant(rng.next_normal() * 0.15);
+            k_hh[i][j] = tape.constant(rng.next_normal() * 0.40);
         }
     }
     let mut u_edge = vec![vec![zero; m_tot]; m_tot];
@@ -597,7 +597,12 @@ pub fn seek_differentiable(
                 let noisy = tape.add_const(r_miss_pos[pos], slot_sym_noise(pos, slot));
                 seed_logits.push(tape.mul(gamma_seed_pos, noisy));
             }
-            let seed_dist = tape.softmax(&seed_logits);
+            let seed_raw = tape.softmax(&seed_logits);
+            let mut max_s = tape.constant(1e-12);
+            for &v in &seed_raw {
+                max_s = tape.max2(max_s, v);
+            }
+            let seed_dist: Vec<Var> = seed_raw.into_iter().map(|v| tape.div(v, max_s)).collect();
             let mut base_v = Vec::with_capacity(l);
             let mut base_sum = tape.constant(1e-6);
             for pos in 0..l {
@@ -637,6 +642,8 @@ pub fn seek_differentiable(
         let mut h_prev_mem = h_cur.clone();
         let mut x_in_prev_mem = vec![zero; m_e];
         let mut has_prev_step = false;
+        let mut x_in_prev2_mem = vec![zero; m_e];
+        let mut has_prev2_step = false;
         let mut miss_e = vec![zero; m_e];
         let mut cont_e = vec![zero; m_e];
         let mut sens_e = vec![zero; m_e];
@@ -656,6 +663,7 @@ pub fn seek_differentiable(
             if !seq.adj_valid[pos] {
                 h_cur = vec![tape.constant(0.5); m_h];
                 has_prev_step = false;
+                has_prev2_step = false;
                 continue;
             }
             valid_count += 1;
@@ -741,6 +749,11 @@ pub fn seek_differentiable(
             }
             next_r_miss_pos[pos + 1] = pos_err;
             if has_prev_step {
+                let mut err_mag = zero;
+                for dst in 0..m_e {
+                    let ae = tape.abs(err_e[dst]);
+                    err_mag = tape.add(err_mag, ae);
+                }
                 for i in 0..m_h {
                     let mut back = zero;
                     for dst in 0..m_e {
@@ -749,11 +762,23 @@ pub fn seek_differentiable(
                     }
                     let one_m_h = tape.sub(one, h_cur[i]);
                     let sig_d = tape.mul(h_cur[i], one_m_h);
-                    let err_h_i = tape.mul(back, sig_d);
+                    let err_h_back = tape.mul(back, sig_d);
+
+                    let two_h = tape.scale(h_cur[i], 2.0);
+                    let centered_h = tape.add_const(two_h, -1.0);
+                    let temp_drive = tape.mul(err_mag, centered_h);
+                    let temp_scaled = tape.scale(temp_drive, 0.25);
+                    let err_h_i = tape.add(err_h_back, temp_scaled);
+
                     corr_bh[i] = tape.add(corr_bh[i], err_h_i);
                     for src in 0..m_e {
-                        let g = tape.mul(err_h_i, x_in_prev_mem[src]);
-                        corr_he[i][src] = tape.add(corr_he[i][src], g);
+                        let g1 = tape.mul(err_h_i, x_in_prev_mem[src]);
+                        corr_he[i][src] = tape.add(corr_he[i][src], g1);
+                        if has_prev2_step {
+                            let g2 = tape.mul(temp_scaled, x_in_prev2_mem[src]);
+                            let g2s = tape.scale(g2, 0.5);
+                            corr_he[i][src] = tape.add(corr_he[i][src], g2s);
+                        }
                     }
                     for j in 0..m_h {
                         let g = tape.mul(err_h_i, h_prev_mem[j]);
@@ -785,6 +810,10 @@ pub fn seek_differentiable(
                 h_next.push(hn);
             }
             h_prev_mem = h_cur;
+            if has_prev_step {
+                x_in_prev2_mem = x_in_prev_mem;
+                has_prev2_step = true;
+            }
             x_in_prev_mem = x_in;
             h_cur = h_next;
             has_prev_step = true;
@@ -1223,15 +1252,15 @@ pub fn seek_fast(
     }
     for r in 0..m_e {
         for j in 0..m_h {
-            k_eh[r][j] = rng.next_normal() * 0.15;
+            k_eh[r][j] = rng.next_normal() * 0.40;
         }
     }
     for i in 0..m_h {
         for c in 0..m_e {
-            k_he[i][c] = rng.next_normal() * 0.15;
+            k_he[i][c] = rng.next_normal() * 0.40;
         }
         for j in 0..m_h {
-            k_hh[i][j] = rng.next_normal() * 0.15;
+            k_hh[i][j] = rng.next_normal() * 0.40;
         }
     }
     let mut u_edge = vec![vec![0.0; m_tot]; m_tot];
@@ -1292,6 +1321,10 @@ pub fn seek_fast(
             }
             let mut seed_dist = vec![0.0; l];
             softmax_f64(&seed_logits, &mut seed_dist);
+            let max_s = seed_dist.iter().copied().fold(1e-12f64, f64::max);
+            for v in &mut seed_dist {
+                *v /= max_s;
+            }
             let mut base_v = vec![0.0; l];
             let mut base_sum = 1e-6;
             for pos in 0..l {
@@ -1323,6 +1356,8 @@ pub fn seek_fast(
         let mut h_prev_mem = h_cur.clone();
         let mut x_in_prev_mem = vec![0.0; m_e];
         let mut has_prev_step = false;
+        let mut x_in_prev2_mem = vec![0.0; m_e];
+        let mut has_prev2_step = false;
         let mut miss_e = vec![0.0; m_e];
         let mut cont_e = vec![0.0; m_e];
         let mut sens_e = vec![0.0; m_e];
@@ -1349,6 +1384,7 @@ pub fn seek_fast(
             if !seq.adj_valid[pos] {
                 h_cur.fill(0.5);
                 has_prev_step = false;
+                has_prev2_step = false;
                 continue;
             }
             valid_count += 1;
@@ -1416,15 +1452,21 @@ pub fn seek_fast(
             }
             next_r_miss_pos[pos + 1] = pos_err;
             if has_prev_step {
+                let err_mag: f64 = err_e.iter().map(|v| v.abs()).sum();
                 for i in 0..m_h {
                     let mut back = 0.0;
                     for dst in 0..m_e {
                         back += k_eh[dst][i] * err_e[dst];
                     }
-                    let err_h_i = back * h_cur[i] * (1.0 - h_cur[i]);
+                    let err_h_back = back * h_cur[i] * (1.0 - h_cur[i]);
+                    let temp_scaled = 0.25 * err_mag * (2.0 * h_cur[i] - 1.0);
+                    let err_h_i = err_h_back + temp_scaled;
                     corr_bh[i] += err_h_i;
                     for src in 0..m_e {
                         corr_he[i][src] += err_h_i * x_in_prev_mem[src];
+                        if has_prev2_step {
+                            corr_he[i][src] += 0.5 * temp_scaled * x_in_prev2_mem[src];
+                        }
                     }
                     for j in 0..m_h {
                         corr_hh[i][j] += err_h_i * h_prev_mem[j];
@@ -1449,6 +1491,10 @@ pub fn seek_fast(
                 h_next[i] = hn;
             }
             h_prev_mem.copy_from_slice(&h_cur);
+            if has_prev_step {
+                x_in_prev2_mem.copy_from_slice(&x_in_prev_mem);
+                has_prev2_step = true;
+            }
             x_in_prev_mem.copy_from_slice(&x_in);
             h_cur = h_next;
             has_prev_step = true;
