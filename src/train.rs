@@ -19,6 +19,7 @@ pub struct TrainConfig {
     pub seed: u64,
     pub out_path: PathBuf,
     pub model_cfg: ModelConfig,
+    pub lambda_res: f64,
 }
 impl Default for TrainConfig {
     fn default() -> Self {
@@ -33,6 +34,7 @@ impl Default for TrainConfig {
             seed: 0x5EED_0001_CAFE_BABE,
             out_path: PathBuf::from("out/sharp.phis"),
             model_cfg: ModelConfig::default(),
+            lambda_res: 1.0,
         }
     }
 }
