@@ -2294,3 +2294,47 @@ pub fn eval_phi_sharp_differentiable(
     let weak_v = win_vars[report.weakest_window_idx];
     (avg_v, weak_v, report)
 }
+pub fn eval_generativity_differentiable(
+    tape: &mut Tape,
+    cause: &SculptedCauseVar,
+    cfg: &ModelConfig,
+    eval_start_unit: usize,
+) -> Var {
+    let zero = tape.constant(0.0);
+    let cause_f64 = cause.to_f64(tape);
+    let windows = build_causal_windows(&cause_f64, cfg, eval_start_unit);
+    if windows.is_empty() {
+        return zero;
+    }
+    let nw = windows.len() as f64;
+    let mut acc = zero;
+    for win in &windows {
+        let wseq = build_window_seq(&cause.unit_seq, win, eval_start_unit);
+        if wseq.valid_trans_count == 0 {
+            continue;
+        }
+        let full_tpm = build_window_tpm_var(tape, cause, win, 1.0, 0.0);
+        let full_ens = build_ensemble_var(tape, &full_tpm, &wseq, EnsKind::Id, cfg.dep_depth);
+        if full_ens.is_empty() {
+            continue;
+        }
+        let valid_f = wseq.valid_trans_count as f64;
+        let mut ens_bi_per_step = 0.0f64;
+        let mut gain = zero;
+        for e in &full_ens {
+            let pf = predictive_prob_var(tape, &full_tpm, e);
+            let l_pf = tape.log2_safe(pf);
+            let l_ref = log2_safe_f64(e.p_bi_ref);
+            ens_bi_per_step += e.w * (-l_ref);
+            let da = tape.add_const(l_pf, -l_ref);
+            let wd = tape.scale(da, e.w);
+            gain = tape.add(gain, wd);
+        }
+        let denom_bits = (ens_bi_per_step * valid_f)
+            .max(wseq.byte_denom_bits)
+            .max(1e-12);
+        let g_w = tape.scale(gain, valid_f / denom_bits);
+        acc = tape.add(acc, g_w);
+    }
+    tape.scale(acc, 1.0 / nw)
+}
