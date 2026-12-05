@@ -28,7 +28,7 @@ impl Default for TrainConfig {
             steps: 300,
             batch_size: 2,
             lr: 1.5e-3,
-            lr_min: 1.5e-4,
+            lr_min: 3e-4,  
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             lambda_proj: 0.5, 
