@@ -320,22 +320,13 @@ fn build_window_seq(
             p_bi_2step[i][j] = s;
         }
     }
-    // Denom local au slice évalué (et non à la concaténation entière).
-    let mut slice_bits = 0.0f64;
-    for k in 0..adj_valid.len() {
-        if !adj_valid[k] {
-            continue;
-        }
-        slice_bits -= log2_safe_f64(p_bi[y[k]][y[k + 1]]);
-    }
-
     WindowSeq {
         y,
         adj_valid,
         win_c: c,
         p_bi,
         p_bi_2step,
-        byte_denom_bits: slice_bits.max(1e-12),
+        byte_denom_bits: u_seq.byte_denom_bits,
         valid_trans_count,
     }
 }
@@ -1748,6 +1739,35 @@ fn eval_mode_f64(
         },
     }
 }
+fn replay_residual_window_on_tape(
+    tape: &mut Tape,
+    cause: &SculptedCauseVar,
+    win: &CausalWindow,
+    wseq: &WindowSeq,
+    id_denom_bits: f64,
+    dep_depth: usize,
+) -> Var {
+    let zero = tape.constant(0.0);
+    if wseq.valid_trans_count == 0 || win.h_nodes.is_empty() || win.win_c < 2 {
+        return zero;
+    }
+    let full_tpm = build_window_tpm_var(tape, cause, win, 1.0, 0.0);
+    let ens = build_ensemble_var(tape, &full_tpm, wseq, EnsKind::Id, dep_depth);
+    if ens.is_empty() {
+        return zero;
+    }
+    let valid_f = wseq.valid_trans_count as f64;
+    let mut acc = zero;
+    for e in &ens {
+        let pf = predictive_prob_var(tape, &full_tpm, e);
+        let l_pf = tape.log2_safe(pf);
+        let l_ref = log2_safe_f64(e.p_bi_ref);
+        let da = tape.add_const(l_pf, -l_ref);
+        let wda = tape.scale(da, e.w);
+        acc = tape.add(acc, wda);
+    }
+    tape.scale(acc, valid_f / id_denom_bits)
+}
 fn replay_window_on_tape(
     tape: &mut Tape,
     cause: &SculptedCauseVar,
@@ -2075,35 +2095,6 @@ fn replay_window_on_tape(
     }
     tape.scale(score_num, valid_f / trace.denom_bits)
 }
-fn replay_residual_window_on_tape(
-    tape: &mut Tape,
-    cause: &SculptedCauseVar,
-    win: &CausalWindow,
-    wseq: &WindowSeq,
-    id_denom_bits: f64,
-    dep_depth: usize,
-) -> Var {
-    let zero = tape.constant(0.0);
-    if wseq.valid_trans_count == 0 || win.h_nodes.is_empty() || win.win_c < 2 {
-        return zero;
-    }
-    let full_tpm = build_window_tpm_var(tape, cause, win, 1.0, 0.0);
-    let ens = build_ensemble_var(tape, &full_tpm, wseq, EnsKind::Id, dep_depth);
-    if ens.is_empty() {
-        return zero;
-    }
-    let valid_f = wseq.valid_trans_count as f64;
-    let mut acc = zero;
-    for e in &ens {
-        let pf = predictive_prob_var(tape, &full_tpm, e);
-        let l_pf = tape.log2_safe(pf);
-        let l_ref = log2_safe_f64(e.p_bi_ref);
-        let da = tape.add_const(l_pf, -l_ref);
-        let wda = tape.scale(da, e.w);
-        acc = tape.add(acc, wda);
-    }
-    tape.scale(acc, valid_f / id_denom_bits)
-}
 #[derive(Clone, Debug)]
 pub struct PhiSharpReport {
     pub phi_sharp: f64,
@@ -2213,7 +2204,7 @@ fn eval_single_window_f64(
         worst_sc = s_ref;
         worst_kind = ref_kind;
     }
-    let id_denom_bits = ev_id.trace.denom_bits; // hoist avant le move
+    let id_denom_bits = ev_id.trace.denom_bits;
     let worst_trace = match worst_kind {
         RegimeKind::Id => ev_id.trace,
         RegimeKind::Dep => ev_dep.trace,
