@@ -38,8 +38,8 @@ impl Default for TrainConfig {
             out_path: PathBuf::from("out/sharp.phis"),
             model_cfg: ModelConfig::default(),
             lambda_res: 1.0,
-            lambda_aux: 0.15,
-            lambda_stop: 0.08,
+            lambda_aux: 0.0,
+            lambda_stop: 0.0,
             aux_floor: 0.15,
         }
     }
