@@ -223,7 +223,7 @@
     [1m[94m= [0m[1mnote[0m: `SpanUnitSeq` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 17 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 3 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.05s
 [1m[92m     Running[0m `target/release/phisharp train --steps 600 --batch 2 --eval-every 25 --out out/sharp.phis`
 ===================================================================================================================
 PHISHARP TRAIN (Rust pur CPU) | params=1106 | steps=600 | batch=2 | lr=0.003 | lambda_proj=0.5 (étape 0)
@@ -234,428 +234,431 @@ Config: d_z=8 | t_seek=6 | dep_depth=5 | max_win_mh=4 | max_win_me=8 | max_span_
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.0336 |  0.054  0.034  0.052  0.040 |  0.081     0 | -0.1262   3 | "101"
-  Eval_Bridge      |   6   2  1 | -0.6601 | -0.219 -0.223 -0.198 -0.660 | -0.219     0 | -0.8130   8 | "NNNNNNNN"
-  Eval_Balanced    |   3   2  1 | -0.1218 | -0.030 -0.039 -0.037 -0.122 | -0.023     0 | +0.0371   3 | "MbM"
-  Eval_Noisy       |   4   2  1 | -0.1427 | -0.013 -0.019 -0.020 -0.143 | -0.002     0 | -0.0197   5 | "MbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.2759 | -0.121 -0.127 -0.112 -0.276 | -0.104     0 | -0.1894  17 | "MQQQQQQQQQQQQQQQQ"
+  Eval_Pair        |   2   2  1 |  0.0336 |  0.054  0.034  0.052  0.040 |  0.081     0 | -0.1248   3 | "101"
+  Eval_Bridge      |   6   2  1 | -0.6601 | -0.219 -0.223 -0.198 -0.660 | -0.219     0 | -0.8008   8 | "NNNNNNNN"
+  Eval_Balanced    |   3   2  1 | -0.1218 | -0.030 -0.039 -0.037 -0.122 | -0.023     0 | +0.0372   3 | "MbM"
+  Eval_Noisy       |   4   2  1 | -0.1427 | -0.013 -0.019 -0.020 -0.143 | -0.002     0 | -0.0191   5 | "MbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.2759 | -0.121 -0.127 -0.112 -0.276 | -0.104     0 | -0.1865  17 | "MQQQQQQQQQQQQQQQQ"
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.3980
+  => Moyenne post-hoc J = -0.3963
   [save] Modèle initial sauvegardé -> out/sharp.phis
-step    1/600  | DelayedBridge        Mh=2 W=1 | J=-0.2345 | phi#=-0.1009 | P_proj=-0.1146 | G=+0.019 eta=0.845 sp=0 |Y|= 6 | |g|=0.385 | 75ms
-step    5/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4706 | phi#=-0.1774 | P_proj=-0.3122 | G=-0.039 eta=0.045 sp=0 |Y|=10 | |g|=0.355 | 79ms
-step   10/600  | DelayedBridge        Mh=3 W=1 | J=-0.2215 | phi#=-0.1476 | P_proj=-0.0697 | G=-0.028 eta=0.184 sp=0 |Y|=11 | |g|=0.280 | 60ms
-step   15/600  | SharedHomonymic      Mh=3 W=2 | J=-0.6720 | phi#=-0.1394 | P_proj=-0.6950 | G=-0.037 eta=0.167 sp=0 |Y|=14 | |g|=1.460 | 489ms
-step   20/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5827 | phi#=-0.1528 | P_proj=-0.5914 | G=-0.029 eta=0.109 sp=0 |Y|=25 | |g|=0.742 | 88ms
-step   25/600  | DelayedBridge        Mh=2 W=1 | J=-0.7548 | phi#=-0.1929 | P_proj=-0.7750 | G=-0.047 eta=0.215 sp=0 |Y|=30 | |g|=0.783 | 79ms
+step    1/600  | DelayedBridge        Mh=2 W=1 | J=-0.1397 | phi#=-0.1009 | P_proj=-0.1147 | G=+0.019 eta=0.845 sp=0 |Y|= 6 | |g|=0.371 | 113ms
+step    5/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3728 | phi#=-0.1774 | P_proj=-0.3132 | G=-0.039 eta=0.044 sp=0 |Y|=10 | |g|=0.349 | 115ms
+step   10/600  | DelayedBridge        Mh=3 W=1 | J=-0.2092 | phi#=-0.1472 | P_proj=-0.0675 | G=-0.028 eta=0.179 sp=0 |Y|=11 | |g|=0.287 | 86ms
+step   15/600  | SharedHomonymic      Mh=3 W=2 | J=-0.5010 | phi#=-0.1395 | P_proj=-0.6481 | G=-0.037 eta=0.164 sp=0 |Y|=14 | |g|=1.127 | 695ms
+step   20/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4757 | phi#=-0.1521 | P_proj=-0.5887 | G=-0.029 eta=0.108 sp=0 |Y|=25 | |g|=0.745 | 123ms
+step   25/600  | DelayedBridge        Mh=2 W=1 | J=-0.6352 | phi#=-0.1910 | P_proj=-0.7945 | G=-0.047 eta=0.346 sp=0 |Y|=30 | |g|=0.869 | 114ms
 
-[Évaluation post-hoc — étape 25 | temps cumulé 4.4s]
+[Évaluation post-hoc — étape 25 | temps cumulé 6.3s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 | -0.0326 | -0.022 -0.033 -0.016 -0.005 |  0.008     0 | -0.2865  15 | "101111111111111"
-  Eval_Bridge      |   6   2  1 | -0.3560 | -0.094 -0.096 -0.081 -0.356 | -0.093     0 | -1.2549  24 | "NNNMNNNMNNNNNMNNNMNMNMNM"
-  Eval_Balanced    |   3   2  1 | -0.0775 | -0.013 -0.027 -0.016 -0.077 | -0.013     0 | -0.4703  16 | "MbMbMbMbMbMbMbMb"
-  Eval_Noisy       |   4   2  1 | -0.1028 | -0.019 -0.053 -0.018 -0.103 | -0.011     0 | -0.3481  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.1621 | -0.103 -0.094 -0.085 -0.162 | -0.056     0 | -0.3497  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
+  Eval_Pair        |   2   2  1 | -0.0324 | -0.022 -0.032 -0.015 -0.005 |  0.008     0 | -0.2976  16 | "1011111111111111"
+  Eval_Bridge      |   6   2  1 | -0.3546 | -0.094 -0.095 -0.081 -0.355 | -0.092     0 | -1.3454  24 | "NNNMNNNMNNNNNMNNNMNMNMNM"
+  Eval_Balanced    |   3   2  1 | -0.0767 | -0.013 -0.027 -0.016 -0.077 | -0.013     0 | -0.4762  16 | "MbMbMbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 | -0.1012 | -0.020 -0.054 -0.019 -0.101 | -0.011     0 | -0.3573  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.1629 | -0.105 -0.096 -0.086 -0.163 | -0.057     0 | -0.3375  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.4501
-step   30/600  | SharedHomonymic      Mh=3 W=2 | J=-0.5474 | phi#=-0.1271 | P_proj=-0.5063 | G=-0.033 eta=0.119 sp=0 |Y|=29 | |g|=2.274 | 481ms
-step   35/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4636 | phi#=-0.1017 | P_proj=-0.7986 | G=+0.076 eta=0.635 sp=0 |Y|=25 | |g|=0.585 | 80ms
-step   40/600  | DelayedBridge        Mh=2 W=1 | J=-0.1230 | phi#=-0.0384 | P_proj=-0.2425 | G=+0.060 eta=1.000 sp=0 |Y|=24 | |g|=1.464 | 71ms
-step   45/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3577 | phi#=-0.1139 | P_proj=-0.1918 | G=-0.011 eta=0.604 sp=0 |Y|=21 | |g|=0.455 | 441ms
-step   50/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3483 | phi#=-0.0882 | P_proj=-0.4446 | G=-0.015 eta=0.260 sp=0 |Y|=25 | |g|=0.527 | 133ms
+  => Moyenne post-hoc J = -0.4600
+step   30/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3912 | phi#=-0.1278 | P_proj=-0.4598 | G=-0.033 eta=0.115 sp=0 |Y|=29 | |g|=2.375 | 678ms
+step   35/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4270 | phi#=-0.1013 | P_proj=-0.8078 | G=+0.078 eta=0.638 sp=0 |Y|=25 | |g|=0.615 | 113ms
+step   40/600  | DelayedBridge        Mh=2 W=1 | J=-0.1028 | phi#=-0.0396 | P_proj=-0.2455 | G=+0.060 eta=1.000 sp=0 |Y|=24 | |g|=1.515 | 101ms
+step   45/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2387 | phi#=-0.1118 | P_proj=-0.2304 | G=-0.012 eta=0.576 sp=0 |Y|=21 | |g|=0.573 | 639ms
+step   50/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3501 | phi#=-0.0865 | P_proj=-0.4992 | G=-0.014 eta=0.244 sp=0 |Y|=25 | |g|=0.473 | 132ms
 
-[Évaluation post-hoc — étape 50 | temps cumulé 9.4s]
+[Évaluation post-hoc — étape 50 | temps cumulé 13.3s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.0193 |  0.046  0.025  0.050  0.019 |  0.077     0 | -0.3622  16 | "1010111111111111"
-  Eval_Bridge      |   6   2  1 | -0.1628 | -0.035 -0.041 -0.033 -0.163 | -0.032     0 | -0.6554  24 | "NNNMNdNMNdNMNdNdNMNdaMNd"
-  Eval_Balanced    |   3   2  1 | -0.0528 | -0.003 -0.018 -0.003 -0.053 | -0.000     0 | -0.5361  16 | "MbMbMbMbMbMbMbMb"
-  Eval_Noisy       |   4   2  1 | -0.0615 |  0.010 -0.005  0.007 -0.061 |  0.028     0 | -0.3675  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0886 | -0.056 -0.058 -0.047 -0.089 | -0.026     0 | -0.0940  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
+  Eval_Pair        |   2   2  1 |  0.0117 |  0.042  0.020  0.041  0.012 |  0.070     0 | -0.3124  16 | "1010111111111111"
+  Eval_Bridge      |   6   2  1 | -0.1617 | -0.035 -0.041 -0.033 -0.162 | -0.032     0 | -0.5452  24 | "NNNMNdNMNdNMNMNdNMNdaMNd"
+  Eval_Balanced    |   3   2  1 | -0.0519 | -0.003 -0.018 -0.003 -0.052 | -0.001     0 | -0.5502  16 | "MbMbMbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 | -0.0593 |  0.009 -0.009  0.005 -0.059 |  0.027     0 | -0.3871  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0872 | -0.057 -0.058 -0.046 -0.087 | -0.026     0 | -0.0899  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.2615
-  [save] Nouveau meilleur modèle (J=-0.2615) -> out/sharp.phis
-step   55/600  | DelayedBridge        Mh=3 W=1 | J=-0.2805 | phi#=-0.1375 | P_proj=-0.2107 | G=-0.016 eta=0.988 sp=0 |Y|=32 | |g|=0.776 | 159ms
-step   60/600  | SharedHomonymic      Mh=3 W=1 | J=-0.3379 | phi#=-0.0751 | P_proj=-0.3426 | G=-0.008 eta=0.831 sp=0 |Y|=27 | |g|=0.550 | 208ms
-step   65/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3477 | phi#=-0.0627 | P_proj=-0.4894 | G=+0.004 eta=1.000 sp=0 |Y|=25 | |g|=0.594 | 122ms
-step   70/600  | DelayedBridge        Mh=3 W=1 | J=-0.2131 | phi#=-0.0297 | P_proj=-0.4147 | G=+0.051 eta=1.000 sp=0 |Y|=28 | |g|=0.370 | 101ms
-step   75/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2901 | phi#=-0.0632 | P_proj=-0.1691 | G=-0.012 eta=0.436 sp=0 |Y|=32 | |g|=0.452 | 598ms
+  => Moyenne post-hoc J = -0.2505
+  [save] Nouveau meilleur modèle (J=-0.2505) -> out/sharp.phis
+step   55/600  | DelayedBridge        Mh=3 W=1 | J=-0.2577 | phi#=-0.1303 | P_proj=-0.2233 | G=-0.016 eta=0.892 sp=0 |Y|=32 | |g|=0.556 | 222ms
+step   60/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2361 | phi#=-0.0668 | P_proj=-0.3241 | G=-0.007 eta=0.777 sp=0 |Y|=27 | |g|=0.383 | 286ms
+step   65/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2818 | phi#=-0.0615 | P_proj=-0.4485 | G=+0.004 eta=1.000 sp=0 |Y|=25 | |g|=0.572 | 173ms
+step   70/600  | DelayedBridge        Mh=3 W=1 | J=-0.1889 | phi#=-0.0300 | P_proj=-0.4235 | G=+0.053 eta=0.941 sp=0 |Y|=28 | |g|=0.499 | 141ms
+step   75/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1590 | phi#=-0.0627 | P_proj=-0.1682 | G=-0.012 eta=0.430 sp=0 |Y|=32 | |g|=0.447 | 846ms
 
-[Évaluation post-hoc — étape 75 | temps cumulé 15.1s]
+[Évaluation post-hoc — étape 75 | temps cumulé 21.5s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 | -0.0025 |  0.019 -0.003  0.025  0.005 |  0.070     0 | -0.3139  14 | "10111111111111"
-  Eval_Bridge      |   6   2  1 | -0.0908 | -0.018 -0.024 -0.018 -0.091 | -0.014     0 | -1.1593  24 | "MNNMNNNMNNNNNNNNNNNNNNNN"
-  Eval_Balanced    |   3   2  1 | -0.0444 | -0.002 -0.017 -0.001 -0.044 |  0.001     0 | -0.5447  16 | "MbMbMbMbMbMbMbMb"
-  Eval_Noisy       |   4   2  1 | -0.0577 |  0.008 -0.012  0.006 -0.058 |  0.031     0 | -0.3816  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0683 | -0.051 -0.054 -0.042 -0.068 | -0.019     0 | -0.1494  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
+  Eval_Pair        |   2   2  1 |  0.0000 |  0.022  0.000  0.027  0.006 |  0.073     0 | -0.3453  16 | "1011111111111111"
+  Eval_Bridge      |   6   2  1 | -0.0978 | -0.022 -0.026 -0.023 -0.098 | -0.016     0 | -1.0466  24 | "NNNNNNNNNNNNNNNNNNNNNNNN"
+  Eval_Balanced    |   3   2  1 | -0.0436 | -0.001 -0.017 -0.001 -0.044 |  0.002     0 | -0.5742  16 | "MbMbMbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 | -0.0518 |  0.006 -0.012  0.004 -0.052 |  0.032     0 | -0.4018  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0673 | -0.049 -0.053 -0.041 -0.067 | -0.020     0 | -0.1537  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.2939
-step   80/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3252 | phi#=-0.0543 | P_proj=-0.4613 | G=-0.002 eta=0.486 sp=0 |Y|=25 | |g|=0.181 | 110ms
-step   85/600  | DelayedBridge        Mh=3 W=1 | J=-0.6565 | phi#=-0.1250 | P_proj=-0.9381 | G=+0.028 eta=1.000 sp=0 |Y|=32 | |g|=1.658 | 109ms
-step   90/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2420 | phi#=-0.0680 | P_proj=-0.2021 | G=+0.009 eta=0.666 sp=0 |Y|=21 | |g|=0.280 | 563ms
-step   95/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2475 | phi#=-0.0663 | P_proj=-0.2753 | G=-0.006 eta=0.472 sp=0 |Y|=25 | |g|=0.707 | 115ms
-step  100/600  | DelayedBridge        Mh=3 W=1 | J=-0.2047 | phi#=-0.0340 | P_proj=-0.3187 | G=+0.039 eta=0.803 sp=0 |Y|=28 | |g|=0.640 | 78ms
+  => Moyenne post-hoc J = -0.2899
+step   80/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3061 | phi#=-0.0516 | P_proj=-0.5043 | G=-0.002 eta=0.491 sp=0 |Y|=25 | |g|=0.649 | 154ms
+step   85/600  | DelayedBridge        Mh=3 W=1 | J=-0.5044 | phi#=-0.1221 | P_proj=-0.8240 | G=+0.030 eta=1.000 sp=0 |Y|=32 | |g|=1.566 | 155ms
+step   90/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1386 | phi#=-0.0666 | P_proj=-0.1600 | G=+0.008 eta=0.649 sp=0 |Y|=21 | |g|=0.292 | 807ms
+step   95/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2032 | phi#=-0.0581 | P_proj=-0.2794 | G=-0.005 eta=0.468 sp=0 |Y|=25 | |g|=2.105 | 167ms
+step  100/600  | DelayedBridge        Mh=3 W=1 | J=-0.2461 | phi#=-0.0341 | P_proj=-0.5009 | G=+0.038 eta=0.795 sp=0 |Y|=28 | |g|=1.137 | 109ms
 
-[Évaluation post-hoc — étape 100 | temps cumulé 21.0s]
+[Évaluation post-hoc — étape 100 | temps cumulé 29.7s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.0708 |  0.132  0.093  0.107  0.071 |  0.180     0 | -0.4529  16 | "1011111111111111"
-  Eval_Bridge      |   6   2  1 | -0.0521 | -0.005 -0.013 -0.009 -0.052 | -0.004     0 | -0.7291  24 | "MNNMNNNNNNNNNNNNNNNNNNNN"
-  Eval_Balanced    |   3   2  1 | -0.0193 |  0.028  0.014  0.024 -0.019 |  0.048     0 | -0.5738  16 | "MbMbMbMbMbMbMbMb"
-  Eval_Noisy       |   4   2  1 | -0.0323 | -0.003 -0.014 -0.008 -0.032 |  0.049     0 | -0.3785  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0605 | -0.018 -0.026 -0.017 -0.061 |  0.007     0 | -0.1487  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
+  Eval_Pair        |   2   2  1 |  0.0727 |  0.139  0.098  0.115  0.073 |  0.188     0 | -0.4720  16 | "1011111111111111"
+  Eval_Bridge      |   6   2  1 | -0.0612 | -0.007 -0.014 -0.012 -0.061 | -0.006     0 | -0.6426  24 | "MNcMNNMMNcMNNMMNcMNNMMNc"
+  Eval_Balanced    |   3   2  1 | -0.0101 |  0.041  0.027  0.034 -0.010 |  0.055     0 | -0.6158  16 | "MbMbMbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 | -0.0260 | -0.010 -0.026 -0.017 -0.020 |  0.051     0 | -0.4070  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0643 | -0.033 -0.038 -0.038 -0.064 |  0.002     0 | -0.1595  32 | "000000000000000000000000..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.1910
-  [save] Nouveau meilleur modèle (J=-0.1910) -> out/sharp.phis
-step  105/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3687 | phi#=-0.0589 | P_proj=-0.3721 | G=-0.006 eta=0.585 sp=0 |Y|=31 | |g|=0.244 | 601ms
-step  110/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3392 | phi#=-0.0197 | P_proj=-0.7010 | G=+0.080 eta=1.000 sp=0 |Y|=25 | |g|=0.565 | 80ms
-step  115/600  | DelayedBridge        Mh=3 W=1 | J=-0.3363 | phi#=-0.0530 | P_proj=-0.4833 | G=+0.023 eta=0.955 sp=0 |Y|=21 | |g|=0.370 | 61ms
-step  120/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2946 | phi#=-0.0474 | P_proj=-0.3067 | G=+0.008 eta=0.616 sp=0 |Y|=22 | |g|=0.148 | 487ms
-step  125/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3566 | phi#=-0.0272 | P_proj=-0.5493 | G=+0.023 eta=0.913 sp=0 |Y|=25 | |g|=0.184 | 92ms
+  => Moyenne post-hoc J = -0.1895
+  [save] Nouveau meilleur modèle (J=-0.1895) -> out/sharp.phis
+step  105/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1760 | phi#=-0.0643 | P_proj=-0.2033 | G=-0.010 eta=0.791 sp=0 |Y|=31 | |g|=1.683 | 865ms
+step  110/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3097 | phi#=-0.0343 | P_proj=-0.6939 | G=+0.072 eta=1.000 sp=0 |Y|=25 | |g|=0.521 | 113ms
+step  115/600  | DelayedBridge        Mh=3 W=1 | J=-0.2756 | phi#=-0.0590 | P_proj=-0.4664 | G=+0.017 eta=0.989 sp=0 |Y|=21 | |g|=0.245 | 89ms
+step  120/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1875 | phi#=-0.0398 | P_proj=-0.3146 | G=+0.010 eta=0.564 sp=0 |Y|=22 | |g|=0.152 | 667ms
+step  125/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3391 | phi#=-0.0273 | P_proj=-0.6728 | G=+0.025 eta=0.980 sp=0 |Y|=25 | |g|=0.231 | 120ms
 
-[Évaluation post-hoc — étape 125 | temps cumulé 25.7s]
+[Évaluation post-hoc — étape 125 | temps cumulé 36.4s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 | -0.0448 | -0.005 -0.045  0.002 -0.009 |  0.047     0 | -0.4736  16 | "1111111111111111"
-  Eval_Bridge      |   6   2  1 | -0.0334 | -0.006 -0.013 -0.009 -0.033 | -0.004     0 | -1.7353  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
-  Eval_Balanced    |   3   2  1 | -0.0379 | -0.000 -0.019  0.000 -0.038 |  0.004     0 | -0.3780  16 | "MMMMbMbMbMbMbMbM"
-  Eval_Noisy       |   4   2  1 | -0.0284 |  0.002 -0.028  0.001 -0.028 |  0.039     0 | -0.4472  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0471 | -0.037 -0.044 -0.027 -0.045 | -0.004     0 | -0.3020  32 | "1111Q11QQQQQQQQQQQQQQQQQ..."
+  Eval_Pair        |   2   2  1 | -0.0301 |  0.011 -0.030  0.014  0.001 |  0.068     0 | -0.3465  16 | "1011111111111111"
+  Eval_Bridge      |   6   2  1 | -0.0409 | -0.011 -0.017 -0.014 -0.041 | -0.005     0 | -1.7612  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 | -0.0358 |  0.002 -0.018  0.002 -0.036 |  0.010     0 | -0.4001  16 | "MMMMMbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 | -0.0183 |  0.006 -0.017  0.002 -0.018 |  0.043     0 | -0.4620  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0475 | -0.037 -0.047 -0.026 -0.044 | -0.005     0 | -0.2151  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.3556
-step  130/600  | DelayedBridge        Mh=2 W=1 | J=-0.4168 | phi#=-0.0248 | P_proj=-0.6824 | G=+0.037 eta=0.869 sp=0 |Y|=32 | |g|=2.248 | 85ms
-step  135/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1828 | phi#=-0.0179 | P_proj=-0.2191 | G=+0.034 eta=0.973 sp=0 |Y|=25 | |g|=0.205 | 503ms
-step  140/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2745 | phi#=-0.0186 | P_proj=-0.4915 | G=+0.045 eta=0.978 sp=0 |Y|=25 | |g|=0.954 | 80ms
-step  145/600  | DelayedBridge        Mh=2 W=1 | J=-0.1466 | phi#=+0.0077 | P_proj=-0.2901 | G=+0.048 eta=0.901 sp=0 |Y|=21 | |g|=0.629 | 71ms
-step  150/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2706 | phi#=-0.0450 | P_proj=-0.3121 | G=-0.004 eta=0.613 sp=0 |Y|=22 | |g|=0.114 | 468ms
+  => Moyenne post-hoc J = -0.3308
+step  130/600  | DelayedBridge        Mh=2 W=1 | J=-0.2471 | phi#=+0.0165 | P_proj=-0.7209 | G=+0.097 eta=0.500 sp=0 |Y|=32 | |g|=2.128 | 118ms
+step  135/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1727 | phi#=-0.0297 | P_proj=-0.3744 | G=+0.044 eta=1.000 sp=0 |Y|=25 | |g|=0.344 | 725ms
+step  140/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2595 | phi#=-0.0043 | P_proj=-0.6099 | G=+0.050 eta=0.909 sp=0 |Y|=25 | |g|=0.590 | 115ms
+step  145/600  | DelayedBridge        Mh=2 W=1 | J=-0.1397 | phi#=-0.0013 | P_proj=-0.3450 | G=+0.034 eta=0.912 sp=0 |Y|=21 | |g|=0.551 | 103ms
+step  150/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2161 | phi#=-0.0510 | P_proj=-0.3220 | G=-0.004 eta=0.518 sp=0 |Y|=22 | |g|=0.221 | 657ms
 
-[Évaluation post-hoc — étape 150 | temps cumulé 30.9s]
+[Évaluation post-hoc — étape 150 | temps cumulé 43.6s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.1185 |  0.277  0.209  0.242  0.118 |  0.310     0 | -0.4768  16 | "1011111111111111"
-  Eval_Bridge      |   6   2  1 | -0.0194 | -0.000 -0.011 -0.004 -0.019 |  0.001     0 | -0.6784  24 | "MNcMMNNdNNNMNNNMNNNMNMNN"
-  Eval_Balanced    |   3   2  1 | -0.0026 |  0.058  0.035  0.046 -0.003 |  0.080     0 | -0.5429  16 | "MbMbMbMbMbMbMbMb"
-  Eval_Noisy       |   4   2  1 | -0.0234 | -0.009 -0.023 -0.016 -0.007 |  0.064     0 | -0.4055  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0398 | -0.014 -0.023 -0.011 -0.040 |  0.011     0 | -0.0859  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
+  Eval_Pair        |   2   2  1 |  0.1117 |  0.225  0.170  0.193  0.112 |  0.270     0 | -0.4848  16 | "1011111111111111"
+  Eval_Bridge      |   6   2  1 | -0.0269 |  0.000 -0.010 -0.007 -0.027 |  0.002     0 | -1.4511  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.0134 |  0.075  0.057  0.059  0.013 |  0.087     0 | -0.3009  16 | "MMMMMbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 | -0.0244 | -0.004 -0.024 -0.009 -0.015 |  0.057     0 | -0.3875  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0355 | -0.014 -0.025 -0.016 -0.035 |  0.013     0 | -0.1996  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.1189
-  [save] Nouveau meilleur modèle (J=-0.1189) -> out/sharp.phis
-step  155/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1863 | phi#=+0.0213 | P_proj=-0.4974 | G=+0.114 eta=1.000 sp=0 |Y|=25 | |g|=0.441 | 88ms
-step  160/600  | DelayedBridge        Mh=3 W=1 | J=-0.4203 | phi#=-0.0239 | P_proj=-0.7359 | G=+0.043 eta=1.000 sp=0 |Y|=32 | |g|=0.362 | 115ms
-step  165/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2266 | phi#=-0.0376 | P_proj=-0.3400 | G=+0.047 eta=0.746 sp=0 |Y|=27 | |g|=0.847 | 496ms
-step  170/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4114 | phi#=-0.0363 | P_proj=-0.6186 | G=+0.001 eta=0.318 sp=0 |Y|=25 | |g|=0.369 | 85ms
-step  175/600  | DelayedBridge        Mh=3 W=1 | J=-0.0619 | phi#=+0.0770 | P_proj=-0.6752 | G=+0.250 eta=1.000 sp=0 |Y|=32 | |g|=2.009 | 86ms
+  => Moyenne post-hoc J = -0.1888
+  [save] Nouveau meilleur modèle (J=-0.1888) -> out/sharp.phis
+step  155/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1840 | phi#=+0.0191 | P_proj=-0.6475 | G=+0.121 eta=1.000 sp=0 |Y|=25 | |g|=0.298 | 126ms
+step  160/600  | DelayedBridge        Mh=3 W=1 | J=-0.3430 | phi#=-0.0311 | P_proj=-0.7093 | G=+0.043 eta=1.000 sp=0 |Y|=32 | |g|=0.433 | 167ms
+step  165/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1367 | phi#=-0.0232 | P_proj=-0.3312 | G=+0.052 eta=0.878 sp=0 |Y|=27 | |g|=0.584 | 691ms
+step  170/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3407 | phi#=-0.0362 | P_proj=-0.6127 | G=+0.002 eta=0.346 sp=0 |Y|=25 | |g|=0.448 | 122ms
+step  175/600  | DelayedBridge        Mh=3 W=1 | J=-0.0608 | phi#=+0.0697 | P_proj=-0.7863 | G=+0.263 eta=1.000 sp=0 |Y|=32 | |g|=1.907 | 126ms
 
-[Évaluation post-hoc — étape 175 | temps cumulé 36.4s]
+[Évaluation post-hoc — étape 175 | temps cumulé 51.3s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.0743 |  0.169  0.095  0.155  0.074 |  0.263     0 | -0.4152  16 | "1001001001001001"
-  Eval_Bridge      |   6   2  1 | -0.0263 | -0.004 -0.020 -0.005 -0.026 | -0.002     0 | -1.6206  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
-  Eval_Balanced    |   3   2  1 | -0.0403 |  0.001 -0.024  0.000 -0.040 |  0.012     0 | -0.6135  16 | "MMMMMMMMbMbMbMbM"
-  Eval_Noisy       |   4   2  1 | -0.0203 |  0.016 -0.020  0.014 -0.013 |  0.078     0 | -0.4457  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0580 | -0.049 -0.052 -0.034 -0.055 | -0.016     0 | -0.1429  32 | "101111111111111111111111..."
+  Eval_Pair        |   2   2  1 |  0.0958 |  0.274  0.200  0.258  0.096 |  0.363     0 | -0.4233  16 | "1001111111111111"
+  Eval_Bridge      |   6   2  1 | -0.0205 | -0.008 -0.021 -0.013 -0.013 | -0.001     0 | -1.5506  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 | -0.0216 |  0.022 -0.007  0.022 -0.022 |  0.041     0 | -0.3064  16 | "MMMMMbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 | -0.0084 |  0.029  0.003  0.023 -0.008 |  0.077     0 | -0.4247  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0215 | -0.006 -0.017 -0.003 -0.022 |  0.024     0 | -0.1828  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.2709
-step  180/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2954 | phi#=-0.0519 | P_proj=-0.3615 | G=-0.000 eta=0.830 sp=0 |Y|=30 | |g|=0.267 | 476ms
-step  185/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5181 | phi#=-0.0383 | P_proj=-0.8869 | G=+0.010 eta=0.875 sp=0 |Y|=25 | |g|=0.208 | 116ms
-step  190/600  | DelayedBridge        Mh=2 W=1 | J=+0.0327 | phi#=+0.0630 | P_proj=-0.5660 | G=+0.303 eta=1.000 sp=0 |Y|=25 | |g|=1.655 | 70ms
-step  195/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2023 | phi#=-0.0476 | P_proj=-0.2187 | G=+0.007 eta=0.738 sp=0 |Y|=24 | |g|=0.392 | 602ms
-step  200/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2988 | phi#=+0.0044 | P_proj=-0.7207 | G=+0.121 eta=0.336 sp=0 |Y|=25 | |g|=0.330 | 88ms
+  => Moyenne post-hoc J = -0.1833
+  [save] Nouveau meilleur modèle (J=-0.1833) -> out/sharp.phis
+step  180/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2184 | phi#=-0.0424 | P_proj=-0.3675 | G=+0.008 eta=1.000 sp=0 |Y|=30 | |g|=0.166 | 737ms
+step  185/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4498 | phi#=-0.0580 | P_proj=-0.7955 | G=+0.006 eta=1.000 sp=0 |Y|=25 | |g|=0.409 | 173ms
+step  190/600  | DelayedBridge        Mh=2 W=1 | J=-0.0890 | phi#=+0.0791 | P_proj=-0.9354 | G=+0.300 eta=1.000 sp=0 |Y|=25 | |g|=1.445 | 98ms
+step  195/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1772 | phi#=-0.0415 | P_proj=-0.2904 | G=+0.009 eta=0.751 sp=0 |Y|=24 | |g|=0.339 | 836ms
+step  200/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2068 | phi#=+0.0024 | P_proj=-0.6399 | G=+0.111 eta=0.386 sp=0 |Y|=25 | |g|=0.789 | 122ms
 
-[Évaluation post-hoc — étape 200 | temps cumulé 42.4s]
+[Évaluation post-hoc — étape 200 | temps cumulé 59.9s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.2287 |  0.491  0.397  0.483  0.229 |  0.547     0 | -1.5095  16 | "0010000100100100"
-  Eval_Bridge      |   6   2  1 | -0.0240 | -0.009 -0.024 -0.015 -0.011 | -0.000     0 | -1.5279  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
-  Eval_Balanced    |   3   2  1 |  0.0247 |  0.133  0.090  0.103  0.025 |  0.174     0 | -0.9874  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.0321 |  0.092  0.054  0.067  0.032 |  0.131     0 | -0.6921  21 | "MMMMMMMMMMMMMMMMMMMMM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0311 |  0.014 -0.004  0.005 -0.031 |  0.034     0 | -0.0983  32 | "011101110111011101110111..."
+  Eval_Pair        |   2   2  1 |  0.2400 |  0.477  0.392  0.470  0.240 |  0.547     0 | -1.1586  16 | "1001001001111111"
+  Eval_Bridge      |   6   2  1 | -0.0249 | -0.009 -0.025 -0.016 -0.011 |  0.002     0 | -1.5331  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.0377 |  0.157  0.110  0.123  0.038 |  0.192     0 | -0.2758  16 | "MMMMMbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 |  0.0273 |  0.077  0.045  0.058  0.027 |  0.139     0 | -0.4084  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0180 |  0.011 -0.006  0.001 -0.018 |  0.037     0 | -0.2134  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.2582
-step  205/600  | DelayedBridge        Mh=2 W=1 | J=-0.3420 | phi#=-0.0645 | P_proj=-0.5088 | G=+0.025 eta=0.854 sp=0 |Y|=18 | |g|=3.146 | 71ms
-step  210/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2968 | phi#=-0.0154 | P_proj=-0.6030 | G=+0.063 eta=1.000 sp=0 |Y|=30 | |g|=0.442 | 207ms
-step  215/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4175 | phi#=-0.0307 | P_proj=-0.6669 | G=+0.012 eta=0.783 sp=0 |Y|=25 | |g|=0.091 | 111ms
-step  220/600  | DelayedBridge        Mh=3 W=1 | J=-0.1132 | phi#=+0.0530 | P_proj=-0.6066 | G=+0.182 eta=0.965 sp=0 |Y|=32 | |g|=1.081 | 182ms
-step  225/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1591 | phi#=-0.0020 | P_proj=-0.2984 | G=+0.065 eta=1.000 sp=0 |Y|=23 | |g|=0.364 | 439ms
+  => Moyenne post-hoc J = -0.1232
+  [save] Nouveau meilleur modèle (J=-0.1232) -> out/sharp.phis
+step  205/600  | DelayedBridge        Mh=2 W=1 | J=-0.0807 | phi#=-0.0456 | P_proj=-0.2671 | G=+0.098 eta=0.958 sp=0 |Y|=18 | |g|=1.818 | 100ms
+step  210/600  | SharedHomonymic      Mh=3 W=1 | J=-0.0629 | phi#=+0.0000 | P_proj=-0.2754 | G=+0.075 eta=1.000 sp=0 |Y|=30 | |g|=1.990 | 282ms
+step  215/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3797 | phi#=-0.0361 | P_proj=-0.7111 | G=+0.012 eta=1.000 sp=0 |Y|=25 | |g|=0.193 | 154ms
+step  220/600  | DelayedBridge        Mh=3 W=1 | J=-0.1880 | phi#=+0.0406 | P_proj=-0.8060 | G=+0.174 eta=0.957 sp=0 |Y|=32 | |g|=1.182 | 165ms
+step  225/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1021 | phi#=-0.0147 | P_proj=-0.2906 | G=+0.058 eta=1.000 sp=0 |Y|=23 | |g|=1.223 | 620ms
 
-[Évaluation post-hoc — étape 225 | temps cumulé 47.0s]
+[Évaluation post-hoc — étape 225 | temps cumulé 66.4s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.3794 |  0.653  0.517  0.642  0.379 |  0.709     0 | -1.7541  16 | "1001001001001001"
-  Eval_Bridge      |   6   2  1 | -0.0450 | -0.020 -0.045 -0.035 -0.013 | -0.002     0 | -1.6204  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
-  Eval_Balanced    |   3   2  1 |  0.0868 |  0.263  0.256  0.256  0.087 |  0.371     0 | -0.3824  16 | "MMMMMMbMbMbMbMbM"
-  Eval_Noisy       |   4   2  1 |  0.0688 |  0.164  0.114  0.136  0.069 |  0.272     0 | -0.4103  21 | "MMbMbMbMbMbMbMbMbMbMb"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0036 |  0.023 -0.001  0.010 -0.002 |  0.073     0 | -0.2132  32 | "111111111111111111111111..."
+  Eval_Pair        |   2   2  1 |  0.3677 |  0.611  0.497  0.603  0.368 |  0.701     0 | -1.6052  16 | "1001001001001001"
+  Eval_Bridge      |   6   2  1 | -0.0402 | -0.014 -0.040 -0.025 -0.010 | -0.001     0 | -1.5885  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.0915 |  0.250  0.239  0.243  0.092 |  0.361     0 | -0.8094  16 | "MMMMMMMMMMMMMMMM"
+  Eval_Noisy       |   4   2  1 |  0.0881 |  0.163  0.110  0.124  0.088 |  0.245     0 | -0.4372  21 | "MMMMMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0132 |  0.017 -0.005  0.005 -0.013 |  0.068     0 | -0.2562  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.0560
-  [save] Nouveau meilleur modèle (J=-0.0560) -> out/sharp.phis
-step  230/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2695 | phi#=-0.0660 | P_proj=-0.4311 | G=+0.062 eta=0.587 sp=0 |Y|=25 | |g|=0.333 | 100ms
-step  235/600  | DelayedBridge        Mh=2 W=1 | J=-0.9706 | phi#=-0.4714 | P_proj=-0.4900 | G=-0.205 eta=0.500 sp=0 |Y|=28 | |g|=20.089 | 66ms
-step  240/600  | SharedHomonymic      Mh=3 W=1 | J=-0.3065 | phi#=-0.0384 | P_proj=-0.4363 | G=+0.020 eta=1.000 sp=0 |Y|=26 | |g|=0.239 | 467ms
-step  245/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.1874 | phi#=+0.0783 | P_proj=-0.4771 | G=+0.392 eta=0.761 sp=0 |Y|=25 | |g|=0.609 | 78ms
-step  250/600  | DelayedBridge        Mh=3 W=1 | J=-0.3636 | phi#=-0.0062 | P_proj=-0.9020 | G=+0.136 eta=1.000 sp=0 |Y|=25 | |g|=1.811 | 101ms
+  => Moyenne post-hoc J = -0.0957
+  [save] Nouveau meilleur modèle (J=-0.0957) -> out/sharp.phis
+step  230/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3799 | phi#=-0.0709 | P_proj=-0.7225 | G=+0.052 eta=0.261 sp=0 |Y|=25 | |g|=0.269 | 139ms
+step  235/600  | DelayedBridge        Mh=2 W=1 | J=-0.8485 | phi#=-0.3314 | P_proj=-0.8269 | G=-0.104 eta=0.500 sp=0 |Y|=28 | |g|=13.256 | 95ms
+step  240/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2301 | phi#=-0.0367 | P_proj=-0.4256 | G=+0.019 eta=0.909 sp=0 |Y|=26 | |g|=0.271 | 696ms
+step  245/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.2573 | phi#=+0.0745 | P_proj=-0.3885 | G=+0.377 eta=0.790 sp=0 |Y|=25 | |g|=1.066 | 113ms
+step  250/600  | DelayedBridge        Mh=3 W=1 | J=-0.2085 | phi#=+0.0332 | P_proj=-0.8945 | G=+0.206 eta=0.966 sp=0 |Y|=25 | |g|=2.160 | 143ms
 
-[Évaluation post-hoc — étape 250 | temps cumulé 52.2s]
+[Évaluation post-hoc — étape 250 | temps cumulé 73.8s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.3217 |  0.578  0.425  0.592  0.322 |  0.677     0 | -4.1551  16 | "1001010101010101"
-  Eval_Bridge      |   6   2  1 | -0.0531 | -0.011 -0.053 -0.018 -0.029 | -0.004     0 | -0.8662  24 | "NNdNdNNNdNdNdNdMNdaMNdaM"
-  Eval_Balanced    |   3   2  1 | -0.1110 | -0.087 -0.111 -0.079 -0.051 |  0.007     0 | -0.4712  16 | "MMbMbMbMbMbMbMbM"
-  Eval_Noisy       |   4   2  1 |  0.0262 |  0.122  0.033  0.106  0.026 |  0.269     0 | -0.5106  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 |  0.0043 |  0.040  0.020  0.004  0.017 |  0.076     0 | -0.1672  32 | "111rQrQrQrQrQrQrQrQrQrQr..."
+  Eval_Pair        |   2   2  1 |  0.4447 |  0.677  0.543  0.667  0.445 |  0.774     0 | -1.3837  16 | "1001001001001001"
+  Eval_Bridge      |   6   2  1 | -0.0685 | -0.023 -0.068 -0.037 -0.008 | -0.003     0 | -1.5929  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.1365 |  0.321  0.318  0.311  0.136 |  0.525     0 | -0.7222  16 | "MMMMMMMMMMMMMMMM"
+  Eval_Noisy       |   4   2  1 |  0.1207 |  0.229  0.162  0.184  0.121 |  0.398     0 | -0.6598  21 | "MMMMMMMMMMMMMMMMMMMMM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0032 |  0.027 -0.002  0.009 -0.002 |  0.123     0 | -0.3651  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.3746
-step  255/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2352 | phi#=-0.0415 | P_proj=-0.3197 | G=+0.021 eta=1.000 sp=0 |Y|=22 | |g|=0.405 | 575ms
-step  260/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5407 | phi#=-0.0275 | P_proj=-1.0202 | G=+0.059 eta=0.900 sp=0 |Y|=25 | |g|=0.996 | 93ms
-step  265/600  | DelayedBridge        Mh=2 W=1 | J=+0.4415 | phi#=+0.2463 | P_proj=-0.3721 | G=+0.426 eta=0.848 sp=0 |Y|=21 | |g|=1.041 | 45ms
-step  270/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1425 | phi#=-0.0012 | P_proj=-0.5004 | G=+0.160 eta=1.000 sp=0 |Y|=29 | |g|=0.383 | 213ms
-step  275/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3184 | phi#=-0.0234 | P_proj=-0.5806 | G=+0.049 eta=1.000 sp=0 |Y|=25 | |g|=0.950 | 106ms
+  => Moyenne post-hoc J = 0.0172
+  [save] Nouveau meilleur modèle (J=0.0172) -> out/sharp.phis
+step  255/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2110 | phi#=-0.0275 | P_proj=-0.4529 | G=+0.043 eta=1.000 sp=0 |Y|=22 | |g|=0.424 | 749ms
+step  260/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1540 | phi#=-0.0263 | P_proj=-0.3635 | G=+0.054 eta=1.000 sp=0 |Y|=25 | |g|=0.293 | 132ms
+step  265/600  | DelayedBridge        Mh=2 W=1 | J=+0.4326 | phi#=+0.2390 | P_proj=-0.5020 | G=+0.445 eta=0.993 sp=0 |Y|=21 | |g|=1.746 | 70ms
+step  270/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1734 | phi#=-0.0259 | P_proj=-0.5832 | G=+0.144 eta=0.968 sp=0 |Y|=29 | |g|=1.075 | 295ms
+step  275/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2801 | phi#=-0.0065 | P_proj=-0.6320 | G=+0.042 eta=1.000 sp=0 |Y|=25 | |g|=1.740 | 154ms
 
-[Évaluation post-hoc — étape 275 | temps cumulé 57.0s]
+[Évaluation post-hoc — étape 275 | temps cumulé 80.6s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6049 |  0.813  0.618  0.797  0.605 |  0.855     0 | -1.6370  16 | "1001001001001001"
-  Eval_Bridge      |   6   2  1 | -0.1150 | -0.051 -0.115 -0.082 -0.035 | -0.005     0 | -1.9421  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
-  Eval_Balanced    |   3   2  1 |  0.2099 |  0.435  0.434  0.422  0.210 |  0.651     0 | -0.5353  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.0448 |  0.154  0.084  0.128  0.045 |  0.422     0 | -0.8450  21 | "MMMMMMMMMMMMMMMMMMMMM"
-  Eval_TwoMod_Win  |  12   6  3 |  0.0079 |  0.044  0.008  0.023  0.014 |  0.133     0 | -0.4382  32 | "101010101010101010101010..."
+  Eval_Pair        |   2   2  1 |  0.4858 |  0.732  0.576  0.718  0.486 |  0.812     0 | -0.7315  16 | "0010000100001001"
+  Eval_Bridge      |   6   2  1 | -0.0872 | -0.038 -0.087 -0.063 -0.029 |  0.001     0 | -1.7033  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.1809 |  0.357  0.350  0.346  0.181 |  0.604     0 | -0.6463  16 | "MMMMMMMMMMMMMMMM"
+  Eval_Noisy       |   4   2  1 |  0.0382 |  0.125  0.061  0.110  0.038 |  0.386     0 | -0.9639  21 | "MMMMMMMMMMMMMMMMMMMMM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0235 |  0.017 -0.016 -0.002 -0.022 |  0.140     0 | -0.4618  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.0221
-  [save] Nouveau meilleur modèle (J=0.0221) -> out/sharp.phis
-step  280/600  | DelayedBridge        Mh=3 W=1 | J=+0.0848 | phi#=+0.0911 | P_proj=-0.8153 | G=+0.443 eta=0.885 sp=0 |Y|=24 | |g|=6.357 | 73ms
-step  285/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2950 | phi#=-0.0870 | P_proj=-0.3511 | G=+0.018 eta=1.000 sp=0 |Y|=32 | |g|=6.064 | 564ms
-step  290/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3692 | phi#=-0.0404 | P_proj=-0.6236 | G=+0.035 eta=0.547 sp=0 |Y|=25 | |g|=0.683 | 97ms
-step  295/600  | DelayedBridge        Mh=2 W=1 | J=-0.0469 | phi#=+0.1082 | P_proj=-0.8891 | G=+0.330 eta=0.899 sp=0 |Y|=32 | |g|=1.258 | 103ms
-step  300/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1469 | phi#=-0.0406 | P_proj=-0.4390 | G=+0.175 eta=1.000 sp=0 |Y|=26 | |g|=0.593 | 576ms
+  => Moyenne post-hoc J = 0.0569
+  [save] Nouveau meilleur modèle (J=0.0569) -> out/sharp.phis
+step  280/600  | DelayedBridge        Mh=3 W=1 | J=+0.0638 | phi#=+0.0639 | P_proj=-0.8671 | G=+0.433 eta=0.747 sp=0 |Y|=24 | |g|=0.816 | 105ms
+step  285/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2029 | phi#=-0.0484 | P_proj=-0.4256 | G=+0.058 eta=1.000 sp=0 |Y|=32 | |g|=1.095 | 905ms
+step  290/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2853 | phi#=-0.0376 | P_proj=-0.5870 | G=+0.046 eta=0.558 sp=0 |Y|=25 | |g|=0.419 | 139ms
+step  295/600  | DelayedBridge        Mh=2 W=1 | J=+0.0634 | phi#=+0.1189 | P_proj=-0.7790 | G=+0.334 eta=0.945 sp=0 |Y|=32 | |g|=0.992 | 153ms
+step  300/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1184 | phi#=-0.0413 | P_proj=-0.5043 | G=+0.175 eta=0.995 sp=0 |Y|=26 | |g|=0.607 | 835ms
 
-[Évaluation post-hoc — étape 300 | temps cumulé 63.1s]
+[Évaluation post-hoc — étape 300 | temps cumulé 89.6s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6290 |  0.831  0.629  0.818  0.652 |  0.873     0 | -1.1450  16 | "1001001001001001"
-  Eval_Bridge      |   6   2  1 | -0.1242 | -0.041 -0.124 -0.065 -0.022 | -0.009     0 | -0.5939  24 | "MNdaMNdaMNdaMNdaMNdaMNda"
-  Eval_Balanced    |   3   2  1 |  0.3310 |  0.595  0.509  0.578  0.331 |  0.728     0 | -0.6133  16 | "MMMMMMMMMMbMbMbM"
-  Eval_Noisy       |   4   2  1 |  0.1167 |  0.237  0.178  0.200  0.117 |  0.530     0 | -0.5126  21 | "MMbMbMbMbMbMbMbMbMbMb"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0164 |  0.024 -0.009 -0.007  0.009 |  0.136     0 | -0.1475  32 | "rrrrQrQrQrQrQrQrQrQrQrQr..."
+  Eval_Pair        |   2   2  1 |  0.5856 |  0.806  0.617  0.789  0.586 |  0.850     0 | -0.9176  16 | "1001001001001001"
+  Eval_Bridge      |   6   2  1 | -0.0991 | -0.043 -0.099 -0.082 -0.038 |  0.020     0 | -0.6736  24 | "NdNNdNdMNdNdMNdaMNdaMNda"
+  Eval_Balanced    |   3   2  1 |  0.1800 |  0.354  0.337  0.343  0.180 |  0.658     0 | -0.6005  16 | "MMMMMMbMbMbMbMbM"
+  Eval_Noisy       |   4   2  1 | -0.0033 |  0.074 -0.003  0.068  0.020 |  0.372     0 | -0.5715  21 | "MMbMbMbMbMbMbMbMbMbMb"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0156 |  0.031 -0.016  0.016  0.005 |  0.146     0 | -0.1059  32 | "11rrrQrQrQrQrQrQrQrQrQrQ..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.3378
-  [save] Nouveau meilleur modèle (J=0.3378) -> out/sharp.phis
-step  305/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.2226 | phi#=+0.1792 | P_proj=-0.6918 | G=+0.447 eta=0.982 sp=0 |Y|=25 | |g|=4.336 | 81ms
-step  310/600  | DelayedBridge        Mh=2 W=1 | J=-0.1259 | phi#=+0.0881 | P_proj=-0.8314 | G=+0.240 eta=0.990 sp=0 |Y|=25 | |g|=0.394 | 97ms
-step  315/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1071 | phi#=-0.0028 | P_proj=-0.4471 | G=+0.161 eta=0.889 sp=0 |Y|=22 | |g|=0.581 | 495ms
-step  320/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4786 | phi#=-0.0751 | P_proj=-0.7693 | G=+0.029 eta=1.000 sp=0 |Y|=25 | |g|=2.074 | 118ms
-step  325/600  | DelayedBridge        Mh=3 W=1 | J=+0.4237 | phi#=+0.3086 | P_proj=-0.5948 | G=+0.451 eta=0.998 sp=0 |Y|=25 | |g|=0.392 | 91ms
+  => Moyenne post-hoc J = 0.2520
+  [save] Nouveau meilleur modèle (J=0.2520) -> out/sharp.phis
+step  305/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.3107 | phi#=+0.1396 | P_proj=-0.5958 | G=+0.469 eta=0.961 sp=0 |Y|=25 | |g|=7.807 | 113ms
+step  310/600  | DelayedBridge        Mh=2 W=1 | J=+0.1450 | phi#=+0.0544 | P_proj=-0.3091 | G=+0.245 eta=0.895 sp=0 |Y|=25 | |g|=5.816 | 138ms
+step  315/600  | SharedHomonymic      Mh=3 W=2 | J=-0.0606 | phi#=-0.0110 | P_proj=-0.2827 | G=+0.092 eta=0.902 sp=0 |Y|=22 | |g|=1.204 | 861ms
+step  320/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2243 | phi#=-0.0638 | P_proj=-0.3199 | G=-0.001 eta=0.761 sp=0 |Y|=25 | |g|=9.633 | 166ms
+step  325/600  | DelayedBridge        Mh=3 W=1 | J=+0.3888 | phi#=+0.2703 | P_proj=-0.6232 | G=+0.430 eta=0.993 sp=0 |Y|=25 | |g|=1.690 | 130ms
 
-[Évaluation post-hoc — étape 325 | temps cumulé 68.3s]
+[Évaluation post-hoc — étape 325 | temps cumulé 97.4s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6233 |  0.827  0.623  0.812  0.632 |  0.883     0 | -1.4547  16 | "1000010010010010"
-  Eval_Bridge      |   6   2  1 | -0.1294 | -0.040 -0.129 -0.069 -0.035 |  0.011     0 | -1.4182  24 | "bMNdNdbMNdNdNdNdNdNdNdNd"
-  Eval_Balanced    |   3   2  1 |  0.2064 |  0.397  0.390  0.385  0.206 |  0.761     0 | -0.6903  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.0462 |  0.135  0.066  0.117  0.046 |  0.448     0 | -0.7526  21 | "MMMMMMMMMMMMMMMMMMMMM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.1113 | -0.002 -0.068 -0.027 -0.111 |  0.118     0 | -0.3376  32 | "111111111111111111111111..."
+  Eval_Pair        |   2   2  1 |  0.5654 |  0.767  0.592  0.755  0.565 |  0.852     0 | -1.1122  16 | "0010010010010010"
+  Eval_Bridge      |   6   2  1 | -0.1093 | -0.033 -0.109 -0.047 -0.016 | -0.013     0 | -1.4601  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.3819 |  0.626  0.541  0.607  0.382 |  0.747     0 | -1.0798  16 | "MMMMMMMMMMMMMbMM"
+  Eval_Noisy       |   4   2  1 |  0.2473 |  0.381  0.308  0.337  0.247 |  0.590     0 | -0.4998  21 | "MMMMMMMMMMMMMMMMMMMMM"
+  Eval_TwoMod_Win  |  12   6  3 |  0.0040 |  0.044  0.009  0.019  0.007 |  0.199     0 | -0.5649  32 | "111011111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.1060
-step  330/600  | SharedHomonymic      Mh=3 W=2 | J=-0.0239 | phi#=-0.0419 | P_proj=-0.1975 | G=+0.152 eta=0.964 sp=0 |Y|=32 | |g|=3.389 | 538ms
-step  335/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2890 | phi#=-0.0558 | P_proj=-0.6595 | G=+0.157 eta=0.727 sp=0 |Y|=25 | |g|=1.206 | 85ms
-step  340/600  | DelayedBridge        Mh=2 W=1 | J=-0.0103 | phi#=+0.0226 | P_proj=-0.7397 | G=+0.374 eta=0.818 sp=0 |Y|=32 | |g|=3.599 | 89ms
-step  345/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2902 | phi#=-0.1368 | P_proj=-0.1341 | G=-0.041 eta=0.858 sp=0 |Y|=27 | |g|=2.017 | 672ms
-step  350/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1923 | phi#=-0.0439 | P_proj=-0.3364 | G=+0.055 eta=0.449 sp=0 |Y|=25 | |g|=7.927 | 106ms
+  => Moyenne post-hoc J = 0.2211
+step  330/600  | SharedHomonymic      Mh=3 W=2 | J=-0.0389 | phi#=-0.0195 | P_proj=-0.3735 | G=+0.167 eta=0.973 sp=0 |Y|=32 | |g|=2.022 | 758ms
+step  335/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.0668 | phi#=+0.0038 | P_proj=-0.6150 | G=+0.237 eta=1.000 sp=0 |Y|=25 | |g|=1.317 | 115ms
+step  340/600  | DelayedBridge        Mh=2 W=1 | J=-0.0595 | phi#=-0.0303 | P_proj=-0.6737 | G=+0.308 eta=0.874 sp=0 |Y|=32 | |g|=1.612 | 128ms
+step  345/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2322 | phi#=-0.0719 | P_proj=-0.3166 | G=-0.002 eta=0.947 sp=0 |Y|=27 | |g|=1.147 | 969ms
+step  350/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.0305 | phi#=-0.0064 | P_proj=-0.4098 | G=+0.181 eta=0.741 sp=0 |Y|=25 | |g|=0.761 | 158ms
 
-[Évaluation post-hoc — étape 350 | temps cumulé 73.9s]
+[Évaluation post-hoc — étape 350 | temps cumulé 105.0s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 | -0.6036 | -0.604 -0.588 -0.593 -0.508 | -0.246     0 | -0.0344  16 | "1111111111111111"
-  Eval_Bridge      |   6   2  1 | -0.0770 | -0.035 -0.077 -0.028 -0.043 | -0.004     0 | -0.2388  24 | "NNdMNcbMNdaMNdaMNdaMNdaM"
-  Eval_Balanced    |   3   2  1 | -1.5968 | -1.597 -1.366 -1.429 -1.032 | -1.169     0 | -0.8606  16 | "bMbMbMbMbMbMbMbM"
-  Eval_Noisy       |   4   2  1 | -0.0200 |  0.098  0.035  0.078 -0.020 |  0.382     0 | -0.3850  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0251 | -0.003 -0.021 -0.024 -0.021 |  0.034     0 | -0.2656  32 | "000001111110101010101010..."
+  Eval_Pair        |   2   2  1 |  0.6124 |  0.813  0.612  0.799  0.634 |  0.874     0 | -1.4360  16 | "1001001001001001"
+  Eval_Bridge      |   6   2  1 | -0.1224 | -0.034 -0.122 -0.051 -0.017 | -0.007     0 | -1.5842  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.4258 |  0.663  0.570  0.643  0.426 |  0.784     0 | -0.9312  16 | "MMMMMMMMMMMMMbMM"
+  Eval_Noisy       |   4   2  1 |  0.2738 |  0.381  0.314  0.342  0.274 |  0.620     0 | -0.6666  21 | "MMMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  2 |  0.0063 |  0.045  0.006  0.028  0.028 |  0.207     0 | -0.4256  32 | "111r11111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.8434
-step  355/600  | DelayedBridge        Mh=2 W=1 | J=-0.1477 | phi#=-0.0325 | P_proj=-0.5416 | G=+0.191 eta=0.762 sp=0 |Y|=30 | |g|=2.757 | 84ms
-step  360/600  | SharedHomonymic      Mh=3 W=1 | J=+0.0392 | phi#=+0.0089 | P_proj=-0.2418 | G=+0.184 eta=0.889 sp=0 |Y|=29 | |g|=0.856 | 219ms
-step  365/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.0435 | phi#=-0.0008 | P_proj=-0.4054 | G=+0.279 eta=0.896 sp=0 |Y|=25 | |g|=2.907 | 96ms
-step  370/600  | DelayedBridge        Mh=2 W=1 | J=-0.1606 | phi#=-0.0218 | P_proj=-0.7048 | G=+0.246 eta=1.000 sp=0 |Y|=25 | |g|=1.349 | 97ms
-step  375/600  | SharedHomonymic      Mh=3 W=2 | J=-0.0577 | phi#=-0.0839 | P_proj=-0.1880 | G=+0.156 eta=0.822 sp=0 |Y|=23 | |g|=5.106 | 486ms
+  => Moyenne post-hoc J = 0.2303
+step  355/600  | DelayedBridge        Mh=2 W=1 | J=-0.4960 | phi#=-0.0310 | P_proj=-0.9397 | G=+0.005 eta=0.597 sp=0 |Y|=30 | |g|=0.460 | 129ms
+step  360/600  | SharedHomonymic      Mh=3 W=1 | J=-0.0582 | phi#=+0.0018 | P_proj=-0.4756 | G=+0.178 eta=1.000 sp=0 |Y|=29 | |g|=0.382 | 301ms
+step  365/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.0154 | phi#=+0.0123 | P_proj=-0.5977 | G=+0.302 eta=0.874 sp=0 |Y|=25 | |g|=2.769 | 141ms
+step  370/600  | DelayedBridge        Mh=2 W=1 | J=-0.2631 | phi#=+0.0240 | P_proj=-1.0915 | G=+0.259 eta=0.948 sp=0 |Y|=25 | |g|=1.408 | 142ms
+step  375/600  | SharedHomonymic      Mh=3 W=2 | J=+0.0190 | phi#=-0.0198 | P_proj=-0.2959 | G=+0.187 eta=0.911 sp=0 |Y|=23 | |g|=2.163 | 748ms
 
-[Évaluation post-hoc — étape 375 | temps cumulé 79.4s]
+[Évaluation post-hoc — étape 375 | temps cumulé 112.8s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6363 |  0.846  0.636  0.842  0.701 |  0.891     0 | -1.1844  16 | "0010000110010010"
-  Eval_Bridge      |   6   2  1 | -0.1636 | -0.043 -0.164 -0.064 -0.029 | -0.005     0 | -1.3020  24 | "bMNdNdbMNdNdbMNdbMNdbMNd"
-  Eval_Balanced    |   3   2  1 |  0.2587 |  0.457  0.442  0.443  0.259 |  0.824     0 | -0.6446  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.1468 |  0.263  0.182  0.234  0.147 |  0.592     0 | -0.5752  21 | "MMMMMMMMMMMMMMMMMMMMM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0607 |  0.005 -0.061 -0.018 -0.037 |  0.160     0 | -0.3012  32 | "111111111111111111111111..."
+  Eval_Pair        |   2   2  1 |  0.6020 |  0.789  0.606  0.778  0.602 |  0.885     0 | -1.3640  16 | "1001001001001001"
+  Eval_Bridge      |   6   2  1 | -0.1334 | -0.011 -0.133 -0.017 -0.007 | -0.002     0 | -1.8203  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.2721 |  0.496  0.485  0.480  0.272 |  0.815     0 | -0.7846  16 | "MMMMMMMMMMMMMMMM"
+  Eval_Noisy       |   4   2  1 |  0.2148 |  0.326  0.251  0.279  0.215 |  0.606     0 | -0.5012  21 | "MMMbMMMbMMMMMMMMMMMMM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0501 | -0.003 -0.050 -0.020 -0.009 |  0.154     0 | -0.3465  32 | "11r111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.2550
-step  380/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1392 | phi#=-0.0014 | P_proj=-0.8794 | G=+0.338 eta=0.854 sp=0 |Y|=25 | |g|=1.275 | 97ms
-step  385/600  | DelayedBridge        Mh=2 W=1 | J=-0.1205 | phi#=+0.2729 | P_proj=-1.6327 | G=+0.456 eta=0.856 sp=0 |Y|=24 | |g|=3.436 | 63ms
-step  390/600  | SharedHomonymic      Mh=3 W=1 | J=+0.2081 | phi#=+0.0741 | P_proj=-0.2916 | G=+0.319 eta=0.949 sp=0 |Y|=27 | |g|=0.998 | 147ms
-step  395/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5194 | phi#=-0.0865 | P_proj=-0.9185 | G=+0.065 eta=0.591 sp=0 |Y|=25 | |g|=1.153 | 95ms
-step  400/600  | DelayedBridge        Mh=3 W=1 | J=-0.8064 | phi#=-0.0723 | P_proj=-2.1733 | G=+0.383 eta=0.525 sp=0 |Y|=18 | |g|=4.216 | 67ms
+  => Moyenne post-hoc J = 0.1911
+step  380/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.0476 | phi#=+0.0327 | P_proj=-0.8676 | G=+0.354 eta=0.777 sp=0 |Y|=25 | |g|=3.666 | 139ms
+step  385/600  | DelayedBridge        Mh=2 W=1 | J=-0.1246 | phi#=+0.0498 | P_proj=-1.1794 | G=+0.415 eta=0.813 sp=0 |Y|=24 | |g|=8.572 | 92ms
+step  390/600  | SharedHomonymic      Mh=3 W=1 | J=+0.0595 | phi#=+0.0871 | P_proj=-0.5703 | G=+0.258 eta=0.944 sp=0 |Y|=27 | |g|=2.336 | 209ms
+step  395/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2517 | phi#=-0.0717 | P_proj=-0.5001 | G=+0.070 eta=0.368 sp=0 |Y|=25 | |g|=2.246 | 138ms
+step  400/600  | DelayedBridge        Mh=3 W=1 | J=+0.1713 | phi#=+0.0017 | P_proj=-0.2046 | G=+0.272 eta=0.481 sp=0 |Y|=18 | |g|=3.449 | 97ms
 
-[Évaluation post-hoc — étape 400 | temps cumulé 84.2s]
+[Évaluation post-hoc — étape 400 | temps cumulé 119.6s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6404 |  0.850  0.640  0.855  0.740 |  0.899     0 | -4.7471  16 | "1010101010101010"
-  Eval_Bridge      |   6   2  1 | -0.1623 | -0.042 -0.162 -0.064 -0.029 | -0.006     0 | -0.7099  24 | "NddNdNdaMNdaMNdaMNdaMNda"
-  Eval_Balanced    |   3   2  1 |  0.4714 |  0.701  0.574  0.677  0.471 |  0.867     0 | -0.2407  16 | "bMMMbMMMbMMMbMMM"
-  Eval_Noisy       |   4   2  1 |  0.2513 |  0.387  0.309  0.350  0.251 |  0.627     0 | -0.6183  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0217 |  0.015 -0.022  0.007  0.005 |  0.113     0 | -0.0188  32 | "QrQrQrQrQrQrQrQrQrQrQrQr..."
+  Eval_Pair        |   2   2  1 |  0.6561 |  0.868  0.656  0.877  0.803 |  0.907     0 | -6.0633  16 | "0011001010101010"
+  Eval_Bridge      |   6   2  1 | -0.0149 |  0.000 -0.015  0.000 -0.010 |  0.001     0 | -0.3021  24 | "NcbMNdaMNdaMNdaMNdaMNdaM"
+  Eval_Balanced    |   3   2  1 | -0.1125 | -0.047 -0.113 -0.040 -0.046 |  0.259     0 | -1.2613  16 | "bMMbMbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 |  0.0545 |  0.128  0.059  0.131  0.055 |  0.446     0 | -0.6479  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0703 | -0.050 -0.063 -0.058 -0.070 |  0.023     0 | -0.0974  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.1022
-step  405/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1796 | phi#=-0.0888 | P_proj=-0.1861 | G=+0.040 eta=1.000 sp=0 |Y|=23 | |g|=2.537 | 583ms
-step  410/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2902 | phi#=-0.0778 | P_proj=-0.5249 | G=+0.079 eta=0.748 sp=0 |Y|=25 | |g|=0.918 | 97ms
-step  415/600  | DelayedBridge        Mh=3 W=1 | J=+0.6266 | phi#=+0.3938 | P_proj=-0.8249 | G=+0.674 eta=0.929 sp=0 |Y|=15 | |g|=5.446 | 61ms
-step  420/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1533 | phi#=+0.0136 | P_proj=-0.6325 | G=+0.184 eta=1.000 sp=0 |Y|=32 | |g|=2.658 | 289ms
-step  425/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4141 | phi#=-0.0227 | P_proj=-0.9459 | G=+0.112 eta=0.954 sp=0 |Y|=25 | |g|=3.034 | 104ms
+  => Moyenne post-hoc J = -0.4073
+step  405/600  | SharedHomonymic      Mh=3 W=2 | J=+0.0089 | phi#=-0.0260 | P_proj=-0.1292 | G=+0.099 eta=0.865 sp=0 |Y|=23 | |g|=2.681 | 745ms
+step  410/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1865 | phi#=-0.0490 | P_proj=-0.4780 | G=+0.101 eta=0.614 sp=0 |Y|=25 | |g|=0.677 | 136ms
+step  415/600  | DelayedBridge        Mh=3 W=1 | J=-0.7444 | phi#=-0.3079 | P_proj=-0.8143 | G=-0.029 eta=0.942 sp=0 |Y|=15 | |g|=26.127 | 84ms
+step  420/600  | SharedHomonymic      Mh=3 W=1 | J=+0.0209 | phi#=+0.0208 | P_proj=-0.3763 | G=+0.188 eta=1.000 sp=0 |Y|=32 | |g|=0.810 | 336ms
+step  425/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5432 | phi#=-0.0659 | P_proj=-0.9704 | G=+0.008 eta=0.961 sp=0 |Y|=25 | |g|=2.230 | 146ms
 
-[Évaluation post-hoc — étape 425 | temps cumulé 90.1s]
+[Évaluation post-hoc — étape 425 | temps cumulé 127.5s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6324 |  0.841  0.632  0.831  0.676 |  0.886     0 | -1.3837  16 | "1001001001001001"
-  Eval_Bridge      |   6   2  1 | -0.1527 | -0.030 -0.153 -0.044 -0.025 | -0.004     0 | -2.0929  24 | "bMNdNNdNdNdNdNdNdNdNdNdN"
-  Eval_Balanced    |   3   2  1 |  0.4401 |  0.698  0.565  0.674  0.440 |  0.844     0 | -0.4759  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.2616 |  0.350  0.274  0.319  0.262 |  0.649     0 | -0.7145  21 | "MMMbMMMbMMbMMbMMbMMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0420 | -0.001 -0.042 -0.017 -0.007 |  0.158     0 | -0.2818  32 | "10r10rrrrrrrrrrrrrrrrrrr..."
+  Eval_Pair        |   2   2  1 |  0.6398 |  0.845  0.640  0.838  0.702 |  0.882     0 | -1.0307  16 | "0010010010010010"
+  Eval_Bridge      |   6   2  1 | -0.1253 | -0.017 -0.125 -0.026 -0.015 | -0.001     0 | -1.9030  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.2709 |  0.376  0.374  0.365  0.271 |  0.797     0 | -0.4315  16 | "MMMMMMMMMMMMMMMM"
+  Eval_Noisy       |   4   2  1 |  0.2282 |  0.336  0.255  0.296  0.228 |  0.635     0 | -0.3314  21 | "aMbaMaMaMaMaMaMaMaMaM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0072 |  0.042 -0.007  0.025  0.016 |  0.195     0 | -0.5145  32 | "10r101010101010101010101..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.2395
-step  430/600  | DelayedBridge        Mh=2 W=1 | J=-0.1656 | phi#=+0.2220 | P_proj=-1.5002 | G=+0.392 eta=1.000 sp=0 |Y|=25 | |g|=8.409 | 73ms
-step  435/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2534 | phi#=-0.0686 | P_proj=-0.3309 | G=+0.013 eta=0.924 sp=0 |Y|=32 | |g|=2.030 | 536ms
-step  440/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6500 | phi#=-0.0853 | P_proj=-1.0717 | G=-0.004 eta=0.615 sp=0 |Y|=25 | |g|=0.629 | 105ms
-step  445/600  | DelayedBridge        Mh=2 W=1 | J=+0.1061 | phi#=+0.1125 | P_proj=-0.6022 | G=+0.320 eta=0.804 sp=0 |Y|=21 | |g|=2.843 | 62ms
-step  450/600  | SharedHomonymic      Mh=3 W=2 | J=-0.0936 | phi#=-0.0087 | P_proj=-0.4793 | G=+0.181 eta=1.000 sp=0 |Y|=26 | |g|=2.523 | 492ms
+  => Moyenne post-hoc J = 0.2817
+  [save] Nouveau meilleur modèle (J=0.2817) -> out/sharp.phis
+step  430/600  | DelayedBridge        Mh=2 W=1 | J=-0.0468 | phi#=+0.2630 | P_proj=-1.4574 | G=+0.419 eta=1.000 sp=0 |Y|=25 | |g|=1.260 | 99ms
+step  435/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1493 | phi#=-0.0357 | P_proj=-0.4128 | G=+0.093 eta=0.922 sp=0 |Y|=32 | |g|=0.781 | 681ms
+step  440/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3692 | phi#=-0.0400 | P_proj=-0.6929 | G=+0.017 eta=0.832 sp=0 |Y|=25 | |g|=0.741 | 147ms
+step  445/600  | DelayedBridge        Mh=2 W=1 | J=+0.3843 | phi#=+0.1882 | P_proj=-0.6292 | G=+0.511 eta=0.712 sp=0 |Y|=21 | |g|=3.662 | 88ms
+step  450/600  | SharedHomonymic      Mh=3 W=2 | J=+0.0063 | phi#=+0.0067 | P_proj=-0.4222 | G=+0.211 eta=1.000 sp=0 |Y|=26 | |g|=0.495 | 888ms
 
-[Évaluation post-hoc — étape 450 | temps cumulé 95.8s]
+[Évaluation post-hoc — étape 450 | temps cumulé 135.9s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6388 |  0.845  0.639  0.847  0.714 |  0.887     0 | -1.1601  16 | "1001001001001001"
-  Eval_Bridge      |   6   2  1 | -0.1392 | -0.036 -0.139 -0.053 -0.038 | -0.005     0 | -2.0673  24 | "MNdNdNdNdNdNdNdNdNdNdNdN"
-  Eval_Balanced    |   3   2  1 |  0.3991 |  0.656  0.549  0.634  0.399 |  0.829     0 | -0.4506  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.2541 |  0.326  0.285  0.294  0.254 |  0.636     0 | -0.5243  21 | "MMMMMMMMMMMMMMMMMMMMM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0424 |  0.003 -0.037 -0.022 -0.025 |  0.166     0 | -0.4073  32 | "101010101010101010101010..."
+  Eval_Pair        |   2   2  1 |  0.6536 |  0.858  0.654  0.857  0.749 |  0.897     0 | -1.2348  16 | "0000100001000010"
+  Eval_Bridge      |   6   2  1 | -0.1336 | -0.022 -0.134 -0.032 -0.022 | -0.001     0 | -1.8899  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.2877 |  0.528  0.527  0.512  0.288 |  0.834     0 | -0.3360  16 | "MMMMMMMMMMMMMMMM"
+  Eval_Noisy       |   4   2  1 |  0.1945 |  0.292  0.215  0.259  0.195 |  0.635     0 | -0.4473  21 | "aMaMaMaMaMaMaMaMaMaMa"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0043 |  0.048 -0.004  0.026  0.022 |  0.217     0 | -0.4511  32 | "10r101010101010101010101..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.2636
-step  455/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4108 | phi#=-0.0293 | P_proj=-0.9035 | G=+0.102 eta=0.923 sp=0 |Y|=25 | |g|=0.521 | 115ms
-step  460/600  | DelayedBridge        Mh=3 W=1 | J=+0.4633 | phi#=+0.2936 | P_proj=-0.5105 | G=+0.449 eta=0.991 sp=0 |Y|=24 | |g|=0.630 | 80ms
-step  465/600  | SharedHomonymic      Mh=3 W=1 | J=-0.0505 | phi#=+0.0348 | P_proj=-0.5062 | G=+0.195 eta=1.000 sp=0 |Y|=27 | |g|=1.013 | 479ms
-step  470/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3110 | phi#=-0.0297 | P_proj=-0.6841 | G=+0.082 eta=0.913 sp=0 |Y|=25 | |g|=0.993 | 124ms
-step  475/600  | DelayedBridge        Mh=2 W=1 | J=+0.3694 | phi#=+0.2456 | P_proj=-0.6363 | G=+0.464 eta=0.849 sp=0 |Y|=20 | |g|=4.710 | 53ms
+  => Moyenne post-hoc J = 0.2801
+step  455/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3319 | phi#=-0.0598 | P_proj=-0.6988 | G=+0.077 eta=0.500 sp=0 |Y|=25 | |g|=4.998 | 156ms
+step  460/600  | DelayedBridge        Mh=3 W=1 | J=+0.5027 | phi#=+0.2984 | P_proj=-0.4905 | G=+0.450 eta=0.991 sp=0 |Y|=24 | |g|=3.735 | 108ms
+step  465/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1090 | phi#=-0.0102 | P_proj=-0.3035 | G=+0.053 eta=0.964 sp=0 |Y|=27 | |g|=1.679 | 688ms
+step  470/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1597 | phi#=-0.0304 | P_proj=-0.3889 | G=+0.065 eta=1.000 sp=0 |Y|=25 | |g|=1.299 | 172ms
+step  475/600  | DelayedBridge        Mh=2 W=1 | J=+0.3321 | phi#=+0.2806 | P_proj=-0.7736 | G=+0.438 eta=0.870 sp=0 |Y|=20 | |g|=0.674 | 75ms
 
-[Évaluation post-hoc — étape 475 | temps cumulé 101.1s]
+[Évaluation post-hoc — étape 475 | temps cumulé 142.9s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6433 |  0.851  0.643  0.855  0.732 |  0.892     0 | -3.0578  16 | "0010010101010101"
-  Eval_Bridge      |   6   2  1 | -0.1279 | -0.030 -0.128 -0.047 -0.022 | -0.004     0 | -1.4417  24 | "NdNNdNdNNdNdNdNNdNdNdNNd"
-  Eval_Balanced    |   3   2  1 |  0.3872 |  0.654  0.545  0.632  0.387 |  0.848     0 | -0.4404  16 | "MMMMMMMMMMMMMMbM"
-  Eval_Noisy       |   4   2  1 |  0.2948 |  0.372  0.306  0.331  0.295 |  0.632     0 | -0.5615  21 | "MMbMbMbMbMbMbMbMbMbMb"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0342 | -0.005 -0.034 -0.027 -0.009 |  0.113     0 | -0.3641  32 | "101010101010101010101010..."
+  Eval_Pair        |   2   2  1 |  0.6524 |  0.862  0.652  0.869  0.770 |  0.899     0 | -5.6502  16 | "1010101010101010"
+  Eval_Bridge      |   6   2  1 | -0.1024 | -0.013 -0.102 -0.018 -0.020 | -0.010     0 | -0.5045  24 | "NNdaMNdaMNdaMNdaMNdaMNda"
+  Eval_Balanced    |   3   2  1 |  0.4249 |  0.670  0.562  0.647  0.425 |  0.821     0 | -0.8286  16 | "bMbMbMbMbMbMbMbM"
+  Eval_Noisy       |   4   2  1 |  0.2795 |  0.461  0.332  0.392  0.279 |  0.630     0 | -0.6818  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0320 | -0.012 -0.031 -0.029 -0.030 |  0.073     0 | -0.1507  32 | "011011111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.1423
-step  480/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1440 | phi#=+0.0479 | P_proj=-0.8882 | G=+0.272 eta=0.927 sp=0 |Y|=18 | |g|=1.595 | 193ms
-step  485/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.0380 | phi#=-0.0101 | P_proj=-0.5050 | G=+0.329 eta=0.969 sp=0 |Y|=25 | |g|=1.385 | 83ms
-step  490/600  | DelayedBridge        Mh=2 W=1 | J=+0.5694 | phi#=+0.2141 | P_proj=-0.3019 | G=+0.528 eta=0.924 sp=0 |Y|=24 | |g|=1.192 | 85ms
-step  495/600  | SharedHomonymic      Mh=3 W=2 | J=+0.0155 | phi#=+0.0288 | P_proj=-0.4233 | G=+0.219 eta=0.975 sp=0 |Y|=27 | |g|=2.347 | 513ms
-step  500/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2706 | phi#=-0.0175 | P_proj=-0.5620 | G=+0.053 eta=0.500 sp=0 |Y|=25 | |g|=0.644 | 108ms
+  => Moyenne post-hoc J = -0.0546
+step  480/600  | SharedHomonymic      Mh=3 W=1 | J=+0.0829 | phi#=-0.0063 | P_proj=-0.3044 | G=+0.241 eta=0.917 sp=0 |Y|=18 | |g|=2.555 | 271ms
+step  485/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3352 | phi#=-0.1152 | P_proj=-0.5243 | G=+0.042 eta=0.429 sp=0 |Y|=25 | |g|=1.492 | 119ms
+step  490/600  | DelayedBridge        Mh=2 W=1 | J=+0.4729 | phi#=+0.2332 | P_proj=-0.5540 | G=+0.517 eta=0.908 sp=0 |Y|=24 | |g|=2.306 | 120ms
+step  495/600  | SharedHomonymic      Mh=3 W=2 | J=-0.0977 | phi#=-0.0222 | P_proj=-0.3669 | G=+0.108 eta=1.000 sp=0 |Y|=27 | |g|=2.508 | 818ms
+step  500/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2114 | phi#=-0.0232 | P_proj=-0.4720 | G=+0.048 eta=1.000 sp=0 |Y|=25 | |g|=0.717 | 161ms
 
-[Évaluation post-hoc — étape 500 | temps cumulé 106.4s]
+[Évaluation post-hoc — étape 500 | temps cumulé 150.1s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6239 |  0.833  0.624  0.825  0.648 |  0.888     0 | -1.1112  16 | "0010010100100100"
-  Eval_Bridge      |   6   2  1 | -0.1371 | -0.027 -0.137 -0.041 -0.021 | -0.002     0 | -1.4644  24 | "bMNdNdbMNdNdbMNdbMNdNdbM"
-  Eval_Balanced    |   3   2  1 |  0.3997 |  0.671  0.556  0.648  0.400 |  0.859     0 | -0.4053  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.3275 |  0.417  0.354  0.373  0.327 |  0.661     0 | -0.3340  21 | "aMbaMaMaMaMaMaMaMaMaM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0316 |  0.000 -0.032 -0.011 -0.006 |  0.134     0 | -0.4607  32 | "101010101010101010101010..."
+  Eval_Pair        |   2   2  1 |  0.6491 |  0.858  0.649  0.865  0.756 |  0.898     0 | -4.4202  16 | "1010101010101010"
+  Eval_Bridge      |   6   2  1 | -0.0570 | -0.021 -0.057 -0.018 -0.041 |  0.007     0 | -0.3562  24 | "NNNMNdaMNdaMNdaMNdaMNdaM"
+  Eval_Balanced    |   3   2  1 |  0.4648 |  0.674  0.538  0.651  0.465 |  0.787     0 | -0.9314  16 | "bMbabbMbMbMbMbMb"
+  Eval_Noisy       |   4   2  1 |  0.1946 |  0.324  0.228  0.293  0.195 |  0.571     0 | -0.6629  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0348 | -0.003 -0.012 -0.028 -0.029 |  0.055     0 | -0.1298  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.3666
-  [save] Nouveau meilleur modèle (J=0.3666) -> out/sharp.phis
-step  505/600  | DelayedBridge        Mh=3 W=1 | J=+0.4871 | phi#=+0.2989 | P_proj=-0.8255 | G=+0.623 eta=0.995 sp=0 |Y|=18 | |g|=2.401 | 55ms
-step  510/600  | SharedHomonymic      Mh=3 W=2 | J=+0.0570 | phi#=+0.0148 | P_proj=-0.3757 | G=+0.249 eta=1.000 sp=0 |Y|=21 | |g|=1.193 | 522ms
-step  515/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.8701 | phi#=-0.0541 | P_proj=-1.6054 | G=+0.013 eta=0.533 sp=0 |Y|=25 | |g|=1.481 | 107ms
-step  520/600  | DelayedBridge        Mh=3 W=1 | J=+0.3439 | phi#=+0.2652 | P_proj=-0.6724 | G=+0.434 eta=0.913 sp=0 |Y|=32 | |g|=1.320 | 134ms
-step  525/600  | SharedHomonymic      Mh=3 W=2 | J=-0.0033 | phi#=+0.0310 | P_proj=-0.6023 | G=+0.291 eta=0.911 sp=0 |Y|=20 | |g|=1.028 | 454ms
+  => Moyenne post-hoc J = 0.0570
+step  505/600  | DelayedBridge        Mh=3 W=1 | J=+0.6797 | phi#=+0.2871 | P_proj=-0.4265 | G=+0.606 eta=0.886 sp=0 |Y|=18 | |g|=1.510 | 81ms
+step  510/600  | SharedHomonymic      Mh=3 W=2 | J=+0.1034 | phi#=+0.0161 | P_proj=-0.3043 | G=+0.239 eta=1.000 sp=0 |Y|=21 | |g|=2.032 | 701ms
+step  515/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2927 | phi#=-0.0693 | P_proj=-0.4481 | G=+0.001 eta=0.482 sp=0 |Y|=25 | |g|=0.815 | 155ms
+step  520/600  | DelayedBridge        Mh=3 W=1 | J=+0.3420 | phi#=+0.2816 | P_proj=-0.7702 | G=+0.446 eta=0.904 sp=0 |Y|=32 | |g|=1.104 | 194ms
+step  525/600  | SharedHomonymic      Mh=3 W=2 | J=+0.0695 | phi#=+0.0004 | P_proj=-0.4051 | G=+0.272 eta=0.819 sp=0 |Y|=20 | |g|=0.822 | 706ms
 
-[Évaluation post-hoc — étape 525 | temps cumulé 112.9s]
+[Évaluation post-hoc — étape 525 | temps cumulé 159.1s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6417 |  0.855  0.642  0.853  0.710 |  0.903     0 | -0.9719  16 | "0010010010010010"
-  Eval_Bridge      |   6   2  1 | -0.1503 | -0.028 -0.150 -0.042 -0.023 | -0.003     0 | -1.2413  24 | "bMNdNdbMNdbMNdbMNdbMNdbM"
-  Eval_Balanced    |   3   2  1 |  0.4477 |  0.719  0.579  0.694  0.448 |  0.889     0 | -0.4014  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.3140 |  0.389  0.314  0.353  0.343 |  0.672     0 | -0.3948  21 | "aMaMaMaMaMaMaMaMaMaMa"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0329 |  0.004 -0.033 -0.007  0.006 |  0.163     0 | -0.5119  32 | "101010101010101010101010..."
+  Eval_Pair        |   2   2  1 |  0.6456 |  0.856  0.646  0.858  0.735 |  0.898     0 | -1.0201  16 | "0010010010100100"
+  Eval_Bridge      |   6   2  1 | -0.1468 | -0.022 -0.147 -0.031 -0.024 | -0.004     0 | -0.3431  24 | "NNdNNNNNNNNNNNNNNNNNNNNN"
+  Eval_Balanced    |   3   2  1 |  0.4343 |  0.680  0.600  0.659  0.434 |  0.867     0 | -0.4984  16 | "MMMMMMMMMMMMMMMM"
+  Eval_Noisy       |   4   2  1 |  0.2693 |  0.337  0.269  0.305  0.283 |  0.664     0 | -0.7563  21 | "aMbaMbaMbaMbaMbaMbaMb"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0041 |  0.045 -0.004  0.030  0.021 |  0.202     0 | -0.1769  32 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.4169
-  [save] Nouveau meilleur modèle (J=0.4169) -> out/sharp.phis
-step  530/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2080 | phi#=-0.0576 | P_proj=-0.3771 | G=+0.060 eta=0.500 sp=0 |Y|=25 | |g|=0.490 | 92ms
-step  535/600  | DelayedBridge        Mh=3 W=1 | J=-0.1002 | phi#=+0.0181 | P_proj=-0.6648 | G=+0.232 eta=0.964 sp=0 |Y|=32 | |g|=3.200 | 113ms
-step  540/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1193 | phi#=-0.0366 | P_proj=-0.2207 | G=+0.047 eta=0.994 sp=0 |Y|=31 | |g|=3.614 | 552ms
-step  545/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4266 | phi#=-0.1253 | P_proj=-0.5216 | G=-0.020 eta=0.555 sp=0 |Y|=25 | |g|=6.513 | 91ms
-step  550/600  | DelayedBridge        Mh=2 W=1 | J=+0.0859 | phi#=+0.1644 | P_proj=-1.0282 | G=+0.451 eta=0.424 sp=0 |Y|=20 | |g|=1.891 | 50ms
+  => Moyenne post-hoc J = 0.4858
+  [save] Nouveau meilleur modèle (J=0.4858) -> out/sharp.phis
+step  530/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1718 | phi#=-0.0906 | P_proj=-0.2634 | G=+0.050 eta=0.499 sp=0 |Y|=25 | |g|=1.350 | 140ms
+step  535/600  | DelayedBridge        Mh=3 W=1 | J=-0.4644 | phi#=+0.0283 | P_proj=-1.5185 | G=+0.267 eta=1.000 sp=0 |Y|=32 | |g|=1.516 | 171ms
+step  540/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3822 | phi#=-0.1524 | P_proj=-0.3396 | G=-0.060 eta=0.906 sp=0 |Y|=31 | |g|=1.501 | 725ms
+step  545/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.0582 | phi#=-0.0324 | P_proj=-0.4469 | G=+0.314 eta=0.594 sp=0 |Y|=25 | |g|=1.421 | 139ms
+step  550/600  | DelayedBridge        Mh=2 W=1 | J=+0.4173 | phi#=+0.1662 | P_proj=-0.4283 | G=+0.465 eta=0.412 sp=0 |Y|=20 | |g|=1.504 | 75ms
 
-[Évaluation post-hoc — étape 550 | temps cumulé 118.2s]
+[Évaluation post-hoc — étape 550 | temps cumulé 166.7s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6445 |  0.856  0.644  0.853  0.713 |  0.913     0 | -0.9109  16 | "1000010000001000"
-  Eval_Bridge      |   6   2  1 | -0.1617 | -0.036 -0.162 -0.053 -0.037 | -0.003     0 | -2.3076  24 | "bMNdNdNdNdNdNdNdNdNdNdNd"
-  Eval_Balanced    |   3   2  1 |  0.3321 |  0.552  0.544  0.535  0.332 |  0.851     0 | -0.3973  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.1602 |  0.245  0.163  0.218  0.160 |  0.612     0 | -0.6878  21 | "MMMMMMMMMMMMMMMMMMMMM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0211 |  0.038 -0.021  0.005  0.005 |  0.240     0 | -0.4304  32 | "101010101010101010101010..."
+  Eval_Pair        |   2   2  1 |  0.6485 |  0.860  0.648  0.863  0.748 |  0.901     0 | -4.0280  16 | "1010101010101010"
+  Eval_Bridge      |   6   2  1 | -0.1378 | -0.015 -0.138 -0.022 -0.009 | -0.001     0 | -0.4728  24 | "NNdaMNdaMNdaMNdaMNdaMNda"
+  Eval_Balanced    |   3   2  1 |  0.5053 |  0.743  0.608  0.717  0.505 |  0.884     0 | -0.3473  16 | "bMMbMMbMMbMMbMMb"
+  Eval_Noisy       |   4   2  1 |  0.2734 |  0.342  0.273  0.309  0.310 |  0.672     0 | -0.6237  21 | "MbMbMbMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   6  3 | -0.0486 | -0.020 -0.049 -0.046 -0.032 |  0.114     0 | -0.1752  32 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.2399
-step  555/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2886 | phi#=-0.0857 | P_proj=-0.4986 | G=+0.062 eta=0.830 sp=0 |Y|=32 | |g|=2.096 | 477ms
-step  560/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3168 | phi#=-0.1005 | P_proj=-0.4785 | G=+0.041 eta=0.752 sp=0 |Y|=25 | |g|=0.996 | 95ms
-step  565/600  | DelayedBridge        Mh=3 W=1 | J=+0.6460 | phi#=+0.4020 | P_proj=-0.8567 | G=+0.688 eta=1.000 sp=0 |Y|=21 | |g|=4.398 | 63ms
-step  570/600  | SharedHomonymic      Mh=3 W=2 | J=+0.2149 | phi#=+0.0172 | P_proj=-0.1235 | G=+0.276 eta=0.866 sp=0 |Y|=17 | |g|=1.360 | 594ms
-step  575/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1122 | phi#=-0.0803 | P_proj=-0.3305 | G=+0.148 eta=1.000 sp=0 |Y|=25 | |g|=22.876 | 83ms
+  => Moyenne post-hoc J = 0.1975
+step  555/600  | SharedHomonymic      Mh=3 W=2 | J=-0.0971 | phi#=-0.0142 | P_proj=-0.3695 | G=+0.102 eta=1.000 sp=0 |Y|=32 | |g|=0.491 | 858ms
+step  560/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1420 | phi#=-0.0217 | P_proj=-0.4867 | G=+0.123 eta=0.760 sp=0 |Y|=25 | |g|=0.689 | 134ms
+step  565/600  | DelayedBridge        Mh=3 W=1 | J=+0.6840 | phi#=+0.3403 | P_proj=-0.7555 | G=+0.722 eta=0.829 sp=0 |Y|=21 | |g|=2.121 | 91ms
+step  570/600  | SharedHomonymic      Mh=3 W=2 | J=+0.0922 | phi#=-0.0181 | P_proj=-0.2596 | G=+0.240 eta=0.804 sp=0 |Y|=17 | |g|=2.783 | 639ms
+step  575/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.2980 | phi#=+0.1711 | P_proj=-0.9227 | G=+0.588 eta=0.793 sp=0 |Y|=25 | |g|=1.766 | 113ms
 
-[Évaluation post-hoc — étape 575 | temps cumulé 123.4s]
+[Évaluation post-hoc — étape 575 | temps cumulé 174.2s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6460 |  0.855  0.646  0.868  0.743 |  0.904     0 | -4.8230  16 | "0010101010101010"
-  Eval_Bridge      |   6   2  1 | -0.1440 | -0.053 -0.144 -0.081 -0.031 | -0.012     0 | -0.3758  24 | "NcdaMNdaMNdaMNdaMNdaMNda"
-  Eval_Balanced    |   3   2  1 |  0.3129 |  0.516  0.351  0.456  0.313 |  0.654     0 | -1.0090  16 | "babMbMbMbMbMbMbM"
-  Eval_Noisy       |   4   2  1 |  0.0566 |  0.178  0.057  0.168  0.087 |  0.475     0 | -0.5601  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0277 |  0.001 -0.027 -0.024 -0.022 |  0.057     0 | -0.2378  32 | "aaaaaaaaaaaaaaaaaaaaaaaa..."
+  Eval_Pair        |   2   2  1 |  0.6528 |  0.868  0.653  0.875  0.749 |  0.913     0 | -3.6564  16 | "1001000010000100"
+  Eval_Bridge      |   6   2  1 | -0.0660 |  0.018 -0.066  0.009 -0.023 |  0.036     0 | -1.5634  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.5236 |  0.756  0.617  0.730  0.524 |  0.859     0 | -0.6098  16 | "MMMMMMMMMMMMMMMM"
+  Eval_Noisy       |   4   2  1 |  0.2506 |  0.325  0.272  0.295  0.251 |  0.644     0 | -0.8900  21 | "aMaMaMaMaMaMaMaMaMaMa"
+  Eval_TwoMod_Win  |  12   6  3 |  0.0037 |  0.047  0.013  0.015  0.020 |  0.149     0 | -0.4217  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.1163
-step  580/600  | DelayedBridge        Mh=3 W=1 | J=+0.3833 | phi#=+0.0518 | P_proj=-0.2235 | G=+0.456 eta=0.881 sp=0 |Y|=28 | |g|=1.844 | 80ms
-step  585/600  | SharedHomonymic      Mh=3 W=2 | J=+0.0906 | phi#=+0.0288 | P_proj=-0.4085 | G=+0.282 eta=0.897 sp=0 |Y|=21 | |g|=0.581 | 606ms
-step  590/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3222 | phi#=-0.0347 | P_proj=-0.7086 | G=+0.079 eta=0.709 sp=0 |Y|=25 | |g|=2.777 | 117ms
-step  595/600  | DelayedBridge        Mh=2 W=1 | J=-0.1365 | phi#=+0.0862 | P_proj=-1.0191 | G=+0.297 eta=0.743 sp=0 |Y|=32 | |g|=0.212 | 107ms
-step  600/600  | SharedHomonymic      Mh=3 W=2 | J=+0.1257 | phi#=+0.0999 | P_proj=-0.5803 | G=+0.331 eta=0.967 sp=0 |Y|=21 | |g|=3.239 | 518ms
+  => Moyenne post-hoc J = 0.0790
+step  580/600  | DelayedBridge        Mh=3 W=1 | J=+0.1690 | phi#=+0.0616 | P_proj=-0.7201 | G=+0.468 eta=0.797 sp=0 |Y|=28 | |g|=4.360 | 111ms
+step  585/600  | SharedHomonymic      Mh=3 W=2 | J=+0.1804 | phi#=+0.0597 | P_proj=-0.3529 | G=+0.297 eta=0.894 sp=0 |Y|=21 | |g|=0.403 | 843ms
+step  590/600  | NonInjectiveFork     Mh=3 W=1 | J=+0.0024 | phi#=-0.0012 | P_proj=-0.3122 | G=+0.160 eta=0.675 sp=0 |Y|=25 | |g|=1.542 | 156ms
+step  595/600  | DelayedBridge        Mh=2 W=1 | J=+0.1413 | phi#=+0.0582 | P_proj=-0.4333 | G=+0.300 eta=0.726 sp=0 |Y|=32 | |g|=2.491 | 147ms
+step  600/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1295 | phi#=+0.0477 | P_proj=-0.9792 | G=+0.312 eta=0.888 sp=0 |Y|=21 | |g|=8.083 | 696ms
 
-[Évaluation post-hoc — étape 600 | temps cumulé 129.1s]
+[Évaluation post-hoc — étape 600 | temps cumulé 181.8s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   2  1 |  0.6582 |  0.871  0.658  0.881  0.801 |  0.910     0 | -0.9101  16 | "0010010010010010"
-  Eval_Bridge      |   6   2  1 | -0.1464 | -0.032 -0.146 -0.049 -0.031 | -0.004     0 | -1.4622  24 | "NdNdNdNNdNdNNdNdNNdNdNNd"
-  Eval_Balanced    |   3   2  1 |  0.4859 |  0.739  0.598  0.713  0.486 |  0.898     0 | -0.5149  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   2  1 |  0.3085 |  0.347  0.309  0.312  0.329 |  0.673     0 | -0.7168  21 | "aMbaMbaMbaMbaMbaMbaMb"
-  Eval_TwoMod_Win  |  12   6  3 | -0.0350 |  0.001 -0.035 -0.007 -0.002 |  0.108     0 | -0.3485  32 | "101010101010101010101010..."
+  Eval_Pair        |   2   2  1 |  0.6518 |  0.863  0.652  0.865  0.726 |  0.920     0 | -0.9405  16 | "0010010010010010"
+  Eval_Bridge      |   6   2  1 | -0.1541 | -0.028 -0.154 -0.041 -0.024 | -0.002     0 | -1.7949  24 | "NdNdNdNdNdNdNdNdNdNdNdNd"
+  Eval_Balanced    |   3   2  1 |  0.3369 |  0.545  0.535  0.528  0.337 |  0.885     0 | -0.5993  16 | "MMMMMMMMMMMMMMMM"
+  Eval_Noisy       |   4   2  1 |  0.2120 |  0.297  0.212  0.256  0.228 |  0.649     0 | -0.5706  21 | "aMaMaMaMaMaMaMaMaMaMa"
+  Eval_TwoMod_Win  |  12   6  3 |  0.0000 |  0.053  0.000  0.035  0.027 |  0.215     0 | -0.8886  32 | "101010101010101010101010..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.3761
+  => Moyenne post-hoc J = 0.2634
