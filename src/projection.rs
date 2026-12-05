@@ -178,7 +178,8 @@ fn projection_aux_var(
     let n_pen = ly.saturating_sub(1).max(1) as f64;
     stop_pen = tape.scale(stop_pen, 1.0 / n_pen);
     let alive_frac = tape.scale(alive_sum, 1.0 / max_out.max(1) as f64);
-    let dg_raw = tape.div(div, tape.constant(0.85));
+    let t_c = tape.constant(0.85);
+    let dg_raw = tape.div(div, t_c);
     let div_gate = tape.clamp(dg_raw, 0.0, 1.0);
     let deficit = tape.sub(one, div_gate);
     let growth = tape.mul(alive_frac, deficit); 
