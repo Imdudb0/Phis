@@ -178,9 +178,12 @@ fn projection_aux_var(
     let n_pen = ly.saturating_sub(1).max(1) as f64;
     stop_pen = tape.scale(stop_pen, 1.0 / n_pen);
     let alive_frac = tape.scale(alive_sum, 1.0 / max_out.max(1) as f64);
-    let alive_w = tape.scale(alive_frac, 0.02);
-    let stop_sum = tape.add(stop_pen, alive_w);
-    let aux_stop = tape.neg(stop_sum);
+    let dg_raw = tape.div(div, tape.constant(0.85));
+    let div_gate = tape.clamp(dg_raw, 0.0, 1.0);
+    let deficit = tape.sub(one, div_gate);
+    let growth = tape.mul(alive_frac, deficit); 
+    let brevity = tape.mul(stop_pen, div_gate);
+    let aux_stop = tape.sub(growth, brevity);
     let stats = ProjAuxStats {
         div_score: tape.val(div),
         rep_excess: tape.val(rep_excess),
@@ -233,7 +236,11 @@ fn projection_aux_f64(
     }
     stop_pen /= ly.saturating_sub(1).max(1) as f64;
     let alive_frac = alive_sum / max_out.max(1) as f64;
-    let aux_stop = -(stop_pen + 0.02 * alive_frac);
+    let div_gate = (div / 0.85).clamp(0.0, 1.0);
+    let deficit = 1.0 - div_gate;
+    let growth = alive_frac * deficit;
+    let brevity = stop_pen * div_gate;
+    let aux_stop = growth - brevity;
     let stats = ProjAuxStats { div_score: div, rep_excess, stop_pen, alive_frac, aux_collapse, aux_stop };
     (aux_collapse, aux_stop, stats)
 }
