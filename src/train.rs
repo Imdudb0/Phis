@@ -6,7 +6,7 @@ use crate::phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64};
 use crate::projection::{eval_projection_differentiable, eval_projection_f64};
 use crate::ptgrs::{canonical_eval_suite, sample_ptgrs_episode};
 use crate::seeker::{seek_differentiable, seek_fast};
-use crate::seq::{HardSoftSeq, SoftSeq, infer_mh_for_seq};
+use crate::seq::{HardSoftSeq, SoftSeq};
 #[derive(Clone, Debug)]
 pub struct TrainConfig {
     pub steps: usize,
@@ -62,7 +62,7 @@ pub fn run_posthoc_eval(params: &Params, lambda_proj: f64, eval_seed: u64) -> f6
     println!("  -----------------------------------------------------------------------------------------------------------------");
     for (idx, ep) in suite.iter().enumerate() {
         let m_span = infer_span_slots_for_seq(&ep.seq, &cfg);
-        let m_h = infer_mh_for_seq(&ep.seq, &cfg);
+        let m_h = ep.hidden.target_mh;
         let hseq = HardSoftSeq::from_seq_data(&ep.seq);
         let mut rng_e = Rng64::new(eval_seed ^ ((idx as u64 + 1).wrapping_mul(0xA5A5_1234)));
         let cause = seek_fast(params, &hseq, m_span, m_h, cfg.t_seek, &mut rng_e);
@@ -149,7 +149,7 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
             let ep = sample_ptgrs_episode(&mut rng, ep_counter);
             ep_counter += 1;
             let m_span = infer_span_slots_for_seq(&ep.seq, &params.cfg);
-            let m_h = infer_mh_for_seq(&ep.seq, &cfg);
+            let m_h = ep.hidden.target_mh;
             let seek_seed = rng.next_u64();
             let reread_seed = rng.next_u64();
             let mut tape = Tape::with_capacity(131_072);
