@@ -300,6 +300,14 @@ fn main() {
                         i += 1;
                         tcfg.lr = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(tcfg.lr);
                     }
+                    "--lr-min" => {
+                        i += 1;
+                        tcfg.lr_min = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(tcfg.lr_min);
+                    }
+                    "--max-grad-norm" => {
+                        i += 1;
+                        tcfg.max_grad_norm = args.get(i).and_then(|s| s.parse().ok()).unwrap_or(tcfg.max_grad_norm);
+                    }
                     "--lambda-proj" => {
                         i += 1;
                         tcfg.lambda_proj = args
