@@ -2,6 +2,7 @@ use crate::autodiff::{Rng64, Tape, Var};
 use crate::model::{ParamLayout, Params, ParamsVar, SculptedCauseF64, SculptedCauseVar};
 use crate::seq::{segment_from_anchors, HardSoftSeq, SoftSeq};
 const SIGMA_PROBE: f64 = 0.15;
+const HH_DIAG_INIT: f64 = 3.2;
 #[inline]
 fn sigmoid_f64(x: f64) -> f64 {
     if x >= 0.0 {
@@ -536,8 +537,10 @@ pub fn seek_differentiable(
             k_he[i][c] = tape.constant(rng.next_normal() * 0.40);
         }
         for j in 0..m_h {
-            k_hh[i][j] = tape.constant(rng.next_normal() * 0.40);
+            let diag = if i == j { HH_DIAG_INIT } else { 0.0 };
+            k_hh[i][j] = tape.constant(rng.next_normal() * 0.40 + diag);
         }
+        b_h[i] = tape.constant(-0.5 * HH_DIAG_INIT);
     }
     let mut u_edge = vec![vec![zero; m_tot]; m_tot];
     let mut rho_e = vec![vec![zero; 3]; m_e];
@@ -1260,8 +1263,10 @@ pub fn seek_fast(
             k_he[i][c] = rng.next_normal() * 0.40;
         }
         for j in 0..m_h {
-            k_hh[i][j] = rng.next_normal() * 0.40;
+            let diag = if i == j { HH_DIAG_INIT } else { 0.0 };
+            k_hh[i][j] = rng.next_normal() * 0.40 + diag;
         }
+        b_h[i] = -0.5 * HH_DIAG_INIT;
     }
     let mut u_edge = vec![vec![0.0; m_tot]; m_tot];
     let mut rho_e = vec![vec![0.0; 3]; m_e];
