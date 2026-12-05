@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::process;
 use autodiff::{Rng64, Tape};
 use model::{infer_mh_for_seq, infer_span_slots_for_seq, ModelConfig, Params};
-use phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64};
+use phi_sharp::{eval_generativity_differentiable, eval_phi_sharp_differentiable, eval_phi_sharp_f64};
 use projection::{eval_projection_differentiable, unfold_fast};
 use ptgrs::canonical_eval_suite;
 use seeker::{seek_differentiable, seek_fast};
@@ -264,8 +264,48 @@ fn run_self_tests() -> Result<(), String> {
             params.data.len()
         );
     }
+    {
+        let mut max_diff = 0.0f64;
+        for &idx in &[1usize, 4usize] {
+            let ep = &suite[idx];
+            let m_span = infer_span_slots_for_seq(&ep.seq, &cfg);
+            let m_h = ep.hidden.target_mh;
+            let seed = 0x5151_5151_A5A5_A5A5u64 ^ (idx as u64);
+            let hseq = HardSoftSeq::from_seq_data(&ep.seq);
+            let mut r_f64 = Rng64::new(seed);
+            let cause_f64 = seek_fast(&params, &hseq, m_span, m_h, cfg.t_seek, &mut r_f64);
+            let rep_f64 = eval_phi_sharp_f64(&cause_f64, &cfg, 0);
+            let mut tape = Tape::with_capacity(131_072);
+            let p_vars = params.to_vars(&mut tape);
+            let sseq = SoftSeq::from_seq_data(&mut tape, &ep.seq);
+            let mut r_var = Rng64::new(seed);
+            let cause_var =
+                seek_differentiable(&mut tape, &p_vars, &sseq, m_span, m_h, cfg.t_seek, &mut r_var);
+            let g_var = eval_generativity_differentiable(&mut tape, &cause_var, &cfg, 0);
+            let diff = (rep_f64.g_abd_avg - tape.val(g_var)).abs();
+            max_diff = max_diff.max(diff);
+            println!(
+                "  [Test 5] {:<16} (Mh={}) : G f64={:+.8}, tape={:+.8}, |diff|={:.2e}",
+                ep.hidden.family,
+                m_h,
+                rep_f64.g_abd_avg,
+                tape.val(g_var),
+                diff
+            );
+            if diff > 1e-8 {
+                return Err(format!(
+                    "Générativité f64 vs Tape: diff={:.3e} sur {}",
+                    diff, ep.hidden.family
+                ));
+            }
+        }
+        println!(
+            "  [PASS] Test 5 : générativité différentiable alignée sur g_abd (max |diff|={:.2e}).",
+            max_diff
+        );
+    }
     println!("=========================================================================================");
-    println!("TOUS LES SELF-TESTS PASSENT (4/4)");
+    println!("TOUS LES SELF-TESTS PASSENT (5/5)");
     println!("=========================================================================================");
     Ok(())
 }
