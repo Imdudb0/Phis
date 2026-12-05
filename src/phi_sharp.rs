@@ -320,13 +320,22 @@ fn build_window_seq(
             p_bi_2step[i][j] = s;
         }
     }
+    // Denom local au slice évalué (et non à la concaténation entière).
+    let mut slice_bits = 0.0f64;
+    for k in 0..adj_valid.len() {
+        if !adj_valid[k] {
+            continue;
+        }
+        slice_bits -= log2_safe_f64(p_bi[y[k]][y[k + 1]]);
+    }
+
     WindowSeq {
         y,
         adj_valid,
         win_c: c,
         p_bi,
         p_bi_2step,
-        byte_denom_bits: u_seq.byte_denom_bits,
+        byte_denom_bits: slice_bits.max(1e-12),
         valid_trans_count,
     }
 }
