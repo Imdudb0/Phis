@@ -4,6 +4,219 @@ use crate::phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64, PhiSha
 use crate::seeker::{seek_differentiable, seek_fast};
 use crate::seq::{HardSoftSeq, SeqData, SoftSeq};
 const LATENT_ROUTING_STEPS: usize = 2;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ProjAuxStats {
+    pub div_score: f64,
+    pub rep_excess: f64,
+    pub stop_pen: f64,
+    pub alive_frac: f64,
+    pub aux_collapse: f64,
+    pub aux_stop: f64,
+}
+
+fn row_renorm_var(tape: &mut Tape, row: &[Var]) -> Vec<Var> {
+    let s = tape.sum(row);
+    let s = tape.add_const(s, 1e-12);
+    row.iter().map(|&v| tape.div(v, s)).collect()
+}
+fn row_renorm_f64(row: &[f64]) -> Vec<f64> {
+    let s: f64 = row.iter().sum::<f64>() + 1e-12;
+    row.iter().map(|&v| v / s).collect()
+}
+
+// Scores de pointeur relationnels (invariants par permutation d'alphabet).
+fn ptr_scores_var(
+    tape: &mut Tape, cause: &SculptedCauseVar, seq: &SeqData,
+    m_star: usize, w_h: &[Var], tau: Var,
+) -> Vec<Var> {
+    let occs = &cause.unit_seq.unit_occ_ends[m_star];
+    let len_m = cause.unit_seq.unit_lens[m_star].max(1);
+    let l = seq.y.len();
+    let d = cause.z_e[0].len();
+    let zero = tape.constant(0.0);
+    let mut ctx = vec![zero; d];
+    for j in 0..cause.m_h {
+        for k in 0..d {
+            let t = tape.mul(w_h[j], cause.z_h[j][k]);
+            ctx[k] = tape.add(ctx[k], t);
+        }
+    }
+    let inv_sqrt_d = 1.0 / (d as f64).sqrt();
+    let inv_tau = tape.div(tape.constant(1.0), tau);
+    let mut out = Vec::with_capacity(occs.len());
+    for &e in occs {
+        let s = e + 1 - len_m;
+        let mut sc = zero;
+        let mut key = vec![zero; d];
+        if e + 1 < l {
+            let nk = seq.y[e + 1];
+            sc = tape.add(sc, cause.k_ee[nk][m_star]);
+            for k in 0..d { key[k] = tape.add(key[k], cause.z_e[nk][k]); }
+        }
+        if s > 0 {
+            let pk = seq.y[s - 1];
+            sc = tape.add(sc, cause.k_ee[m_star][pk]);
+            for k in 0..d { key[k] = tape.add(key[k], cause.z_e[pk][k]); }
+        }
+        let dot = tape.dot(&ctx, &key);
+        sc = tape.add(sc, tape.scale(dot, inv_sqrt_d));
+        out.push(tape.mul(sc, inv_tau));
+    }
+    out
+}
+
+fn ptr_scores_f64(
+    cause: &SculptedCauseF64, seq: &SeqData,
+    m_star: usize, w_h: &[f64], tau: f64,
+) -> Vec<f64> {
+    let occs = &cause.unit_seq.unit_occ_ends[m_star];
+    let len_m = cause.unit_seq.unit_lens[m_star].max(1);
+    let l = seq.y.len();
+    let d = cause.z_e[0].len();
+    let mut ctx = vec![0.0; d];
+    for j in 0..cause.m_h {
+        for k in 0..d { ctx[k] += w_h[j] * cause.z_h[j][k]; }
+    }
+    let inv_sqrt_d = 1.0 / (d as f64).sqrt();
+    let inv_tau = 1.0 / tau;
+    let mut out = Vec::with_capacity(occs.len());
+    for &e in occs {
+        let s = e + 1 - len_m;
+        let mut sc = 0.0;
+        let mut key = vec![0.0; d];
+        if e + 1 < l {
+            let nk = seq.y[e + 1];
+            sc += cause.k_ee[nk][m_star];
+            for k in 0..d { key[k] += cause.z_e[nk][k]; }
+        }
+        if s > 0 {
+            let pk = seq.y[s - 1];
+            sc += cause.k_ee[m_star][pk];
+            for k in 0..d { key[k] += cause.z_e[pk][k]; }
+        }
+        let dot: f64 = ctx.iter().zip(key.iter()).map(|(a, b)| a * b).sum();
+        sc += dot * inv_sqrt_d;
+        out.push(sc * inv_tau);
+    }
+    out
+}
+
+fn rep_e_of(seq: &SeqData) -> f64 {
+    let n = seq.y.len().saturating_sub(1).max(1);
+    let same = (0..seq.y.len() - 1).filter(|&t| seq.y[t] == seq.y[t + 1]).count();
+    same as f64 / n as f64
+}
+
+fn projection_aux_var(
+    tape: &mut Tape, b_y: &[Vec<Var>], alphas: &[Var], seq: &SeqData, max_out: usize,
+) -> (Var, Var, ProjAuxStats) {
+    let zero = tape.constant(0.0);
+    let one = tape.constant(1.0);
+    let ly = b_y.len();
+    if ly == 0 { return (zero, zero, ProjAuxStats::default()); }
+    let c = seq.c;
+    let r: Vec<Vec<Var>> = b_y.iter().map(|row| row_renorm_var(tape, row)).collect();
+    let mut q_y = vec![zero; c];
+    for t in 0..ly { for k in 0..c { q_y[k] = tape.add(q_y[k], r[t][k]); } }
+    let inv_ly = 1.0 / ly as f64;
+    for k in 0..c { q_y[k] = tape.scale(q_y[k], inv_ly); }
+    let mut h_y = zero;
+    for k in 0..c {
+        let p = tape.clamp(q_y[k], 1e-12, 1.0);
+        let lp = tape.log2_safe(p);
+        let t = tape.mul(p, lp);
+        h_y = tape.sub(h_y, t);
+    }
+    let h_e = (-seq.l0).max(1e-6);
+    let div = tape.clamp(tape.div(h_y, tape.constant(h_e)), 0.0, 1.0);
+    let div_hinge = tape.relu(tape.sub(tape.constant(0.85), div));
+    let mut rep_y = zero;
+    if ly >= 2 {
+        for t in 0..ly - 1 {
+            let mut dot = zero;
+            for k in 0..c { let p = tape.mul(r[t][k], r[t + 1][k]); dot = tape.add(dot, p); }
+            rep_y = tape.add(rep_y, dot);
+        }
+        rep_y = tape.scale(rep_y, 1.0 / (ly - 1) as f64);
+    }
+    let rep_e = rep_e_of(seq);
+    let rep_excess = tape.relu(tape.add_const(rep_y, -(rep_e + 0.10)));
+    let aux_collapse = tape.neg(tape.add(div_hinge, tape.scale(rep_excess, 0.5)));
+    let mut not_cov = vec![one; c];
+    let mut stop_pen = zero;
+    let mut alive_sum = zero;
+    for t in 0..ly {
+        alive_sum = tape.add(alive_sum, alphas[t]);
+        if t >= 1 {
+            let mut nov = zero;
+            for k in 0..c { let p = tape.mul(r[t][k], not_cov[k]); nov = tape.add(nov, p); }
+            let waste = tape.sub(one, nov);
+            let pen = tape.mul(alphas[t], waste);
+            stop_pen = tape.add(stop_pen, pen);
+        }
+        for k in 0..c {
+            let keep = tape.sub(one, r[t][k]);
+            not_cov[k] = tape.mul(not_cov[k], keep);
+        }
+    }
+    let n_pen = ly.saturating_sub(1).max(1) as f64;
+    stop_pen = tape.scale(stop_pen, 1.0 / n_pen);
+    let alive_frac = tape.scale(alive_sum, 1.0 / max_out.max(1) as f64);
+    let aux_stop = tape.neg(tape.add(stop_pen, tape.scale(alive_frac, 0.02)));
+    let stats = ProjAuxStats {
+        div_score: tape.val(div), rep_excess: tape.val(rep_excess),
+        stop_pen: tape.val(stop_pen), alive_frac: tape.val(alive_frac),
+        aux_collapse: tape.val(aux_collapse), aux_stop: tape.val(aux_stop),
+    };
+    (aux_collapse, aux_stop, stats)
+}
+
+fn projection_aux_f64(
+    b_y: &[Vec<f64>], alphas: &[f64], seq: &SeqData, max_out: usize,
+) -> (f64, f64, ProjAuxStats) {
+    let ly = b_y.len();
+    if ly == 0 { return (0.0, 0.0, ProjAuxStats::default()); }
+    let c = seq.c;
+    let r: Vec<Vec<f64>> = b_y.iter().map(|row| row_renorm_f64(row)).collect();
+    let mut q_y = vec![0.0; c];
+    for t in 0..ly { for k in 0..c { q_y[k] += r[t][k]; } }
+    for k in 0..c { q_y[k] /= ly as f64; }
+    let mut h_y = 0.0;
+    for k in 0..c {
+        let p = q_y[k].clamp(1e-12, 1.0);
+        h_y -= p * p.log2();
+    }
+    let h_e = (-seq.l0).max(1e-6);
+    let div = (h_y / h_e).clamp(0.0, 1.0);
+    let div_hinge = (0.85 - div).max(0.0);
+    let mut rep_y = 0.0;
+    if ly >= 2 {
+        for t in 0..ly - 1 {
+            let dot: f64 = (0..c).map(|k| r[t][k] * r[t + 1][k]).sum();
+            rep_y += dot;
+        }
+        rep_y /= (ly - 1) as f64;
+    }
+    let rep_e = rep_e_of(seq);
+    let rep_excess = (rep_y - rep_e - 0.10).max(0.0);
+    let aux_collapse = -(div_hinge + 0.5 * rep_excess);
+    let mut not_cov = vec![1.0; c];
+    let mut stop_pen = 0.0;
+    let mut alive_sum = 0.0;
+    for t in 0..ly {
+        alive_sum += alphas[t];
+        if t >= 1 {
+            let nov: f64 = (0..c).map(|k| r[t][k] * not_cov[k]).sum();
+            stop_pen += alphas[t] * (1.0 - nov);
+        }
+        for k in 0..c { not_cov[k] *= 1.0 - r[t][k]; }
+    }
+    stop_pen /= ly.saturating_sub(1).max(1) as f64;
+    let alive_frac = alive_sum / max_out.max(1) as f64;
+    let aux_stop = -(stop_pen + 0.02 * alive_frac);
+    let stats = ProjAuxStats { div_score: div, rep_excess, stop_pen, alive_frac, aux_collapse, aux_stop };
+    (aux_collapse, aux_stop, stats)
+}
 #[inline]
 fn sigmoid_f64(x: f64) -> f64 {
     if x >= 0.0 {
@@ -65,14 +278,16 @@ fn logsumexp_f64(logits: &[f64]) -> f64 {
     m + s.max(1e-300).ln()
 }
 pub struct UnfoldVarResult {
-    pub b_y: Vec<Vec<Var>>,         
+    pub b_y: Vec<Vec<Var>>,
     pub emitted_classes: Vec<usize>,
     pub emitted_bytes: Vec<u8>,
+    pub alphas: Vec<Var>,
 }
 pub struct UnfoldF64Result {
     pub b_y: Vec<Vec<f64>>,
     pub emitted_classes: Vec<usize>,
     pub emitted_bytes: Vec<u8>,
+    pub alphas: Vec<f64>,
 }
 #[derive(Clone, Debug)]
 pub struct ProjectionReport {
@@ -84,6 +299,7 @@ pub struct ProjectionReport {
     pub y_len: usize,
     pub y_bytes: Vec<u8>,
     pub re_read_report: PhiSharpReport,
+    pub aux: ProjAuxStats,
 }
 pub fn unfold_differentiable(
     tape: &mut Tape,
@@ -156,6 +372,7 @@ pub fn unfold_differentiable(
     let mut b_y: Vec<Vec<Var>> = Vec::with_capacity(max_out_bytes);
     let mut emitted_classes: Vec<usize> = Vec::with_capacity(max_out_bytes);
     let mut emitted_bytes: Vec<u8> = Vec::with_capacity(max_out_bytes);
+    let mut alphas: Vec<Var> = Vec::with_capacity(max_out_bytes);
     let max_steps = max_out_bytes.max(1);
     for step in 0..max_steps {
         if b_y.len() >= max_out_bytes {
@@ -213,48 +430,56 @@ pub fn unfold_differentiable(
             break;
         }
         let w_e_st = tape.straight_through_onehot(&w_e);
-        let mut m_star = 0usize;
-        for m in 0..m_e {
-            if tape.val(w_e_st[m]) > 0.5 {
-                m_star = m;
-                break;
+let mut m_star = 0usize;
+for m in 0..m_e {
+    if tape.val(w_e_st[m]) > 0.5 { m_star = m; break; }
+}
+let span_len = cause.unit_seq.unit_lens[m_star].max(1);
+let occs = &cause.unit_seq.unit_occ_ends[m_star];
+let use_ptr = m_star >= c_bytes && !occs.is_empty();
+let ptr_attn = if use_ptr {
+    let scores = ptr_scores_var(tape, cause, seq, m_star, &w_h, tau_e);
+    tape.softmax(&scores)
+} else { Vec::new() };
+for off in 0..span_len {
+    if b_y.len() >= max_out_bytes { break; }
+    let mut q_byte = vec![zero; c_bytes];
+    if use_ptr {
+        for (o, &e) in occs.iter().enumerate() {
+            let s = e + 1 - span_len;
+            let bp = s + off;
+            if bp < seq.y.len() {
+                let cls = seq.y[bp];
+                let t = tape.mul(ptr_attn[o], w_e_st[m_star]);
+                q_byte[cls] = tape.add(q_byte[cls], t);
             }
         }
-        let span_len = cause.unit_seq.unit_lens[m_star].max(1);
-        for off in 0..span_len {
-            if b_y.len() >= max_out_bytes {
-                break;
-            }
-            let mut q_byte = Vec::with_capacity(c_bytes);
-            for c in 0..c_bytes {
-                let mut acc = zero;
-                for m in 0..m_e {
-                    let prof_m = &cause.unit_seq.unit_profiles[m];
-                    let off_m = off.min(prof_m.len() - 1);
-                    let coef = prof_m[off_m][c];
-                    if coef > 1e-12 {
-                        let t = tape.scale(w_e_st[m], coef);
-                        acc = tape.add(acc, t);
-                    }
-                }
-                q_byte.push(acc);
-            }
-            let one_hot_c = tape.straight_through_onehot(&q_byte);
-            let mut best_c = 0usize;
-            for c in 0..c_bytes {
-                if tape.val(one_hot_c[c]) > 0.5 {
-                    best_c = c;
-                    break;
+    } else {
+        for c in 0..c_bytes {
+            let mut acc = zero;
+            for m in 0..m_e {
+                let prof_m = &cause.unit_seq.unit_profiles[m];
+                let off_m = off.min(prof_m.len() - 1);
+                let coef = prof_m[off_m][c];
+                if coef > 1e-12 {
+                    let t = tape.scale(w_e_st[m], coef);
+                    acc = tape.add(acc, t);
                 }
             }
-            let row: Vec<Var> = one_hot_c
-                .into_iter()
-                .map(|v| tape.mul(v, alpha_alive))
-                .collect();
-            b_y.push(row);
-            emitted_classes.push(best_c);
-            emitted_bytes.push(seq.class_to_byte[best_c]);
+            q_byte[c] = acc;
         }
+    }
+    let one_hot_c = tape.straight_through_onehot(&q_byte);
+    let mut best_c = 0usize;
+    for c in 0..c_bytes {
+        if tape.val(one_hot_c[c]) > 0.5 { best_c = c; break; }
+    }
+    let row: Vec<Var> = one_hot_c.into_iter().map(|v| tape.mul(v, alpha_alive)).collect();
+    b_y.push(row);
+    alphas.push(alpha_alive);
+    emitted_classes.push(best_c);
+    emitted_bytes.push(seq.class_to_byte[best_c]);
+}
         for m in 0..m_e {
             let keep = tape.mul(one_m_ge, v_e[m]);
             v_e[m] = tape.add(keep, w_e[m]);
@@ -264,11 +489,7 @@ pub fn unfold_differentiable(
             v_h[i] = tape.add(keep, w_h[i]);
         }
     }
-    UnfoldVarResult {
-        b_y,
-        emitted_classes,
-        emitted_bytes,
-    }
+    UnfoldVarResult { b_y, emitted_classes, emitted_bytes, alphas }
 }
 pub fn unfold_fast(
     p: &Params,
@@ -324,6 +545,7 @@ pub fn unfold_fast(
     let mut alpha_alive = 1.0;
     let mut b_y: Vec<Vec<f64>> = Vec::with_capacity(max_out_bytes);
     let mut emitted_classes: Vec<usize> = Vec::with_capacity(max_out_bytes);
+    let mut alphas: Vec<f64> = Vec::with_capacity(max_out_bytes);
     let mut emitted_bytes: Vec<u8> = Vec::with_capacity(max_out_bytes);
     let mut l_h = vec![0.0; m_h];
     let mut l_e_raw = vec![0.0; m_e];
@@ -371,35 +593,46 @@ pub fn unfold_fast(
             break;
         }
         let mut m_star = 0usize;
-        let mut best_w = f64::NEG_INFINITY;
-        for m in 0..m_e {
-            if w_e[m] > best_w {
-                best_w = w_e[m];
-                m_star = m;
-            }
+let mut best_w = f64::NEG_INFINITY;
+for m in 0..m_e {
+    if w_e[m] > best_w { best_w = w_e[m]; m_star = m; }
+}
+let span_len = cause.unit_seq.unit_lens[m_star].max(1);
+let occs = &cause.unit_seq.unit_occ_ends[m_star];
+let use_ptr = m_star >= c_bytes && !occs.is_empty();
+let ptr_attn = if use_ptr {
+    let scores = ptr_scores_f64(cause, seq, m_star, &w_h, tau_e);
+    let mut a = vec![0.0; scores.len()];
+    softmax_f64(&scores, &mut a);
+    a
+} else { Vec::new() };
+for off in 0..span_len {
+    if b_y.len() >= max_out_bytes { break; }
+    let mut best_c = 0usize;
+    let mut best_q = f64::NEG_INFINITY;
+    if use_ptr {
+        let mut q = vec![0.0; c_bytes];
+        for (o, &e) in occs.iter().enumerate() {
+            let s = e + 1 - span_len;
+            let bp = s + off;
+            if bp < seq.y.len() { q[seq.y[bp]] += ptr_attn[o]; }
         }
-        let span_len = cause.unit_seq.unit_lens[m_star].max(1);
+        for c in 0..c_bytes { if q[c] > best_q { best_q = q[c]; best_c = c; } }
+    } else {
         let prof_m = &cause.unit_seq.unit_profiles[m_star];
-        for off in 0..span_len {
-            if b_y.len() >= max_out_bytes {
-                break;
-            }
-            let off_m = off.min(prof_m.len() - 1);
-            q_byte.copy_from_slice(&prof_m[off_m]);
-            let mut best_c = 0usize;
-            let mut best_q = f64::NEG_INFINITY;
-            for c in 0..c_bytes {
-                if q_byte[c] > best_q {
-                    best_q = q_byte[c];
-                    best_c = c;
-                }
-            }
-            let mut row = vec![0.0; c_bytes];
-            row[best_c] = alpha_alive;
-            b_y.push(row);
-            emitted_classes.push(best_c);
-            emitted_bytes.push(seq.class_to_byte[best_c]);
+        let off_m = off.min(prof_m.len() - 1);
+        for c in 0..c_bytes {
+            let v = prof_m[off_m][c];
+            if v > best_q { best_q = v; best_c = c; }
         }
+    }
+    let mut row = vec![0.0; c_bytes];
+    row[best_c] = alpha_alive;
+    b_y.push(row);
+    alphas.push(alpha_alive);
+    emitted_classes.push(best_c);
+    emitted_bytes.push(seq.class_to_byte[best_c]);
+}
         for m in 0..m_e {
             v_e[m] = (1.0 - gamma_e) * v_e[m] + w_e[m];
         }
@@ -407,11 +640,7 @@ pub fn unfold_fast(
             v_h[i] = (1.0 - gamma_h) * v_h[i] + w_h[i];
         }
     }
-    UnfoldF64Result {
-        b_y,
-        emitted_classes,
-        emitted_bytes,
-    }
+    UnfoldF64Result { b_y, emitted_classes, emitted_bytes, alphas }
 }
 #[inline]
 fn closure_score_f64(rep: &PhiSharpReport) -> f64 {
@@ -427,11 +656,12 @@ pub fn eval_projection_differentiable(
     m_span: usize,
     m_h: usize,
     reread_seed: u64,
-) -> (Var, ProjectionReport) {
+) -> (Var, Var, Var, ProjectionReport) {
     let cfg = params_raw.cfg;
     let max_out_bytes = seq.y.len().clamp(4, 32);
     let unfold = unfold_differentiable(tape, params_var, cause_e, seq, max_out_bytes);
     let ly = unfold.b_y.len();
+    let (aux_c_var, aux_s_var, aux_stats) = projection_aux_var(tape, &unfold.b_y, &unfold.alphas, seq, max_out_bytes);
     let seq_ye = SoftSeq::concat_with_cut(tape, unfold.b_y, seq);
     let detached_params = params_raw.to_detached_vars(tape);
     let mut rng_ye = Rng64::new(reread_seed);
@@ -480,7 +710,7 @@ pub fn eval_projection_differentiable(
         y_bytes: unfold.emitted_bytes,
         re_read_report: rep_ye,
     };
-    (p_proj_var, report)
+    (p_proj_var, aux_c_var, aux_s_var, report)
 }
 pub fn eval_projection_f64(
     params: &Params,
@@ -495,6 +725,7 @@ pub fn eval_projection_f64(
     let max_out_bytes = seq.y.len().clamp(4, 32);
     let unfold = unfold_fast(params, cause_e, seq, max_out_bytes);
     let ly = unfold.b_y.len();
+    let (_ac, _as, aux_stats) = projection_aux_f64(&unfold.b_y, &unfold.alphas, seq, max_out_bytes);
     let seq_ye = HardSoftSeq::concat_with_cut(unfold.b_y, seq);
     let mut rng_ye = Rng64::new(reread_seed);
     let cause_ye = seek_fast(params, &seq_ye, m_span, m_h, cfg.t_seek, &mut rng_ye);
@@ -529,5 +760,6 @@ pub fn eval_projection_f64(
         y_len: ly,
         y_bytes: unfold.emitted_bytes,
         re_read_report: rep_ye,
+        aux: aux_stats,
     }
 }
