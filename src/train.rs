@@ -12,6 +12,7 @@ pub struct TrainConfig {
     pub steps: usize,
     pub batch_size: usize,
     pub lr: f64,
+    pub lr_min: f64,
     pub weight_decay: f64,
     pub max_grad_norm: f64,
     pub lambda_proj: f64,
@@ -26,9 +27,10 @@ impl Default for TrainConfig {
         Self {
             steps: 300,
             batch_size: 2,
-            lr: 3e-3,
+            lr: 1.5e-3,
+            lr_min: 1.5e-4,
             weight_decay: 1e-4,
-            max_grad_norm: 2.0,
+            max_grad_norm: 1.0,
             lambda_proj: 0.5, 
             eval_every: 25,
             seed: 0x5EED_0001_CAFE_BABE,
@@ -214,6 +216,9 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
         for v in &mut grad_acc {
             *v *= inv_b;
         }
+        let progress = (step - 1) as f64 / tcfg.steps.max(1) as f64;
+        let cos = 0.5 * (1.0 + (std::f64::consts::PI * progress).cos());
+        opt.lr = tcfg.lr_min + (tcfg.lr - tcfg.lr_min) * cos;
         let gnorm = opt.step_ascent(&mut params.data, &grad_acc, tcfg.max_grad_norm);
         let step_ms = step_t0.elapsed().as_millis();
         if step == 1 || step % 5 == 0 || step == tcfg.steps {
