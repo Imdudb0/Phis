@@ -196,7 +196,8 @@ fn run_self_tests() -> Result<(), String> {
         );
         let sp = tape2.scale(proj_v, 0.5);
         let sr = tape2.scale(g_v, 1.0);
-        let j_v = tape2.add(tape2.add(phi_v, sp), sr);
+        let j_phi_proj = tape2.add(phi_v, sp);
+        let j_v = tape2.add(j_phi_proj, sr);
         let g_full = p_vars2.extract_grads(&tape2.backward(j_v));
         if !g_full.iter().all(|x| x.is_finite()) {
             return Err("Gradient non fini détecté dans la chaîne complète J = phi# + 0.5*P_proj".to_string());
