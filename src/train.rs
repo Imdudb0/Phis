@@ -12,7 +12,6 @@ pub struct TrainConfig {
     pub steps: usize,
     pub batch_size: usize,
     pub lr: f64,
-    pub lr_min: f64,
     pub weight_decay: f64,
     pub max_grad_norm: f64,
     pub lambda_proj: f64,
@@ -20,23 +19,20 @@ pub struct TrainConfig {
     pub seed: u64,
     pub out_path: PathBuf,
     pub model_cfg: ModelConfig,
-    pub lambda_res: f64,
 }
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
             steps: 300,
             batch_size: 2,
-            lr: 1.5e-3,
-            lr_min: 3e-4,  
+            lr: 3e-3,
             weight_decay: 1e-4,
-            max_grad_norm: 1.0,
+            max_grad_norm: 2.0,
             lambda_proj: 0.5, 
             eval_every: 25,
             seed: 0x5EED_0001_CAFE_BABE,
             out_path: PathBuf::from("out/sharp.phis"),
             model_cfg: ModelConfig::default(),
-            lambda_res: 1.0,
         }
     }
 }
@@ -171,7 +167,6 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
             );
             let (phi_var, _weak_var, g_var, rep_e) =
                 eval_phi_sharp_differentiable(&mut tape, &cause_e, &params.cfg, 0);
-            
             let (p_proj_var, rep_proj) = eval_projection_differentiable(
                 &mut tape,
                 &params,
@@ -187,7 +182,6 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
             let scaled_res = tape.scale(g_var, tcfg.lambda_res);
             let j_phi_proj = tape.add(phi_var, scaled_proj);
             let j_var = tape.add(j_phi_proj, scaled_res);
-            
             let j_val = tape.val(j_var);
             let tape_grads = tape.backward(j_var);
             let g = p_vars.extract_grads(&tape_grads);
@@ -216,9 +210,6 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
         for v in &mut grad_acc {
             *v *= inv_b;
         }
-        let progress = (step - 1) as f64 / tcfg.steps.max(1) as f64;
-        let cos = 0.5 * (1.0 + (std::f64::consts::PI * progress).cos());
-        opt.lr = tcfg.lr_min + (tcfg.lr - tcfg.lr_min) * cos;
         let gnorm = opt.step_ascent(&mut params.data, &grad_acc, tcfg.max_grad_norm);
         let step_ms = step_t0.elapsed().as_millis();
         if step == 1 || step % 5 == 0 || step == tcfg.steps {
