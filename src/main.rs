@@ -87,7 +87,7 @@ fn run_self_tests() -> Result<(), String> {
         let sseq = SoftSeq::from_seq_data(&mut tape, &ep.seq);
         let mut r_var = Rng64::new(seek_seed);
         let cause_var = seek_differentiable(&mut tape, &p_vars, &sseq, m_span, m_h, cfg.t_seek, &mut r_var);
-        
+
         let (phi_var, weak_var, g_var, rep_var) = eval_phi_sharp_differentiable(&mut tape, &cause_var, &cfg, 0);
         let diff_phi = (rep_f64.phi_sharp - tape.val(phi_var)).abs();
         let diff_weak = (rep_f64.weakest_window_score - tape.val(weak_var)).abs();
@@ -181,21 +181,18 @@ fn run_self_tests() -> Result<(), String> {
         let mut r2 = Rng64::new(seek_seed);
         let cause2 = seek_differentiable(&mut tape2, &p_vars2, &sseq2, m_span, m_h, cfg.t_seek, &mut r2);
         let (phi_v, _, g_v, rep_e) = eval_phi_sharp_differentiable(&mut tape2, &cause2, &cfg, 0);
-        let (proj_v, rep_p) = eval_projection_differentiable(
-            &mut tape2,
-            &params,
-            &p_vars2,
-            &cause2,
-            &rep_e,
-            &ep.seq,
-            m_span,
-            m_h,
-            seek_seed ^ 0x5555,
-        );
+        let (proj_v, auxc_v, auxs_v, rep_p) = eval_projection_differentiable(
+                &mut tape2, &params, &p_vars2, &cause2, &rep_e, &ep.seq,
+                m_span, m_h, seek_seed ^ 0x5555,
+            );
         let sp = tape2.scale(proj_v, 0.5);
         let sr = tape2.scale(g_v, 1.0);
+        let sac = tape2.scale(auxc_v, 0.15);
+        let sas = tape2.scale(auxs_v, 0.08);
         let j_phi_proj = tape2.add(phi_v, sp);
-        let j_v = tape2.add(j_phi_proj, sr);
+        let j1 = tape2.add(j_phi_proj, sr);
+        let j2 = tape2.add(j1, sac);
+        let j_v = tape2.add(j2, sas);
         let g_full = p_vars2.extract_grads(&tape2.backward(j_v));
         if !g_full.iter().all(|x| x.is_finite()) {
             return Err("Gradient non fini détecté dans la chaîne complète J = phi# + 0.5*P_proj".to_string());
