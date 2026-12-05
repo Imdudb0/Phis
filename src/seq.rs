@@ -214,12 +214,38 @@ pub fn segment_from_anchors(
         let mut best_sc = dp[pos + 1];
         let mut best_m = base_class[pos];
         let mut best_len = 1usize;
+        let mut span_valid_hits = vec![0usize; m_e];
+        for m in c_bytes..m_e {
+            let lm = unit_lens[m];
+            if lm < 2 || lm >= l || span_purity[m] < SPAN_MIN_PURITY {
+                continue;
+            }
+            for pos in 0..=(l - lm) {
+                let end_pos = pos + lm - 1;
+                if p_end[m][end_pos] < SPAN_MIN_ANCHOR {
+                    continue;
+                }
+                let mut ok = true;
+                for p in pos..end_pos {
+                    if !byte_adj_valid[p] {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    span_valid_hits[m] += 1;
+                }
+            }
+        }
         for m in c_bytes..m_e {
             let lm = unit_lens[m];
             if lm < 2 || lm >= l || pos + lm > l {
                 continue;
             }
             if span_purity[m] < SPAN_MIN_PURITY {
+                continue;
+            }
+            if span_valid_hits[m] < 2 {
                 continue;
             }
             let end_pos = pos + lm - 1;
