@@ -2204,6 +2204,7 @@ fn eval_single_window_f64(
         worst_sc = s_ref;
         worst_kind = ref_kind;
     }
+    let id_denom_bits = ev_id.trace.denom_bits; // hoist avant le move
     let worst_trace = match worst_kind {
         RegimeKind::Id => ev_id.trace,
         RegimeKind::Dep => ev_dep.trace,
@@ -2220,7 +2221,7 @@ fn eval_single_window_f64(
         s_ref,
         g_abd_id: ev_id.g_abd,
         eta_max_id: ev_id.eta_max,
-        id_denom_bits: ev_id.trace.denom_bits,
+        id_denom_bits,
         worst_trace,
     }
 }
@@ -2319,8 +2320,10 @@ pub fn eval_phi_sharp_differentiable(
         ));
     }
     let inv_n = 1.0 / evals.len() as f64;
-    let avg_v = tape.scale(tape.sum(&win_vars), inv_n);
+    let sum_v = tape.sum(&win_vars);
+    let avg_v = tape.scale(sum_v, inv_n);
     let weak_v = win_vars[report.weakest_window_idx];
-    let avg_g = tape.scale(tape.sum(&res_vars), inv_n);
+    let sum_g = tape.sum(&res_vars);
+    let avg_g = tape.scale(sum_g, inv_n);
     (avg_v, weak_v, avg_g, report)
 }
