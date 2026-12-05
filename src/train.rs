@@ -6,7 +6,7 @@ use crate::phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64};
 use crate::projection::{eval_projection_differentiable, eval_projection_f64};
 use crate::ptgrs::{canonical_eval_suite, sample_ptgrs_episode};
 use crate::seeker::{seek_differentiable, seek_fast};
-use crate::seq::{HardSoftSeq, SoftSeq};
+use crate::seq::{HardSoftSeq, SoftSeq, infer_mh_for_seq};
 #[derive(Clone, Debug)]
 pub struct TrainConfig {
     pub steps: usize,
@@ -19,10 +19,6 @@ pub struct TrainConfig {
     pub seed: u64,
     pub out_path: PathBuf,
     pub model_cfg: ModelConfig,
-    pub lambda_res: f64,
-    pub lambda_aux: f64,
-    pub lambda_stop: f64,
-    pub aux_floor: f64,
 }
 impl Default for TrainConfig {
     fn default() -> Self {
@@ -37,10 +33,6 @@ impl Default for TrainConfig {
             seed: 0x5EED_0001_CAFE_BABE,
             out_path: PathBuf::from("out/sharp.phis"),
             model_cfg: ModelConfig::default(),
-            lambda_res: 1.0,
-            lambda_aux: 0.0,
-            lambda_stop: 0.0,
-            aux_floor: 0.15,
         }
     }
 }
@@ -58,7 +50,7 @@ fn format_bytes_preview(bytes: &[u8]) -> String {
     }
     s
 }
-pub fn run_posthoc_eval(params: &Params, lambda_proj: f64, lambda_res: f64, eval_seed: u64) -> f64 {
+pub fn run_posthoc_eval(params: &Params, lambda_proj: f64, eval_seed: u64) -> f64 {
     let suite = canonical_eval_suite();
     let cfg = params.cfg;
     let mut sum_j = 0.0;
@@ -70,7 +62,7 @@ pub fn run_posthoc_eval(params: &Params, lambda_proj: f64, lambda_res: f64, eval
     println!("  -----------------------------------------------------------------------------------------------------------------");
     for (idx, ep) in suite.iter().enumerate() {
         let m_span = infer_span_slots_for_seq(&ep.seq, &cfg);
-        let m_h = ep.hidden.target_mh;
+        let m_h = infer_mh_for_seq(&ep.seq, &cfg);
         let hseq = HardSoftSeq::from_seq_data(&ep.seq);
         let mut rng_e = Rng64::new(eval_seed ^ ((idx as u64 + 1).wrapping_mul(0xA5A5_1234)));
         let cause = seek_fast(params, &hseq, m_span, m_h, cfg.t_seek, &mut rng_e);
@@ -84,7 +76,7 @@ pub fn run_posthoc_eval(params: &Params, lambda_proj: f64, lambda_res: f64, eval
             m_h,
             eval_seed ^ ((idx as u64 + 101).wrapping_mul(0x517C_C1B7)),
         );
-        let j = rep.phi_sharp + lambda_proj * proj.p_proj + lambda_res * rep.g_abd_avg;
+        let j = rep.phi_sharp + lambda_proj * proj.p_proj;
         sum_j += j;
         println!(
             "  {:<16} | {:>3} {:>3} {:>2} | {:>7.4} | {:>6.3} {:>6.3} {:>6.3} {:>6.3} | {:>6.3} {:>5} | {:>+7.4} {:>3} | \"{}\"",
@@ -134,18 +126,13 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
     );
     println!("===================================================================================================================");
     println!("\n[Évaluation initiale — étape 0]");
-    let mut best_eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.lambda_res, tcfg.seed ^ 0xDEAD_BEEF);
+    let mut best_eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.seed ^ 0xDEAD_BEEF);
     params.save(&tcfg.out_path)?;
     println!("  [save] Modèle initial sauvegardé -> {}", tcfg.out_path.display());
     let t_start = Instant::now();
     let mut ep_counter = 0usize;
     for step in 1..=tcfg.steps {
         let step_t0 = Instant::now();
-        let frac = step as f64 / tcfg.steps.max(1) as f64;
-        let anneal = tcfg.aux_floor + (1.0 - tcfg.aux_floor) * (1.0 - frac).max(0.0);
-        let w_aux = tcfg.lambda_aux * anneal;
-        let stop_ramp = (step as f64 / 150.0).min(1.0);
-        let w_stop = tcfg.lambda_stop * anneal * stop_ramp;
         let mut grad_acc = vec![0.0f64; params.data.len()];
         let mut sum_j = 0.0;
         let mut sum_phi = 0.0;
@@ -162,7 +149,7 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
             let ep = sample_ptgrs_episode(&mut rng, ep_counter);
             ep_counter += 1;
             let m_span = infer_span_slots_for_seq(&ep.seq, &params.cfg);
-            let m_h = ep.hidden.target_mh;
+            let m_h = infer_mh_for_seq(&ep.seq, &cfg);
             let seek_seed = rng.next_u64();
             let reread_seed = rng.next_u64();
             let mut tape = Tape::with_capacity(131_072);
@@ -178,20 +165,21 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
                 params.cfg.t_seek,
                 &mut rng_seek,
             );
-            let (phi_var, _weak_var, g_var, rep_e) =
+            let (phi_var, _weak_var, rep_e) =
                 eval_phi_sharp_differentiable(&mut tape, &cause_e, &params.cfg, 0);
-            let (p_proj_var, aux_c_var, aux_s_var, rep_proj) = eval_projection_differentiable(
-                    &mut tape, &params, &p_vars, &cause_e, &rep_e, &ep.seq,
-                    m_span, m_h, reread_seed,
-                );
+            let (p_proj_var, rep_proj) = eval_projection_differentiable(
+                &mut tape,
+                &params,
+                &p_vars,
+                &cause_e,
+                &rep_e,
+                &ep.seq,
+                m_span,
+                m_h,
+                reread_seed,
+            );
             let scaled_proj = tape.scale(p_proj_var, tcfg.lambda_proj);
-            let scaled_res = tape.scale(g_var, tcfg.lambda_res);
-            let scaled_auxc = tape.scale(aux_c_var, w_aux);
-            let scaled_auxs = tape.scale(aux_s_var, w_stop);
-            let j_phi_proj = tape.add(phi_var, scaled_proj);
-            let j_a = tape.add(j_phi_proj, scaled_res);
-            let j_b = tape.add(j_a, scaled_auxc);
-            let j_var = tape.add(j_b, scaled_auxs);
+            let j_var = tape.add(phi_var, scaled_proj);
             let j_val = tape.val(j_var);
             let tape_grads = tape.backward(j_var);
             let g = p_vars.extract_grads(&tape_grads);
@@ -247,7 +235,7 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
                 step,
                 t_start.elapsed().as_secs_f64()
             );
-            let eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.lambda_res, tcfg.seed ^ 0xDEAD_BEEF);
+            let eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.seed ^ 0xDEAD_BEEF);
             if eval_j >= best_eval_j {
                 best_eval_j = eval_j;
                 params.save(&tcfg.out_path)?;
