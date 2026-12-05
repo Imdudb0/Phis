@@ -661,7 +661,6 @@ pub fn seek_differentiable(
         let eta_probe_h: Vec<f64> = (0..m_h).map(|_| rng.next_normal() * SIGMA_PROBE).collect();
         for pos in 0..l.saturating_sub(1) {
             if !seq.adj_valid[pos] {
-                h_cur = vec![tape.constant(0.5); m_h];
                 has_prev_step = false;
                 has_prev2_step = false;
                 continue;
@@ -1382,7 +1381,6 @@ pub fn seek_fast(
         let mut err_e = vec![0.0; m_e];
         for pos in 0..l.saturating_sub(1) {
             if !seq.adj_valid[pos] {
-                h_cur.fill(0.5);
                 has_prev_step = false;
                 has_prev2_step = false;
                 continue;
