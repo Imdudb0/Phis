@@ -48,5 +48,8 @@ fn main() {
     .map(
         |c| c.to_vec()
     ).collect();
-    let view = percept(effect);
+    
+    for eff in effects {
+        let view = percept(eff);
+    }
 }
