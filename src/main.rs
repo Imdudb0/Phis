@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+const MIN_WORKING_MEMORY_SIZE: usize = 256;
+
 #[derive(Debug)]
 struct PurviewLayer {
     id: u8,
@@ -40,5 +42,6 @@ fn main() {
     let suffix = b" - language, a system of conventional spoken, manual (signed), or written symbols by means of which human beings, as members of a social group and participants in its culture, express themselves. The functions of language include communication, the expression of identity, play, imaginative expression, and emotional release.";
     let mut effect: Vec<u8> = (0u8..=255).collect();
     effect.extend_from_slice(suffix);
+    let effects = 
     let view = percept(effect);
 }
