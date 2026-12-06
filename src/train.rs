@@ -8,6 +8,7 @@ use crate::projection::{eval_projection_differentiable, eval_projection_f64};
 use crate::ptgrs::{canonical_eval_suite, sample_ptgrs_episode};
 use crate::seeker::{seek_differentiable, seek_fast};
 use crate::seq::{HardSoftSeq, SoftSeq};
+use crate::diag::{span_diag, format_slot};
 
 #[derive(Clone, Debug)]
 pub struct TrainConfig {
@@ -200,6 +201,10 @@ pub fn run_posthoc_eval(params: &Params, lambda_eff: f64, eval_seed: u64) -> Pos
             proj.y_len,
             format_bytes_preview(&proj.y_bytes)
         );
+        let hseq_d = HardSoftSeq::from_seq_data(&ep.seq);
+        for d in span_diag(&hseq_d, &cause) {
+            println!("    [span] {:<16} {}", ep.hidden.family, format_slot(&d));
+        }
     }
     let n = suite.len().max(1) as f64;
     let ev = PosthocEval {
