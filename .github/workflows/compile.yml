@@ -27,10 +27,10 @@ jobs:
 
       - name: Run Phisharp
         run: |
-          cargo run --release -- train --steps 1500 --batch 6 --lambda-proj 0 --eval-every 100 --out out/sharp_l0.phis > out/train.txt 2>&1
+          #cargo run --release -- train --steps 1500 --batch 6 --lambda-proj 0 --eval-every 100 --out out/sharp_l0.phis > out/train.txt 2>&1
           #cargo run --release -- test > out/self_test.txt 2>&1
           #cargo run --release -- ask --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
-          #cargo run --release > out/output.txt 2>&1
+          cargo run --release -- oracle > out/output.txt 2>&1
         env:
           RUSTFLAGS: "-C target-cpu=native"
 
