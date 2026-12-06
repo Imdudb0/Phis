@@ -14,7 +14,7 @@ fn percept(effect: Vec<u8>) -> HashMap<u8, PurviewLayer> {
         let neigh_left = r - 1;
         let neigh_right = r + 1;
 
-        if !views.contains_key(&r) {
+        if !view.contains_key(&r) {
             let pl = PurviewLayer {
                 id: r,
                 apr_times: 1,
@@ -33,7 +33,7 @@ fn percept(effect: Vec<u8>) -> HashMap<u8, PurviewLayer> {
 }
 
 fn working_memory_size(len: usize) -> usize {
-    
+    len
 }
 
 fn main() {
