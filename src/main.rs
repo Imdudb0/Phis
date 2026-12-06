@@ -399,7 +399,7 @@ fn main() {
                     other => {
                         eprintln!("Option inconnue: {}", other);
                         print_usage();
-+                        process::exit(1);
+                        process::exit(1);
                     }
                 }
                 i += 1;
