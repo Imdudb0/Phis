@@ -29,13 +29,14 @@ jobs:
         run: |
           #cargo run --release -- train --steps 600 --batch 6 --eval-every 100 --out out/sharp.phis > out/train.txt 2>&1
           #cargo run --release -- test > out/self_test.txt 2>&1
-          cargo run --release -- ask --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
+          #cargo run --release -- ask --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
+          cargo run --release > out/output.txt 2>&1
         env:
           RUSTFLAGS: "-C target-cpu=native"
 
-      #- name: Run test
-        #run: |
-          #cargo test --release -- --nocapture
+      - name: Run test
+        run: |
+          cargo test --release -- --nocapture
           #cargo clippy --workspace --all-targets
 
       - name: Debug - Show files and Git status
