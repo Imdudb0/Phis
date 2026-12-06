@@ -23,7 +23,7 @@ fn percept(raw: Vec<u8>) -> Memorized {
             };
             h.insert(r, pattern);
         }
-        else if let Some((_, vl)) = h.get_key_value(r as usize) {
+        else if let Some((_, vl)) = h.get_key_value(&r) {
             vl.apr_times += 1;
         }
     }
