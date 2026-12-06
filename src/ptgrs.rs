@@ -252,7 +252,11 @@ fn gen_delayed_bridge(rng: &mut Rng64) -> PtgrsEpisode {
         eff,
         seq,
         hidden: HiddenCauseMeta {
-            family: "DelayedBridge",
+            family: match bridge_len {
+                1 => "DelayedBridge_L1",
+                2 => "DelayedBridge_L2",
+                _ => "DelayedBridge_L3",
+            },
             true_latent_bits: 1,
             target_mh: 2 + rng.next_usize(2),
             has_non_injective_fork: false,
