@@ -78,6 +78,67 @@ impl PosthocEval {
     }
 }
 
+/// Cumul par famille PTGRS sur une fenêtre d'entraînement.
+#[derive(Clone, Copy, Default)]
+struct FamAcc {
+    n: usize,
+    phi: f64,
+    g: f64,
+    eta: f64,
+    spans: f64,
+}
+
+fn fam_add(
+    acc: &mut Vec<(&'static str, FamAcc)>,
+    fam: &'static str,
+    phi: f64,
+    g: f64,
+    eta: f64,
+    spans: usize,
+) {
+    let idx = match acc.iter().position(|e| e.0 == fam) {
+        Some(i) => i,
+        None => {
+            acc.push((fam, FamAcc::default()));
+            acc.len() - 1
+        }
+    };
+    let a = &mut acc[idx].1;
+    a.n += 1;
+    a.phi += phi;
+    a.g += g;
+    a.eta += eta;
+    a.spans += spans as f64;
+}
+
+fn fam_flush(acc: &mut Vec<(&'static str, FamAcc)>, from_step: usize, to_step: usize) {
+    if acc.is_empty() {
+        return;
+    }
+    acc.sort_by_key(|e| e.0);
+    println!(
+        "  [par famille, entraînement, étapes {}..{}] (moyennes sur n épisodes)",
+        from_step, to_step
+    );
+    println!(
+        "    {:<22} {:>4} | {:>8} {:>8} {:>6} | {:>6}",
+        "famille", "n", "phi#", "G_abd", "eta", "spans"
+    );
+    for (fam, a) in acc.iter() {
+        let n = a.n.max(1) as f64;
+        println!(
+            "    {:<22} {:>4} | {:>+8.4} {:>+8.3} {:>6.3} | {:>6.2}",
+            fam,
+            a.n,
+            a.phi / n,
+            a.g / n,
+            a.eta / n,
+            a.spans / n
+        );
+    }
+    acc.clear();
+}
+
 fn format_bytes_preview(bytes: &[u8]) -> String {
     let mut s = String::new();
     for &b in bytes.iter().take(24) {
@@ -195,6 +256,8 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
     let mut ep_counter = 0usize;
     let mut lambda_eff = 0.0f64;
     let mut phi_ema: Option<f64> = None;
+    let mut fam_acc: Vec<(&'static str, FamAcc)> = Vec::new();
+    let mut win_start = 1usize;
 
     for step in 1..=tcfg.steps {
         let step_t0 = Instant::now();
@@ -278,6 +341,14 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
                 last_fam = ep.hidden.family;
                 last_mh = m_h;
                 last_ylen = y_len;
+                fam_add(
+                    &mut fam_acc,
+                    ep.hidden.family,
+                    rep_e.phi_sharp,
+                    rep_e.g_abd_avg,
+                    rep_e.eta_max_avg,
+                    cause_e.unit_seq.num_multi_byte_used,
+                );
             }
         }
 
@@ -318,8 +389,9 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
             } else {
                 "    off".to_string()
             };
+            // NB : last=, Mh= et |Y|= ne décrivent que le DERNIER épisode du lot.
             println!(
-                "step {:>4}/{:<4} | {:<20} Mh={} W={} | J={:>+7.4} | phi#={:>+7.4} | P_proj={} | λ={:.3} ema={:>+6.3} | G={:>+6.3} eta={:.3} sp={} |Y|={:>2} | |g|={:.3} | {}ms",
+                "step {:>4}/{:<4} | last={:<18} Mh={} W={} | J={:>+7.4} | phi#={:>+7.4} | P_proj={} | λ={:.3} ema={:>+6.3} | G={:>+6.3} eta={:.3} sp={} |Y|={:>2} | |g|={:.3} | {}ms",
                 step,
                 tcfg.steps,
                 last_fam,
@@ -346,6 +418,8 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
                 lambda_eff,
                 t_start.elapsed().as_secs_f64()
             );
+            fam_flush(&mut fam_acc, win_start, step);
+            win_start = step + 1;
             let ev = run_posthoc_eval(&params, lambda_eff, eval_seed);
             // On re-score l'ancien meilleur au λ COURANT : comparaison cohérente quand λ bouge.
             if ev.score(lambda_eff) >= best.score(lambda_eff) {
