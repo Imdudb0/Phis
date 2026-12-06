@@ -184,11 +184,11 @@
     [1m[94m= [0m[1mnote[0m: `SpanUnitSeq` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 14 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/phisharp oracle`
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[92m     Running[0m `target/release/phisharp oracle --model out/sharp_l0.phis`
 ==========================================================================================
 ORACLE BENCH — causes construites à la main, phi# exact, aucun entraînement
-seeker = params aléatoires (réf.)
+seeker = modèle fourni
 ==========================================================================================
 cas          variante  cause    |    phi#    S_Id   S_dep   S_ref |  G_abd   eta |   W  spU |  Bbytes  Bunits   head
 ------------------------------------------------------------------------------------------
@@ -196,36 +196,36 @@ Bridge       bytes     oracle   | +0.4667  +0.874  +0.493  +0.467 | +0.874 1.000
 Bridge       bytes     pavage   | -8.9090  -8.909  -8.909  -8.909 | -8.909 0.000 |   1    0 |   6.000   6.000  0.000
 Bridge       bytes     bloc     | -8.9090  -8.909  -8.909  -8.909 | -8.909 0.000 |   1    0 |   6.000   6.000  0.000
 Bridge       bytes     feedfwd  | -0.1305  -0.000  -0.000  -0.130 | -0.000 0.000 |   1    0 |   6.000   6.000  0.000
-Bridge       bytes     seeker   | -0.9735  -0.374  -0.380  -0.973 | -0.374 0.000 |   1    0 |   6.000   6.000  0.000
+Bridge       bytes     seeker   | -0.0048  -0.001  -0.002  -0.005 | -0.000 0.701 |   1    0 |   6.000   6.000  0.000
 ------------------------------------------------------------------------------------------
 Bridge       span      oracle   | +0.5621  +0.846  +0.714  +0.562 | +0.941 0.899 |   1    6 |   6.000   6.000  0.000
 Bridge       span      pavage   | -5.5788  -5.579  -5.579  -5.579 | -5.579 0.000 |   1    6 |   6.000   6.000  0.000
 Bridge       span      bloc     | -5.8808  -5.881  -5.863  -5.796 | -5.881 0.000 |   1    6 |   6.000   6.000  0.000
 Bridge       span      feedfwd  | -0.1305  -0.000  -0.000  -0.131 | -0.000 0.000 |   1    6 |   6.000   6.000  0.000
-Bridge       span      seeker   | -0.9433  -0.359  -0.365  -0.943 | -0.359 0.000 |   1    0 |   6.000   6.000  0.000
-    [span] Bridge s0 L=2 mass=10.520 pur=0.057 eff=0.056 hits=10 anch=1.00 use=0 blk=purity
-    [span] Bridge s1 L=3 mass=10.949 pur=0.020 eff=0.019 hits=13 anch=1.00 use=0 blk=purity
-    [span] Bridge s2 L=3 mass=10.727 pur=0.018 eff=0.018 hits=13 anch=1.00 use=0 blk=purity
+Bridge       span      seeker   | -0.0047  +0.000  -0.005  -0.004 | +0.000 0.935 |   1    0 |   6.000   6.000  0.000
+    [span] Bridge s0 L=2 mass=1.609 pur=0.085 eff=0.077 hits=0 anch=0.20 use=0 blk=purity
+    [span] Bridge s1 L=3 mass=1.543 pur=0.046 eff=0.042 hits=0 anch=0.20 use=0 blk=purity
+    [span] Bridge s2 L=3 mass=1.366 pur=0.042 eff=0.038 hits=0 anch=0.18 use=0 blk=purity
 ------------------------------------------------------------------------------------------
 Balanced     bytes     oracle   | +0.5163  +0.746  +0.570  +0.516 | +0.936 0.888 |   1    0 |   6.897   6.897  0.000
 Balanced     bytes     pavage   | -2.4820  -2.447  -2.447  -2.447 | -2.447 0.000 |   1    0 |   6.897   6.897  0.000
 Balanced     bytes     bloc     | -2.4820  -2.447  -2.447  -2.447 | -2.447 0.000 |   1    0 |   6.897   6.897  0.000
 Balanced     bytes     feedfwd  | -0.2095  -0.111  -0.111  -0.209 | -0.015 0.000 |   1    0 |   6.897   6.897  0.000
-Balanced     bytes     seeker   | -0.1384  -0.047  -0.045  -0.138 | -0.027 0.415 |   1    0 |   6.897   6.897  0.000
+Balanced     bytes     seeker   | +0.2893  +0.367  +0.306  +0.289 | +0.988 0.732 |   1    0 |   6.897   6.897  0.000
 ------------------------------------------------------------------------------------------
 Homonymic    bytes     oracle   | +0.4393  +0.705  +0.602  +0.439 | +0.777 0.907 |   1    0 |   6.000   6.000  0.000
 Homonymic    bytes     pavage   | -1.9058  -1.906  -1.906  -1.906 | -1.906 0.000 |   1    0 |   6.000   6.000  0.000
 Homonymic    bytes     bloc     | -1.9058  -1.906  -1.906  -1.906 | -1.906 0.000 |   1    0 |   6.000   6.000  0.000
 Homonymic    bytes     feedfwd  | -0.1291  -0.000  -0.000  -0.129 | -0.000 0.000 |   1    0 |   6.000   6.000  0.000
-Homonymic    bytes     seeker   | -0.1411  -0.047  -0.059  -0.141 | -0.030 0.000 |   1    0 |   6.000   6.000  0.000
+Homonymic    bytes     seeker   | +0.5541  +0.732  +0.554  +0.681 | +0.830 1.000 |   1    0 |   6.000   6.000  0.000
 ------------------------------------------------------------------------------------------
 Homonymic    span      oracle   | -0.0000  -0.000  -0.000  -0.000 | -0.000 0.000 |   1    6 |   6.000   0.000  1.000
 Homonymic    span      pavage   | -0.8333  -0.833  -0.833  -0.833 | -0.833 0.000 |   1    6 |   6.000   0.000  1.000
 Homonymic    span      bloc     | -0.8333  -0.833  -0.833  -0.833 | -0.833 0.000 |   1    6 |   6.000   0.000  1.000
 Homonymic    span      feedfwd  | -0.0000  -0.000  -0.000  -0.000 | -0.000 0.000 |   1    6 |   6.000   0.000  1.000
-Homonymic    span      seeker   | -0.1320  -0.034  -0.041  -0.132 | -0.022 0.077 |   1    0 |   6.000   6.000  0.000
-    [span] Homonymic s0 L=2 mass=8.189 pur=0.183 eff=0.180 hits=11 anch=1.00 use=0 blk=purity
-    [span] Homonymic s1 L=3 mass=7.686 pur=0.056 eff=0.055 hits=10 anch=1.00 use=0 blk=purity
+Homonymic    span      seeker   | +0.2677  +0.353  +0.268  +0.338 | +0.891 0.863 |   1    0 |   6.000   6.000  0.000
+    [span] Homonymic s0 L=2 mass=1.691 pur=0.146 eff=0.134 hits=0 anch=0.21 use=0 blk=purity
+    [span] Homonymic s1 L=3 mass=1.998 pur=0.062 eff=0.057 hits=0 anch=0.24 use=0 blk=purity
 ------------------------------------------------------------------------------------------
 Lecture :
   head = (Bbytes - Bunits)/Bbytes = bits que la segmentation offre GRATUITEMENT à la baseline.
