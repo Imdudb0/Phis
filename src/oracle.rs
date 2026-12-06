@@ -289,7 +289,7 @@ pub fn run_bench(model: Option<&Params>) -> Result<(), String> {
     let params = match model {
         Some(p) => p,
         None => {
-            let mut rng = Rng64::new(0x0RACLE_SEED);
+            let mut rng = Rng64::new(0x1234_5678_9ABC_DEF0);
             owned = Params::init_random(cfg, &mut rng);
             &owned
         }
@@ -320,7 +320,7 @@ pub fn run_bench(model: Option<&Params>) -> Result<(), String> {
             // colonne seeker, même variante
             let hseq = HardSoftSeq::from_seq_data(&seq);
             let m_span = if spans.is_empty() { 0 } else { infer_span_slots_for_seq(&seq, &cfg) };
-            let mut rng = Rng64::new(0x5EED_0RAc1E);
+            let mut rng = Rng64::new(0x5EED_0AC1E_0001);
             let sc = seek_fast(params, &hseq, m_span, case.m_h, cfg.t_seek, &mut rng);
             let rep = eval_phi_sharp_f64(&sc, &cfg, 0);
             let ub = unit_bits(&sc.unit_seq);
