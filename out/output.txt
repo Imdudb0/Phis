@@ -1,26 +1,25 @@
-[1m[33mwarning[0m[1m: field `db` is never read[0m
- [1m[94m--> [0msrc/main.rs:4:5
+[1m[33mwarning[0m[1m: field `views` is never read[0m
+ [1m[94m--> [0msrc/main.rs:5:5
   [1m[94m|[0m
-[1m[94m3[0m [1m[94m|[0m struct Memorized {
+[1m[94m4[0m [1m[94m|[0m struct Memorized {
   [1m[94m|[0m        [1m[94m---------[0m [1m[94mfield in this struct[0m
-[1m[94m4[0m [1m[94m|[0m     db: HashMap<u8, Pattern>,
-  [1m[94m|[0m     [1m[33m^^[0m
+[1m[94m5[0m [1m[94m|[0m     views: HashMap<u8, PurviewLayer>,
+  [1m[94m|[0m     [1m[33m^^^^^[0m
   [1m[94m|[0m
+  [1m[94m= [0m[1mnote[0m: `Memorized` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m[1m: fields `id`, `neigh_left`, and `neigh_right` are never read[0m
-  [1m[94m--> [0msrc/main.rs:8:5
+[1m[33mwarning[0m[1m: field `id` is never read[0m
+  [1m[94m--> [0msrc/main.rs:10:5
    [1m[94m|[0m
-[1m[94m 7[0m [1m[94m|[0m struct Pattern {
-   [1m[94m|[0m        [1m[94m-------[0m [1m[94mfields in this struct[0m
-[1m[94m 8[0m [1m[94m|[0m     id: u8,
+[1m[94m 9[0m [1m[94m|[0m struct PurviewLayer {
+   [1m[94m|[0m        [1m[94m------------[0m [1m[94mfield in this struct[0m
+[1m[94m10[0m [1m[94m|[0m     id: u8,
    [1m[94m|[0m     [1m[33m^^[0m
-[1m[94m 9[0m [1m[94m|[0m     apr_times: usize,
-[1m[94m10[0m [1m[94m|[0m     neigh_left: u8,
-   [1m[94m|[0m     [1m[33m^^^^^^^^^^[0m
-[1m[94m11[0m [1m[94m|[0m     neigh_right: u8,
-   [1m[94m|[0m     [1m[33m^^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `PurviewLayer` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 2 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp`
+views: Memorized { views: {97: PurviewLayer { id: 97, apr_times: 1, neigh_left: 96, neigh_right: 98 }, 109: PurviewLayer { id: 109, apr_times: 1, neigh_left: 108, neigh_right: 110 }, 110: PurviewLayer { id: 110, apr_times: 1, neigh_left: 109, neigh_right: 111 }, 98: PurviewLayer { id: 98, apr_times: 1, neigh_left: 97, neigh_right: 99 }, 112: PurviewLayer { id: 112, apr_times: 1, neigh_left: 111, neigh_right: 113 }, 119: PurviewLayer { id: 119, apr_times: 1, neigh_left: 118, neigh_right: 120 }, 113: PurviewLayer { id: 113, apr_times: 1, neigh_left: 112, neigh_right: 114 }, 104: PurviewLayer { id: 104, apr_times: 1, neigh_left: 103, neigh_right: 105 }, 118: PurviewLayer { id: 118, apr_times: 1, neigh_left: 117, neigh_right: 119 }, 99: PurviewLayer { id: 99, apr_times: 1, neigh_left: 98, neigh_right: 100 }, 107: PurviewLayer { id: 107, apr_times: 1, neigh_left: 106, neigh_right: 108 }, 115: PurviewLayer { id: 115, apr_times: 1, neigh_left: 114, neigh_right: 116 }, 121: PurviewLayer { id: 121, apr_times: 1, neigh_left: 120, neigh_right: 122 }, 105: PurviewLayer { id: 105, apr_times: 1, neigh_left: 104, neigh_right: 106 }, 103: PurviewLayer { id: 103, apr_times: 1, neigh_left: 102, neigh_right: 104 }, 114: PurviewLayer { id: 114, apr_times: 1, neigh_left: 113, neigh_right: 115 }, 116: PurviewLayer { id: 116, apr_times: 1, neigh_left: 115, neigh_right: 117 }, 117: PurviewLayer { id: 117, apr_times: 1, neigh_left: 116, neigh_right: 118 }, 120: PurviewLayer { id: 120, apr_times: 1, neigh_left: 119, neigh_right: 121 }, 102: PurviewLayer { id: 102, apr_times: 1, neigh_left: 101, neigh_right: 103 }, 122: PurviewLayer { id: 122, apr_times: 1, neigh_left: 121, neigh_right: 123 }, 106: PurviewLayer { id: 106, apr_times: 1, neigh_left: 105, neigh_right: 107 }, 100: PurviewLayer { id: 100, apr_times: 1, neigh_left: 99, neigh_right: 101 }, 101: PurviewLayer { id: 101, apr_times: 1, neigh_left: 100, neigh_right: 102 }, 111: PurviewLayer { id: 111, apr_times: 1, neigh_left: 110, neigh_right: 112 }, 108: PurviewLayer { id: 108, apr_times: 1, neigh_left: 107, neigh_right: 109 }} }
