@@ -6,6 +6,7 @@ mod ptgrs;
 mod seeker;
 mod seq;
 mod train;
+mod diag;mod oracle;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -383,6 +384,35 @@ fn main() {
         "test" => {
             if let Err(e) = run_self_tests() {
                 eprintln!("ECHEC SELF-TEST: {}", e);
+                process::exit(1);
+            }
+        }
+        "oracle" => {
+            let mut model_path: Option<PathBuf> = None;
+            let mut i = 2usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--model" => {
+                        i += 1;
+                        if let Some(p) = args.get(i) { model_path = PathBuf::from(p); }
+                    }
+                    other => {
+                        eprintln!("Option inconnue: {}", other);
+                        print_usage();
++                        process::exit(1);
+                    }
+                }
+                i += 1;
+            }
+            let params = match model_path {
+                Some(p) => match Params::load(&p) {
+                    Ok(v) => Some(v),
+                    Err(e) => { eprintln!("Erreur load: {}", e); process::exit(1); }
+                },
+                None => None,
+            };
+            if let Err(e) = oracle::run_bench(params.as_ref()) {
+                eprintln!("ECHEC ORACLE: {}", e);
                 process::exit(1);
             }
         }
