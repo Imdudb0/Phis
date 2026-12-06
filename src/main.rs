@@ -12,14 +12,16 @@ struct Pattern {
 fn percept(raw: Vec<u8>) -> Memorized {
     let h: HashMap<u8, Pattern> = HashMap::new();
     for r in raw {
-        let pattern = Pattern {
-            id: r,
-            apr_times: 
-        };
         if !h.keys().contains(&r) {
-            h.insert(r);
+            let pattern = Pattern {
+                id: r,
+                apr_times: 1
+            };
+            h.insert(r, pattern);
         }
-        pattern.apr_times += 1;
+        else {
+            h.values.
+        }
     }
 }
 
