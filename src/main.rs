@@ -35,13 +35,18 @@ fn percept(effect: Vec<u8>) -> HashMap<u8, PurviewLayer> {
 }
 
 fn working_memory_size(len: usize) -> usize {
-    len
+    MIN_WORKING_MEMORY_SIZE
 }
 
 fn main() {
     let suffix = b" - language, a system of conventional spoken, manual (signed), or written symbols by means of which human beings, as members of a social group and participants in its culture, express themselves. The functions of language include communication, the expression of identity, play, imaginative expression, and emotional release.";
     let mut effect: Vec<u8> = (0u8..=255).collect();
     effect.extend_from_slice(suffix);
-    let effects = 
+    let effects: Vec<Vec<u8>> = effect.chunks(
+        working_memory_size(effect.len())
+    )
+    .map(
+        |c| c.to_vec()
+    ).collect();
     let view = percept(effect);
 }
