@@ -23,9 +23,10 @@ fn percept(raw: Vec<u8>) -> Memorized {
             vl.apr_times += 1;
         }
     }
+    Memorized { db: h }
 }
 
 fn main() {
     let raw = b"abcdefghijklmnopqrstuvwxyz";  
-    percept(raw); 
+    percept(raw.to_vec()); 
 }
