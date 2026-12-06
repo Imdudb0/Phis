@@ -19,8 +19,8 @@ fn percept(raw: Vec<u8>) -> Memorized {
             };
             h.insert(r, pattern);
         }
-        else {
-            h.values.
+        else if let Some(mut vl) = raw.get(r) {
+            vl.apr_times += 1;
         }
     }
 }
