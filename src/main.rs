@@ -1,19 +1,23 @@
 use std::collections::HashMap;
 
 struct Memorized {
-    pattern: 
+    db: HashMap<u8, Pattern>,
 }
 
 struct Pattern {
-    ids: Vec<u8>,
+    id: u8,
+    apr_times: usize,
 }
 
 fn percept(raw: Vec<u8>) -> Memorized {
-    let mut ids: Vec<u8> = Vec::new();
-    let pattern: HashMap<u8, _> = HashMap::new();
+    let h: HashMap<u8, Pattern> = HashMap::new();
     for r in raw {
-        if !ids.contains(&r) {
-            ids.push(r);
+        let pattern = Pattern {
+            id: r,
+            apr_times: 
+        };
+        if !h.keys().contains(&r) {
+            h.insert(r);
         }
         pattern.apr_times += 1;
     }
