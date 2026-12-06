@@ -1,11 +1,23 @@
+use std::collections::HashMap;
+
 struct Memorized {
-    
+    pattern: 
 }
 
-fn percept(raw: Vec<u8>) {
-    let ids = raw;
+struct Pattern {
+    ids: Vec<u8>,
+}
+
+fn percept(raw: Vec<u8>) -> Memorized {
+    let mut ids: Vec<u8> = Vec::new();
+    let pattern = {
+        ids,
+    };
     for r in raw {
-        if r
+        if !ids.contains(&r) {
+            ids.push(r);
+        }
+        pattern.apr_times += 1;
     }
 }
 
