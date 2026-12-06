@@ -50,7 +50,17 @@
 [1m[94m184[0m [1m[94m|[0m     pub fn sqrt_safe(&mut self, a: Var) -> Var {
     [1m[94m|[0m            [1m[33m^^^^^^^^^[0m
 
-[1m[33mwarning[0m[1m: fields `m_span`, `p_start`, `p_end`, and `unit_lens` are never read[0m
+[1m[33mwarning[0m[1m: field `d_z` is never read[0m
+  [1m[94m--> [0msrc/model.rs:67:9
+   [1m[94m|[0m
+[1m[94m66[0m [1m[94m|[0m pub struct ParamLayout {
+   [1m[94m|[0m            [1m[94m-----------[0m [1m[94mfield in this struct[0m
+[1m[94m67[0m [1m[94m|[0m     pub d_z: usize,
+   [1m[94m|[0m         [1m[33m^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `ParamLayout` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: multiple fields are never read[0m
    [1m[94m--> [0msrc/model.rs:440:9
     [1m[94m|[0m
 [1m[94m438[0m [1m[94m|[0m pub struct SculptedCauseF64 {
@@ -65,6 +75,15 @@
     [1m[94m|[0m         [1m[33m^^^^^[0m
 [1m[94m445[0m [1m[94m|[0m     pub unit_lens: Vec<usize>,
     [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m455[0m [1m[94m|[0m     pub z_e: Vec<Vec<f64>>,
+    [1m[94m|[0m         [1m[33m^^^[0m
+[1m[94m456[0m [1m[94m|[0m     pub z_h: Vec<Vec<f64>>,
+    [1m[94m|[0m         [1m[33m^^^[0m
+[1m[94m457[0m [1m[94m|[0m     pub rho_e: Vec<Vec<f64>>,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+[1m[94m458[0m [1m[94m|[0m     pub rho_h: Vec<Vec<f64>>,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `SculptedCauseF64` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
 
@@ -90,40 +109,22 @@
      [1m[94m|[0m
      [1m[94m= [0m[1mnote[0m: `PhiSharpReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m[1m: field `emitted_classes` is never read[0m
-  [1m[94m--> [0msrc/projection.rs:69:9
-   [1m[94m|[0m
-[1m[94m67[0m [1m[94m|[0m pub struct UnfoldVarResult {
-   [1m[94m|[0m            [1m[94m---------------[0m [1m[94mfield in this struct[0m
-[1m[94m68[0m [1m[94m|[0m     pub b_y: Vec<Vec<Var>>,         
-[1m[94m69[0m [1m[94m|[0m     pub emitted_classes: Vec<usize>,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: field `emitted_classes` is never read[0m
-  [1m[94m--> [0msrc/projection.rs:74:9
-   [1m[94m|[0m
-[1m[94m72[0m [1m[94m|[0m pub struct UnfoldF64Result {
-   [1m[94m|[0m            [1m[94m---------------[0m [1m[94mfield in this struct[0m
-[1m[94m73[0m [1m[94m|[0m     pub b_y: Vec<Vec<f64>>,
-[1m[94m74[0m [1m[94m|[0m     pub emitted_classes: Vec<usize>,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^[0m
-
 [1m[33mwarning[0m[1m: fields `c_e_given_y`, `c_e_alone`, `c_e_given_e`, `base_ref`, and `re_read_report` are never read[0m
-  [1m[94m--> [0msrc/projection.rs:80:9
+  [1m[94m--> [0msrc/projection.rs:79:9
    [1m[94m|[0m
-[1m[94m78[0m [1m[94m|[0m pub struct ProjectionReport {
+[1m[94m77[0m [1m[94m|[0m pub struct ProjectionReport {
    [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfields in this struct[0m
-[1m[94m79[0m [1m[94m|[0m     pub p_proj: f64,
-[1m[94m80[0m [1m[94m|[0m     pub c_e_given_y: f64,
+[1m[94m78[0m [1m[94m|[0m     pub p_proj: f64,
+[1m[94m79[0m [1m[94m|[0m     pub c_e_given_y: f64,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m81[0m [1m[94m|[0m     pub c_e_alone: f64,
+[1m[94m80[0m [1m[94m|[0m     pub c_e_alone: f64,
    [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
-[1m[94m82[0m [1m[94m|[0m     pub c_e_given_e: f64,
+[1m[94m81[0m [1m[94m|[0m     pub c_e_given_e: f64,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m83[0m [1m[94m|[0m     pub base_ref: f64,
+[1m[94m82[0m [1m[94m|[0m     pub base_ref: f64,
    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m86[0m [1m[94m|[0m     pub re_read_report: PhiSharpReport,
+[1m[94m85[0m [1m[94m|[0m     pub re_read_report: PhiSharpReport,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `ProjectionReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
@@ -187,8 +188,8 @@
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `SpanUnitSeq` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 14 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 13 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp train --steps 600 --batch 6 --eval-every 100 --out out/sharp.phis`
 ===================================================================================================================
 PHISHARP TRAIN (Rust pur CPU) | params=1105 | steps=600 | batch=6 (parallèle) | lr=0.003 (warmup 30) | lambda_proj=0.5 (rampe 200) | Mh inféré±1
@@ -199,211 +200,63 @@ Config: d_z=8 | t_seek=6 | dep_depth=5 | max_win_mh=4 | max_win_me=8 | max_span_
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   4  1 | -0.0169 | -0.011 -0.010 -0.009 -0.017 | -0.007     0 | -0.0161   9 | "011011011"
-  Eval_Bridge      |   6   3  1 | -0.8318 | -0.315 -0.325 -0.274 -0.832 | -0.312     0 | -0.2542  22 | "MaMNcaMNcaMNcaMNcaMNcM"
-  Eval_Balanced    |   3   3  1 | -0.1629 | -0.061 -0.066 -0.072 -0.163 | -0.024     0 | -0.1006   4 | "MaMa"
-  Eval_Noisy       |   4   4  1 | -0.1977 | -0.064 -0.065 -0.079 -0.198 | -0.035     0 | -0.0265   4 | "MaMb"
-  Eval_TwoMod_Win  |  12   5  2 | -0.4152 | -0.219 -0.218 -0.241 -0.415 | -0.161     0 | -0.0051  17 | "11111111111111111"
+  Eval_Pair        |   2   4  1 | -0.0169 | -0.011 -0.010 -0.009 -0.017 | -0.007     0 | -0.0482   9 | "001100110"
+  Eval_Bridge      |   6   3  1 | -0.8318 | -0.315 -0.325 -0.274 -0.832 | -0.312     0 | -0.1150  24 | "aMNdaMNdaMNdaMNdaMNdaMNd"
+  Eval_Balanced    |   3   3  1 | -0.1629 | -0.061 -0.066 -0.072 -0.163 | -0.024     0 | -0.1358  16 | "aMbMbMbMbMbMbMbM"
+  Eval_Noisy       |   4   4  1 | -0.1977 | -0.064 -0.065 -0.079 -0.198 | -0.035     0 | -0.0735  16 | "aMbMbMbMbMbMbMbM"
+  Eval_TwoMod_Win  |  12   5  2 | -0.4152 | -0.219 -0.218 -0.241 -0.415 | -0.161     0 | -0.0028  32 | "011111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.5924  (3 graine(s), Mh inféré)
+  => Moyenne post-hoc J = -0.5774  (3 graine(s), Mh inféré)
   [save] Modèle initial sauvegardé -> out/sharp.phis
-step    1/600  | J=-0.4951 phi#=-0.3093 P_proj=-0.1704 | G=-0.093 eta=0.370 sp=0 W=1.5 |Y|=10.5 | |g|=1.197 lr=1.0e-4 lam=0.00 | 531ms | Perio:4,Delay:4,Balan:2,NonIn:4,Multi:5,Share:6
-step    5/600  | J=-0.8469 phi#=-0.5141 P_proj=-0.1668 | G=-0.165 eta=0.313 sp=0 W=1.3 |Y|=11.8 | |g|=1.999 lr=5.0e-4 lam=0.01 | 343ms | Perio:3,Delay:3,Balan:4,NonIn:4,Multi:4,Share:6
-step   10/600  | J=-0.5020 phi#=-0.3105 P_proj=-0.1106 | G=-0.094 eta=0.258 sp=0 W=1.3 |Y|= 7.2 | |g|=1.461 lr=1.0e-3 lam=0.03 | 269ms | Perio:5,Delay:3,Balan:2,NonIn:4,Multi:5,Share:3
-step   15/600  | J=-0.3662 phi#=-0.2223 P_proj=-0.1800 | G=-0.069 eta=0.169 sp=0 W=2.2 |Y|=10.3 | |g|=0.844 lr=1.5e-3 lam=0.04 | 513ms | Perio:3,Delay:3,Balan:6,NonIn:5,Multi:6,Share:6
-step   20/600  | J=-0.4415 phi#=-0.2730 P_proj=-0.2300 | G=-0.079 eta=0.311 sp=0 W=1.3 |Y|=11.7 | |g|=1.222 lr=2.0e-3 lam=0.05 | 312ms | Perio:5,Delay:3,Balan:3,NonIn:4,Multi:5,Share:4
-step   25/600  | J=-0.4063 phi#=-0.2450 P_proj=-0.3673 | G=-0.069 eta=0.090 sp=0 W=1.7 |Y|=18.3 | |g|=0.909 lr=2.5e-3 lam=0.06 | 495ms | Perio:4,Delay:4,Balan:3,NonIn:5,Multi:6,Share:5
-step   30/600  | J=-0.5038 phi#=-0.3024 P_proj=-0.5026 | G=-0.082 eta=0.109 sp=0 W=1.2 |Y|=22.3 | |g|=1.192 lr=3.0e-3 lam=0.07 | 254ms | Perio:3,Delay:3,Balan:2,NonIn:3,Multi:3,Share:5
-step   35/600  | J=-0.2980 phi#=-0.1841 P_proj=-0.3654 | G=-0.041 eta=0.072 sp=0 W=1.7 |Y|=29.2 | |g|=0.724 lr=3.0e-3 lam=0.09 | 523ms | Perio:5,Delay:4,Balan:2,NonIn:4,Multi:6,Share:5
-step   40/600  | J=-0.2317 phi#=-0.1444 P_proj=-0.3638 | G=-0.025 eta=0.052 sp=0 W=1.5 |Y|=23.5 | |g|=0.472 lr=3.0e-3 lam=0.10 | 234ms | Perio:5,Delay:4,Balan:3,NonIn:4,Multi:3,Share:6
-step   45/600  | J=-0.1891 phi#=-0.1065 P_proj=-0.3935 | G=-0.019 eta=0.035 sp=0 W=1.5 |Y|=28.0 | |g|=0.367 lr=3.0e-3 lam=0.11 | 410ms | Perio:5,Delay:5,Balan:4,NonIn:4,Multi:5,Share:4
-step   50/600  | J=-0.2666 phi#=-0.1440 P_proj=-0.5780 | G=-0.025 eta=0.038 sp=0 W=1.7 |Y|=25.0 | |g|=0.546 lr=3.0e-3 lam=0.12 | 494ms | Perio:5,Delay:3,Balan:2,NonIn:5,Multi:6,Share:4
-step   55/600  | J=-0.1617 phi#=-0.0917 P_proj=-0.2692 | G=-0.017 eta=0.029 sp=0 W=1.7 |Y|=26.8 | |g|=0.208 lr=2.9e-3 lam=0.14 | 391ms | Perio:5,Delay:4,Balan:5,NonIn:4,Multi:5,Share:5
-step   60/600  | J=-0.1577 phi#=-0.0750 P_proj=-0.4404 | G=-0.008 eta=0.027 sp=0 W=1.2 |Y|=26.5 | |g|=0.238 lr=2.9e-3 lam=0.15 | 286ms | Perio:3,Delay:4,Balan:5,NonIn:4,Multi:4,Share:3
-step   65/600  | J=-0.1520 phi#=-0.0657 P_proj=-0.3819 | G=-0.012 eta=0.040 sp=0 W=1.2 |Y|=28.0 | |g|=0.216 lr=2.9e-3 lam=0.16 | 502ms | Perio:3,Delay:3,Balan:2,NonIn:3,Multi:5,Share:4
-step   70/600  | J=-0.2220 phi#=-0.1059 P_proj=-0.4995 | G=-0.014 eta=0.044 sp=0 W=1.5 |Y|=26.5 | |g|=0.308 lr=2.9e-3 lam=0.17 | 482ms | Perio:5,Delay:3,Balan:3,NonIn:3,Multi:6,Share:3
-step   75/600  | J=-0.1889 phi#=-0.1001 P_proj=-0.3728 | G=-0.009 eta=0.038 sp=0 W=1.2 |Y|=29.0 | |g|=0.287 lr=2.9e-3 lam=0.19 | 365ms | Perio:3,Delay:2,Balan:2,NonIn:3,Multi:5,Share:4
-step   80/600  | J=-0.1359 phi#=-0.0649 P_proj=-0.2518 | G=-0.010 eta=0.038 sp=0 W=1.5 |Y|=25.7 | |g|=0.172 lr=2.9e-3 lam=0.20 | 350ms | Perio:3,Delay:5,Balan:5,NonIn:5,Multi:4,Share:4
-step   85/600  | J=-0.1357 phi#=-0.0577 P_proj=-0.3086 | G=-0.006 eta=0.059 sp=0 W=1.5 |Y|=27.3 | |g|=0.111 lr=2.9e-3 lam=0.21 | 452ms | Perio:3,Delay:3,Balan:2,NonIn:3,Multi:6,Share:5
-step   90/600  | J=-0.1525 phi#=-0.0586 P_proj=-0.3748 | G=-0.005 eta=0.036 sp=0 W=1.3 |Y|=26.0 | |g|=0.174 lr=2.9e-3 lam=0.23 | 553ms | Perio:4,Delay:4,Balan:4,NonIn:3,Multi:6,Share:4
-step   95/600  | J=-0.1654 phi#=-0.0696 P_proj=-0.3493 | G=-0.006 eta=0.051 sp=0 W=1.3 |Y|=27.8 | |g|=0.177 lr=2.8e-3 lam=0.24 | 456ms | Perio:4,Delay:2,Balan:2,NonIn:3,Multi:6,Share:4
-step  100/600  | J=-0.1468 phi#=-0.0595 P_proj=-0.3209 | G=-0.004 eta=0.033 sp=0 W=1.5 |Y|=28.3 | |g|=0.171 lr=2.8e-3 lam=0.25 | 353ms | Perio:4,Delay:4,Balan:4,NonIn:4,Multi:5,Share:6
+step    1/600  | J=-0.4947 phi#=-0.3093 P_proj=-0.0251 | G=-0.093 eta=0.370 sp=0 W=1.5 |Y|=25.0 | |g|=1.197 lr=1.0e-4 lam=0.00 | 610ms | Perio:4,Delay:4,Balan:2,NonIn:4,Multi:5,Share:6
+step    5/600  | J=-0.8452 phi#=-0.5141 P_proj=-0.0252 | G=-0.165 eta=0.313 sp=0 W=1.3 |Y|=26.5 | |g|=1.999 lr=5.0e-4 lam=0.01 | 430ms | Perio:3,Delay:3,Balan:4,NonIn:4,Multi:4,Share:6
+step   10/600  | J=-0.5008 phi#=-0.3105 P_proj=-0.0634 | G=-0.094 eta=0.258 sp=0 W=1.3 |Y|=24.7 | |g|=1.460 lr=1.0e-3 lam=0.03 | 332ms | Perio:5,Delay:3,Balan:2,NonIn:4,Multi:5,Share:3
+step   15/600  | J=-0.3601 phi#=-0.2204 P_proj=-0.1006 | G=-0.068 eta=0.174 sp=0 W=2.2 |Y|=24.5 | |g|=0.846 lr=1.5e-3 lam=0.04 | 595ms | Perio:3,Delay:3,Balan:6,NonIn:5,Multi:6,Share:6
+step   20/600  | J=-0.4398 phi#=-0.2757 P_proj=-0.0997 | G=-0.080 eta=0.326 sp=0 W=1.3 |Y|=27.7 | |g|=1.152 lr=2.0e-3 lam=0.05 | 355ms | Perio:5,Delay:3,Balan:3,NonIn:4,Multi:5,Share:4
+step   25/600  | J=-0.4126 phi#=-0.2574 P_proj=-0.1129 | G=-0.074 eta=0.148 sp=0 W=1.7 |Y|=27.8 | |g|=11910.846 lr=2.5e-3 lam=0.06 | 613ms | Perio:4,Delay:4,Balan:3,NonIn:5,Multi:6,Share:5
+step   30/600  | J=-0.5533 phi#=-0.3444 P_proj=-0.0923 | G=-0.101 eta=0.153 sp=0 W=1.2 |Y|=26.7 | |g|=70549.902 lr=3.0e-3 lam=0.07 | 272ms | Perio:3,Delay:3,Balan:2,NonIn:3,Multi:3,Share:5
+step   35/600  | J=-0.3826 phi#=-0.2459 P_proj=-0.1278 | G=-0.063 eta=0.227 sp=0 W=1.7 |Y|=30.7 | |g|=7945.080 lr=3.0e-3 lam=0.09 | 602ms | Perio:5,Delay:4,Balan:2,NonIn:4,Multi:6,Share:5
+step   40/600  | J=-0.3281 phi#=-0.2107 P_proj=-0.1957 | G=-0.049 eta=0.176 sp=0 W=1.5 |Y|=24.5 | |g|=0.794 lr=3.0e-3 lam=0.10 | 259ms | Perio:5,Delay:4,Balan:3,NonIn:4,Multi:3,Share:6
+step   45/600  | J=-0.2858 phi#=-0.1726 P_proj=-0.1942 | G=-0.046 eta=0.109 sp=0 W=1.5 |Y|=28.0 | |g|=0.657 lr=3.0e-3 lam=0.11 | 436ms | Perio:5,Delay:5,Balan:4,NonIn:4,Multi:5,Share:4
+step   50/600  | J=-0.4095 phi#=-0.2578 P_proj=-0.1285 | G=-0.068 eta=0.113 sp=0 W=1.7 |Y|=25.0 | |g|=1.026 lr=3.0e-3 lam=0.12 | 537ms | Perio:5,Delay:3,Balan:2,NonIn:5,Multi:6,Share:4
+step   55/600  | J=-0.2734 phi#=-0.1811 P_proj=-0.1365 | G=-0.037 eta=0.031 sp=0 W=1.7 |Y|=26.8 | |g|=36554.019 lr=2.9e-3 lam=0.14 | 438ms | Perio:5,Delay:4,Balan:5,NonIn:4,Multi:5,Share:5
+step   60/600  | J=-0.2449 phi#=-0.1590 P_proj=-0.1869 | G=-0.029 eta=0.070 sp=0 W=1.2 |Y|=26.5 | |g|=0.502 lr=2.9e-3 lam=0.15 | 289ms | Perio:3,Delay:4,Balan:5,NonIn:4,Multi:4,Share:3
+step   65/600  | J=-0.2374 phi#=-0.1357 P_proj=-0.1909 | G=-0.035 eta=0.079 sp=0 W=1.2 |Y|=28.0 | |g|=15727.023 lr=2.9e-3 lam=0.16 | 575ms | Perio:3,Delay:3,Balan:2,NonIn:3,Multi:5,Share:4
+step   70/600  | J=-0.3876 phi#=-0.2514 P_proj=-0.1120 | G=-0.058 eta=0.062 sp=0 W=1.5 |Y|=26.5 | |g|=1638172.011 lr=2.9e-3 lam=0.17 | 522ms | Perio:5,Delay:3,Balan:3,NonIn:3,Multi:6,Share:3
+step   75/600  | J=-0.3257 phi#=-0.2136 P_proj=-0.1221 | G=-0.045 eta=0.160 sp=0 W=1.2 |Y|=29.0 | |g|=5997953.145 lr=2.9e-3 lam=0.19 | 423ms | Perio:3,Delay:2,Balan:2,NonIn:3,Multi:5,Share:4
+step   80/600  | J=-0.2034 phi#=-0.1193 P_proj=-0.1646 | G=-0.026 eta=0.112 sp=0 W=1.5 |Y|=25.7 | |g|=1397539.240 lr=2.9e-3 lam=0.20 | 410ms | Perio:3,Delay:5,Balan:5,NonIn:5,Multi:4,Share:4
+step   85/600  | J=-0.2163 phi#=-0.1156 P_proj=-0.2533 | G=-0.023 eta=0.079 sp=0 W=1.5 |Y|=27.3 | |g|=1905627.035 lr=2.9e-3 lam=0.21 | 534ms | Perio:3,Delay:3,Balan:2,NonIn:3,Multi:6,Share:5
+step   90/600  | J=-0.2179 phi#=-0.1232 P_proj=-0.2275 | G=-0.022 eta=0.078 sp=0 W=1.3 |Y|=26.0 | |g|=0.413 lr=2.9e-3 lam=0.23 | 630ms | Perio:4,Delay:4,Balan:4,NonIn:3,Multi:6,Share:4
+step   95/600  | J=-0.2329 phi#=-0.1434 P_proj=-0.1632 | G=-0.025 eta=0.109 sp=0 W=1.3 |Y|=27.8 | |g|=156563.088 lr=2.8e-3 lam=0.24 | 556ms | Perio:4,Delay:2,Balan:2,NonIn:3,Multi:6,Share:4
+step  100/600  | J=-0.2311 phi#=-0.1302 P_proj=-0.2189 | G=-0.023 eta=0.085 sp=0 W=1.5 |Y|=28.3 | |g|=2870987.323 lr=2.8e-3 lam=0.25 | 377ms | Perio:4,Delay:4,Balan:4,NonIn:4,Multi:5,Share:6
 
-[Évaluation post-hoc — étape 100 | temps cumulé 39.5s]
+[Évaluation post-hoc — étape 100 | temps cumulé 45.8s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   4  1 | -0.0337 | -0.034 -0.033 -0.026 -0.013 | -0.003     0 | -0.3130  16 | "1111111111111111"
-  Eval_Bridge      |   6   3  1 | -0.0557 | -0.015 -0.027 -0.016 -0.056 | -0.007     0 | -0.5305  24 | "MNdMMNMMNNMNMMMNMMMNMNMN"
-  Eval_Balanced    |   3   3  1 | -0.0266 | -0.023 -0.027 -0.022 -0.013 | -0.001     0 | -0.5766  16 | "MbMbMbMbMbMbMbMb"
-  Eval_Noisy       |   4   4  1 | -0.0344 | -0.028 -0.026 -0.030 -0.034 | -0.005     0 | -0.3195  21 | "MaMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   5  2 | -0.0534 | -0.040 -0.040 -0.033 -0.053 | -0.008     0 | -0.1751  32 | "111111111111111111111111..."
+  Eval_Pair        |   2   4  1 | -0.0461 | -0.046 -0.042 -0.045 -0.017 | -0.002     0 | -0.3739  16 | "0111111111111111"
+  Eval_Bridge      |   6   3  1 | -0.2331 | -0.053 -0.066 -0.044 -0.233 | -0.051     0 | -0.2724  24 | "aMNdaMNdaMNdaMNdaMNdaMNd"
+  Eval_Balanced    |   3   3  1 | -0.0550 | -0.011 -0.012 -0.012 -0.055 | -0.007     0 | -0.4512  16 | "aMbMbMbMbMbMbMbM"
+  Eval_Noisy       |   4   4  1 | -0.0757 | -0.019 -0.020 -0.015 -0.076 | -0.013     0 | -0.2777  21 | "aMbMbMbMbMbMbMbMbMbMb"
+  Eval_TwoMod_Win  |  12   5  2 | -0.1156 | -0.053 -0.056 -0.051 -0.116 | -0.028     0 | -0.1068  32 | "001111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.2318  (3 graine(s), Mh inféré)
-  [save] Nouveau meilleur modèle (J=-0.2318) -> out/sharp.phis
-step  105/600  | J=-0.1693 phi#=-0.0550 P_proj=-0.4073 | G=-0.004 eta=0.067 sp=0 W=2.0 |Y|=30.2 | |g|=0.127 lr=2.8e-3 lam=0.26 | 562ms | Perio:5,Delay:5,Balan:4,NonIn:5,Multi:6,Share:5
-step  110/600  | J=-0.1721 phi#=-0.0578 P_proj=-0.3788 | G=-0.005 eta=0.140 sp=0 W=1.3 |Y|=27.5 | |g|=0.166 lr=2.8e-3 lam=0.28 | 458ms | Perio:3,Delay:3,Balan:4,NonIn:4,Multi:6,Share:3
-step  115/600  | J=-0.2456 phi#=-0.0828 P_proj=-0.5163 | G=-0.007 eta=0.271 sp=0 W=1.2 |Y|=28.0 | |g|=0.196 lr=2.8e-3 lam=0.29 | 373ms | Perio:5,Delay:2,Balan:3,NonIn:3,Multi:4,Share:4
-step  120/600  | J=-0.1802 phi#=-0.0628 P_proj=-0.3812 | G=-0.001 eta=0.312 sp=0 W=1.5 |Y|=25.2 | |g|=0.123 lr=2.7e-3 lam=0.30 | 340ms | Perio:5,Delay:2,Balan:4,NonIn:3,Multi:4,Share:6
-step  125/600  | J=-0.2082 phi#=-0.0508 P_proj=-0.4851 | G=-0.003 eta=0.508 sp=0 W=1.7 |Y|=27.2 | |g|=0.622 lr=2.7e-3 lam=0.31 | 489ms | Perio:4,Delay:3,Balan:4,NonIn:5,Multi:5,Share:6
-step  130/600  | J=-0.1896 phi#=-0.0704 P_proj=-0.3632 | G=-0.001 eta=0.543 sp=0 W=1.2 |Y|=24.0 | |g|=0.260 lr=2.7e-3 lam=0.33 | 298ms | Perio:4,Delay:3,Balan:4,NonIn:5,Multi:4,Share:3
-step  135/600  | J=-0.1630 phi#=-0.0832 P_proj=-0.2110 | G=-0.004 eta=0.519 sp=0 W=1.3 |Y|=25.2 | |g|=0.241 lr=2.7e-3 lam=0.34 | 331ms | Perio:3,Delay:4,Balan:2,NonIn:5,Multi:4,Share:5
-step  140/600  | J=-0.2340 phi#=-0.0751 P_proj=-0.4294 | G=-0.004 eta=0.643 sp=0 W=1.2 |Y|=26.0 | |g|=0.149 lr=2.7e-3 lam=0.35 | 331ms | Perio:3,Delay:4,Balan:3,NonIn:4,Multi:5,Share:3
-step  145/600  | J=-0.1689 phi#=-0.0659 P_proj=-0.2689 | G=-0.003 eta=0.685 sp=0 W=1.5 |Y|=28.8 | |g|=0.146 lr=2.6e-3 lam=0.36 | 419ms | Perio:3,Delay:2,Balan:4,NonIn:4,Multi:5,Share:6
-step  150/600  | J=-0.1930 phi#=-0.0548 P_proj=-0.3278 | G=-0.008 eta=0.381 sp=0 W=1.5 |Y|=28.7 | |g|=0.069 lr=2.6e-3 lam=0.38 | 395ms | Perio:5,Delay:5,Balan:3,NonIn:3,Multi:4,Share:5
-step  155/600  | J=-0.2082 phi#=-0.0660 P_proj=-0.3371 | G=-0.006 eta=0.380 sp=0 W=1.5 |Y|=26.8 | |g|=0.218 lr=2.6e-3 lam=0.39 | 397ms | Perio:5,Delay:4,Balan:4,NonIn:3,Multi:5,Share:5
-step  160/600  | J=-0.2426 phi#=-0.0562 P_proj=-0.4564 | G=-0.002 eta=0.406 sp=0 W=1.3 |Y|=25.5 | |g|=0.153 lr=2.6e-3 lam=0.40 | 363ms | Perio:4,Delay:3,Balan:3,NonIn:3,Multi:5,Share:5
-step  165/600  | J=-0.2125 phi#=-0.0698 P_proj=-0.3774 | G=+0.006 eta=0.623 sp=0 W=1.5 |Y|=25.5 | |g|=0.344 lr=2.5e-3 lam=0.41 | 459ms | Perio:4,Delay:2,Balan:5,NonIn:3,Multi:6,Share:3
-step  170/600  | J=-0.2074 phi#=-0.0637 P_proj=-0.3346 | G=-0.001 eta=0.678 sp=0 W=1.3 |Y|=27.8 | |g|=0.154 lr=2.5e-3 lam=0.42 | 499ms | Perio:4,Delay:5,Balan:2,NonIn:4,Multi:6,Share:4
-step  175/600  | J=-0.1415 phi#=-0.0536 P_proj=-0.2470 | G=+0.010 eta=0.931 sp=0 W=1.0 |Y|=26.5 | |g|=0.194 lr=2.5e-3 lam=0.44 | 347ms | Perio:4,Delay:3,Balan:4,NonIn:4,Multi:4,Share:4
-step  180/600  | J=-0.2265 phi#=-0.0514 P_proj=-0.4191 | G=+0.007 eta=0.855 sp=0 W=1.3 |Y|=24.0 | |g|=0.177 lr=2.4e-3 lam=0.45 | 371ms | Perio:3,Delay:3,Balan:3,NonIn:5,Multi:5,Share:3
-step  185/600  | J=-0.1725 phi#=-0.0384 P_proj=-0.3163 | G=+0.006 eta=0.655 sp=0 W=1.7 |Y|=27.7 | |g|=0.299 lr=2.4e-3 lam=0.46 | 507ms | Perio:3,Delay:5,Balan:2,NonIn:5,Multi:6,Share:4
-step  190/600  | J=-0.2284 phi#=-0.0729 P_proj=-0.3067 | G=-0.005 eta=0.727 sp=0 W=1.7 |Y|=29.2 | |g|=0.152 lr=2.4e-3 lam=0.47 | 487ms | Perio:3,Delay:4,Balan:5,NonIn:4,Multi:5,Share:6
-step  195/600  | J=-0.2092 phi#=-0.0481 P_proj=-0.3215 | G=-0.002 eta=0.473 sp=0 W=1.3 |Y|=23.8 | |g|=0.240 lr=2.4e-3 lam=0.49 | 582ms | Perio:4,Delay:3,Balan:3,NonIn:3,Multi:6,Share:3
-step  200/600  | J=-0.2067 phi#=-0.0452 P_proj=-0.3259 | G=+0.001 eta=0.338 sp=0 W=1.3 |Y|=25.8 | |g|=0.137 lr=2.3e-3 lam=0.50 | 392ms | Perio:5,Delay:5,Balan:4,NonIn:3,Multi:4,Share:4
-
-[Évaluation post-hoc — étape 200 | temps cumulé 80.7s]
-  -----------------------------------------------------------------------------------------------------------------
-  Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
-  -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   4  1 | -0.0309 | -0.029 -0.031 -0.030 -0.010 |  0.006     0 | -0.4464  16 | "1111111111111111"
-  Eval_Bridge      |   6   3  1 | -0.0258 | -0.004 -0.008 -0.002 -0.026 | -0.004     0 | -0.1250  24 | "MNdMMNdMMNMNMNMNMNMNMNMN"
-  Eval_Balanced    |   3   3  1 |  0.0040 |  0.015  0.005  0.011  0.004 |  0.038     0 | -0.5646  16 | "MbMbMbMbMbMbMbMb"
-  Eval_Noisy       |   4   4  1 | -0.0276 | -0.012 -0.028 -0.019 -0.003 |  0.033     0 | -0.3696  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   5  2 | -0.0396 | -0.022 -0.026 -0.019 -0.040 | -0.003     0 | -0.1403  32 | "111111111111111111111111..."
-  -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.1721  (3 graine(s), Mh inféré)
-  [save] Nouveau meilleur modèle (J=-0.1721) -> out/sharp.phis
-step  205/600  | J=-0.2379 phi#=-0.0383 P_proj=-0.4403 | G=+0.010 eta=0.658 sp=0 W=1.5 |Y|=25.5 | |g|=0.137 lr=2.3e-3 lam=0.50 | 403ms | Perio:4,Delay:4,Balan:2,NonIn:5,Multi:5,Share:5
-step  210/600  | J=-0.1618 phi#=-0.0382 P_proj=-0.2924 | G=+0.011 eta=0.692 sp=0 W=1.3 |Y|=24.8 | |g|=0.158 lr=2.3e-3 lam=0.50 | 323ms | Perio:3,Delay:3,Balan:2,NonIn:5,Multi:5,Share:3
-step  215/600  | J=-0.2167 phi#=-0.0542 P_proj=-0.3489 | G=+0.006 eta=0.767 sp=0 W=1.3 |Y|=23.5 | |g|=0.357 lr=2.2e-3 lam=0.50 | 318ms | Perio:5,Delay:4,Balan:4,NonIn:3,Multi:4,Share:5
-step  220/600  | J=-0.2532 phi#=-0.0583 P_proj=-0.4049 | G=+0.004 eta=0.725 sp=0 W=1.5 |Y|=27.8 | |g|=0.122 lr=2.2e-3 lam=0.50 | 367ms | Perio:3,Delay:5,Balan:2,NonIn:5,Multi:5,Share:4
-step  225/600  | J=-0.2644 phi#=-0.0504 P_proj=-0.4265 | G=-0.000 eta=0.600 sp=0 W=1.2 |Y|=27.3 | |g|=0.152 lr=2.2e-3 lam=0.50 | 418ms | Perio:4,Delay:2,Balan:2,NonIn:4,Multi:6,Share:4
-step  230/600  | J=-0.3022 phi#=-0.0444 P_proj=-0.5501 | G=+0.009 eta=0.703 sp=0 W=1.3 |Y|=26.5 | |g|=0.259 lr=2.1e-3 lam=0.50 | 319ms | Perio:4,Delay:4,Balan:5,NonIn:4,Multi:4,Share:5
-step  235/600  | J=-0.2346 phi#=-0.0454 P_proj=-0.3923 | G=+0.004 eta=0.695 sp=0 W=1.3 |Y|=24.3 | |g|=0.188 lr=2.1e-3 lam=0.50 | 512ms | Perio:3,Delay:4,Balan:3,NonIn:3,Multi:6,Share:6
-step  240/600  | J=-0.2245 phi#=-0.0446 P_proj=-0.3818 | G=+0.005 eta=0.852 sp=0 W=1.7 |Y|=28.2 | |g|=0.217 lr=2.1e-3 lam=0.50 | 495ms | Perio:5,Delay:5,Balan:2,NonIn:3,Multi:6,Share:3
-step  245/600  | J=-0.2314 phi#=-0.0446 P_proj=-0.3837 | G=+0.003 eta=0.899 sp=0 W=1.5 |Y|=30.5 | |g|=0.174 lr=2.0e-3 lam=0.50 | 505ms | Perio:4,Delay:3,Balan:4,NonIn:3,Multi:6,Share:5
-step  250/600  | J=-0.2505 phi#=-0.0517 P_proj=-0.4257 | G=+0.007 eta=0.842 sp=0 W=1.3 |Y|=28.7 | |g|=0.146 lr=2.0e-3 lam=0.50 | 512ms | Perio:3,Delay:3,Balan:3,NonIn:4,Multi:6,Share:4
-step  255/600  | J=-0.2090 phi#=-0.0494 P_proj=-0.3643 | G=+0.011 eta=0.532 sp=0 W=2.0 |Y|=26.8 | |g|=0.199 lr=2.0e-3 lam=0.50 | 535ms | Perio:5,Delay:3,Balan:4,NonIn:5,Multi:6,Share:6
-step  260/600  | J=-0.1921 phi#=-0.0351 P_proj=-0.4460 | G=+0.033 eta=0.773 sp=0 W=1.5 |Y|=28.0 | |g|=0.492 lr=1.9e-3 lam=0.50 | 413ms | Perio:4,Delay:5,Balan:2,NonIn:3,Multi:5,Share:5
-step  265/600  | J=-0.2233 phi#=-0.0328 P_proj=-0.5217 | G=+0.035 eta=0.622 sp=0 W=1.5 |Y|=24.8 | |g|=1.064 lr=1.9e-3 lam=0.50 | 476ms | Perio:3,Delay:5,Balan:4,NonIn:4,Multi:5,Share:5
-step  270/600  | J=-0.1991 phi#=-0.0323 P_proj=-0.4165 | G=+0.021 eta=0.858 sp=0 W=1.3 |Y|=26.8 | |g|=0.497 lr=1.9e-3 lam=0.50 | 332ms | Perio:4,Delay:3,Balan:3,NonIn:3,Multi:5,Share:5
-step  275/600  | J=-0.1646 phi#=-0.0308 P_proj=-0.3886 | G=+0.030 eta=0.667 sp=0 W=1.5 |Y|=25.2 | |g|=0.444 lr=1.8e-3 lam=0.50 | 475ms | Perio:3,Delay:4,Balan:2,NonIn:3,Multi:6,Share:5
-step  280/600  | J=-0.1620 phi#=-0.0363 P_proj=-0.3666 | G=+0.029 eta=0.790 sp=0 W=1.2 |Y|=24.3 | |g|=0.403 lr=1.8e-3 lam=0.50 | 319ms | Perio:5,Delay:3,Balan:4,NonIn:3,Multi:4,Share:4
-step  285/600  | J=-0.2670 phi#=-0.0497 P_proj=-0.4696 | G=+0.009 eta=1.000 sp=0 W=1.7 |Y|=27.5 | |g|=0.137 lr=1.8e-3 lam=0.50 | 429ms | Perio:5,Delay:3,Balan:5,NonIn:5,Multi:5,Share:4
-step  290/600  | J=-0.1793 phi#=-0.0614 P_proj=-0.4071 | G=+0.043 eta=0.864 sp=0 W=1.7 |Y|=24.3 | |g|=0.727 lr=1.7e-3 lam=0.50 | 384ms | Perio:4,Delay:5,Balan:5,NonIn:3,Multi:5,Share:6
-step  295/600  | J=-0.1226 phi#=-0.0272 P_proj=-0.4340 | G=+0.061 eta=0.887 sp=0 W=1.8 |Y|=28.2 | |g|=0.636 lr=1.7e-3 lam=0.50 | 502ms | Perio:5,Delay:3,Balan:5,NonIn:3,Multi:6,Share:5
-step  300/600  | J=-0.1731 phi#=-0.0283 P_proj=-0.4531 | G=+0.041 eta=0.904 sp=0 W=1.0 |Y|=25.7 | |g|=0.440 lr=1.7e-3 lam=0.50 | 296ms | Perio:4,Delay:4,Balan:2,NonIn:3,Multi:4,Share:4
-
-[Évaluation post-hoc — étape 300 | temps cumulé 123.0s]
-  -----------------------------------------------------------------------------------------------------------------
-  Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
-  -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   4  1 | -0.0071 |  0.010 -0.007  0.011  0.010 |  0.084     0 | -0.3968  16 | "1111111111111111"
-  Eval_Bridge      |   6   3  1 | -0.0162 | -0.001 -0.008 -0.001 -0.016 | -0.001     0 | -0.0765  24 | "aMNcNaMNcNdMaMNcNdaMNcNd"
-  Eval_Balanced    |   3   3  1 |  0.0414 |  0.138  0.137  0.130  0.041 |  0.233     0 | -0.6464  16 | "MaMaMaMaMaMaMaMa"
-  Eval_Noisy       |   4   4  1 |  0.0492 |  0.087  0.055  0.062  0.049 |  0.175     0 | -0.4196  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   5  2 | -0.0279 | -0.002 -0.008 -0.006 -0.028 |  0.019     0 | -0.1705  32 | "011111111111111111111111..."
-  -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = -0.0029  (3 graine(s), Mh inféré)
-  [save] Nouveau meilleur modèle (J=-0.0029) -> out/sharp.phis
-step  305/600  | J=-0.1775 phi#=-0.0352 P_proj=-0.4998 | G=+0.054 eta=0.953 sp=0 W=1.2 |Y|=27.3 | |g|=0.369 lr=1.6e-3 lam=0.50 | 415ms | Perio:4,Delay:4,Balan:4,NonIn:4,Multi:5,Share:3
-step  310/600  | J=-0.2040 phi#=-0.0441 P_proj=-0.4260 | G=+0.027 eta=0.603 sp=0 W=1.3 |Y|=30.5 | |g|=0.846 lr=1.6e-3 lam=0.50 | 566ms | Perio:3,Delay:4,Balan:2,NonIn:4,Multi:6,Share:4
-step  315/600  | J=+0.0249 phi#=-0.0253 P_proj=-0.3274 | G=+0.107 eta=1.000 sp=0 W=1.3 |Y|=27.0 | |g|=0.828 lr=1.5e-3 lam=0.50 | 355ms | Perio:5,Delay:2,Balan:4,NonIn:3,Multi:4,Share:5
-step  320/600  | J=-0.1442 phi#=-0.0329 P_proj=-0.5315 | G=+0.077 eta=0.804 sp=0 W=1.5 |Y|=28.0 | |g|=0.440 lr=1.5e-3 lam=0.50 | 311ms | Perio:5,Delay:2,Balan:3,NonIn:3,Multi:4,Share:6
-step  325/600  | J=+0.0428 phi#=+0.0074 P_proj=-0.5750 | G=+0.161 eta=0.998 sp=0 W=1.3 |Y|=26.2 | |g|=2.020 lr=1.5e-3 lam=0.50 | 474ms | Perio:3,Delay:4,Balan:4,NonIn:3,Multi:5,Share:5
-step  330/600  | J=+0.0674 phi#=+0.0203 P_proj=-0.5458 | G=+0.160 eta=0.823 sp=0 W=1.5 |Y|=23.0 | |g|=0.547 lr=1.4e-3 lam=0.50 | 383ms | Perio:5,Delay:3,Balan:2,NonIn:4,Multi:5,Share:5
-step  335/600  | J=-0.0264 phi#=-0.0155 P_proj=-0.4443 | G=+0.106 eta=0.990 sp=0 W=1.5 |Y|=26.7 | |g|=0.908 lr=1.4e-3 lam=0.50 | 310ms | Perio:5,Delay:5,Balan:3,NonIn:5,Multi:4,Share:3
-step  340/600  | J=-0.0889 phi#=-0.0166 P_proj=-0.4901 | G=+0.086 eta=1.000 sp=0 W=1.3 |Y|=26.5 | |g|=2.041 lr=1.4e-3 lam=0.50 | 385ms | Perio:3,Delay:4,Balan:4,NonIn:4,Multi:4,Share:6
-step  345/600  | J=-0.0169 phi#=-0.0252 P_proj=-0.4019 | G=+0.105 eta=1.000 sp=0 W=1.3 |Y|=26.8 | |g|=0.554 lr=1.3e-3 lam=0.50 | 356ms | Perio:4,Delay:2,Balan:4,NonIn:5,Multi:5,Share:3
-step  350/600  | J=-0.0281 phi#=-0.0474 P_proj=-0.3319 | G=+0.093 eta=0.932 sp=0 W=1.8 |Y|=26.0 | |g|=1.569 lr=1.3e-3 lam=0.50 | 395ms | Perio:3,Delay:4,Balan:3,NonIn:5,Multi:6,Share:6
-step  355/600  | J=-0.2199 phi#=-0.0372 P_proj=-0.5643 | G=+0.050 eta=1.000 sp=0 W=1.2 |Y|=28.2 | |g|=1.455 lr=1.3e-3 lam=0.50 | 368ms | Perio:4,Delay:4,Balan:4,NonIn:3,Multi:4,Share:5
-step  360/600  | J=+0.0595 phi#=+0.0097 P_proj=-0.5804 | G=+0.170 eta=0.983 sp=0 W=1.8 |Y|=26.8 | |g|=3.443 lr=1.2e-3 lam=0.50 | 475ms | Perio:5,Delay:5,Balan:4,NonIn:3,Multi:6,Share:5
-step  365/600  | J=-0.0194 phi#=-0.0090 P_proj=-0.6530 | G=+0.158 eta=0.913 sp=0 W=1.7 |Y|=24.8 | |g|=3.154 lr=1.2e-3 lam=0.50 | 402ms | Perio:5,Delay:5,Balan:4,NonIn:3,Multi:5,Share:5
-step  370/600  | J=+0.0479 phi#=-0.0020 P_proj=-0.5161 | G=+0.154 eta=0.863 sp=0 W=1.7 |Y|=26.0 | |g|=1.063 lr=1.2e-3 lam=0.50 | 370ms | Perio:4,Delay:3,Balan:2,NonIn:5,Multi:6,Share:5
-step  375/600  | J=-0.0101 phi#=-0.0245 P_proj=-0.4144 | G=+0.111 eta=0.990 sp=0 W=1.3 |Y|=27.5 | |g|=0.749 lr=1.1e-3 lam=0.50 | 424ms | Perio:4,Delay:4,Balan:3,NonIn:4,Multi:4,Share:6
-step  380/600  | J=+0.1680 phi#=+0.0209 P_proj=-0.5251 | G=+0.205 eta=0.829 sp=0 W=1.3 |Y|=26.3 | |g|=0.785 lr=1.1e-3 lam=0.50 | 375ms | Perio:5,Delay:4,Balan:2,NonIn:4,Multi:5,Share:4
-step  385/600  | J=+0.1425 phi#=+0.0017 P_proj=-0.4691 | G=+0.188 eta=0.802 sp=0 W=1.5 |Y|=27.3 | |g|=1.000 lr=1.1e-3 lam=0.50 | 399ms | Perio:3,Delay:2,Balan:2,NonIn:3,Multi:5,Share:6
-step  390/600  | J=+0.2515 phi#=+0.0164 P_proj=-0.5441 | G=+0.254 eta=0.941 sp=0 W=1.2 |Y|=25.8 | |g|=0.702 lr=1.0e-3 lam=0.50 | 400ms | Perio:4,Delay:2,Balan:4,NonIn:4,Multi:5,Share:4
-step  395/600  | J=+0.1199 phi#=-0.0017 P_proj=-0.4555 | G=+0.175 eta=0.958 sp=0 W=1.5 |Y|=28.8 | |g|=1.945 lr=1.0e-3 lam=0.50 | 524ms | Perio:5,Delay:3,Balan:3,NonIn:4,Multi:6,Share:4
-step  400/600  | J=+0.1860 phi#=+0.0199 P_proj=-0.4385 | G=+0.193 eta=0.963 sp=0 W=1.5 |Y|=26.3 | |g|=4.731 lr=9.8e-4 lam=0.50 | 361ms | Perio:3,Delay:5,Balan:4,NonIn:5,Multi:4,Share:5
-
-[Évaluation post-hoc — étape 400 | temps cumulé 164.3s]
-  -----------------------------------------------------------------------------------------------------------------
-  Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
-  -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   4  1 |  0.1173 |  0.201  0.153  0.208  0.117 |  0.594     0 | -0.3334  16 | "1111111010101010"
-  Eval_Bridge      |   6   3  1 | -0.0100 | -0.001 -0.010  0.001 -0.003 |  0.000     0 | -0.4703  24 | "MNdbMNdaMNdaMNdaMNdaMNda"
-  Eval_Balanced    |   3   3  1 |  0.2082 |  0.393  0.348  0.379  0.208 |  0.705     0 | -0.7390  16 | "MaMaMaMaMaMaMaMa"
-  Eval_Noisy       |   4   4  1 |  0.0908 |  0.190  0.179  0.166  0.091 |  0.539     0 | -0.2904  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   5  2 |  0.0228 |  0.063  0.041  0.036  0.023 |  0.098     0 | -0.2462  32 | "111111111111111111111111..."
-  -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.4127  (3 graine(s), Mh inféré)
-  [save] Nouveau meilleur modèle (J=0.4127) -> out/sharp.phis
-step  405/600  | J=+0.0470 phi#=+0.0071 P_proj=-0.3864 | G=+0.117 eta=0.916 sp=0 W=1.2 |Y|=30.8 | |g|=3.138 lr=9.4e-4 lam=0.50 | 389ms | Perio:3,Delay:4,Balan:3,NonIn:4,Multi:4,Share:5
-step  410/600  | J=+0.1617 phi#=+0.0348 P_proj=-0.6332 | G=+0.222 eta=0.983 sp=0 W=1.3 |Y|=27.0 | |g|=9.623 lr=9.1e-4 lam=0.50 | 342ms | Perio:5,Delay:5,Balan:3,NonIn:4,Multi:4,Share:4
-step  415/600  | J=-0.0676 phi#=+0.0250 P_proj=-0.8253 | G=+0.160 eta=0.837 sp=0 W=1.2 |Y|=27.0 | |g|=1.093 lr=8.9e-4 lam=0.50 | 360ms | Perio:4,Delay:2,Balan:3,NonIn:3,Multi:5,Share:3
-step  420/600  | J=-0.2950 phi#=-0.0319 P_proj=-0.8455 | G=+0.080 eta=0.839 sp=0 W=1.2 |Y|=26.0 | |g|=4.310 lr=8.6e-4 lam=0.50 | 320ms | Perio:4,Delay:2,Balan:5,NonIn:3,Multi:4,Share:3
-step  425/600  | J=+0.1701 phi#=+0.0067 P_proj=-0.5457 | G=+0.218 eta=0.984 sp=0 W=1.8 |Y|=27.0 | |g|=1.588 lr=8.3e-4 lam=0.50 | 463ms | Perio:3,Delay:5,Balan:3,NonIn:5,Multi:5,Share:6
-step  430/600  | J=+0.0364 phi#=+0.0095 P_proj=-0.6441 | G=+0.174 eta=0.692 sp=0 W=1.8 |Y|=25.8 | |g|=7.795 lr=8.0e-4 lam=0.50 | 506ms | Perio:5,Delay:3,Balan:2,NonIn:5,Multi:6,Share:5
-step  435/600  | J=-0.4211 phi#=-0.0479 P_proj=-1.1097 | G=+0.091 eta=0.661 sp=0 W=1.5 |Y|=23.0 | |g|=10.710 lr=7.7e-4 lam=0.50 | 461ms | Perio:5,Delay:3,Balan:2,NonIn:3,Multi:6,Share:4
-step  440/600  | J=-0.2020 phi#=-0.1313 P_proj=-0.6079 | G=+0.117 eta=0.936 sp=0 W=2.0 |Y|=24.7 | |g|=9.678 lr=7.5e-4 lam=0.50 | 510ms | Perio:5,Delay:4,Balan:5,NonIn:4,Multi:6,Share:6
-step  445/600  | J=-0.1744 phi#=-0.0004 P_proj=-1.1394 | G=+0.198 eta=0.811 sp=0 W=1.3 |Y|=27.0 | |g|=2.896 lr=7.2e-4 lam=0.50 | 368ms | Perio:5,Delay:3,Balan:3,NonIn:5,Multi:4,Share:4
-step  450/600  | J=+0.4923 phi#=+0.0725 P_proj=-0.5444 | G=+0.346 eta=0.955 sp=0 W=1.7 |Y|=24.7 | |g|=0.904 lr=7.0e-4 lam=0.50 | 495ms | Perio:5,Delay:3,Balan:3,NonIn:5,Multi:6,Share:3
-step  455/600  | J=+0.0754 phi#=-0.0156 P_proj=-0.4900 | G=+0.168 eta=0.879 sp=0 W=1.3 |Y|=24.5 | |g|=0.919 lr=6.7e-4 lam=0.50 | 310ms | Perio:4,Delay:4,Balan:5,NonIn:3,Multi:4,Share:5
-step  460/600  | J=+0.5221 phi#=+0.0824 P_proj=-0.7185 | G=+0.399 eta=0.859 sp=0 W=1.3 |Y|=27.5 | |g|=0.878 lr=6.5e-4 lam=0.50 | 326ms | Perio:5,Delay:3,Balan:3,NonIn:3,Multi:5,Share:4
-step  465/600  | J=+0.1948 phi#=-0.0004 P_proj=-0.5754 | G=+0.241 eta=0.777 sp=0 W=1.3 |Y|=27.0 | |g|=1.940 lr=6.2e-4 lam=0.50 | 393ms | Perio:4,Delay:5,Balan:3,NonIn:3,Multi:5,Share:4
-step  470/600  | J=+0.0443 phi#=+0.0095 P_proj=-1.0219 | G=+0.273 eta=0.989 sp=0 W=1.3 |Y|=27.2 | |g|=2.926 lr=6.0e-4 lam=0.50 | 405ms | Perio:4,Delay:2,Balan:4,NonIn:5,Multi:5,Share:3
-step  475/600  | J=-1.0225 phi#=-0.3609 P_proj=-0.7369 | G=-0.147 eta=0.772 sp=0 W=1.3 |Y|=24.8 | |g|=8.327 lr=5.8e-4 lam=0.50 | 433ms | Perio:4,Delay:5,Balan:4,NonIn:4,Multi:5,Share:4
-step  480/600  | J=+0.0557 phi#=+0.0169 P_proj=-1.0405 | G=+0.280 eta=0.986 sp=0 W=1.3 |Y|=28.8 | |g|=3.458 lr=5.6e-4 lam=0.50 | 397ms | Perio:3,Delay:4,Balan:3,NonIn:4,Multi:5,Share:5
-step  485/600  | J=-0.3860 phi#=-0.0225 P_proj=-0.9469 | G=+0.055 eta=0.880 sp=0 W=1.3 |Y|=27.0 | |g|=1.418 lr=5.4e-4 lam=0.50 | 373ms | Perio:3,Delay:4,Balan:2,NonIn:5,Multi:4,Share:5
-step  490/600  | J=-0.1511 phi#=-0.0237 P_proj=-0.7359 | G=+0.120 eta=0.831 sp=0 W=1.2 |Y|=27.0 | |g|=13.565 lr=5.2e-4 lam=0.50 | 412ms | Perio:3,Delay:3,Balan:4,NonIn:4,Multi:5,Share:3
-step  495/600  | J=+0.0228 phi#=+0.0025 P_proj=-0.9328 | G=+0.243 eta=0.936 sp=0 W=1.2 |Y|=25.8 | |g|=0.863 lr=5.0e-4 lam=0.50 | 318ms | Perio:4,Delay:4,Balan:2,NonIn:3,Multi:4,Share:5
-step  500/600  | J=+0.0031 phi#=+0.0022 P_proj=-0.6922 | G=+0.173 eta=1.000 sp=0 W=1.5 |Y|=29.5 | |g|=4.139 lr=4.8e-4 lam=0.50 | 521ms | Perio:3,Delay:4,Balan:5,NonIn:3,Multi:6,Share:4
-
-[Évaluation post-hoc — étape 500 | temps cumulé 204.8s]
-  -----------------------------------------------------------------------------------------------------------------
-  Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
-  -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   4  1 |  0.1575 |  0.235  0.228  0.276  0.157 |  0.639     0 | -0.4538  16 | "1010101010101010"
-  Eval_Bridge      |   6   3  1 | -0.0121 | -0.000 -0.012 -0.000 -0.010 | -0.000     0 | -2.1709  24 | "NdNcNdNcNdNcNcNcNcNcNcNc"
-  Eval_Balanced    |   3   3  1 |  0.2576 |  0.450  0.421  0.435  0.258 |  0.871     0 | -0.5661  16 | "aMMaMMaMaMaMaMaM"
-  Eval_Noisy       |   4   4  1 |  0.1840 |  0.304  0.297  0.270  0.184 |  0.608     0 | -0.4189  21 | "aMaMMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   5  2 |  0.0243 |  0.081  0.063  0.050  0.024 |  0.136     0 | -0.5075  32 | "101010101010101010101010..."
-  -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.4913  (3 graine(s), Mh inféré)
-  [save] Nouveau meilleur modèle (J=0.4913) -> out/sharp.phis
-step  505/600  | J=+0.4468 phi#=+0.0899 P_proj=-0.6615 | G=+0.344 eta=0.952 sp=0 W=1.5 |Y|=26.2 | |g|=1.341 lr=4.6e-4 lam=0.50 | 395ms | Perio:3,Delay:4,Balan:3,NonIn:4,Multi:5,Share:6
-step  510/600  | J=+0.0831 phi#=-0.0026 P_proj=-0.6736 | G=+0.211 eta=0.960 sp=0 W=1.5 |Y|=25.8 | |g|=1.224 lr=4.5e-4 lam=0.50 | 457ms | Perio:5,Delay:5,Balan:2,NonIn:3,Multi:5,Share:3
-step  515/600  | J=+0.3059 phi#=+0.0449 P_proj=-0.6486 | G=+0.293 eta=0.927 sp=0 W=1.7 |Y|=25.5 | |g|=4.060 lr=4.3e-4 lam=0.50 | 413ms | Perio:5,Delay:2,Balan:4,NonIn:3,Multi:5,Share:6
-step  520/600  | J=-0.0923 phi#=-0.1197 P_proj=-0.7740 | G=+0.207 eta=0.900 sp=0 W=1.7 |Y|=27.8 | |g|=17.069 lr=4.2e-4 lam=0.50 | 326ms | Perio:5,Delay:5,Balan:4,NonIn:5,Multi:5,Share:4
-step  525/600  | J=-0.2543 phi#=-0.0167 P_proj=-1.0049 | G=+0.132 eta=0.844 sp=0 W=1.3 |Y|=26.3 | |g|=1.823 lr=4.0e-4 lam=0.50 | 432ms | Perio:3,Delay:4,Balan:3,NonIn:4,Multi:5,Share:5
-step  530/600  | J=+0.4385 phi#=+0.0599 P_proj=-0.4702 | G=+0.307 eta=0.959 sp=0 W=1.0 |Y|=22.2 | |g|=1.176 lr=3.9e-4 lam=0.50 | 269ms | Perio:3,Delay:4,Balan:2,NonIn:4,Multi:4,Share:4
-step  535/600  | J=+0.1742 phi#=-0.1036 P_proj=-0.4271 | G=+0.246 eta=0.860 sp=0 W=1.7 |Y|=21.5 | |g|=6.755 lr=3.8e-4 lam=0.50 | 666ms | Perio:4,Delay:4,Balan:4,NonIn:4,Multi:6,Share:6
-step  540/600  | J=+0.0942 phi#=-0.0216 P_proj=-0.5732 | G=+0.201 eta=0.868 sp=0 W=2.2 |Y|=27.7 | |g|=4.160 lr=3.7e-4 lam=0.50 | 622ms | Perio:5,Delay:4,Balan:5,NonIn:5,Multi:6,Share:6
-step  545/600  | J=+0.0275 phi#=+0.0064 P_proj=-0.8305 | G=+0.218 eta=0.819 sp=0 W=1.2 |Y|=27.5 | |g|=7.133 lr=3.6e-4 lam=0.50 | 378ms | Perio:4,Delay:3,Balan:4,NonIn:5,Multi:4,Share:4
-step  550/600  | J=-0.1245 phi#=-0.0341 P_proj=-0.5495 | G=+0.092 eta=0.919 sp=0 W=1.5 |Y|=26.3 | |g|=7.812 lr=3.5e-4 lam=0.50 | 608ms | Perio:4,Delay:4,Balan:3,NonIn:3,Multi:6,Share:5
-step  555/600  | J=+0.3991 phi#=+0.0486 P_proj=-0.4749 | G=+0.294 eta=0.831 sp=0 W=1.3 |Y|=30.2 | |g|=2.776 lr=3.4e-4 lam=0.50 | 387ms | Perio:3,Delay:3,Balan:4,NonIn:4,Multi:4,Share:6
-step  560/600  | J=+0.3130 phi#=+0.0521 P_proj=-0.5524 | G=+0.269 eta=0.934 sp=0 W=1.7 |Y|=25.2 | |g|=9.093 lr=3.3e-4 lam=0.50 | 374ms | Perio:3,Delay:3,Balan:2,NonIn:5,Multi:6,Share:5
-step  565/600  | J=-0.0022 phi#=+0.0212 P_proj=-0.9185 | G=+0.218 eta=0.941 sp=0 W=1.3 |Y|=28.0 | |g|=2.320 lr=3.2e-4 lam=0.50 | 417ms | Perio:5,Delay:3,Balan:2,NonIn:5,Multi:4,Share:3
-step  570/600  | J=-0.3736 phi#=-0.1015 P_proj=-0.8761 | G=+0.083 eta=0.968 sp=0 W=1.7 |Y|=26.5 | |g|=10.342 lr=3.2e-4 lam=0.50 | 371ms | Perio:4,Delay:5,Balan:3,NonIn:4,Multi:5,Share:6
-step  575/600  | J=-0.0745 phi#=+0.0346 P_proj=-1.0362 | G=+0.204 eta=0.906 sp=0 W=1.5 |Y|=27.0 | |g|=0.949 lr=3.1e-4 lam=0.50 | 408ms | Perio:3,Delay:2,Balan:5,NonIn:3,Multi:5,Share:5
-step  580/600  | J=+0.1610 phi#=-0.0135 P_proj=-0.6122 | G=+0.240 eta=0.793 sp=0 W=1.2 |Y|=22.7 | |g|=0.878 lr=3.1e-4 lam=0.50 | 295ms | Perio:3,Delay:4,Balan:4,NonIn:5,Multi:4,Share:4
-step  585/600  | J=-0.0996 phi#=+0.0125 P_proj=-0.7411 | G=+0.129 eta=0.936 sp=0 W=1.5 |Y|=26.7 | |g|=0.589 lr=3.0e-4 lam=0.50 | 468ms | Perio:3,Delay:4,Balan:5,NonIn:5,Multi:5,Share:4
-step  590/600  | J=+0.4341 phi#=+0.0520 P_proj=-0.6038 | G=+0.342 eta=0.975 sp=0 W=1.5 |Y|=27.2 | |g|=10.606 lr=3.0e-4 lam=0.50 | 336ms | Perio:5,Delay:3,Balan:4,NonIn:3,Multi:5,Share:5
-step  595/600  | J=-0.0074 phi#=-0.0082 P_proj=-0.7051 | G=+0.177 eta=0.920 sp=0 W=1.5 |Y|=26.0 | |g|=3.566 lr=3.0e-4 lam=0.50 | 422ms | Perio:4,Delay:3,Balan:5,NonIn:5,Multi:4,Share:5
-step  600/600  | J=+0.3709 phi#=+0.0382 P_proj=-0.5110 | G=+0.294 eta=0.984 sp=0 W=2.2 |Y|=28.3 | |g|=3.210 lr=3.0e-4 lam=0.50 | 546ms | Perio:5,Delay:4,Balan:6,NonIn:3,Multi:6,Share:6
-
-[Évaluation post-hoc — étape 600 | temps cumulé 246.9s]
-  -----------------------------------------------------------------------------------------------------------------
-  Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
-  -----------------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   4  1 |  0.1639 |  0.223  0.179  0.263  0.164 |  0.698     0 | -0.4347  16 | "1010101010101010"
-  Eval_Bridge      |   6   3  1 | -0.0182 | -0.007 -0.018 -0.009 -0.015 | -0.000     0 | -1.0824  24 | "NdNcNdNdNdNdNdNdNdNdNdNd"
-  Eval_Balanced    |   3   3  1 |  0.2683 |  0.457  0.434  0.443  0.268 |  0.900     0 | -0.8094  16 | "abaMaMaMaMaMaMaM"
-  Eval_Noisy       |   4   4  1 |  0.2213 |  0.371  0.325  0.327  0.221 |  0.625     0 | -0.4473  21 | "MbMbMbMbMbMbMbMbMbMbM"
-  Eval_TwoMod_Win  |  12   5  2 |  0.0342 |  0.079  0.061  0.055  0.034 |  0.147     0 | -0.3980  32 | "101101101101010101010101..."
-  -----------------------------------------------------------------------------------------------------------------
-  => Moyenne post-hoc J = 0.5303  (3 graine(s), Mh inféré)
-  [save] Nouveau meilleur modèle (J=0.5303) -> out/sharp.phis
-[save] Dernier état -> out/sharp.last.phis
+  => Moyenne post-hoc J = -0.3064  (3 graine(s), Mh inféré)
+  [save] Nouveau meilleur modèle (J=-0.3064) -> out/sharp.phis
+step  105/600  | J=-0.2202 phi#=-0.1208 P_proj=-0.2130 | G=-0.022 eta=0.042 sp=0 W=1.8 |Y|=30.2 | |g|=405089.921 lr=2.8e-3 lam=0.26 | 603ms | Perio:5,Delay:5,Balan:4,NonIn:5,Multi:6,Share:5
+step  110/600  | J=-0.2377 phi#=-0.1496 P_proj=-0.1248 | G=-0.027 eta=0.072 sp=0 W=1.3 |Y|=27.5 | |g|=971.021 lr=2.8e-3 lam=0.28 | 555ms | Perio:3,Delay:3,Balan:4,NonIn:4,Multi:6,Share:3
+step  115/600  | J=-0.3231 phi#=-0.2037 P_proj=-0.1387 | G=-0.040 eta=0.120 sp=0 W=1.2 |Y|=28.0 | |g|=18160815.572 lr=2.8e-3 lam=0.29 | 413ms | Perio:5,Delay:2,Balan:3,NonIn:3,Multi:4,Share:4
+step  120/600  | J=-0.2072 phi#=-0.1195 P_proj=-0.1793 | G=-0.017 eta=0.105 sp=0 W=1.5 |Y|=25.2 | |g|=8069.128 lr=2.7e-3 lam=0.30 | 402ms | Perio:5,Delay:2,Balan:4,NonIn:3,Multi:4,Share:6
+step  125/600  | J=-0.2705 phi#=-0.1592 P_proj=-0.1616 | G=-0.030 eta=0.073 sp=0 W=1.7 |Y|=27.2 | |g|=0.602 lr=2.7e-3 lam=0.31 | 587ms | Perio:4,Delay:3,Balan:4,NonIn:5,Multi:5,Share:6
+step  130/600  | J=-0.2347 phi#=-0.1359 P_proj=-0.1619 | G=-0.023 eta=0.074 sp=0 W=1.2 |Y|=24.0 | |g|=5457.280 lr=2.7e-3 lam=0.33 | 321ms | Perio:4,Delay:3,Balan:4,NonIn:5,Multi:4,Share:3
+step  135/600  | J=-0.2547 phi#=-0.1578 P_proj=-0.1021 | G=-0.031 eta=0.164 sp=0 W=1.3 |Y|=23.5 | |g|=3.968 lr=2.7e-3 lam=0.34 | 367ms | Perio:3,Delay:4,Balan:2,NonIn:5,Multi:4,Share:5
+step  140/600  | J=-0.4634 phi#=-0.2724 P_proj=-0.0594 | G=-0.085 eta=0.178 sp=0 W=1.2 |Y|=19.2 | |g|=4.220 lr=2.7e-3 lam=0.35 | 346ms | Perio:3,Delay:4,Balan:3,NonIn:4,Multi:5,Share:3
+step  145/600  | J=-0.2736 phi#=-0.1481 P_proj=-0.1415 | G=-0.037 eta=0.254 sp=0 W=1.5 |Y|=24.3 | |g|=1.125 lr=2.6e-3 lam=0.36 | 456ms | Perio:3,Delay:2,Balan:4,NonIn:4,Multi:5,Share:6
+step  150/600  | J=-0.2732 phi#=-0.1534 P_proj=-0.1485 | G=-0.032 eta=0.163 sp=0 W=1.5 |Y|=28.7 | |g|=1948.561 lr=2.6e-3 lam=0.38 | 428ms | Perio:5,Delay:5,Balan:3,NonIn:3,Multi:4,Share:5
+step  155/600  | J=-0.2517 phi#=-0.1503 P_proj=-0.1209 | G=-0.027 eta=0.146 sp=0 W=1.5 |Y|=26.2 | |g|=0.646 lr=2.6e-3 lam=0.39 | 459ms | Perio:5,Delay:4,Balan:4,NonIn:3,Multi:5,Share:5
+step  160/600  | J=-0.2353 phi#=-0.1384 P_proj=-0.1359 | G=-0.021 eta=0.089 sp=0 W=1.3 |Y|=24.3 | |g|=0.473 lr=2.6e-3 lam=0.40 | 398ms | Perio:4,Delay:3,Balan:3,NonIn:3,Multi:5,Share:5
+step  165/600  | J=-0.2106 phi#=-0.1295 P_proj=-0.1274 | G=-0.014 eta=0.038 sp=0 W=1.5 |Y|=24.2 | |g|=0.345 lr=2.5e-3 lam=0.41 | 538ms | Perio:4,Delay:2,Balan:5,NonIn:3,Multi:6,Share:3
+step  170/600  | J=-0.2414 phi#=-0.1227 P_proj=-0.1714 | G=-0.023 eta=0.075 sp=0 W=1.3 |Y|=27.8 | |g|=347597.544 lr=2.5e-3 lam=0.42 | 565ms | Perio:4,Delay:5,Balan:2,NonIn:4,Multi:6,Share:4
+step  175/600  | J=-0.1723 phi#=-0.1114 P_proj=-0.0780 | G=-0.013 eta=0.155 sp=0 W=1.0 |Y|=23.8 | |g|=0.369 lr=2.5e-3 lam=0.44 | 393ms | Perio:4,Delay:3,Balan:4,NonIn:4,Multi:4,Share:4
+step  180/600  | J=-0.2466 phi#=-0.1301 P_proj=-0.1394 | G=-0.027 eta=0.090 sp=0 W=1.3 |Y|=19.5 | |g|=1.008 lr=2.4e-3 lam=0.45 | 393ms | Perio:3,Delay:3,Balan:3,NonIn:5,Multi:5,Share:3
+step  185/600  | J=-0.1795 phi#=-0.0881 P_proj=-0.1295 | G=-0.016 eta=0.126 sp=0 W=1.7 |Y|=21.3 | |g|=0.547 lr=2.4e-3 lam=0.46 | 561ms | Perio:3,Delay:5,Balan:2,NonIn:5,Multi:6,Share:4
+step  190/600  | J=-0.2615 phi#=-0.1332 P_proj=-0.1495 | G=-0.029 eta=0.151 sp=0 W=1.7 |Y|=25.7 | |g|=0.729 lr=2.4e-3 lam=0.47 | 531ms | Perio:3,Delay:4,Balan:5,NonIn:4,Multi:5,Share:6
