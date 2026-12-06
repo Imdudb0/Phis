@@ -33,7 +33,7 @@ fn percept(effect: Vec<u8>) -> HashMap<u8, PurviewLayer> {
 }
 
 fn main() {
-    let effect = b"abcdefghijklmnopqrstuvwxyz";  
+    let effect = b"abcdefghijklmnopqrstuvwxyz - ";  
     let view = percept(effect.to_vec()); 
 
     println!("view: {:?}", view);
