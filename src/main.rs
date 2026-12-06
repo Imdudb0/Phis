@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 struct Memorized {
-    db: HashMap<u8, PurviewLayer>,
+    views: HashMap<u8, PurviewLayer>,
 }
 
 struct PurviewLayer {
@@ -12,7 +12,7 @@ struct PurviewLayer {
 }
 
 fn percept(raw: Vec<u8>) -> Memorized {
-    let mut h: HashMap<u8, PurviewLayer> = HashMap::new();
+    let mut views: HashMap<u8, PurviewLayer> = HashMap::new();
     for r in raw {
         let neigh_left = r - 1;
         let neigh_right = r + 1;
@@ -31,7 +31,7 @@ fn percept(raw: Vec<u8>) -> Memorized {
             vl.neigh_right = neigh_right;
         }
     }
-    Memorized { db: h }
+    Memorized { views }
 }
 
 fn main() {
