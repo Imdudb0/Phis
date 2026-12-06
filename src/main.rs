@@ -7,6 +7,8 @@ struct Memorized {
 struct Pattern {
     id: u8,
     apr_times: usize,
+    neigh_left: u8,
+    neigh_right: u8,
 }
 
 fn percept(raw: Vec<u8>) -> Memorized {
