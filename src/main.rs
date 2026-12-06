@@ -9,7 +9,7 @@ struct PurviewLayer {
 }
 
 fn percept(effect: Vec<u8>) -> HashMap<u8, PurviewLayer> {
-    let mut views: HashMap<u8, PurviewLayer> = HashMap::new();
+    let mut view: HashMap<u8, PurviewLayer> = HashMap::new();
     for r in effect {
         let neigh_left = r - 1;
         let neigh_right = r + 1;
@@ -21,20 +21,20 @@ fn percept(effect: Vec<u8>) -> HashMap<u8, PurviewLayer> {
                 neigh_left,
                 neigh_right,
             };
-            views.insert(r, pl);
+            view.insert(r, pl);
         }
-        else if let Some(vl) = views.get_mut(&r) {
+        else if let Some(vl) = view.get_mut(&r) {
             vl.apr_times += 1;
             vl.neigh_left = neigh_left;
             vl.neigh_right = neigh_right;
         }
     }
-    views
+    view
 }
 
 fn main() {
     let effect = b"abcdefghijklmnopqrstuvwxyz";  
-    let views = percept(effect.to_vec()); 
+    let view = percept(effect.to_vec()); 
 
-    println!("views: {:?}", views);
+    println!("view: {:?}", view);
 }
