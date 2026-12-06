@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-#[derived(Debug)]
+#[derive(Debug)]
 struct Memorized {
     views: HashMap<u8, PurviewLayer>,
 }
@@ -14,19 +14,20 @@ struct PurviewLayer {
 
 fn percept(effect: Vec<u8>) -> Memorized {
     let mut views: HashMap<u8, PurviewLayer> = HashMap::new();
-    for r in raw {
+    for r in views {
         let neigh_left = r - 1;
         let neigh_right = r + 1;
-        if !h.contains_key(&r) {
+
+        if !views.contains_key(&r) {
             let pl = PurviewLayer {
                 id: r,
                 apr_times: 1,
                 neigh_left,
                 neigh_right,
             };
-            h.insert(r, pl);
+            views.insert(r, pl);
         }
-        else if let Some(vl) = h.get_mut(&r) {
+        else if let Some(vl) = views.get_mut(&r) {
             vl.apr_times += 1;
             vl.neigh_left = neigh_left;
             vl.neigh_right = neigh_right;
