@@ -387,35 +387,38 @@ fn main() {
                 process::exit(1);
             }
         }
-        "oracle" => {
-            let mut model_path: Option<PathBuf> = None;
-            let mut i = 2usize;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--model" => {
-                        i += 1;
-                        if let Some(p) = args.get(i) { model_path = PathBuf::from(p); }
-                    }
-                    other => {
-                        eprintln!("Option inconnue: {}", other);
-                        print_usage();
+"oracle" => {
+    let mut params: Option<Params> = None;
+    let mut i = 2usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--model" => {
+                i += 1;
+                let p = match args.get(i) {
+                    Some(p) => p,
+                    None => {
+                        eprintln!("--model requiert un chemin");
                         process::exit(1);
                     }
-                }
-                i += 1;
-            }
-            let params = match model_path {
-                Some(p) => match Params::load(&p) {
-                    Ok(v) => Some(v),
+                };
+                match Params::load(Path::new(p)) {
+                    Ok(v)  => params = Some(v),
                     Err(e) => { eprintln!("Erreur load: {}", e); process::exit(1); }
-                },
-                None => None,
-            };
-            if let Err(e) = oracle::run_bench(params.as_ref()) {
-                eprintln!("ECHEC ORACLE: {}", e);
+                }
+            }
+            other => {
+                eprintln!("Option inconnue: {}", other);
+                print_usage();
                 process::exit(1);
             }
         }
+        i += 1;
+    }
+    if let Err(e) = oracle::run_bench(params.as_ref()) {
+        eprintln!("ECHEC ORACLE: {}", e);
+        process::exit(1);
+    }
+}
         _ => {
             print_usage();
             process::exit(1);
