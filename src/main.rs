@@ -32,6 +32,10 @@ fn percept(effect: Vec<u8>) -> HashMap<u8, PurviewLayer> {
     view
 }
 
+fn working_memory_size(len: usize) -> usize {
+    
+}
+
 fn main() {
     let effect = b"abcdefghijklmnopqrstuvwxyz - language, a system of conventional spoken, manual (signed), or written symbols by means of which human beings, as members of a social group and participants in its culture, express themselves. The functions of language include communication, the expression of identity, play, imaginative expression, and emotional release.";  
     
