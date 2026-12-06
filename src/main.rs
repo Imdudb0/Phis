@@ -14,7 +14,7 @@ use std::process;
 use autodiff::{Rng64, Tape};
 use model::{infer_mh_for_seq, infer_span_slots_for_seq, ModelConfig, Params};
 use phi_sharp::{eval_generativity_differentiable, eval_phi_sharp_differentiable, eval_phi_sharp_f64};
-use projection::{eval_projection_differentiable, unfold_fast};
+use projection::{eval_projection_differentiable, unfold_differentiable, unfold_fast};
 use ptgrs::canonical_eval_suite;
 use seeker::{seek_differentiable, seek_fast};
 use seq::{build_seq_data, HardSoftSeq, SoftSeq};
@@ -303,6 +303,87 @@ fn run_self_tests() -> Result<(), String> {
             "  [PASS] Test 5 : générativité différentiable alignée sur g_abd (max |diff|={:.2e}).",
             max_diff
         );
+    }
+    {
+        let raw = b"abcabcabcabc";
+        let seq = build_seq_data(raw);
+        let m_span = infer_span_slots_for_seq(&seq, &cfg);
+        let m_h = 2usize;
+        let n_out = raw.len();
+
+        let hseq = HardSoftSeq::from_seq_data(&seq);
+        let mut r = Rng64::new(0x0606_0606);
+        let mut c = seek_fast(&params, &hseq, m_span, m_h, cfg.t_seek, &mut r);
+        let m_e = c.m_e;
+        c.unit_seq.u[0] = 0;
+        for dst in 0..m_e {
+            c.b_e[dst] = 0.0;
+            for src in 0..m_e {
+                c.k_ee[dst][src] = -10.0;
+            }
+            for j in 0..m_h {
+                c.k_eh[dst][j] = 0.0;
+            }
+        }
+        c.k_ee[1][0] = 10.0;
+        c.k_ee[2][1] = 10.0;
+        c.k_ee[0][2] = 10.0;
+        for i in 0..m_h {
+            c.b_h[i] = 0.0;
+            for m in 0..m_e {
+                c.k_he[i][m] = 0.0;
+            }
+            for j in 0..m_h {
+                c.k_hh[i][j] = 0.0;
+            }
+        }
+        let y_f64 = unfold_fast(&params, &c, &seq, n_out);
+
+        let mut tape = Tape::with_capacity(65_536);
+        let p_vars = params.to_vars(&mut tape);
+        let sseq = SoftSeq::from_seq_data(&mut tape, &seq);
+        let mut rv = Rng64::new(0x0606_0606);
+        let mut cv =
+            seek_differentiable(&mut tape, &p_vars, &sseq, m_span, m_h, cfg.t_seek, &mut rv);
+        let zero_v = tape.constant(0.0);
+        let pos_v = tape.constant(10.0);
+        let neg_v = tape.constant(-10.0);
+        cv.unit_seq.u[0] = 0;
+        for dst in 0..m_e {
+            cv.b_e[dst] = zero_v;
+            for src in 0..m_e {
+                cv.k_ee[dst][src] = neg_v;
+            }
+            for j in 0..m_h {
+                cv.k_eh[dst][j] = zero_v;
+            }
+        }
+        cv.k_ee[1][0] = pos_v;
+        cv.k_ee[2][1] = pos_v;
+        cv.k_ee[0][2] = pos_v;
+        for i in 0..m_h {
+            cv.b_h[i] = zero_v;
+            for m in 0..m_e {
+                cv.k_he[i][m] = zero_v;
+            }
+            for j in 0..m_h {
+                cv.k_hh[i][j] = zero_v;
+            }
+        }
+        let y_var = unfold_differentiable(&mut tape, &p_vars, &cv, &seq, n_out);
+
+        let ok_f64 = y_f64.emitted_bytes == raw.to_vec();
+        let ok_var = y_var.emitted_bytes == y_f64.emitted_bytes;
+        println!(
+            "  [Test 6] Rollout cycle câblé : Y_f64=\"{}\" (== E : {}), tape == f64 : {}",
+            String::from_utf8_lossy(&y_f64.emitted_bytes),
+            ok_f64,
+            ok_var
+        );
+        if !ok_f64 || !ok_var {
+            return Err("Test 6 : Y n'est pas le rollout fidèle de la cause câblée.".to_string());
+        }
+        println!("  [PASS] Test 6 : Y régénère E depuis son premier octet (f64 et tape identiques).");
     }
     println!("=========================================================================================");
     println!("TOUS LES SELF-TESTS PASSENT (5/5)");
