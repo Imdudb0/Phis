@@ -12,7 +12,7 @@ struct Pattern {
 }
 
 fn percept(raw: Vec<u8>) -> Memorized {
-    let h: HashMap<u8, Pattern> = HashMap::new();
+    let mut h: HashMap<u8, Pattern> = HashMap::new();
     for r in raw {
         if !h.contains_key(&r) {
             let pattern = Pattern {
@@ -23,7 +23,7 @@ fn percept(raw: Vec<u8>) -> Memorized {
             };
             h.insert(r, pattern);
         }
-        else if let Some((_, vl)) = h.get_key_value(&r) {
+        else if let Some((_, mut vl)) = h.get_key_value(&r) {
             vl.apr_times += 1;
         }
     }
