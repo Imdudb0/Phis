@@ -518,8 +518,8 @@ use std::path::PathBuf;
 use std::process;
 use autodiff::{Rng64, Tape};
 use model::{infer_mh_for_seq, infer_span_slots_for_seq, ModelConfig, Params};
-use phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64};
-use projection::{eval_projection_differentiable, unfold_fast};
+use phi_sharp::{eval_generativity_differentiable, eval_phi_sharp_differentiable, eval_phi_sharp_f64};
+use projection::{eval_projection_differentiable, unfold_differentiable, unfold_fast};
 use ptgrs::canonical_eval_suite;
 use seeker::{seek_differentiable, seek_fast};
 use seq::{build_seq_data, HardSoftSeq, SoftSeq};
@@ -769,8 +769,126 @@ fn run_self_tests() -> Result<(), String> {
             params.data.len()
         );
     }
+    {
+        let mut max_diff = 0.0f64;
+        for &idx in &[1usize, 4usize] {
+            let ep = &suite[idx];
+            let m_span = infer_span_slots_for_seq(&ep.seq, &cfg);
+            let m_h = ep.hidden.target_mh;
+            let seed = 0x5151_5151_A5A5_A5A5u64 ^ (idx as u64);
+            let hseq = HardSoftSeq::from_seq_data(&ep.seq);
+            let mut r_f64 = Rng64::new(seed);
+            let cause_f64 = seek_fast(&params, &hseq, m_span, m_h, cfg.t_seek, &mut r_f64);
+            let rep_f64 = eval_phi_sharp_f64(&cause_f64, &cfg, 0);
+            let mut tape = Tape::with_capacity(131_072);
+            let p_vars = params.to_vars(&mut tape);
+            let sseq = SoftSeq::from_seq_data(&mut tape, &ep.seq);
+            let mut r_var = Rng64::new(seed);
+            let cause_var =
+                seek_differentiable(&mut tape, &p_vars, &sseq, m_span, m_h, cfg.t_seek, &mut r_var);
+            let g_var = eval_generativity_differentiable(&mut tape, &cause_var, &cfg, 0);
+            let diff = (rep_f64.g_abd_avg - tape.val(g_var)).abs();
+            max_diff = max_diff.max(diff);
+            println!(
+                "  [Test 5] {:<16} (Mh={}) : G f64={:+.8}, tape={:+.8}, |diff|={:.2e}",
+                ep.hidden.family,
+                m_h,
+                rep_f64.g_abd_avg,
+                tape.val(g_var),
+                diff
+            );
+            if diff > 1e-8 {
+                return Err(format!(
+                    "Générativité f64 vs Tape: diff={:.3e} sur {}",
+                    diff, ep.hidden.family
+                ));
+            }
+        }
+        println!(
+            "  [PASS] Test 5 : générativité différentiable alignée sur g_abd (max |diff|={:.2e}).",
+            max_diff
+        );
+    }
+    {
+        let raw = b"abcabcabcabc";
+        let seq = build_seq_data(raw);
+        let m_span = infer_span_slots_for_seq(&seq, &cfg);
+        let m_h = 2usize;
+        let n_out = raw.len();
+        let hseq = HardSoftSeq::from_seq_data(&seq);
+        let mut r = Rng64::new(0x0606_0606);
+        let mut c = seek_fast(&params, &hseq, m_span, m_h, cfg.t_seek, &mut r);
+        let m_e = c.m_e;
+        c.unit_seq.u[0] = 0;
+        for dst in 0..m_e {
+            c.b_e[dst] = 0.0;
+            for src in 0..m_e {
+                c.k_ee[dst][src] = -10.0;
+            }
+            for j in 0..m_h {
+                c.k_eh[dst][j] = 0.0;
+            }
+        }
+        c.k_ee[1][0] = 10.0;
+        c.k_ee[2][1] = 10.0;
+        c.k_ee[0][2] = 10.0;
+        for i in 0..m_h {
+            c.b_h[i] = 0.0;
+            for m in 0..m_e {
+                c.k_he[i][m] = 0.0;
+            }
+            for j in 0..m_h {
+                c.k_hh[i][j] = 0.0;
+            }
+        }
+        let y_f64 = unfold_fast(&params, &c, &seq, n_out);
+        let mut tape = Tape::with_capacity(65_536);
+        let p_vars = params.to_vars(&mut tape);
+        let sseq = SoftSeq::from_seq_data(&mut tape, &seq);
+        let mut rv = Rng64::new(0x0606_0606);
+        let mut cv =
+            seek_differentiable(&mut tape, &p_vars, &sseq, m_span, m_h, cfg.t_seek, &mut rv);
+        let zero_v = tape.constant(0.0);
+        let pos_v = tape.constant(10.0);
+        let neg_v = tape.constant(-10.0);
+        cv.unit_seq.u[0] = 0;
+        for dst in 0..m_e {
+            cv.b_e[dst] = zero_v;
+            for src in 0..m_e {
+                cv.k_ee[dst][src] = neg_v;
+            }
+            for j in 0..m_h {
+                cv.k_eh[dst][j] = zero_v;
+            }
+        }
+        cv.k_ee[1][0] = pos_v;
+        cv.k_ee[2][1] = pos_v;
+        cv.k_ee[0][2] = pos_v;
+        for i in 0..m_h {
+            cv.b_h[i] = zero_v;
+            for m in 0..m_e {
+                cv.k_he[i][m] = zero_v;
+            }
+            for j in 0..m_h {
+                cv.k_hh[i][j] = zero_v;
+            }
+        }
+        let y_var = unfold_differentiable(&mut tape, &p_vars, &cv, &seq, n_out);
+        let ok_f64 = y_f64.emitted_bytes == raw.to_vec();
+        let ok_var = y_var.emitted_bytes == y_f64.emitted_bytes;
+        println!(
+            "  [Test 6] Rollout cycle câblé : Y_f64=\"{}\" (== E : {}), tape == f64 : {}",
+            String::from_utf8_lossy(&y_f64.emitted_bytes),
+            ok_f64,
+            ok_var
+        );
+        if !ok_f64 || !ok_var {
+            return Err("Test 6 : Y n'est pas le rollout fidèle de la cause câblée.".to_string());
+        }
+        println!("  [PASS] Test 6 : Y régénère E depuis son premier octet (f64 et tape identiques).");
+    }
     println!("=========================================================================================");
-    println!("TOUS LES SELF-TESTS PASSENT (4/4)");
+    println!("TOUS LES SELF-TESTS PASSENT (5/5)");
     println!("=========================================================================================");
     Ok(())
 }
@@ -3695,6 +3813,50 @@ pub fn eval_phi_sharp_differentiable(
     let weak_v = win_vars[report.weakest_window_idx];
     (avg_v, weak_v, report)
 }
+pub fn eval_generativity_differentiable(
+    tape: &mut Tape,
+    cause: &SculptedCauseVar,
+    cfg: &ModelConfig,
+    eval_start_unit: usize,
+) -> Var {
+    let zero = tape.constant(0.0);
+    let cause_f64 = cause.to_f64(tape);
+    let windows = build_causal_windows(&cause_f64, cfg, eval_start_unit);
+    if windows.is_empty() {
+        return zero;
+    }
+    let nw = windows.len() as f64;
+    let mut acc = zero;
+    for win in &windows {
+        let wseq = build_window_seq(&cause.unit_seq, win, eval_start_unit);
+        if wseq.valid_trans_count == 0 {
+            continue;
+        }
+        let full_tpm = build_window_tpm_var(tape, cause, win, 1.0, 0.0);
+        let full_ens = build_ensemble_var(tape, &full_tpm, &wseq, EnsKind::Id, cfg.dep_depth);
+        if full_ens.is_empty() {
+            continue;
+        }
+        let valid_f = wseq.valid_trans_count as f64;
+        let mut ens_bi_per_step = 0.0f64;
+        let mut gain = zero;
+        for e in &full_ens {
+            let pf = predictive_prob_var(tape, &full_tpm, e);
+            let l_pf = tape.log2_safe(pf);
+            let l_ref = log2_safe_f64(e.p_bi_ref);
+            ens_bi_per_step += e.w * (-l_ref);
+            let da = tape.add_const(l_pf, -l_ref);
+            let wd = tape.scale(da, e.w);
+            gain = tape.add(gain, wd);
+        }
+        let denom_bits = (ens_bi_per_step * valid_f)
+            .max(wseq.byte_denom_bits)
+            .max(1e-12);
+        let g_w = tape.scale(gain, valid_f / denom_bits);
+        acc = tape.add(acc, g_w);
+    }
+    tape.scale(acc, 1.0 / nw)
+}
 
 
 
@@ -3706,7 +3868,6 @@ use crate::model::{ParamLayout, Params, ParamsVar, SculptedCauseF64, SculptedCau
 use crate::phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64, PhiSharpReport};
 use crate::seeker::{seek_differentiable, seek_fast};
 use crate::seq::{HardSoftSeq, SeqData, SoftSeq};
-const LATENT_ROUTING_STEPS: usize = 2;
 #[inline]
 fn sigmoid_f64(x: f64) -> f64 {
     if x >= 0.0 {
@@ -3788,6 +3949,61 @@ pub struct ProjectionReport {
     pub y_bytes: Vec<u8>,
     pub re_read_report: PhiSharpReport,
 }
+fn emit_unit_var(
+    tape: &mut Tape,
+    cause: &SculptedCauseVar,
+    seq: &SeqData,
+    w_st: &[Var],
+    alpha_alive: Var,
+    max_out_bytes: usize,
+    out: &mut UnfoldVarResult,
+) {
+    let m_e = cause.m_e;
+    let c_bytes = cause.c_bytes;
+    let zero = tape.constant(0.0);
+    let mut m_star = 0usize;
+    for m in 0..m_e {
+        if tape.val(w_st[m]) > 0.5 {
+            m_star = m;
+            break;
+        }
+    }
+    let span_len = cause.unit_seq.unit_lens[m_star].max(1);
+    for off in 0..span_len {
+        if out.b_y.len() >= max_out_bytes {
+            break;
+        }
+        let mut q_byte = Vec::with_capacity(c_bytes);
+        for c in 0..c_bytes {
+            let mut acc = zero;
+            for m in 0..m_e {
+                let prof_m = &cause.unit_seq.unit_profiles[m];
+                let off_m = off.min(prof_m.len() - 1);
+                let coef = prof_m[off_m][c];
+                if coef > 1e-12 {
+                    let t = tape.scale(w_st[m], coef);
+                    acc = tape.add(acc, t);
+                }
+            }
+            q_byte.push(acc);
+        }
+        let one_hot_c = tape.straight_through_onehot(&q_byte);
+        let mut best_c = 0usize;
+        for c in 0..c_bytes {
+            if tape.val(one_hot_c[c]) > 0.5 {
+                best_c = c;
+                break;
+            }
+        }
+        let row: Vec<Var> = one_hot_c
+            .into_iter()
+            .map(|v| tape.mul(v, alpha_alive))
+            .collect();
+        out.b_y.push(row);
+        out.emitted_classes.push(best_c);
+        out.emitted_bytes.push(seq.class_to_byte[best_c]);
+    }
+}
 pub fn unfold_differentiable(
     tape: &mut Tape,
     p: &ParamsVar,
@@ -3796,181 +4012,105 @@ pub fn unfold_differentiable(
     max_out_bytes: usize,
 ) -> UnfoldVarResult {
     let lay: &ParamLayout = &p.layout;
-    let d = lay.d_z;
     let m_e = cause.m_e;
     let m_h = cause.m_h;
-    let c_bytes = cause.c_bytes;
     let zero = tape.constant(0.0);
     let one = tape.constant(1.0);
-    let tau_h_sp = softplus_var(tape, p.vars[lay.out_tau_h_raw]);
-    let tau_h = tape.add_const(tau_h_sp, 0.25);
+    let half = tape.constant(0.5);
     let tau_e_sp = softplus_var(tape, p.vars[lay.out_tau_e_raw]);
     let tau_e = tape.add_const(tau_e_sp, 0.25);
-    let beta_h = softplus_var(tape, p.vars[lay.out_beta_h_raw]);
-    let beta_e = softplus_var(tape, p.vars[lay.out_beta_e_raw]);
-    let gh_sig = tape.sigmoid(p.vars[lay.out_gamma_h_raw]);
-    let gh_s = tape.scale(gh_sig, 0.40);
-    let gamma_h = tape.add_const(gh_s, 0.05);
-    let one_m_gh = tape.sub(one, gamma_h);
-    let ge_sig = tape.sigmoid(p.vars[lay.out_gamma_e_raw]);
-    let ge_s = tape.scale(ge_sig, 0.65);
-    let gamma_e = tape.add_const(ge_s, 0.30);
-    let one_m_ge = tape.sub(one, gamma_e);
     let ks_sp = softplus_var(tape, p.vars[lay.out_kappa_stop_raw]);
     let kappa_stop = tape.add_const(ks_sp, 0.25);
     let theta_stop = p.vars[lay.out_theta_stop];
-    let mix_ee = tape.sigmoid(p.vars[lay.out_mix_ee_raw]);
-    let mix_he = tape.sigmoid(p.vars[lay.out_mix_he_raw]);
-    let mut s_e = Vec::with_capacity(m_e);
-    for m in 0..m_e {
-        let mut sc = zero;
-        for k in 0..d {
-            let t = tape.mul(p.vars[lay.out_w_z + k], cause.z_e[m][k]);
-            sc = tape.add(sc, t);
-        }
-        for k in 0..3 {
-            let t = tape.mul(p.vars[lay.out_w_rho + k], cause.rho_e[m][k]);
-            sc = tape.add(sc, t);
-        }
-        s_e.push(sc);
-    }
-    let mut w_e = tape.softmax(&s_e);
-    let mut w_h = if m_h > 0 {
-        let mut s_h = Vec::with_capacity(m_h);
-        for i in 0..m_h {
-            let mut sc = zero;
-            for k in 0..d {
-                let t = tape.mul(p.vars[lay.out_w_z + k], cause.z_h[i][k]);
-                sc = tape.add(sc, t);
-            }
-            for k in 0..3 {
-                let t = tape.mul(p.vars[lay.out_w_rho + k], cause.rho_h[i][k]);
-                sc = tape.add(sc, t);
-            }
-            s_h.push(sc);
-        }
-        tape.softmax(&s_h)
-    } else {
-        Vec::new()
+    let mut out = UnfoldVarResult {
+        b_y: Vec::with_capacity(max_out_bytes),
+        emitted_classes: Vec::with_capacity(max_out_bytes),
+        emitted_bytes: Vec::with_capacity(max_out_bytes),
     };
-    let mut v_e = vec![zero; m_e];
-    let mut v_h = vec![zero; m_h];
+    let seed_unit = cause.unit_seq.u[0];
+    let mut x: Vec<Var> = (0..m_e)
+        .map(|m| if m == seed_unit { one } else { zero })
+        .collect();
+    let mut h: Vec<Var> = vec![half; m_h];
     let mut alpha_alive = one;
-    let mut b_y: Vec<Vec<Var>> = Vec::with_capacity(max_out_bytes);
-    let mut emitted_classes: Vec<usize> = Vec::with_capacity(max_out_bytes);
-    let mut emitted_bytes: Vec<u8> = Vec::with_capacity(max_out_bytes);
-    let max_steps = max_out_bytes.max(1);
-    for step in 0..max_steps {
-        if b_y.len() >= max_out_bytes {
+    emit_unit_var(tape, cause, seq, &x, alpha_alive, max_out_bytes, &mut out);
+    for _ in 0..max_out_bytes.max(1) {
+        if out.b_y.len() >= max_out_bytes {
             break;
         }
-        if m_h > 0 {
-            for _r in 0..LATENT_ROUTING_STEPS {
-                let mut l_h = Vec::with_capacity(m_h);
-                for i in 0..m_h {
-                    let mut acc = cause.b_h[i];
-                    for j in 0..m_h {
-                        let t = tape.mul(cause.k_hh[i][j], w_h[j]);
-                        acc = tape.add(acc, t);
-                    }
-                    let mut from_e = zero;
-                    for m in 0..m_e {
-                        let t = tape.mul(cause.k_he[i][m], w_e[m]);
-                        from_e = tape.add(from_e, t);
-                    }
-                    let scaled_e = tape.mul(mix_he, from_e);
-                    acc = tape.add(acc, scaled_e);
-                    let fat = tape.mul(beta_h, v_h[i]);
-                    acc = tape.sub(acc, fat);
-                    l_h.push(tape.div(acc, tau_h));
-                }
-                w_h = tape.softmax(&l_h);
-            }
-        }
-        let mut l_e_raw = Vec::with_capacity(m_e);
-        let mut l_e_scaled = Vec::with_capacity(m_e);
+        let mut l_raw = Vec::with_capacity(m_e);
+        let mut l_scaled = Vec::with_capacity(m_e);
         for m in 0..m_e {
-            let mut from_ee = zero;
+            let mut acc = cause.b_e[m];
             for n in 0..m_e {
-                let t = tape.mul(cause.k_ee[m][n], w_e[n]);
-                from_ee = tape.add(from_ee, t);
-            }
-            let scaled_ee = tape.mul(mix_ee, from_ee);
-            let mut acc = tape.add(cause.b_e[m], scaled_ee);
-            for j in 0..m_h {
-                let t = tape.mul(cause.k_eh[m][j], w_h[j]);
+                let t = tape.mul(cause.k_ee[m][n], x[n]);
                 acc = tape.add(acc, t);
             }
-            let fat = tape.mul(beta_e, v_e[m]);
-            acc = tape.sub(acc, fat);
-            l_e_raw.push(acc);
-            l_e_scaled.push(tape.div(acc, tau_e));
+            for j in 0..m_h {
+                let t = tape.mul(cause.k_eh[m][j], h[j]);
+                acc = tape.add(acc, t);
+            }
+            l_raw.push(acc);
+            l_scaled.push(tape.div(acc, tau_e));
         }
-        w_e = tape.softmax(&l_e_scaled);
-        let force_d = tape.logsumexp(&l_e_raw);
+        let w_pred = tape.softmax(&l_scaled);
+        let mut h_next = Vec::with_capacity(m_h);
+        for i in 0..m_h {
+            let mut acc = cause.b_h[i];
+            for n in 0..m_e {
+                let t = tape.mul(cause.k_he[i][n], x[n]);
+                acc = tape.add(acc, t);
+            }
+            for j in 0..m_h {
+                let t = tape.mul(cause.k_hh[i][j], h[j]);
+                acc = tape.add(acc, t);
+            }
+            h_next.push(tape.sigmoid(acc));
+        }
+        let force_d = tape.logsumexp(&l_raw);
         let diff_d = tape.sub(force_d, theta_stop);
         let gate_in = tape.mul(kappa_stop, diff_d);
         let step_alive = tape.sigmoid(gate_in);
         alpha_alive = tape.mul(alpha_alive, step_alive);
-        if step > 0 && tape.val(alpha_alive) < 0.5 {
+        if tape.val(alpha_alive) < 0.5 {
             break;
         }
-        let w_e_st = tape.straight_through_onehot(&w_e);
-        let mut m_star = 0usize;
-        for m in 0..m_e {
-            if tape.val(w_e_st[m]) > 0.5 {
-                m_star = m;
-                break;
-            }
-        }
-        let span_len = cause.unit_seq.unit_lens[m_star].max(1);
-        for off in 0..span_len {
-            if b_y.len() >= max_out_bytes {
-                break;
-            }
-            let mut q_byte = Vec::with_capacity(c_bytes);
-            for c in 0..c_bytes {
-                let mut acc = zero;
-                for m in 0..m_e {
-                    let prof_m = &cause.unit_seq.unit_profiles[m];
-                    let off_m = off.min(prof_m.len() - 1);
-                    let coef = prof_m[off_m][c];
-                    if coef > 1e-12 {
-                        let t = tape.scale(w_e_st[m], coef);
-                        acc = tape.add(acc, t);
-                    }
-                }
-                q_byte.push(acc);
-            }
-            let one_hot_c = tape.straight_through_onehot(&q_byte);
-            let mut best_c = 0usize;
-            for c in 0..c_bytes {
-                if tape.val(one_hot_c[c]) > 0.5 {
-                    best_c = c;
-                    break;
-                }
-            }
-            let row: Vec<Var> = one_hot_c
-                .into_iter()
-                .map(|v| tape.mul(v, alpha_alive))
-                .collect();
-            b_y.push(row);
-            emitted_classes.push(best_c);
-            emitted_bytes.push(seq.class_to_byte[best_c]);
-        }
-        for m in 0..m_e {
-            let keep = tape.mul(one_m_ge, v_e[m]);
-            v_e[m] = tape.add(keep, w_e[m]);
-        }
-        for i in 0..m_h {
-            let keep = tape.mul(one_m_gh, v_h[i]);
-            v_h[i] = tape.add(keep, w_h[i]);
-        }
+        let w_st = tape.straight_through_onehot(&w_pred);
+        emit_unit_var(tape, cause, seq, &w_st, alpha_alive, max_out_bytes, &mut out);
+        x = w_st;
+        h = h_next;
     }
-    UnfoldVarResult {
-        b_y,
-        emitted_classes,
-        emitted_bytes,
+    out
+}
+fn emit_unit_f64(
+    cause: &SculptedCauseF64,
+    seq: &SeqData,
+    m_star: usize,
+    alpha_alive: f64,
+    max_out_bytes: usize,
+    out: &mut UnfoldF64Result,
+) {
+    let c_bytes = cause.c_bytes;
+    let span_len = cause.unit_seq.unit_lens[m_star].max(1);
+    let prof_m = &cause.unit_seq.unit_profiles[m_star];
+    for off in 0..span_len {
+        if out.b_y.len() >= max_out_bytes {
+            break;
+        }
+        let off_m = off.min(prof_m.len() - 1);
+        let mut best_c = 0usize;
+        let mut best_q = f64::NEG_INFINITY;
+        for c in 0..c_bytes {
+            if prof_m[off_m][c] > best_q {
+                best_q = prof_m[off_m][c];
+                best_c = c;
+            }
+        }
+        let mut row = vec![0.0; c_bytes];
+        row[best_c] = alpha_alive;
+        out.b_y.push(row);
+        out.emitted_classes.push(best_c);
+        out.emitted_bytes.push(seq.class_to_byte[best_c]);
     }
 }
 pub fn unfold_fast(
@@ -3980,141 +4120,71 @@ pub fn unfold_fast(
     max_out_bytes: usize,
 ) -> UnfoldF64Result {
     let lay: &ParamLayout = &p.layout;
-    let d = lay.d_z;
     let m_e = cause.m_e;
     let m_h = cause.m_h;
-    let c_bytes = cause.c_bytes;
-    let tau_h = softplus_f64(p.data[lay.out_tau_h_raw]) + 0.25;
     let tau_e = softplus_f64(p.data[lay.out_tau_e_raw]) + 0.25;
-    let beta_h = softplus_f64(p.data[lay.out_beta_h_raw]);
-    let beta_e = softplus_f64(p.data[lay.out_beta_e_raw]);
-    let gamma_h = 0.05 + 0.40 * sigmoid_f64(p.data[lay.out_gamma_h_raw]);
-    let gamma_e = 0.30 + 0.65 * sigmoid_f64(p.data[lay.out_gamma_e_raw]);
     let kappa_stop = softplus_f64(p.data[lay.out_kappa_stop_raw]) + 0.25;
     let theta_stop = p.data[lay.out_theta_stop];
-    let mix_ee = sigmoid_f64(p.data[lay.out_mix_ee_raw]);
-    let mix_he = sigmoid_f64(p.data[lay.out_mix_he_raw]);
-    let mut s_e = vec![0.0; m_e];
-    for m in 0..m_e {
-        let mut sc = 0.0;
-        for k in 0..d {
-            sc += p.data[lay.out_w_z + k] * cause.z_e[m][k];
-        }
-        for k in 0..3 {
-            sc += p.data[lay.out_w_rho + k] * cause.rho_e[m][k];
-        }
-        s_e[m] = sc;
-    }
-    let mut w_e = vec![0.0; m_e];
-    softmax_f64(&s_e, &mut w_e);
-    let mut w_h = vec![0.0; m_h];
-    if m_h > 0 {
-        let mut s_h = vec![0.0; m_h];
-        for i in 0..m_h {
-            let mut sc = 0.0;
-            for k in 0..d {
-                sc += p.data[lay.out_w_z + k] * cause.z_h[i][k];
-            }
-            for k in 0..3 {
-                sc += p.data[lay.out_w_rho + k] * cause.rho_h[i][k];
-            }
-            s_h[i] = sc;
-        }
-        softmax_f64(&s_h, &mut w_h);
-    }
-    let mut v_e = vec![0.0; m_e];
-    let mut v_h = vec![0.0; m_h];
+    let mut out = UnfoldF64Result {
+        b_y: Vec::with_capacity(max_out_bytes),
+        emitted_classes: Vec::with_capacity(max_out_bytes),
+        emitted_bytes: Vec::with_capacity(max_out_bytes),
+    };
+    let seed_unit = cause.unit_seq.u[0];
+    emit_unit_f64(cause, seq, seed_unit, 1.0, max_out_bytes, &mut out);
+    let mut x = vec![0.0; m_e];
+    x[seed_unit] = 1.0;
+    let mut h = vec![0.5; m_h];
+    let mut h_next = vec![0.0; m_h];
+    let mut l_raw = vec![0.0; m_e];
+    let mut l_scaled = vec![0.0; m_e];
+    let mut w_pred = vec![0.0; m_e];
     let mut alpha_alive = 1.0;
-    let mut b_y: Vec<Vec<f64>> = Vec::with_capacity(max_out_bytes);
-    let mut emitted_classes: Vec<usize> = Vec::with_capacity(max_out_bytes);
-    let mut emitted_bytes: Vec<u8> = Vec::with_capacity(max_out_bytes);
-    let mut l_h = vec![0.0; m_h];
-    let mut l_e_raw = vec![0.0; m_e];
-    let mut l_e_scaled = vec![0.0; m_e];
-    let mut q_byte = vec![0.0; c_bytes];
-    let max_steps = max_out_bytes.max(1);
-    for step in 0..max_steps {
-        if b_y.len() >= max_out_bytes {
+    for _ in 0..max_out_bytes.max(1) {
+        if out.b_y.len() >= max_out_bytes {
             break;
         }
-        if m_h > 0 {
-            for _r in 0..LATENT_ROUTING_STEPS {
-                for i in 0..m_h {
-                    let mut acc = cause.b_h[i];
-                    for j in 0..m_h {
-                        acc += cause.k_hh[i][j] * w_h[j];
-                    }
-                    let mut from_e = 0.0;
-                    for m in 0..m_e {
-                        from_e += cause.k_he[i][m] * w_e[m];
-                    }
-                    acc += mix_he * from_e - beta_h * v_h[i];
-                    l_h[i] = acc / tau_h;
-                }
-                softmax_f64(&l_h, &mut w_h);
-            }
-        }
         for m in 0..m_e {
-            let mut from_ee = 0.0;
+            let mut acc = cause.b_e[m];
             for n in 0..m_e {
-                from_ee += cause.k_ee[m][n] * w_e[n];
+                acc += cause.k_ee[m][n] * x[n];
             }
-            let mut acc = cause.b_e[m] + mix_ee * from_ee;
             for j in 0..m_h {
-                acc += cause.k_eh[m][j] * w_h[j];
+                acc += cause.k_eh[m][j] * h[j];
             }
-            acc -= beta_e * v_e[m];
-            l_e_raw[m] = acc;
-            l_e_scaled[m] = acc / tau_e;
+            l_raw[m] = acc;
+            l_scaled[m] = acc / tau_e;
         }
-        softmax_f64(&l_e_scaled, &mut w_e);
-        let force_d = logsumexp_f64(&l_e_raw);
+        softmax_f64(&l_scaled, &mut w_pred);
+        for i in 0..m_h {
+            let mut acc = cause.b_h[i];
+            for n in 0..m_e {
+                acc += cause.k_he[i][n] * x[n];
+            }
+            for j in 0..m_h {
+                acc += cause.k_hh[i][j] * h[j];
+            }
+            h_next[i] = sigmoid_f64(acc);
+        }
+        let force_d = logsumexp_f64(&l_raw);
         alpha_alive *= sigmoid_f64(kappa_stop * (force_d - theta_stop));
-        if step > 0 && alpha_alive < 0.5 {
+        if alpha_alive < 0.5 {
             break;
         }
         let mut m_star = 0usize;
         let mut best_w = f64::NEG_INFINITY;
         for m in 0..m_e {
-            if w_e[m] > best_w {
-                best_w = w_e[m];
+            if w_pred[m] > best_w {
+                best_w = w_pred[m];
                 m_star = m;
             }
         }
-        let span_len = cause.unit_seq.unit_lens[m_star].max(1);
-        let prof_m = &cause.unit_seq.unit_profiles[m_star];
-        for off in 0..span_len {
-            if b_y.len() >= max_out_bytes {
-                break;
-            }
-            let off_m = off.min(prof_m.len() - 1);
-            q_byte.copy_from_slice(&prof_m[off_m]);
-            let mut best_c = 0usize;
-            let mut best_q = f64::NEG_INFINITY;
-            for c in 0..c_bytes {
-                if q_byte[c] > best_q {
-                    best_q = q_byte[c];
-                    best_c = c;
-                }
-            }
-            let mut row = vec![0.0; c_bytes];
-            row[best_c] = alpha_alive;
-            b_y.push(row);
-            emitted_classes.push(best_c);
-            emitted_bytes.push(seq.class_to_byte[best_c]);
-        }
-        for m in 0..m_e {
-            v_e[m] = (1.0 - gamma_e) * v_e[m] + w_e[m];
-        }
-        for i in 0..m_h {
-            v_h[i] = (1.0 - gamma_h) * v_h[i] + w_h[i];
-        }
+        emit_unit_f64(cause, seq, m_star, alpha_alive, max_out_bytes, &mut out);
+        x.fill(0.0);
+        x[m_star] = 1.0;
+        h.copy_from_slice(&h_next);
     }
-    UnfoldF64Result {
-        b_y,
-        emitted_classes,
-        emitted_bytes,
-    }
+    out
 }
 #[inline]
 fn closure_score_f64(rep: &PhiSharpReport) -> f64 {
@@ -7149,11 +7219,12 @@ use std::path::PathBuf;
 use std::time::Instant;
 use crate::autodiff::{AdamW, Rng64, Tape};
 use crate::model::{infer_mh_for_seq, infer_span_slots_for_seq, ModelConfig, Params};
-use crate::phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64};
+use crate::phi_sharp::{eval_generativity_differentiable, eval_phi_sharp_differentiable, eval_phi_sharp_f64};
 use crate::projection::{eval_projection_differentiable, eval_projection_f64};
 use crate::ptgrs::{canonical_eval_suite, sample_ptgrs_episode, PtgrsEpisode};
 use crate::seeker::{seek_differentiable, seek_fast};
 use crate::seq::{HardSoftSeq, SoftSeq};
+const GEN_WEIGHT: f64 = 2.0;
 #[derive(Clone, Debug)]
 pub struct TrainConfig {
     pub steps: usize,
@@ -7271,7 +7342,7 @@ fn posthoc_once(
             m_h,
             eval_seed ^ ((idx as u64 + 101).wrapping_mul(0x517C_C1B7)),
         );
-        let j = rep.phi_sharp + lambda_proj * proj.p_proj;
+        let j = rep.phi_sharp + lambda_proj * proj.p_proj + GEN_WEIGHT * rep.g_abd_avg;
         sum_j += j;
         if print {
             println!(
@@ -7357,6 +7428,7 @@ fn run_episode(params: &Params, task: &EpTask, lambda_proj: f64) -> EpOut {
         &mut rng_seek,
     );
     let (phi_var, _weak_var, rep_e) = eval_phi_sharp_differentiable(&mut tape, &cause_e, &cfg, 0);
+    let gen_var = eval_generativity_differentiable(&mut tape, &cause_e, &cfg, 0);
     let (p_proj_var, rep_proj) = eval_projection_differentiable(
         &mut tape,
         params,
@@ -7369,7 +7441,9 @@ fn run_episode(params: &Params, task: &EpTask, lambda_proj: f64) -> EpOut {
         task.reread_seed,
     );
     let scaled_proj = tape.scale(p_proj_var, lambda_proj);
-    let j_var = tape.add(phi_var, scaled_proj);
+    let scaled_gen = tape.scale(gen_var, GEN_WEIGHT);
+    let j_part = tape.add(phi_var, scaled_proj);
+    let j_var = tape.add(j_part, scaled_gen);
     let j_val = tape.val(j_var);
     let tape_grads = tape.backward(j_var);
     let g = p_vars.extract_grads(&tape_grads);
