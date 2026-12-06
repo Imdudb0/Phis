@@ -6,11 +6,13 @@ mod ptgrs;
 mod seeker;
 mod seq;
 mod train;
+
 use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process;
+
 use autodiff::{Rng64, Tape};
 use model::{infer_mh_for_seq, infer_span_slots_for_seq, ModelConfig, Params};
 use phi_sharp::{eval_phi_sharp_differentiable, eval_phi_sharp_f64};
@@ -19,6 +21,7 @@ use ptgrs::canonical_eval_suite;
 use seeker::{seek_differentiable, seek_fast};
 use seq::{build_seq_data, HardSoftSeq, SoftSeq};
 use train::{run_training, TrainConfig};
+
 fn print_usage() {
     eprintln!("Phisharp — Modèle de compréhension générale par abduction (Rust pur CPU)");
     eprintln!("Usage:");
@@ -26,6 +29,11 @@ fn print_usage() {
     eprintln!("  phisharp ask --model out/sharp.phis --file perceived.eff [--verbose]");
     eprintln!("  phisharp test");
 }
+
+/// Exécution d'inférence `ask --model out/sharp.phis --file perceived.eff` :
+/// - Zéro calcul de coupure MIP à l'inférence
+/// - Délibération continue du chercheur asymétrique équivariant -> cause H(T)
+/// - Dépliement projectif en octets bruts dans l'alphabet auto-spécifié de perceived.eff.
 fn run_ask(model_path: &PathBuf, eff_path: &PathBuf, verbose: bool) -> io::Result<()> {
     let params = Params::load(model_path)?;
     let eff = fs::read(eff_path)?;
@@ -35,20 +43,27 @@ fn run_ask(model_path: &PathBuf, eff_path: &PathBuf, verbose: bool) -> io::Resul
             "Le fichier perceived.eff doit contenir au moins 2 octets.",
         ));
     }
+
     let seq = build_seq_data(&eff);
     let cfg = params.cfg;
     let m_h = infer_mh_for_seq(&seq, &cfg);
     let m_span = infer_span_slots_for_seq(&seq, &cfg);
+
+    // Seed dérivée uniquement de la structure relationnelle (classes d'équivalence),
+    // garantissant l'invariance exacte par permutation d'alphabet à l'inférence.
     let mut struct_hash: u64 = 0xCBF2_9CE4_8422_2325;
     for &c in &seq.y {
         struct_hash ^= c as u64;
         struct_hash = struct_hash.wrapping_mul(0x0100_0000_01B3);
     }
     let mut rng = Rng64::new(struct_hash);
+
     let hseq = HardSoftSeq::from_seq_data(&seq);
     let cause = seek_fast(&params, &hseq, m_span, m_h, cfg.t_seek, &mut rng);
+
     let max_out_bytes = seq.y.len().clamp(8, 256);
     let unfold = unfold_fast(&params, &cause, &seq, max_out_bytes);
+
     if verbose {
         eprintln!(
             "[ask] L={} octets | C={} classes | M_span={} (multi-octets utilisés={}) | M_H={} | |Y|={} octets",
@@ -60,34 +75,49 @@ fn run_ask(model_path: &PathBuf, eff_path: &PathBuf, verbose: bool) -> io::Resul
             unfold.emitted_bytes.len()
         );
     }
+
     let mut stdout = io::stdout().lock();
     stdout.write_all(&unfold.emitted_bytes)?;
     stdout.flush()?;
     Ok(())
 }
+
+/// Suite de vérification end-to-end (zéro mock) :
+/// 1) Exactitude Danskin f64 vs Tape (M_H=2 et fenêtrage M_H=6)
+/// 2) Gradients analytiques vs différences finies (seeker + phi_sharp + projection)
+/// 3) Invariance stricte par permutation d'alphabet (score et sortie Y permutée)
+/// 4) Sérialisation binaire sharp.phis bit-à-bit.
 fn run_self_tests() -> Result<(), String> {
     println!("=========================================================================================");
     println!("PHISHARP SELF-TESTS (EXACTITUDE DANSKIN, GRADIENTS FINIS, INVARIANCE ALPHABET, M_H=6)");
     println!("=========================================================================================");
+
     let cfg = ModelConfig::default();
     let mut rng = Rng64::new(0x1234_5678_9ABC_DEF0);
     let params = Params::init_random(cfg, &mut rng);
     let suite = canonical_eval_suite();
+
+    // -------------------------------------------------------------------------
+    // TEST 1 : Exactitude f64 vs Tape (Danskin) sur fenêtre unique (M_H=2) et multi-fenêtres (M_H=6)
+    // -------------------------------------------------------------------------
     for &idx in &[1usize, 4usize] {
         let ep = &suite[idx];
         let m_span = infer_span_slots_for_seq(&ep.seq, &cfg);
         let m_h = ep.hidden.target_mh;
         let seek_seed = 0xAAAA_BBBB_CCCC_DDDDu64 ^ (idx as u64);
+
         let hseq = HardSoftSeq::from_seq_data(&ep.seq);
         let mut r_f64 = Rng64::new(seek_seed);
         let cause_f64 = seek_fast(&params, &hseq, m_span, m_h, cfg.t_seek, &mut r_f64);
         let rep_f64 = eval_phi_sharp_f64(&cause_f64, &cfg, 0);
+
         let mut tape = Tape::with_capacity(131_072);
         let p_vars = params.to_vars(&mut tape);
         let sseq = SoftSeq::from_seq_data(&mut tape, &ep.seq);
         let mut r_var = Rng64::new(seek_seed);
         let cause_var = seek_differentiable(&mut tape, &p_vars, &sseq, m_span, m_h, cfg.t_seek, &mut r_var);
         let (phi_var, weak_var, rep_var) = eval_phi_sharp_differentiable(&mut tape, &cause_var, &cfg, 0);
+
         let diff_phi = (rep_f64.phi_sharp - tape.val(phi_var)).abs();
         let diff_weak = (rep_f64.weakest_window_score - tape.val(weak_var)).abs();
         println!(
@@ -108,11 +138,16 @@ fn run_self_tests() -> Result<(), String> {
         }
     }
     println!("  [PASS] Test 1 : Alignement exact f64/Tape et fenêtrage causal M_H=6 validés.");
+
+    // -------------------------------------------------------------------------
+    // TEST 2 : Gradients analytiques vs différences finies sur seeker + P(t) + phi_sharp
+    // -------------------------------------------------------------------------
     {
-        let ep = &suite[1]; 
+        let ep = &suite[1]; // Eval_Bridge
         let m_span = 2usize;
         let m_h = 2usize;
         let seek_seed = 0x7777_8888_9999_0001u64;
+
         let eval_seeker_scalar = |p: &Params| -> f64 {
             let hseq = HardSoftSeq::from_seq_data(&ep.seq);
             let mut r = Rng64::new(seek_seed);
@@ -128,6 +163,7 @@ fn run_self_tests() -> Result<(), String> {
             }
             s
         };
+
         let mut tape = Tape::with_capacity(65_536);
         let p_vars = params.to_vars(&mut tape);
         let sseq = SoftSeq::from_seq_data(&mut tape, &ep.seq);
@@ -145,6 +181,7 @@ fn run_self_tests() -> Result<(), String> {
             sc_v = tape.add(sc_v, t);
         }
         let grads = p_vars.extract_grads(&tape.backward(sc_v));
+
         let lay = &params.layout;
         let probe_indices = [
             ("w_span_gate[2]", lay.w_span_gate + 2),
@@ -156,6 +193,7 @@ fn run_self_tests() -> Result<(), String> {
             ("eta_k_raw", lay.eta_k_raw),
             ("gamma_u_raw", lay.gamma_u_raw),
         ];
+
         let eps_fd = 1e-6;
         let mut max_rel_err = 0.0f64;
         for &(name, idx) in &probe_indices {
@@ -175,6 +213,8 @@ fn run_self_tests() -> Result<(), String> {
                 return Err(format!("Erreur de gradient sur {}: err_rel={:.3e}", name, err));
             }
         }
+
+        // Test 2b : Flux complet de gradient sur J = phi_sharp + 0.5 * P_proj (zéro NaN, gradients actifs)
         let mut tape2 = Tape::with_capacity(131_072);
         let p_vars2 = params.to_vars(&mut tape2);
         let sseq2 = SoftSeq::from_seq_data(&mut tape2, &ep.seq);
@@ -217,24 +257,32 @@ fn run_self_tests() -> Result<(), String> {
             max_rel_err
         );
     }
+
+    // -------------------------------------------------------------------------
+    // TEST 3 : Invariance stricte par permutation d'alphabet (score + sortie Y)
+    // -------------------------------------------------------------------------
     {
         let raw = b"aMNcbMNdaMNcbMNdaMNcbMNd";
         let mut perm: Vec<u8> = (0u8..=255u8).collect();
         let mut prng = Rng64::new(0xFACE_B00C);
         prng.shuffle(&mut perm);
         let permuted: Vec<u8> = raw.iter().map(|&b| perm[b as usize]).collect();
+
         let seq1 = build_seq_data(raw);
         let seq2 = build_seq_data(&permuted);
         let m_span = infer_span_slots_for_seq(&seq1, &cfg);
         let m_h = 2usize;
+
         let mut r1 = Rng64::new(0x1122_3344);
         let c1 = seek_fast(&params, &HardSoftSeq::from_seq_data(&seq1), m_span, m_h, cfg.t_seek, &mut r1);
         let rep1 = eval_phi_sharp_f64(&c1, &cfg, 0);
         let y1 = unfold_fast(&params, &c1, &seq1, 24);
+
         let mut r2 = Rng64::new(0x1122_3344);
         let c2 = seek_fast(&params, &HardSoftSeq::from_seq_data(&seq2), m_span, m_h, cfg.t_seek, &mut r2);
         let rep2 = eval_phi_sharp_f64(&c2, &cfg, 0);
         let y2 = unfold_fast(&params, &c2, &seq2, 24);
+
         let diff = (rep1.phi_sharp - rep2.phi_sharp).abs();
         let y1_perm: Vec<u8> = y1.emitted_bytes.iter().map(|&b| perm[b as usize]).collect();
         println!(
@@ -249,6 +297,10 @@ fn run_self_tests() -> Result<(), String> {
         }
         println!("  [PASS] Test 3 : Invariance absolue par permutation d'alphabet validée.");
     }
+
+    // -------------------------------------------------------------------------
+    // TEST 4 : Sérialisation binaire sharp.phis bit-à-bit
+    // -------------------------------------------------------------------------
     {
         let tmp_path = env::temp_dir().join("phisharp_selftest.phis");
         params
@@ -264,17 +316,20 @@ fn run_self_tests() -> Result<(), String> {
             params.data.len()
         );
     }
+
     println!("=========================================================================================");
     println!("TOUS LES SELF-TESTS PASSENT (4/4)");
     println!("=========================================================================================");
     Ok(())
 }
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
         print_usage();
         process::exit(1);
     }
+
     match args[1].as_str() {
         "train" => {
             let mut tcfg = TrainConfig::default();
