@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+#[derived(Debug)]
 struct Memorized {
     views: HashMap<u8, PurviewLayer>,
 }
@@ -36,5 +37,7 @@ fn percept(effect: Vec<u8>) -> Memorized {
 
 fn main() {
     let effect = b"abcdefghijklmnopqrstuvwxyz";  
-    percept(effect.to_vec()); 
+    let views = percept(effect.to_vec()); 
+
+    println!("views: {:?}", views);
 }
