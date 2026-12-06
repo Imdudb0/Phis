@@ -14,17 +14,21 @@ struct Pattern {
 fn percept(raw: Vec<u8>) -> Memorized {
     let mut h: HashMap<u8, Pattern> = HashMap::new();
     for r in raw {
+        let neigh_left = r - 1;
+        let neigh_right = r + 1;
         if !h.contains_key(&r) {
             let pattern = Pattern {
                 id: r,
                 apr_times: 1,
-                neigh_left: r - 1,
-                neigh_right: r + 1
+                neigh_left,
+                neigh_right,
             };
             h.insert(r, pattern);
         }
         else if let Some(vl) = h.get_mut(&r) {
             vl.apr_times += 1;
+            vl.neigh_left = neigh_left;
+            vl.neigh_right = neigh_right;
         }
     }
     Memorized { db: h }
