@@ -6,7 +6,6 @@ mod ptgrs;
 mod seeker;
 mod seq;
 mod train;
-mod diag;mod oracle;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -388,38 +387,6 @@ fn main() {
                 process::exit(1);
             }
         }
-"oracle" => {
-    let mut params: Option<Params> = None;
-    let mut i = 2usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--model" => {
-                i += 1;
-                let p = match args.get(i) {
-                    Some(p) => p,
-                    None => {
-                        eprintln!("--model requiert un chemin");
-                        process::exit(1);
-                    }
-                };
-                match Params::load(Path::new(p)) {
-                    Ok(v)  => params = Some(v),
-                    Err(e) => { eprintln!("Erreur load: {}", e); process::exit(1); }
-                }
-            }
-            other => {
-                eprintln!("Option inconnue: {}", other);
-                print_usage();
-                process::exit(1);
-            }
-        }
-        i += 1;
-    }
-    if let Err(e) = oracle::run_bench(params.as_ref()) {
-        eprintln!("ECHEC ORACLE: {}", e);
-        process::exit(1);
-    }
-}
         _ => {
             print_usage();
             process::exit(1);
