@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 struct Memorized {
-    db: HashMap<u8, Pattern>,
+    db: HashMap<u8, PurviewLayer>,
 }
 
-struct Pattern {
+struct PurviewLayer {
     id: u8,
     apr_times: usize,
     neigh_left: u8,
@@ -12,18 +12,18 @@ struct Pattern {
 }
 
 fn percept(raw: Vec<u8>) -> Memorized {
-    let mut h: HashMap<u8, Pattern> = HashMap::new();
+    let mut h: HashMap<u8, PurviewLayer> = HashMap::new();
     for r in raw {
         let neigh_left = r - 1;
         let neigh_right = r + 1;
         if !h.contains_key(&r) {
-            let pattern = Pattern {
+            let pl = PurviewLayer {
                 id: r,
                 apr_times: 1,
                 neigh_left,
                 neigh_right,
             };
-            h.insert(r, pattern);
+            h.insert(r, pl);
         }
         else if let Some(vl) = h.get_mut(&r) {
             vl.apr_times += 1;
