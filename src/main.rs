@@ -5,6 +5,7 @@ struct Memorized {
     views: HashMap<u8, PurviewLayer>,
 }
 
+#[derive(Debug)]
 struct PurviewLayer {
     id: u8,
     apr_times: usize,
