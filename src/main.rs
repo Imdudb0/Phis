@@ -11,6 +11,7 @@ use std::env;
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::path::Path;
 use std::process;
 use autodiff::{Rng64, Tape};
 use model::{infer_mh_for_seq, infer_span_slots_for_seq, ModelConfig, Params};
