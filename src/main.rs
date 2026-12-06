@@ -14,7 +14,7 @@ struct PurviewLayer {
 
 fn percept(effect: Vec<u8>) -> Memorized {
     let mut views: HashMap<u8, PurviewLayer> = HashMap::new();
-    for r in views {
+    for r in effect {
         let neigh_left = r - 1;
         let neigh_right = r + 1;
 
