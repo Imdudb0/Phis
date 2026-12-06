@@ -17,7 +17,9 @@ fn percept(raw: Vec<u8>) -> Memorized {
         if !h.contains_key(&r) {
             let pattern = Pattern {
                 id: r,
-                apr_times: 1
+                apr_times: 1,
+                neigh_left: r - 1,
+                neigh_right: r + 1
             };
             h.insert(r, pattern);
         }
