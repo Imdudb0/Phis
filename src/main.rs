@@ -258,6 +258,38 @@ fn tests() -> Result<(), String> {
         }
         println!("  [PASS] T4 : pavage / feedforward / self-loops => phi_bar = 0 exactement.");
     }
+    
+    {
+    // T9 : une cause intégrée doit donner Φ²² > 0 et φ_s > 0.
+    // Sans ce test, un facteur identiquement nul passe T4 par vacuité.
+    let mut c = F64;
+    let n = 3usize;
+    let mut k = vec![vec![0.0f64; n]; n];
+    k[2][0] = 0.7; k[0][2] = 0.7;   // E0 <-> H
+    k[2][1] = 0.7; k[1][2] = 0.7;   // E1 <-> H
+    let sys = iit::BinSys { n, k, b: vec![0.0; n], tau: 0.70 };
+    let p1 = iit::build_p1(&mut c, &sys);
+    let mut n_live = 0usize;
+    let mut best22 = 0.0f64;
+    let mut best_s = 0.0f64;
+    for s in 0..(1usize << n) {
+        let (v22, mt) = iit::phi22(&mut c, &p1, s, None);
+        let (vs, _) = iit::phi_s(&mut c, &p1, s, None);
+        n_live += mt.iter().filter(|m| !m.dead).count();
+        best22 = best22.max(v22);
+        best_s = best_s.max(vs);
+    }
+    println!("  [T9] réciproque E<->H : max Φ²²={:.3e}  max phi_s={:.3e}  mécanismes vivants={}",
+             best22, best_s, n_live);
+    if best22 <= 0.0 || n_live == 0 {
+        return Err("T9 : Φ²² identiquement nul sur une cause réciproque intégrée. \
+                    Un facteur de φ_sharp est mort en dur (vacuité).".into());
+    }
+    if best_s <= 0.0 {
+        return Err("T9 : phi_s identiquement nul sur une cause réciproque intégrée.".into());
+    }
+    println!("  [PASS] T9 : non-vacuité (Φ²² et phi_s strictement positifs).");
+}
 
     // ---- T5 : équivariance par permutation d'alphabet ---------------------
     {
