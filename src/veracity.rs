@@ -256,7 +256,7 @@ fn norm_row<C: Calc>(ctx: &mut C, r: &mut [C::V]) {
 pub fn envelopes<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
-    eff: &Eff,
+    eff: &Eff<C::V>,
     sup: &Support,
 ) -> Envelopes<C::V> {
     let m = cause.m();
@@ -369,7 +369,7 @@ pub fn envelopes<C: Calc>(
             all[h][i] = ctx.scale(acc, inv);
         }
     }
-    
+
     let mut mass_end = vec![zero; m];
     let mut mass_all = vec![zero; m];
     let mut hist = vec![vec![zero; eff.c]; m];
@@ -426,7 +426,7 @@ type Triple<V> = (V, V, V);
 /// Ne dépend pas de K : c'est le réel de E, pas une opinion du chercheur.
 fn pair_truth<C: Calc>(
     ctx: &mut C,
-    eff: &Eff,
+    eff: &Eff<C::V>,
     env: &Envelopes<C::V>,
     n: usize,
     t: usize,
@@ -457,7 +457,7 @@ fn pair_truth<C: Calc>(
 pub fn truth<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
-    eff: &Eff,
+    eff: &Eff<C::V>,
     env: &Envelopes<C::V>,
     sup: &Support,
 ) -> Truth<C::V> {
@@ -738,7 +738,7 @@ pub struct RelResidual<V> {
 pub fn relational_residual<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
-    eff: &Eff,
+    eff: &Eff<C::V>,
     env: &Envelopes<C::V>,
     tr: &Truth<C::V>,
 ) -> RelResidual<C::V> {
@@ -831,7 +831,7 @@ pub fn relational_residual<C: Calc>(
 
     let sum_rel = ctx.add(r_adj, r_eq);
     let r_rel = ctx.scale(sum_rel, 0.5);
-    
+
     // --- résidu par ancre (biaisage des fenêtres, ferme la chambre noire) ---
     let mut miss_e = vec![one; me];
     for e in 0..me {
