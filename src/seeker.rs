@@ -1,13 +1,3 @@
-//! Chercheur connexionniste asymétrique équivariant F_Theta :
-//! - Couche d'ancrage multi-octets P(t) = (P_start, P_end) par A_eq, A_adj et conjonction (o)
-//! - Déroulement causal continu + sondage actif eta(t) + résidu structuré 3-canaux
-//! - Passage de messages asymétrique (W_fwd != W_bwd^T) + fatigue sur les arêtes u(t)
-//! - Sculpture différentiable de K(t), b(t) + budget L1 entrant par nœud cible
-//!
-//! Deux exécuteurs rigoureusement alignés :
-//! - `seek_differentiable` (sur `Tape`, pour BPTT complet à l'entraînement),
-//! - `seek_fast` (en `f64` pur, zéro allocation de Tape, pour `ask` et baselines).
-
 use crate::autodiff::{Rng64, Tape, Var};
 use crate::model::{ParamLayout, Params, ParamsVar, SculptedCauseF64, SculptedCauseVar};
 use crate::seq::{segment_from_anchors, HardSoftSeq, SoftSeq};
@@ -1026,18 +1016,24 @@ pub fn seek_differentiable(
         let mut rho_all: Vec<Vec<Var>> = Vec::with_capacity(m_tot);
         rho_all.extend(rho_e.iter().cloned());
         rho_all.extend(rho_h.iter().cloned());
-
-        let k_get = |dst: usize, src: usize| -> Var {
-            if dst < m_e && src < m_e {
-                k_ee[dst][src]
-            } else if dst < m_e {
-                k_eh[dst][src - m_e]
-            } else if src < m_e {
-                k_he[dst - m_e][src]
-            } else {
-                k_hh[dst - m_e][src - m_e]
-            }
-        };
+        
+        let k_all: Vec<Vec<Var>> = (0..m_tot)
+            .map(|dst| {
+                (0..m_tot)
+                    .map(|src| {
+                        if dst < m_e && src < m_e {
+                            k_ee[dst][src]
+                        } else if dst < m_e {
+                            k_eh[dst][src - m_e]
+                        } else if src < m_e {
+                            k_he[dst - m_e][src]
+                        } else {
+                            k_hh[dst - m_e][src - m_e]
+                        }
+                    })
+                .collect()
+            })
+        .collect();
 
         let mut wf_z = Vec::with_capacity(m_tot);
         let mut wb_z = Vec::with_capacity(m_tot);
@@ -1062,8 +1058,8 @@ pub fn seek_differentiable(
             let mut msg_fwd = vec![zero; d];
             let mut msg_bwd = vec![zero; d];
             for n in 0..m_tot {
-                let k_mn = tape.tanh(k_get(m, n));
-                let k_nm = tape.tanh(k_get(n, m));
+                let k_mn = tape.tanh(k_get[m][n]);
+                let k_nm = tape.tanh(k_get[n][m]);
                 for k in 0..d {
                     let tf = tape.mul(k_mn, wf_z[n][k]);
                     let tb = tape.mul(k_nm, wb_z[n][k]);
@@ -1111,7 +1107,7 @@ pub fn seek_differentiable(
             let ks = tape.mul(kappa_sens, sens_all[dst]);
             let fail_dst = tape.add(rho_all[dst][1], ks); // contradiction + fragilité sondée
             for src in 0..m_tot {
-                let k_cur = k_get(dst, src);
+                let k_cur = k_get[dst][src];
                 let ak = tape.abs(k_cur);
                 let aka = tape.mul(ak, act_all[src]);
                 let omega = tape.mul(aka, fail_dst);
@@ -1126,7 +1122,7 @@ pub fn seek_differentiable(
         let mut edge_in = vec![zero; lay.in_edge];
         for dst in 0..m_tot {
             for src in 0..m_tot {
-                let k_cur = k_get(dst, src);
+                let k_cur = k_get[dst][src];
                 let (head, corr_pos) = if dst < m_e && src < m_e {
                     (0usize, corr_ee[dst][src])
                 } else if dst < m_e {
@@ -1735,18 +1731,24 @@ pub fn seek_fast(
         let mut rho_all = Vec::with_capacity(m_tot);
         rho_all.extend(rho_e.iter().cloned());
         rho_all.extend(rho_h.iter().cloned());
-
-        let k_get = |dst: usize, src: usize| -> f64 {
-            if dst < m_e && src < m_e {
-                k_ee[dst][src]
-            } else if dst < m_e {
-                k_eh[dst][src - m_e]
-            } else if src < m_e {
-                k_he[dst - m_e][src]
-            } else {
-                k_hh[dst - m_e][src - m_e]
-            }
-        };
+        
+        let k_all: Vec<Vec<f64>> = (0..m_tot)
+            .map(|dst| {
+                (0..m_tot)
+                    .map(|src| {
+                        if dst < m_e && src < m_e {
+                            k_ee[dst][src]
+                        } else if dst < m_e {
+                            k_eh[dst][src - m_e]
+                        } else if src < m_e {
+                            k_he[dst - m_e][src]
+                        } else {
+                            k_hh[dst - m_e][src - m_e]
+                        }
+                    })
+                .collect()
+            })
+        .collect();
 
         let mut wf_z = Vec::with_capacity(m_tot);
         let mut wb_z = Vec::with_capacity(m_tot);
@@ -1765,8 +1767,8 @@ pub fn seek_fast(
             let mut msg_fwd = vec![0.0; d];
             let mut msg_bwd = vec![0.0; d];
             for n in 0..m_tot {
-                let k_mn = k_get(m, n).tanh();
-                let k_nm = k_get(n, m).tanh();
+                let k_mn = k_get[m][n].tanh();
+                let k_nm = k_get[n][m].tanh();
                 for k in 0..d {
                     msg_fwd[k] += k_mn * wf_z[n][k];
                     msg_bwd[k] += k_nm * wb_z[n][k];
@@ -1802,7 +1804,7 @@ pub fn seek_fast(
         for dst in 0..m_tot {
             let fail_dst = rho_all[dst][1] + kappa_sens * sens_all[dst];
             for src in 0..m_tot {
-                let k_cur = k_get(dst, src);
+                let k_cur = k_get[dst][src]);
                 let omega = k_cur.abs() * act_all[src] * fail_dst;
                 u_edge[dst][src] = ((1.0 - gamma_u) * u_edge[dst][src] + gamma_u * omega).clamp(0.0, 2.0);
             }
@@ -1811,7 +1813,7 @@ pub fn seek_fast(
         let mut edge_in = vec![0.0; lay.in_edge];
         for dst in 0..m_tot {
             for src in 0..m_tot {
-                let k_cur = k_get(dst, src);
+                let k_cur = k_get[dst][src];
                 let (head, corr_pos) = if dst < m_e && src < m_e {
                     (0usize, corr_ee[dst][src])
                 } else if dst < m_e {
