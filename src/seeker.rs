@@ -1,22 +1,3 @@
-//! Le chercheur F_Theta : sculpte la cause H(t) a partir de (egalite, adjacence, conjonction).
-//!
-//! UN SEUL CODE pour f64 (ask) et tape (train) : genericite sur Calc.
-//!
-//! VERROUS STRUCTURELS :
-//!   - `Cause` n'a pas de champ b_e         => b_E = 0 par construction.
-//!   - `Cause` n'a pas d'etat latent libre  => a_H = point fixe de champ moyen de (K,b_h).
-//!   - `z` n'entre JAMAIS dans la TPM       => regimes/messages/propositions only.
-//!   - K(0) = 0 : AUCUNE initialisation bigramme. Le pavage n'est plus amorce.
-//!   - K est EXACTEMENT creux (seuil dur) => tous les `if k == 0.0 { skip }` sont exacts.
-//!
-//! DISCRET ASSUME (Danskin, gradient nul sur la selection) :
-//!   choix de unit_lens (argmax attention), support top-k, seuil s^obs, seuil |K|<EDGE_MIN,
-//!   signe de K dans tau, projection L1 (branche active).
-//!
-//! EQUIVARIANCE : aucune identite d'octet ne touche un poids. Le bruit de brisure de
-//!   symetrie est indexe par le RANG DE PREMIERE APPARITION de la classe, qui est
-//!   invariant par permutation d'alphabet (verifie : meme suite d'indices).
-
 use crate::autodiff::Rng64;
 use crate::calc::Calc;
 use crate::veracity::{
@@ -577,7 +558,7 @@ pub fn seek<C: Calc>(
         };
         let sup = build_support(ctx, p, &cause_now, &rho, cfg.top_k);
         let env = envelopes(ctx, &cause_now, eff, &sup);
-        let tr = truth(ctx, &cause_now, eff, &env, &sup);
+        let tr  = truth(ctx, &cause_now, eff, &env, &sup);
         let obs = observe(ctx, &cause_now, eff, &tr, cfg.tau_temp, &sup);
         let a = activations(ctx, &obs, m_e);
         let rel = relational_residual(ctx, &cause_now, eff, &env, &tr);
