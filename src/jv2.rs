@@ -331,39 +331,105 @@ fn window_report(win: &Window, sl: &LocalSlice<f64>, wt: &WindowTrace) -> Window
     }
 }
 
+// ===========================================================================
+// rapports — primitives de moyenne PARTAGÉES
+// ===========================================================================
+// Règle : toute quantité calculée à la fois en forward f64 et sur tape doit
+// passer par une seule définition. Ici l'accumulation et la moyenne de phi#.
+
+/// Accumulation : fold explicite depuis 0.0, dans l'ordre des fenêtres.
+/// La tape fait `acc = ctx.add(acc, v)` depuis `ctx.cst(0.0)`. Écrire le germe
+/// et l'ordre noir sur blanc est ce qui rend T1 bit-exact ; `.sum()` cache les deux.
+#[inline]
+fn accumulate(vals: impl Iterator<Item = f64>) -> f64 {
+    let mut acc = 0.0f64;
+    for v in vals { acc += v; }
+    acc
+}
+
+/// Moyenne de phi# sur nw fenêtres. MULTIPLICATION par l'inverse, pas division :
+/// `eval_on_windows` fait `ctx.scale(acc, 1.0 / nw)`.
+/// Mesuré : s/n != s*(1.0/n) dans ~34% des cas à n=3,5,6,7 (1 ulp), exact à n=2,4,8.
+#[inline]
+fn mean_of(sum: f64, n: usize) -> f64 {
+    sum * (1.0 / n.max(1) as f64)
+}
+
+/// Moyenne sur les seules fenêtres où la quantité a été RÉELLEMENT évaluée.
+/// Un facteur court-circuité en amont laisse NaN : il ne compte ni au numérateur
+/// ni au dénominateur. Renvoie 0.0 si aucune fenêtre ne l'a été évaluée.
+fn finite_mean(vals: impl Iterator<Item = f64>) -> f64 {
+    let mut s = 0.0f64;
+    let mut n = 0usize;
+    for v in vals {
+        if v.is_finite() { s += v; n += 1; }
+    }
+    if n == 0 { 0.0 } else { s * (1.0 / n as f64) }
+}
+
+/// Seau d'arrêt déduit des FACTEURS, pas de l'étiquette posée en forward.
+/// NaN != 0.0 en Rust, donc un facteur non évalué ne déclenche rien.
+/// bucket 0 (V) est structurellement inatteignable : V = exp(-beta·Sigma) avec
+/// clamp ±80 donne V >= 1.8e-35 > 0. S'il bouge, le clamp a sauté.
+#[inline]
+fn kill_bucket(r: &WindowReport) -> Option<usize> {
+    if r.ge == 0.0 { Some(1) }
+    else if r.phis == 0.0 { Some(2) }
+    else if r.phi22 == 0.0 { Some(3) }
+    else { None }
+}
+
 fn summarize(
     reps: Vec<WindowReport>,
-    r: (f64, f64, f64),
+    r: (f64, f64, f64),   // (r_rel, r_adj, r_eq)
     lambda_rel: f64,
 ) -> Jv2Report {
     let nw = reps.len();
-    let f = nw.max(1) as f64;
-    let mean = |g: &dyn Fn(&WindowReport) -> f64| -> f64 {
-        reps.iter().map(g).filter(|v| v.is_finite()).sum::<f64>() / f
-    };
-    let phi_mean = reps.iter().map(|r| r.value).sum::<f64>() / f;
+
+    // phi# : SEULE moyenne qui entre dans J. Même germe, même ordre, même
+    // opération que eval_on_windows et eval_trajectory_tape.
+    let phi_sum = accumulate(reps.iter().map(|w| w.value));
+    let phi_mean = mean_of(phi_sum, nw);
+
     let mut kill_hist = [0usize; 4];
-    for r in &reps {
-        let i = match r.killed {
-            Stage::Ver => 0, Stage::Ge => 1, Stage::PhiS => 2,
-            Stage::Phi22 => 3, Stage::Full => continue,
-        };
-        kill_hist[i] += 1;
+    let mut n_underflow = 0usize;
+    let mut n_dead = 0usize;
+    for w in &reps {
+        match kill_bucket(w) {
+            Some(i) => kill_hist[i] += 1,
+            None => {
+                // produit nul sans facteur nul : sous-versement f64.
+                // Non court-circuité (cf. lemme), donc gradient non nul.
+                if w.value == 0.0 { n_underflow += 1; }
+            }
+        }
+        if w.value == 0.0 { n_dead += 1; }
     }
-    let obs_on: usize = reps.iter().map(|r| r.n_obs_on).sum();
-    let obs_tot: usize = reps.iter().map(|r| r.n_e).sum();
+
+    let obs_on: usize = reps.iter().map(|w| w.n_obs_on).sum();
+    let obs_tot: usize = reps.iter().map(|w| w.n_e).sum();
+
+    // live_mech n'a de sens que là où Phi22 a été évalué : sinon 0 signifie
+    // « non mesuré », pas « tous les mécanismes morts ».
+    let live_mech_mean = finite_mean(
+        reps.iter().filter(|w| w.phi22.is_finite()).map(|w| w.live_mech as f64)
+    );
+
     Jv2Report {
         phi_mean,
-        r_rel: r.0, r_adj: r.1, r_eq: r.2,
+        r_rel: r.0,
+        r_adj: r.1,
+        r_eq: r.2,
         j: phi_mean - lambda_rel * r.0,
         n_windows: nw,
-        n_dead: reps.iter().filter(|r| r.value == 0.0).count(),
+        n_dead,
+        n_underflow,
         obs_on_frac: if obs_tot > 0 { obs_on as f64 / obs_tot as f64 } else { 0.0 },
-        live_mech_mean: mean(&|r| r.live_mech as f64),
-        ver_mean: mean(&|r| r.ver),
-        ge_mean: mean(&|r| r.ge),
-        phis_mean: mean(&|r| r.phis),
-        phi22_mean: mean(&|r| r.phi22),
+        live_mech_mean,
+        ver_mean:   finite_mean(reps.iter().map(|w| w.ver)),
+        ge_mean:    finite_mean(reps.iter().map(|w| w.ge)),
+        phis_mean:  finite_mean(reps.iter().map(|w| w.phis)),
+        phi22_mean: finite_mean(reps.iter().map(|w| w.phi22)),
         kill_hist,
         windows: reps,
     }
@@ -599,8 +665,7 @@ pub fn eval_trajectory_tape(
             slices.push(sl);
             traces.push(wt);
         }
-        let nw = wins.len().max(1);
-        phi_means.push(sum / nw as f64);
+        phi_means.push(mean_of(sum, wins.len()));
         r_vars.push(prep.rel.r_rel);
         let r = (parent.val(prep.rel.r_rel), parent.val(prep.rel.r_adj), parent.val(prep.rel.r_eq));
         ck.push(summarize(reps, r, cfg.lambda_rel));
@@ -662,6 +727,21 @@ pub fn eval_trajectory_tape(
             let t = parent.scale(pos, cfg.lambda_front * a_coef[ki]);
             j = parent.add(j, t);
         }
+    }
+    
+    // ---- injection des amorces : valeur EXACTEMENT inchangée, gradient exact ----
+    // detach(v) est une feuille de même valeur ; sub(v, detach(v)) vaut 0.0
+    // exactement (même f64) et propage g vers v. scale(diff, g) porte l'amorce.
+    // add(j, 0.0) == j bit à bit. Aucun opérateur nouveau dans autodiff.rs.
+    let mut inj: Vec<(usize, f64)> = seeds.iter().map(|(&i, &g)| (i, g)).collect();
+    inj.sort_unstable_by_key(|&(i, _)| i);   // ordre déterministe : reproductibilité
+    for (vid, g) in inj {
+        if g == 0.0 { continue; }
+        let v = Var(vid);
+        let d = parent.detach(v);
+        let diff = parent.sub(v, d);
+        let term = parent.scale(diff, g);
+        j = parent.add(j, term);
     }
 
     (j, TrajReport {
@@ -797,8 +877,11 @@ pub fn eval_on_windows<C: Calc>(
         acc = ctx.add(acc, v);
         reps.push(window_report(win, &sv, &wt));
     }
-    let nw = prep.windows.len().max(1) as f64;
-    let mean = ctx.scale(acc, 1.0 / nw);
+    let nw = prep.windows.len();
+    let mean = ctx.scale(acc, 1.0 / nw.max(1) as f64);
     let r = (ctx.val(prep.rel.r_rel), ctx.val(prep.rel.r_adj), ctx.val(prep.rel.r_eq));
-    (mean, summarize(reps, r, cfg.lambda_rel))
+    let rep = summarize(reps, r, cfg.lambda_rel);
+    debug_assert_eq!(ctx.val(mean), rep.phi_mean,
+        "forward et rejeu ne calculent pas la meme fonction flottante");
+    (mean, rep)
 }
