@@ -789,13 +789,15 @@ pub fn relational_residual<C: Calc>(
             for t in 0..me {
                 if t == n { continue; }
                 if ctx.val(cause.k[t][hg]) <= 0.0 { continue; }
-                let closure = ctx.add(ctx.add(a_abs[n][hg], a_abs[hg][t]), a_abs[n][t]);
+                let ct = ctx.add(a_abs[n][hg], a_abs[hg][t]);
+                let closure = ctx.add(ct, a_abs[n][t]);
                 let e1 = ctx.mul(a_abs[hg][n], a_abs[t][hg]);
                 let cyc = ctx.mul(e1, closure);
                 let d = ctx.add(cyc, c0);
                 let g = ctx.div(cyc, d);
                 let s1 = ctx.mul(tr.tau[hg][n], tr.tau[t][hg]);
-                let s = ctx.mul(ctx.mul(s1, tr.hop[hg]), g);
+                let ctt = ctx.mul(s1, tr.hop[hg]);
+                let s = ctx.mul(ctt, g);
                 paths.push((n, t, s));
             }
         }
@@ -866,7 +868,8 @@ pub fn relational_residual<C: Calc>(
             let t = ctx.mul(env.all[e][i], cv);
             num = ctx.add(num, t);
         }
-        let md = ctx.max2(env.mass_all[e], ctx.cst(EPS));
+        let cs = ctx.cst(EPS);
+        let md = ctx.max2(env.mass_all[e], cs);
         let cov = ctx.div(num, md);
         miss_e[e] = ctx.sub(one, cov);
     }
