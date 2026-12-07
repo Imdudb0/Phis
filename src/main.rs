@@ -134,15 +134,21 @@ fn tests() -> Result<(), String> {
         let mut tape = Tape::with_capacity(1 << 20);
         let pv = params.to_vars(&mut tape);
         let (jv, trep, projv) = {
-            let mut ctx = OnTape::new(&mut tape);
-            let eff = Eff::hard(&mut ctx, bytes);
-            let mut r = Rng64::new(sd);
-            let tr = seek(&mut ctx, &pv, &eff, &mut r);
+            let (eff, tr) = {
+                let mut ctx = OnTape::new(&mut tape);
+                let eff = Eff::hard(&mut ctx, bytes);
+                let mut r = Rng64::new(sd);
+                let tr = seek(&mut ctx, &pv, &eff, &mut r);
+                (eff, tr)
+            };
             let (jv, trep) = eval_trajectory_tape(&mut tape, &tr.causes, &tr.times, &eff, &jc, es);
             let last = tr.causes.len() - 1;
             let rep: &Jv2Report = &trep.ck[last];
-            let (pv2, _) = eval_projection(&mut ctx, &pv, &params, &tr.causes[last],
-                                           &tr.rho_final, &eff, rep, &jc, &pc, es ^ 0x9E37_79B9);
+            let (pv2, _) = {
+                let mut ctx = OnTape::new(&mut tape);
+                eval_projection(&mut ctx, &pv, &params, &tr.causes[last],
+                                &tr.rho_final, &eff, rep, &jc, &pc, es ^ 0x9E37_79B9)
+            };
             (jv, trep, pv2)
         };
         let _ = trep;
@@ -171,15 +177,21 @@ fn tests() -> Result<(), String> {
         let mut tape = Tape::with_capacity(1 << 20);
         let pv = params.to_vars(&mut tape);
         let root = {
-            let mut ctx = OnTape::new(&mut tape);
-            let eff = Eff::hard(&mut ctx, bytes);
-            let mut r = Rng64::new(sd);
-            let tr = seek(&mut ctx, &pv, &eff, &mut r);
+            let (eff, tr) = {
+                let mut ctx = OnTape::new(&mut tape);
+                let eff = Eff::hard(&mut ctx, bytes);
+                let mut r = Rng64::new(sd);
+                let tr = seek(&mut ctx, &pv, &eff, &mut r);
+                (eff, tr)
+            };
             let (jv, trep) = eval_trajectory_tape(&mut tape, &tr.causes, &tr.times, &eff, &jc, es);
             let last = tr.causes.len() - 1;
             let rep: &Jv2Report = &trep.ck[last];
-            let (pv2, _) = eval_projection(&mut ctx, &pv, &params, &tr.causes[last],
-                                           &tr.rho_final, &eff, rep, &jc, &pc, es ^ 0x9E37_79B9);
+            let (pv2, _) = {
+                let mut ctx = OnTape::new(&mut tape);
+                eval_projection(&mut ctx, &pv, &params, &tr.causes[last],
+                                &tr.rho_final, &eff, rep, &jc, &pc, es ^ 0x9E37_79B9)
+            };
             let s = tape.scale(pv2, lcat);
             tape.add(jv, s)
         };
