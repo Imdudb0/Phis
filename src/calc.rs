@@ -31,6 +31,8 @@ pub trait Calc {
         }
         acc
     }
+
+    fn exp_neg(&mut self, a: Self::V) -> Self::V;
 }
 
 // ---------------------------------------------------------------------------
@@ -64,6 +66,7 @@ impl Calc for F64 {
     #[inline] fn sigmoid(&mut self, a: f64) -> f64 { sig(a) }
     #[inline] fn log2s(&mut self, a: f64) -> f64 { a.max(1e-30).log2() }
     #[inline] fn relu(&mut self, a: f64) -> f64 { if a > 0.0 { a } else { 0.0 } }
+    #[inline] fn exp_neg(&mut self, a: f64) -> f64 { (-a.clamp(-80.0, 80.0)).exp() }
 }
 
 // ---------------------------------------------------------------------------
@@ -92,4 +95,5 @@ impl<'a> Calc for OnTape<'a> {
     #[inline] fn sigmoid(&mut self, a: Var) -> Var { self.tape.sigmoid(a) }
     #[inline] fn log2s(&mut self, a: Var) -> Var { self.tape.log2_safe(a) }
     #[inline] fn relu(&mut self, a: Var) -> Var { self.tape.relu(a) }
+    #[inline] fn exp_neg(&mut self, a: Var) -> Var { let n = self.tape.neg(a); self.tape.exp(n) }
 }
