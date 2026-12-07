@@ -6,48 +6,33 @@
 //!   J_traj    = sum_k omega_k · J_v2(H(t_k),E) + bonus de frontière monotone
 //!
 //! ---------------------------------------------------------------------------
-//! LEMME DE COURT-CIRCUIT (utilisé partout, vérifié par le test permanent T2)
+//! LEMME DE COURT-CIRCUIT (énoncé CORRIGÉ : il porte sur les FACTEURS)
 //! ---------------------------------------------------------------------------
-//! Les quatre facteurs sont >= 0. Si le produit vaut exactement 0.0 en f64,
-//! alors son gradient est exactement nul :
-//!   V     = exp(-beta·Sigma) avec |beta·Sigma| <= 80 (clamp) => V >= 1.8e-35 > 0,
-//!           V ne peut donc jamais être le facteur nul ;
-//!   G_E^+ = 2·relu(gm - 1/2) : nul ssi ReLU mort => d/dtheta = 0 ;
-//!   phi~_s = min_theta min(phi_c,phi_e)/N, phi_m = p*·relu(log2(p*/p_cut)).
-//!           p* >= sigma(-48)^10 ~ 1e-210 > 0 (budget L1 + tau > 0), donc nul
-//!           ssi ReLU mort => d/dtheta = 0 ;
-//!   Phi22 = somme de termes >= 0, nulle ssi tous les mécanismes sont morts,
-//!           chacun porté par un ReLU mort => d/dtheta = 0.
-//! Produit = A·B·C·D avec un facteur nul ET de dérivée nulle => gradient nul.
-//! On retourne donc une constante 0.0 : c'est exact, pas une approximation.
-//! /!\ Cette preuve dépend du budget ‖K‖₁ <= w_max_l1 et de tau > 0. Si on
-//!     retire la projection L1, il faut la refaire.
+//! `produit == 0.0` n'implique PAS `un facteur == 0.0` : à tau=0.25 avec budget
+//! L1 saturé, p* ~ 2.6e-261 et Phi22 ~ 1e-70 sous-versent en f64 alors qu'aucun
+//! ReLU n'est mort — le gradient y est NON nul. On ne court-circuite donc que
+//! si G_E^+ == 0 OU phi~_s == 0 OU Phi^(2,2) == 0.
+//! Chacun de ces trois est porté par un ReLU mort => dérivée EXACTEMENT nulle.
+//! V = exp(-beta·Sigma) avec clamp ±80 => V >= 1.8e-35 > 0 : jamais facteur nul.
+//! Le produit A·B·C·D avec un facteur nul ET de dérivée nulle a un gradient nul.
+//! /!\ Dépend du budget ‖K‖₁ <= w_max_l1 et de tau > 0.
 //!
-//! ---------------------------------------------------------------------------
-//! CONVENTIONS FIXÉES ICI (la spec les laisse ouvertes)
-//! ---------------------------------------------------------------------------
-//! (C10) Politique de fenêtres : `shared_windows = true` par défaut. Les mêmes
-//!       sous-ensembles S sont évalués à tous les checkpoints, échantillonnés
-//!       sur H(T). Sinon phi_bar(t_k) n'est pas comparable d'un checkpoint à
-//!       l'autre et le bonus de frontière mesure du bruit d'échantillonnage.
-//!       `false` = fenêtres re-tirées par checkpoint (lecture alternative).
-//! (C11) omega_k proportionnel à (k+1), normalisé à somme 1. Croissant, donc
-//!       aucun gain à retarder artificiellement la convergence.
-//! (C12) Records de frontière (max phi_bar, min R_rel) DÉTACHÉS. Le gradient ne
-//!       traverse pas le record : c'est ce qui interdit la moisson par oscillation.
+//! CONVENTIONS :
+//! (C10) shared_windows = true : mêmes S à tous les checkpoints, tirés sur H(T).
+//! (C11) omega_k ∝ (k+1), normalisé. Croissant : aucun gain à retarder.
+//! (C12) records DÉTACHÉS, amorcés sur le checkpoint 0, bonus à partir de k=1.
 //!
-//! ASSUMÉ, non différentiable : s^obs (seuil dur), s*_H (argmax), choix de S,
-//! choix de T*, de la coupe MIP, du purview et de la partition. Sous-gradient
-//! de Danskin sur la branche gagnante, rejoué sur tape.
+//! ASSUMÉ (Danskin) : s^obs, s*_H, choix de S, de T*, de coupe, de purview,
+//! de partition. Gradient = branche gagnante, rejouée sur tape enfant.
 
 use std::collections::HashMap;
 
 use crate::autodiff::{Rng64, Tape, Var};
 use crate::calc::{Calc, F64, OnTape};
-use crate::iit::{build_p1, phi22, phi_s, MechTrace, SysTrace};
+use crate::iit::{phi22, phi_s, MechTrace, SysTrace};
 use crate::veracity::{
     activations, envelopes, fork, observe, relational_residual, truth, veracity_factor,
-    Cause, Eff, Envelopes, Obs, RelResidual, Truth,
+    Cause, Eff, Envelopes, Obs, RelResidual, Support, Truth,
 };
 use crate::windows::{
     apply_transform, background, build_window_tpm, g_e_plus, redundant_e, sample_windows,
@@ -63,11 +48,9 @@ pub struct Jv2Config {
     pub tau_temp: f64,
     pub lambda_rel: f64,
     pub sampler: SamplerCfg,
-    /// lambda_front : bonus couplé (record de phi ET record de résidu).
     pub lambda_front: f64,
     pub shared_windows: bool,
-    /// Diagnostic : désactive tout court-circuit. Même valeur, même gradient,
-    /// beaucoup plus lent. Sert au test T2 et aux runs d'audit.
+    /// Diagnostic : désactive tout court-circuit. Même valeur, même gradient.
     pub force_full_eval: bool,
 }
 
@@ -97,10 +80,11 @@ impl Stage {
 }
 
 // ===========================================================================
-// état partagé d'un checkpoint (calculé une seule fois, sur la tape parente)
+// état partagé d'un checkpoint
 // ===========================================================================
 
 pub struct Prepared<V> {
+    pub sup: Support,
     pub env: Envelopes<V>,
     pub tr: Truth<V>,
     pub obs: Obs<V>,
@@ -117,26 +101,27 @@ pub fn prepare<C: Calc>(
     cfg: &Jv2Config,
     rng: &mut Rng64,
 ) -> Prepared<C::V> {
-    let env = envelopes(ctx, cause, eff);
-    let tr = truth(ctx, cause, eff, &env);
-    let obs = observe(ctx, cause, eff, &tr, cfg.tau_temp);
+    let sup = Support::from_k(ctx, &cause.k);
+    let env = envelopes(ctx, cause, eff, &sup);
+    let tr = truth(ctx, cause, eff, &env, &sup);
+    let obs = observe(ctx, cause, eff, &tr, cfg.tau_temp, &sup);
     let a = activations(ctx, &obs, cause.m_e);
     let fk = fork(ctx, cause, &a, cfg.tau_temp);
     let bg = background(ctx, cause, eff, &obs, cfg.tau_temp);
     let rel = relational_residual(ctx, cause, eff, &env, &tr);
     let windows = sample_windows(ctx, cause, &env, &tr, &rel.miss_e, &fk, &cfg.sampler, rng);
-    Prepared { env, tr, obs, bg, rel, fk, windows }
+    Prepared { sup, env, tr, obs, bg, rel, fk, windows }
 }
 
-/// Tout ce dont une fenêtre a besoin, extrait en indices locaux.
-/// C'est aussi la liste des FEUILLES de la tape enfant (§4).
+/// Tout ce dont une fenêtre a besoin, en indices locaux.
+/// C'est aussi la liste des FEUILLES de la tape enfant.
 pub struct LocalSlice<V> {
-    pub kl: Vec<Vec<V>>,      // n x n
-    pub bl: Vec<V>,           // n
-    pub bl_dep: Vec<V>,       // n  (C6)
-    pub a_local: Vec<V>,      // n
-    pub tau: Vec<Vec<V>>,     // n x n
-    pub s_obs_bits: usize,    // seuil dur, constant
+    pub kl: Vec<Vec<V>>,
+    pub bl: Vec<V>,
+    pub bl_dep: Vec<V>,
+    pub a_local: Vec<V>,
+    pub tau: Vec<Vec<V>>,
+    pub s_obs_bits: usize,
 }
 
 pub fn local_slice<C: Calc>(
@@ -175,20 +160,18 @@ pub fn local_slice<C: Calc>(
     LocalSlice { kl, bl, bl_dep, a_local, tau, s_obs_bits }
 }
 
-/// Les 5 transformations. Le choix du nœud redondant pour Abs est discret,
-/// décidé ici (forward) et rejoué tel quel.
-pub fn transforms_for<C: Calc>(ctx: &mut C, win: &Window, tr: &Truth<C::V>) -> Vec<Transform> {
+pub fn transforms_for<C: Calc>(ctx: &mut C, win: &Window, env: &Envelopes<C::V>) -> Vec<Transform> {
     vec![
         Transform::Id,
         Transform::Ref { sign: 1.0 },
         Transform::Ref { sign: -1.0 },
         Transform::Dep,
-        Transform::Abs { local: redundant_e(ctx, win, tr) },
+        Transform::Abs { local: redundant_e(ctx, win, env) },
     ]
 }
 
 // ===========================================================================
-// recherche exacte (f64) : toutes les coupures, tous les purviews, toutes les T
+// recherche exacte (f64)
 // ===========================================================================
 
 #[derive(Clone)]
@@ -201,6 +184,8 @@ pub struct TransformTrace {
     pub phi22: Option<f64>,
     pub live_mech: usize,
     pub killed: Stage,
+    /// un FACTEUR est exactement nul (pas le produit : cf. lemme).
+    pub dead_factor: bool,
     pub h_star: usize,
     pub s_star: usize,
     pub sys: Option<SysTrace>,
@@ -226,49 +211,46 @@ pub fn search_window(
     let mut winner = 0usize;
 
     for (i, &t) in transforms.iter().enumerate() {
-        let (k2, b2) = apply_transform(
-            &mut ctx, win, &sl.kl, &sl.bl, &sl.bl_dep, &sl.a_local, t,
-        );
+        let (k2, b2) = apply_transform(&mut ctx, win, &sl.kl, &sl.bl, &sl.bl_dep, &sl.a_local, t);
         let ver = veracity_factor(&mut ctx, &sl.tau, &k2);
 
         let mut tt = TransformTrace {
             t, value: 0.0, ver, ge: 0.0, phis: None, phi22: None,
-            live_mech: 0, killed: Stage::Ver, h_star: 0, s_star: 0,
-            sys: None, mech: None,
+            live_mech: 0, killed: Stage::Ver, dead_factor: false,
+            h_star: 0, s_star: 0, sys: None, mech: None,
         };
 
-        // ordre des facteurs = ordre de coût croissant : V (n²) -> G_E+ (n)
-        // -> phi_s (~23 M) -> Phi22 (~14 M). Court-circuit exact dès qu'un
-        // facteur est nul (lemme en tête de fichier).
-        if ver > 0.0 || cfg.force_full_eval {
-            let wt = build_window_tpm(
-                &mut ctx, win, sl.s_obs_bits, &k2, &b2, cfg.tau_temp, None,
-            );
-            tt.h_star = wt.h_star;
-            tt.s_star = wt.s_star;
-            tt.ge = g_e_plus(&mut ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
-            tt.killed = Stage::Ge;
+        // ordre = coût croissant : V (n²) -> G_E+ (n) -> phi_s (~23M) -> Phi22 (~14M)
+        let wt = build_window_tpm(&mut ctx, win, sl.s_obs_bits, &k2, &b2, cfg.tau_temp, None);
+        tt.h_star = wt.h_star;
+        tt.s_star = wt.s_star;
+        tt.ge = g_e_plus(&mut ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
+        tt.killed = Stage::Ge;
+        if tt.ge == 0.0 { tt.dead_factor = true; }
 
-            if tt.ge > 0.0 || cfg.force_full_eval {
-                let (ps, st) = phi_s(&mut ctx, &wt.p1, wt.s_star, None);
-                tt.phis = Some(ps);
-                tt.sys = Some(st);
-                tt.killed = Stage::PhiS;
+        if !tt.dead_factor || cfg.force_full_eval {
+            let (ps, st) = phi_s(&mut ctx, &wt.p1, wt.s_star, None);
+            tt.phis = Some(ps);
+            tt.sys = Some(st);
+            tt.killed = Stage::PhiS;
+            if ps == 0.0 { tt.dead_factor = true; }
 
-                if ps > 0.0 || cfg.force_full_eval {
-                    let (p22, mt) = phi22(&mut ctx, &wt.p1, wt.s_star, None);
-                    tt.live_mech = mt.iter().filter(|m| !m.dead).count();
-                    tt.phi22 = Some(p22);
-                    tt.mech = Some(mt);
-                    tt.value = ver * tt.ge * ps * p22;
-                    tt.killed = if tt.value > 0.0 { Stage::Full } else { Stage::Phi22 };
-                }
+            if !tt.dead_factor || cfg.force_full_eval {
+                let (p22, mt) = phi22(&mut ctx, &wt.p1, wt.s_star, None);
+                tt.live_mech = mt.iter().filter(|m| !m.dead).count();
+                tt.phi22 = Some(p22);
+                tt.mech = Some(mt);
+                tt.killed = Stage::Phi22;
+                if p22 == 0.0 { tt.dead_factor = true; }
             }
         }
 
+        tt.value = ver * tt.ge * tt.phis.unwrap_or(0.0) * tt.phi22.unwrap_or(0.0);
+        if tt.value > 0.0 { tt.killed = Stage::Full; }
+
         if tt.value < best { best = tt.value; winner = i; }
         per_t.push(tt);
-        // min sur T atteint 0 : les autres ne peuvent pas faire mieux (tous >= 0).
+        // min sur T atteint 0 : les autres (tous >= 0) ne peuvent pas faire mieux.
         if best == 0.0 && !cfg.force_full_eval { break; }
     }
 
@@ -276,7 +258,7 @@ pub fn search_window(
 }
 
 // ===========================================================================
-// rejeu Danskin : uniquement la branche gagnante
+// rejeu Danskin
 // ===========================================================================
 
 pub fn replay_window<C: Calc>(
@@ -286,16 +268,12 @@ pub fn replay_window<C: Calc>(
     tr: &TransformTrace,
     cfg: &Jv2Config,
 ) -> C::V {
-    if tr.value == 0.0 && !cfg.force_full_eval {
-        return ctx.cst(0.0); // lemme de court-circuit : gradient exactement nul
+    if tr.dead_factor && !cfg.force_full_eval {
+        return ctx.cst(0.0); // lemme : gradient exactement nul
     }
-    let (k2, b2) = apply_transform(
-        ctx, win, &sl.kl, &sl.bl, &sl.bl_dep, &sl.a_local, tr.t,
-    );
+    let (k2, b2) = apply_transform(ctx, win, &sl.kl, &sl.bl, &sl.bl_dep, &sl.a_local, tr.t);
     let ver = veracity_factor(ctx, &sl.tau, &k2);
-    let wt = build_window_tpm(
-        ctx, win, sl.s_obs_bits, &k2, &b2, cfg.tau_temp, Some(tr.h_star),
-    );
+    let wt = build_window_tpm(ctx, win, sl.s_obs_bits, &k2, &b2, cfg.tau_temp, Some(tr.h_star));
     let ge = g_e_plus(ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
     let (ps, _) = phi_s(ctx, &wt.p1, wt.s_star, tr.sys.as_ref());
     let (p22, _) = phi22(ctx, &wt.p1, wt.s_star, tr.mech.as_deref());
@@ -305,7 +283,7 @@ pub fn replay_window<C: Calc>(
 }
 
 // ===========================================================================
-// rapports terme par terme
+// rapports
 // ===========================================================================
 
 #[derive(Clone, Debug)]
@@ -318,8 +296,8 @@ pub struct WindowReport {
     pub worst: Transform,
     pub ver: f64,
     pub ge: f64,
-    pub phis: f64,      // NaN si non évalué (court-circuit amont)
-    pub phi22: f64,     // idem
+    pub phis: f64,
+    pub phi22: f64,
     pub live_mech: usize,
     pub killed: Stage,
     pub cut_a_mask: usize,
@@ -342,14 +320,13 @@ pub struct Jv2Report {
     pub ge_mean: f64,
     pub phis_mean: f64,
     pub phi22_mean: f64,
-    pub kill_hist: [usize; 4], // V, G_E+, phi_s, Phi22
+    pub kill_hist: [usize; 4],
     pub windows: Vec<WindowReport>,
 }
 
 fn window_report(win: &Window, sl: &LocalSlice<f64>, wt: &WindowTrace) -> WindowReport {
     let w = &wt.per_t[wt.winner];
-    let n_obs_on = win.e_local.iter()
-        .filter(|&&a| (sl.s_obs_bits >> a) & 1 == 1).count();
+    let n_obs_on = win.e_local.iter().filter(|&&a| (sl.s_obs_bits >> a) & 1 == 1).count();
     let (a_mask, ct) = w.sys.as_ref().map(|s| (s.a_mask, s.cut_type)).unwrap_or((0, 0));
     WindowReport {
         nodes: win.nodes.clone(),
@@ -372,7 +349,7 @@ fn window_report(win: &Window, sl: &LocalSlice<f64>, wt: &WindowTrace) -> Window
 
 fn summarize(
     reps: Vec<WindowReport>,
-    rel: &RelResidual<f64>,
+    r: (f64, f64, f64),
     lambda_rel: f64,
 ) -> Jv2Report {
     let nw = reps.len();
@@ -393,8 +370,8 @@ fn summarize(
     let obs_tot: usize = reps.iter().map(|r| r.n_e).sum();
     Jv2Report {
         phi_mean,
-        r_rel: rel.r_rel, r_adj: rel.r_adj, r_eq: rel.r_eq,
-        j: phi_mean - lambda_rel * rel.r_rel,
+        r_rel: r.0, r_adj: r.1, r_eq: r.2,
+        j: phi_mean - lambda_rel * r.0,
         n_windows: nw,
         n_dead: reps.iter().filter(|r| r.value == 0.0).count(),
         obs_on_frac: if obs_tot > 0 { obs_on as f64 / obs_tot as f64 } else { 0.0 },
@@ -409,7 +386,7 @@ fn summarize(
 }
 
 // ===========================================================================
-// évaluation f64 d'une cause (référence exacte, sert aussi aux traces)
+// évaluation f64 d'une cause
 // ===========================================================================
 
 pub fn eval_cause_f64(
@@ -427,21 +404,17 @@ pub fn eval_cause_f64(
     let mut reps = Vec::with_capacity(prep.windows.len());
     for win in &prep.windows {
         let sl = local_slice(&mut ctx, cause, win, &prep);
-        let ts = transforms_for(&mut ctx, win, &prep.tr);
+        let ts = transforms_for(&mut ctx, win, &prep.env);
         let wt = search_window(win, &sl, &ts, cfg);
         reps.push(window_report(win, &sl, &wt));
     }
-    let rel = RelResidual::<f64> {
-        r_rel: prep.rel.r_rel, r_adj: prep.rel.r_adj, r_eq: prep.rel.r_eq,
-        cov_adj: prep.rel.cov_adj.clone(), cov_eq: prep.rel.cov_eq.clone(),
-        miss_e: prep.rel.miss_e.clone(),
-    };
-    let rep = summarize(reps, &rel, cfg.lambda_rel);
+    let r = (prep.rel.r_rel, prep.rel.r_adj, prep.rel.r_eq);
+    let rep = summarize(reps, r, cfg.lambda_rel);
     (rep.j, rep)
 }
 
 // ===========================================================================
-// conversion Var -> f64 (pour la recherche exacte et les records détachés)
+// conversion Var -> f64
 // ===========================================================================
 
 pub fn cause_values(tape: &Tape, c: &Cause<Var>) -> Cause<f64> {
@@ -470,20 +443,25 @@ fn slice_values(tape: &Tape, s: &LocalSlice<Var>) -> LocalSlice<f64> {
 // ===========================================================================
 // gradient checkpointing : une tape enfant par fenêtre vivante
 // ===========================================================================
-// Ordre canonique des feuilles : kl (n²) | bl (n) | bl_dep (n) | a_local (n) | tau (n²)
+// Ordre canonique : kl (n²) | bl (n) | bl_dep (n) | a_local (n) | tau (n²)
+// n=6 -> 90 feuilles ; n=8 -> 152 ; n=10 -> 230.
 
 #[inline]
 fn n_leaves(n: usize) -> usize { 2 * n * n + 3 * n }
 
-fn parent_leaves(sl: &LocalSlice<Var>, n: usize) -> Vec<Var> {
+/// Générique : sert au parent (Var) ET au test T2 (f64). Un seul ordre.
+fn flatten_slice<V: Copy>(sl: &LocalSlice<V>, n: usize) -> Vec<V> {
     let mut out = Vec::with_capacity(n_leaves(n));
     for r in &sl.kl { out.extend_from_slice(r); }
     out.extend_from_slice(&sl.bl);
     out.extend_from_slice(&sl.bl_dep);
     out.extend_from_slice(&sl.a_local);
     for r in &sl.tau { out.extend_from_slice(r); }
+    debug_assert_eq!(out.len(), n_leaves(n));
     out
 }
+
+fn parent_leaves(sl: &LocalSlice<Var>, n: usize) -> Vec<Var> { flatten_slice(sl, n) }
 
 fn child_slice(tape: &mut Tape, vals: &[f64], n: usize) -> (LocalSlice<Var>, Vec<Var>) {
     let leaves: Vec<Var> = vals.iter().map(|&x| tape.leaf(x)).collect();
@@ -496,33 +474,31 @@ fn child_slice(tape: &mut Tape, vals: &[f64], n: usize) -> (LocalSlice<Var>, Vec
     (LocalSlice { kl, bl, bl_dep, a_local, tau, s_obs_bits: 0 }, leaves)
 }
 
-/// Une fenêtre : recherche f64 -> rejeu sur tape enfant -> amorces sur la tape
-/// parente. Retourne la valeur f64 (pour le rapport et les records).
+/// Une fenêtre : rejeu sur tape enfant -> amorces sur la tape parente.
+/// La recherche f64 a déjà été faite en passe 1 : `wt` est fourni, pas recalculé.
 fn window_checkpointed(
     parent: &Tape,
     win: &Window,
     sl: &LocalSlice<Var>,
-    transforms: &[Transform],
+    wt: &WindowTrace,
     cfg: &Jv2Config,
     weight: f64,
     seeds: &mut HashMap<usize, f64>,
 ) -> f64 {
-    let n = win.n();
-    let sv = slice_values(parent, sl);
-    let wt = search_window(win, &sv, transforms, cfg);
-
-    if wt.value == 0.0 && !cfg.force_full_eval {
-        return 0.0; // gradient nul : aucune amorce, aucune tape enfant
+    let tt = &wt.per_t[wt.winner];
+    if tt.dead_factor && !cfg.force_full_eval {
+        return wt.value; // gradient nul : aucune amorce, aucune tape enfant
     }
+    let n = win.n();
     let p_leaves = parent_leaves(sl, n);
     let vals: Vec<f64> = p_leaves.iter().map(|&v| parent.val(v)).collect();
 
     let mut child = Tape::with_capacity(1 << 20);
     let (mut csl, c_leaves) = child_slice(&mut child, &vals, n);
-    csl.s_obs_bits = sv.s_obs_bits;
+    csl.s_obs_bits = sl.s_obs_bits;
     let root = {
         let mut ctx = OnTape::new(&mut child);
-        replay_window(&mut ctx, win, &csl, &wt.per_t[wt.winner], cfg)
+        replay_window(&mut ctx, win, &csl, tt, cfg)
     };
     let g = child.backward(root);
     for (i, &pv) in p_leaves.iter().enumerate() {
@@ -535,7 +511,7 @@ fn window_checkpointed(
 }
 
 // ===========================================================================
-// trajectoire : checkpoints pondérés + frontière monotone
+// trajectoire
 // ===========================================================================
 
 #[derive(Clone, Debug)]
@@ -556,6 +532,8 @@ fn increasing_weights(k: usize) -> Vec<f64> {
     (1..=k).map(|i| i as f64 / tot).collect()
 }
 
+type CkCache = (Vec<Window>, Vec<LocalSlice<Var>>, Vec<WindowTrace>);
+
 pub fn eval_trajectory_tape(
     parent: &mut Tape,
     causes: &[Cause<Var>],
@@ -569,7 +547,7 @@ pub fn eval_trajectory_tape(
     assert!(k >= 1);
     let omega = increasing_weights(k);
 
-    // (C10) fenêtres partagées : tirées une fois sur H(T), valeurs f64.
+    // (C10) fenêtres partagées, tirées une fois sur H(T) en f64.
     let shared: Option<Vec<Window>> = if cfg.shared_windows && k > 1 {
         let last = cause_values(parent, &causes[k - 1]);
         let mut c = F64;
@@ -577,17 +555,12 @@ pub fn eval_trajectory_tape(
         Some(prepare(&mut c, &last, eff, cfg, &mut r).windows)
     } else { None };
 
-    let mut seeds: HashMap<usize, f64> = HashMap::new();
+    let mut cache: Vec<CkCache> = Vec::with_capacity(k);
     let mut ck: Vec<Jv2Report> = Vec::with_capacity(k);
     let mut r_vars: Vec<Var> = Vec::with_capacity(k);
     let mut phi_means: Vec<f64> = Vec::with_capacity(k);
 
-    // ---- passe 1 : valeurs et amorces, sans le bonus (records pas encore connus)
-    // Le bonus n'affecte que des COEFFICIENTS d'amorce : on le calcule après
-    // avoir les valeurs, puis on fait une seconde passe d'amorçage. Les tapes
-    // enfants sont reconstruites ; c'est le prix de l'exactitude, pas un raccourci.
-    let mut cache: Vec<(Vec<Window>, Vec<LocalSlice<Var>>, Vec<Vec<Transform>>)> = Vec::new();
-
+    // ---- passe 1 : valeurs exactes, traces Danskin, et Var de R_rel ----
     for (ki, cause) in causes.iter().enumerate() {
         let mut rng = Rng64::new(seed ^ (ki as u64).wrapping_mul(0x9E37_79B9));
         let prep = {
@@ -597,89 +570,91 @@ pub fn eval_trajectory_tape(
         let wins = match &shared { Some(w) => w.clone(), None => prep.windows.clone() };
 
         let mut slices = Vec::with_capacity(wins.len());
-        let mut tss = Vec::with_capacity(wins.len());
+        let mut traces = Vec::with_capacity(wins.len());
         let mut reps = Vec::with_capacity(wins.len());
         let mut sum = 0.0;
         for win in &wins {
-            let (sl, ts) = {
+            let sl = {
                 let mut ctx = OnTape::new(parent);
-                let sl = local_slice(&mut ctx, cause, win, &prep);
-                let ts = transforms_for(&mut ctx, win, &prep.tr);
-                (sl, ts)
+                local_slice(&mut ctx, cause, win, &prep)
             };
             let sv = slice_values(parent, &sl);
+            let ts = {
+                let mut c = F64;
+                let env_f = Envelopes::<f64> {
+                    start: Vec::new(), end: Vec::new(), all: Vec::new(),
+                    mass_end: Vec::new(), mass_all: Vec::new(),
+                    hist: prep.env.hist.iter()
+                        .map(|r| r.iter().map(|&v| parent.val(v)).collect()).collect(),
+                    len: Vec::new(), w_down: Vec::new(), w_up: Vec::new(),
+                };
+                transforms_for(&mut c, win, &env_f)
+            };
             let wt = search_window(win, &sv, &ts, cfg);
             sum += wt.value;
             reps.push(window_report(win, &sv, &wt));
             slices.push(sl);
-            tss.push(ts);
+            traces.push(wt);
         }
         let nw = wins.len().max(1);
-        let phi_mean = sum / nw as f64;
-        phi_means.push(phi_mean);
-
-        let rel_f = RelResidual::<f64> {
-            r_rel: parent.val(prep.rel.r_rel),
-            r_adj: parent.val(prep.rel.r_adj),
-            r_eq: parent.val(prep.rel.r_eq),
-            cov_adj: Vec::new(), cov_eq: Vec::new(), miss_e: Vec::new(),
-        };
+        phi_means.push(sum / nw as f64);
         r_vars.push(prep.rel.r_rel);
-        ck.push(summarize(reps, &rel_f, cfg.lambda_rel));
-        cache.push((wins, slices, tss));
+        let r = (parent.val(prep.rel.r_rel), parent.val(prep.rel.r_adj), parent.val(prep.rel.r_eq));
+        ck.push(summarize(reps, r, cfg.lambda_rel));
+        cache.push((wins, slices, traces));
     }
 
-    // ---- records détachés (C12) et coefficients du bonus
-    let mut phi_rec = f64::NEG_INFINITY;
-    let mut res_rec = f64::INFINITY;
-    let mut phi_records = Vec::with_capacity(k);
-    let mut res_records = Vec::with_capacity(k);
-    let mut flags = Vec::with_capacity(k);
-    let mut a_coef = vec![0.0f64; k]; // A_k = [phi_k - record_phi_avant]+
-    let mut b_coef = vec![0.0f64; k]; // B_k = [record_res_avant - R_k]+
+    // ---- (C12) records DÉTACHÉS, amorcés sur le checkpoint 0 ----
+    let mut phi_rec = phi_means[0];
+    let mut res_rec = ck[0].r_rel;
+    let mut phi_records = vec![phi_rec];
+    let mut res_records = vec![res_rec];
+    let mut flags = vec![false];           // pas de bonus au checkpoint 0
+    let mut a_coef = vec![0.0f64; k];      // A_k = [phi_k - record_phi_avant]+ (détaché)
+    let mut b_coef = vec![0.0f64; k];      // B_k = [record_res_avant - R_k]+   (vivant)
     let mut bonus = 0.0f64;
-    for ki in 0..k {
-        let r = ck[ki].r_rel;
+
+    for ki in 1..k {
         let a = (phi_means[ki] - phi_rec).max(0.0);
-        let b = (res_rec - r).max(0.0);
-        let both = a > 0.0 && b > 0.0;
+        let b = (res_rec - ck[ki].r_rel).max(0.0);
         a_coef[ki] = a;
         b_coef[ki] = b;
+        let both = a > 0.0 && b > 0.0;     // couplé : les DEUX records doivent bouger
         flags.push(both);
         if both { bonus += cfg.lambda_front * a * b; }
         phi_rec = phi_rec.max(phi_means[ki]);
-        res_rec = res_rec.min(r);
+        res_rec = res_rec.min(ck[ki].r_rel);
         phi_records.push(phi_rec);
         res_records.push(res_rec);
     }
 
-    // ---- passe 2 : amorces. weight = omega_k/nw + lambda_front·B_k·1[A_k>0]/nw
-    //      (dérivée du bonus par rapport à phi_bar_k ; la dérivée par rapport
-    //       à R_k est portée par la tape parente, terme relu ci-dessous)
+    // ---- passe 2 : amorces ----
+    // d(bonus)/d(phi_bar_k) = lambda_front · B_k · 1[A_k > 0]
+    let mut seeds: HashMap<usize, f64> = HashMap::new();
     for ki in 0..k {
-        let (wins, slices, tss) = &cache[ki];
+        let (wins, slices, traces) = &cache[ki];
         let nw = wins.len().max(1) as f64;
         let extra = if a_coef[ki] > 0.0 { cfg.lambda_front * b_coef[ki] } else { 0.0 };
         let weight = (omega[ki] + extra) / nw;
         for (wi, win) in wins.iter().enumerate() {
-            window_checkpointed(parent, win, &slices[wi], &tss[wi], cfg, weight, &mut seeds);
+            window_checkpointed(parent, win, &slices[wi], &traces[wi], cfg, weight, &mut seeds);
         }
     }
 
-    // ---- assemblage sur la tape parente
+    // ---- assemblage sur la tape parente ----
     let mut j = parent.constant(0.0);
     let mut j_weighted = 0.0;
     for ki in 0..k {
-        let phi_c = parent.constant(phi_means[ki]);
+        let phi_c = parent.constant(phi_means[ki]); // gradient injecté par amorces
         let lr = parent.scale(r_vars[ki], cfg.lambda_rel);
         let term = parent.sub(phi_c, lr);
         let w = parent.scale(term, omega[ki]);
         j = parent.add(j, w);
         j_weighted += omega[ki] * (phi_means[ki] - cfg.lambda_rel * ck[ki].r_rel);
 
-        if a_coef[ki] > 0.0 {
-            // A_k constant (sa dérivée est dans les amorces) ; B_k vivant.
-            let gap = parent.sub(parent.constant(res_records_before(&res_records, ki)), r_vars[ki]);
+        if a_coef[ki] > 0.0 {                     // faux pour ki=0 : jamais d'infini
+            let prev = parent.constant(res_records[ki - 1]);
+            let gap = parent.sub(prev, r_vars[ki]);
             let pos = parent.relu(gap);
             let t = parent.scale(pos, cfg.lambda_front * a_coef[ki]);
             j = parent.add(j, t);
@@ -693,7 +668,91 @@ pub fn eval_trajectory_tape(
     })
 }
 
-#[inline]
-fn res_records_before(res_records: &[f64], ki: usize) -> f64 {
-    if ki == 0 { f64::INFINITY } else { res_records[ki - 1] }
+// ===========================================================================
+// T2 — lemme de court-circuit (test permanent, appelé par `phisharp test`)
+// ===========================================================================
+
+/// Cause pavage : mêmes ancres, K = 0 et b_h = 0. Garantit G_E+ = phi_s = Phi22 = 0
+/// exactement, donc au moins une transformation morte à vérifier.
+fn pavage_of(cause: &Cause<f64>) -> Cause<f64> {
+    let m = cause.m();
+    Cause {
+        m_e: cause.m_e, m_h: cause.m_h,
+        unit_lens: cause.unit_lens.clone(),
+        p_start: cause.p_start.clone(), p_end: cause.p_end.clone(),
+        k: vec![vec![0.0; m]; m],
+        b_h: vec![0.0; cause.m_h],
+        z: cause.z.clone(),
+    }
+}
+
+/// Pour toute transformation dont un FACTEUR est exactement nul, le rejeu
+/// COMPLET (force_full_eval, donc sans retour anticipé) doit donner une valeur
+/// nulle ET un gradient exactement nul sur les 2n²+3n feuilles.
+///
+/// Ce que T2 prouve : la branche Danskin sélectionnée a un gradient nul.
+/// Ce que T2 ne prouve pas : que la sélection est correcte (c'est T3, différences
+/// finies, qui le fait).
+pub fn test_shortcircuit_exact(
+    cause: &Cause<f64>,
+    eff: &Eff,
+    cfg: &Jv2Config,
+) -> Result<(), String> {
+    let mut full = cfg.clone();
+    full.force_full_eval = true;
+
+    let candidates = [cause.clone(), pavage_of(cause)];
+    let mut n_checked = 0usize;
+    let mut n_underflow = 0usize;
+
+    for (ci, cand) in candidates.iter().enumerate() {
+        let mut c = F64;
+        let mut rng = Rng64::new(0x5EED);
+        let prep = prepare(&mut c, cand, eff, cfg, &mut rng);
+
+        for win in &prep.windows {
+            let n = win.n();
+            let sl = local_slice(&mut c, cand, win, &prep);
+            let ts = transforms_for(&mut c, win, &prep.env);
+            let wt = search_window(win, &sl, &ts, &full);
+
+            for tt in &wt.per_t {
+                // produit nul sans facteur nul : sous-versement f64. On ne
+                // court-circuite PAS ce cas, et on le compte.
+                if tt.value == 0.0 && !tt.dead_factor { n_underflow += 1; continue; }
+                if !tt.dead_factor { continue; }
+
+                let vals = flatten_slice(&sl, n);
+                let mut tape = Tape::with_capacity(1 << 20);
+                let (mut csl, leaves) = child_slice(&mut tape, &vals, n);
+                csl.s_obs_bits = sl.s_obs_bits;
+                let root = {
+                    let mut ctx = OnTape::new(&mut tape);
+                    replay_window(&mut ctx, win, &csl, tt, &full)
+                };
+                let g = tape.backward(root);
+                let mx = leaves.iter().map(|&v| g[v.0].abs()).fold(0.0f64, f64::max);
+                let rv = tape.val(root);
+                if rv != 0.0 || mx != 0.0 {
+                    return Err(format!(
+                        "T2 INVALIDE [cand={} win={:?} T={:?}] val={:.3e} |g|={:.3e} \
+                         (facteurs: V={:.3e} G={:.3e} phis={:?} phi22={:?})",
+                        ci, win.nodes, tt.t, rv, mx, tt.ver, tt.ge, tt.phis, tt.phi22
+                    ));
+                }
+                n_checked += 1;
+            }
+        }
+    }
+
+    if n_checked == 0 {
+        return Err("T2 VACUOUS : aucune transformation morte testée, même sur le pavage K=0. \
+                    Le fenêtrage ou le court-circuit amont est cassé.".to_string());
+    }
+    println!(
+        "  [PASS] T2 : {} transformations mortes, valeur et gradient EXACTEMENT nuls \
+                 ({} sous-versements f64 non court-circuités).",
+        n_checked, n_underflow
+    );
+    Ok(())
 }
