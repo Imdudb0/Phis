@@ -125,20 +125,23 @@ fn run_episode(
     let p_vars = params.to_vars(&mut tape);
     let mut jc = t.jcfg.clone();
     jc.tau_temp = params.cfg.tau_temp; // (C16)
-
-    let (tr, j_traj, traj_rep, proj_var, proj_rep) = {
+    
+    let (tr, eff) = {
         let mut ctx = OnTape::new(&mut tape);
         let eff = Eff::hard(&mut ctx, eff_bytes);
         let mut r = Rng64::new(seek_seed);
         let tr: SeekTrace<crate::autodiff::Var> = seek(&mut ctx, &p_vars, &eff, &mut r);
-        if tr.causes.is_empty() { return Err("aucun checkpoint produit".into()); }
-        let (jv, trep) = eval_trajectory_tape(&mut tape, &tr.causes, &tr.times, &eff, &jc, eval_seed);
-        let last = tr.causes.len() - 1;
-        let rep_e: &Jv2Report = &trep.ck[last];
-        let (pv, prep) = eval_projection(&mut ctx, &p_vars, params, &tr.causes[last],
-                                         &tr.rho_final, &eff, rep_e, &jc, &t.pcfg,
-                                         eval_seed ^ 0x9E37_79B9);
-        (tr, jv, trep, pv, prep)
+        (tr, eff)
+    };
+    if tr.causes.is_empty() { return Err("aucun checkpoint produit".into()); }
+    let (j_traj, traj_rep) = eval_trajectory_tape(&mut tape, &tr.causes, &tr.times, &eff, &jc, eval_seed);
+    let last = tr.causes.len() - 1;
+    let rep_e: &Jv2Report = &traj_rep.ck[last];
+    let (proj_var, proj_rep) = {
+        let mut ctx = OnTape::new(&mut tape);
+        eval_projection(&mut ctx, &p_vars, params, &tr.causes[last],
+                        &tr.rho_final, &eff, rep_e, &jc, &t.pcfg,
+                        eval_seed ^ 0x9E37_79B9)
     };
 
     let scaled = tape.scale(proj_var, lcat);
