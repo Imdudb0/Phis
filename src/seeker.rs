@@ -1058,8 +1058,8 @@ pub fn seek_differentiable(
             let mut msg_fwd = vec![zero; d];
             let mut msg_bwd = vec![zero; d];
             for n in 0..m_tot {
-                let k_mn = tape.tanh(k_get[m][n]);
-                let k_nm = tape.tanh(k_get[n][m]);
+                let k_mn = tape.tanh(k_all[m][n]);
+                let k_nm = tape.tanh(k_all[n][m]);
                 for k in 0..d {
                     let tf = tape.mul(k_mn, wf_z[n][k]);
                     let tb = tape.mul(k_nm, wb_z[n][k]);
@@ -1107,7 +1107,7 @@ pub fn seek_differentiable(
             let ks = tape.mul(kappa_sens, sens_all[dst]);
             let fail_dst = tape.add(rho_all[dst][1], ks); // contradiction + fragilité sondée
             for src in 0..m_tot {
-                let k_cur = k_get[dst][src];
+                let k_cur = k_all[dst][src];
                 let ak = tape.abs(k_cur);
                 let aka = tape.mul(ak, act_all[src]);
                 let omega = tape.mul(aka, fail_dst);
@@ -1122,7 +1122,7 @@ pub fn seek_differentiable(
         let mut edge_in = vec![zero; lay.in_edge];
         for dst in 0..m_tot {
             for src in 0..m_tot {
-                let k_cur = k_get[dst][src];
+                let k_cur = k_all[dst][src];
                 let (head, corr_pos) = if dst < m_e && src < m_e {
                     (0usize, corr_ee[dst][src])
                 } else if dst < m_e {
@@ -1767,8 +1767,8 @@ pub fn seek_fast(
             let mut msg_fwd = vec![0.0; d];
             let mut msg_bwd = vec![0.0; d];
             for n in 0..m_tot {
-                let k_mn = k_get[m][n].tanh();
-                let k_nm = k_get[n][m].tanh();
+                let k_mn = k_all[m][n].tanh();
+                let k_nm = k_all[n][m].tanh();
                 for k in 0..d {
                     msg_fwd[k] += k_mn * wf_z[n][k];
                     msg_bwd[k] += k_nm * wb_z[n][k];
@@ -1804,7 +1804,7 @@ pub fn seek_fast(
         for dst in 0..m_tot {
             let fail_dst = rho_all[dst][1] + kappa_sens * sens_all[dst];
             for src in 0..m_tot {
-                let k_cur = k_get[dst][src];
+                let k_cur = k_all[dst][src];
                 let omega = k_cur.abs() * act_all[src] * fail_dst;
                 u_edge[dst][src] = ((1.0 - gamma_u) * u_edge[dst][src] + gamma_u * omega).clamp(0.0, 2.0);
             }
@@ -1813,7 +1813,7 @@ pub fn seek_fast(
         let mut edge_in = vec![0.0; lay.in_edge];
         for dst in 0..m_tot {
             for src in 0..m_tot {
-                let k_cur = k_get[dst][src];
+                let k_cur = k_all[dst][src];
                 let (head, corr_pos) = if dst < m_e && src < m_e {
                     (0usize, corr_ee[dst][src])
                 } else if dst < m_e {
