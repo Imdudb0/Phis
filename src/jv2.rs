@@ -70,7 +70,7 @@ pub struct Prepared<V> {
 pub fn prepare<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
-    eff: &Eff,
+    eff: &Eff<C::V>,
     cfg: &Jv2Config,
     rng: &mut Rng64,
 ) -> Prepared<C::V> {
@@ -262,7 +262,7 @@ pub fn replay_window<C: Calc>(
     let ge = g_e_plus(ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
     let (ps, _) = phi_s(ctx, &wt.p1, wt.s_star, tr.sys.as_ref());
     let (p22, _) = phi22(ctx, &wt.p1, wt.s_star, tr.mech.as_deref());
-    
+
     combine(ctx, ver, ge, ps, p22)
 }
 
