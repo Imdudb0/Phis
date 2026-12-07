@@ -639,7 +639,7 @@ pub fn latent_fixed_point<C: Calc>(
 pub fn observe<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
-    eff: &Eff,
+    eff: &Eff<C::V>,
     tr: &Truth<C::V>,
     tau_temp: f64,
     sup: &Support,
