@@ -1,23 +1,14 @@
-//! Entraînement PTGRS. J = J_traj(Θ) + λ_cat(step) · P_cat(Y,E).
-//!
-//! (C15) λ_cat monte linéairement de 0 à lambda_cat_max sur cat_warmup pas.
-//!       Au début le re-lecteur gelé ne sait pas abduire : P_cat serait du bruit.
-//! (C16) jcfg.tau_temp est FORCÉ à seek_cfg.tau_temp. Deux températures
-//!       différentes = on optimise φ d'un système et on fait tourner un autre.
-//!
-//! φ n'est JAMAIS calculé à l'inférence : ce fichier est le seul à appeler jv2.
-
 use std::path::PathBuf;
 use std::time::Instant;
 
 use crate::autodiff::{AdamW, Rng64, Tape};
 use crate::calc::{Calc, F64, OnTape};
-use crate::jv2::{eval_trajectory_tape, Jv2Config, Jv2Report, TrajReport};
 use crate::projection::{eval_projection, ProjConfig, ProjReport};
 use crate::ptgrs::{canonical_eval_suite, sample_episode};
 use crate::seeker::{infer_mh, seek, SeekConfig, SeekParams, SeekTrace};
 use crate::store;
 use crate::veracity::Eff;
+use crate::jv2::{eval_cause_f64, eval_trajectory_tape, Jv2Config, Jv2Report, TrajReport};
 
 #[derive(Clone, Debug)]
 pub struct TrainConfig {
@@ -94,7 +85,7 @@ pub fn run_posthoc_eval(
         let last = tr.causes.len() - 1;
         let mut jc = t.jcfg.clone();
         jc.tau_temp = params.cfg.tau_temp;
-        let (_, _, rep) = crate::jv2::eval_cause_f64_full(&tr.causes[last], &eff, &jc, sd);
+        let (_, rep) = eval_cause_f64(&tr.causes[last], &eff, &jc, sd, None);
         let cause = &tr.causes[last];
         let (_, pr) = eval_projection(&mut c, &pf, params, cause, &tr.rho_final,
                                       &eff, &rep, &jc, &t.pcfg, sd ^ 0x517C_C1B7);
