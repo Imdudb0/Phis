@@ -288,6 +288,53 @@ fn tests() -> Result<(), String> {
         println!("  [PASS] T5 : équivariance exacte.");
     }
 
+    // ---- T7 : sensibilité structurelle de la couche d'ancrage ----------------
+// T5 prouve l'invariance sous permutation d'alphabet (identité = variable muette).
+// T7 prouve la converse : casser une RELATION doit changer J. Sinon phi# est
+// détaché du réel et toute la couche d'ancrage est décorative.
+{
+    let mut c = F64;
+    let eff = Eff::hard(&mut c, bytes);
+    let pf = SeekParams::lift(&mut c, &params);
+    let mut r = Rng64::new(sd);
+    let tr = seek(&mut c, &pf, &eff, &mut r);
+    let last = tr.causes.len() - 1;
+    let (_, rep0) = eval_cause_f64(&tr.causes[last], &eff, &jc, es, None);
+
+    // (a) E doit être identique sous deux Theta differents : signature sans params.
+    let mut c2 = F64;
+    let eff2 = Eff::hard(&mut c2, bytes);
+    if eff.y != eff2.y || eff.adj != eff2.adj {
+        return Err("T7 : la couche d'ancrage depend du contexte de calcul".into());
+    }
+
+    // (b) casser une relation : transposer deux positions de classes differentes.
+    let mut broken = bytes.clone();
+    let mut swapped = false;
+    for i in 0..broken.len() - 1 {
+        if broken[i] != broken[i + 1] { broken.swap(i, i + 1); swapped = true; break; }
+    }
+    if !swapped { return Err("T7 : episode a une seule classe, test non applicable".into()); }
+
+    let mut c3 = F64;
+    let eff3 = Eff::hard(&mut c3, &broken);
+    let pf3 = SeekParams::lift(&mut c3, &params);
+    let mut r3 = Rng64::new(sd);
+    let tr3 = seek(&mut c3, &pf3, &eff3, &mut r3);
+    let l3 = tr3.causes.len() - 1;
+    let (_, rep1) = eval_cause_f64(&tr3.causes[l3], &eff3, &jc, es, None);
+
+    let d_phi = (rep0.phi_mean - rep1.phi_mean).abs();
+    let d_rel = (rep0.r_rel - rep1.r_rel).abs();
+    println!("  [T7] transposition : |Δphi_bar|={:.3e}  |ΔR_rel|={:.3e}", d_phi, d_rel);
+    if d_rel <= 1e-12 {
+        return Err(format!(
+            "T7 : R_rel INSENSIBLE a la structure de E (Δ={:.3e}). \
+             La couche d'ancrage ne mord pas dans J : phi# est decouple du reel.", d_rel));
+    }
+    println!("  [PASS] T7 : l'ancrage est figé ET entre dans J.");
+}
+
     // ---- T6 : sérialisation ----------------------------------------------
     {
         let tmp = env::temp_dir().join("phisharp_v3_selftest.phis");
