@@ -1,15 +1,3 @@
-//! Le réel de E (ancrage figé), la cause sculptée H, et la vérité des arêtes.
-//!
-//! ICI : v_adj, v_eq, enveloppes V_H, hop multi-saut, tau_mn, V(S,E),
-//!       pureté / a_obs / s_obs, fourche par suffisance individuelle, R_rel.
-//!
-//! VERROUS STRUCTURELS (pas des pénalités) :
-//!   - `Cause` ne stocke aucun biais pour V_E  => b_E = 0 par construction.
-//!   - `Cause` ne stocke aucun état latent libre => l'état évalué vient de la TPM.
-//!   - `z` (régime du chercheur) n'entre JAMAIS dans la TPM : sélection/projection only.
-//!
-//! CONVENTIONS (C4)(C5)(C8)(C9) documentées en tête de session.
-
 use crate::calc::Calc;
 
 pub const EPS: f64 = 1e-9;
@@ -304,7 +292,8 @@ pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelo
         for (cls, pos) in eff.class_pos.iter().enumerate() {
             let mut acc = zero;
             for &i in pos { acc = ctx.add(acc, all[a][i]); }
-            hist[a][cls] = ctx.div(acc, ctx.addc(sa, EPS));
+            let den = ctx.addc(sa, EPS);
+            hist[a][cls] = ctx.div(acc, den);
         }
     }
 
@@ -405,29 +394,28 @@ pub fn truth<C: Calc>(
     Truth { v_adj, v_eq, v_pos, hop, tau }
 }
 
-/// 𝒱(S,E) = exp(-β_ver Σ_{m≠n ∈ S} |K_mn| (1 - τ_mn)).
-/// Continu en K=0 (le facteur |K| annule la discontinuité de signe).
 pub fn veracity_factor<C: Calc>(
     ctx: &mut C,
-    cause: &Cause<C::V>,
+    _cause: &Cause<C::V>,
     tr: &Truth<C::V>,
     nodes: &[usize],
-    k_eff: &[Vec<C::V>], // |S| x |S|, arêtes après transformation
+    k_eff: &[Vec<C::V>],
 ) -> C::V {
     let mut acc = ctx.cst(0.0);
+    let one = ctx.cst(1.0);
     for (a, &t) in nodes.iter().enumerate() {
         for (b, &n) in nodes.iter().enumerate() {
-            if a == b { continue; } // (C9)
+            if a == b { continue; }
             let kv = k_eff[a][b];
             let av = if ctx.val(kv) >= 0.0 { kv } else { ctx.neg(kv) };
             if ctx.val(av) < EDGE_MIN { continue; }
-            let one_m_tau = ctx.sub(ctx.cst(1.0), tr.tau[t][n]);
+            let one_m_tau = ctx.sub(one, tr.tau[t][n]);
             let p = ctx.mul(av, one_m_tau);
             acc = ctx.add(acc, p);
         }
     }
-    // exp(-β x) implémenté via la tape : on passe par scale + exp disponible.
-    ctx.exp_neg(ctx.scale(acc, BETA_VER))
+    let s = ctx.scale(acc, BETA_VER);
+    ctx.exp_neg(s)
 }
 
 // ===========================================================================
@@ -476,11 +464,13 @@ pub fn span_purity<C: Calc>(
         let mut s2 = zero;
         for b in 0..eff.c {
             let qb = ctx.div(q[b], den);
-            s2 = ctx.add(s2, ctx.mul(qb, qb));
+            let t = ctx.mul(qb, qb);
+            s2 = ctx.add(s2, t);
         }
         pur = ctx.mul(pur, s2);
     }
-    let gate = ctx.div(mass, ctx.addc(mass, MASS_K));
+    let den = ctx.addc(mass, MASS_K);
+    let gate = ctx.div(mass, den);
     (pur, gate)
 }
 
@@ -507,7 +497,8 @@ pub fn latent_fixed_point<C: Calc>(
                 let t = ctx.mul(cause.k[me + i][me + j], a[j]);
                 acc = ctx.add(acc, t);
             }
-            nxt.push(ctx.sigmoid(ctx.scale(acc, inv)));
+            let s = ctx.scale(acc, inv);
+            nxt.push(ctx.sigmoid(s));
         }
         a = nxt;
     }
@@ -583,7 +574,9 @@ pub fn fork<C: Calc>(
             let kv = cause.k[t][n];
             if ctx.val(kv).abs() < EDGE_MIN { continue; }
             let x = ctx.mul(kv, a[n]);
-            suff.push(ctx.sigmoid(ctx.scale(ctx.add(x, bias), inv)));
+            let y = ctx.add(x, bias);
+            let s = ctx.scale(y, inv);
+            suff.push(ctx.sigmoid(s));
         }
         let mut best = ctx.cst(0.0);
         for i in 0..suff.len() {
@@ -669,9 +662,8 @@ pub fn relational_residual<C: Calc>(
     for i in 0..l.saturating_sub(1) {
         if eff.adj[i] { sum_adj = ctx.add(sum_adj, cov_adj[i]); }
     }
-    let r_adj = if n_adj > 0 {
-        ctx.sub(one, ctx.scale(sum_adj, 1.0 / n_adj as f64))
-    } else { zero };
+    let scaled = ctx.scale(sum_adj, 1.0 / n_adj as f64);
+    let r_adj = if n_adj > 0 { ctx.sub(one, scaled) } else { zero };
 
     // --- canal égalité (C8) : pondération 1/(freq-1) par classe récurrente ---
     let mut cov_eq = vec![zero; l];
@@ -696,13 +688,16 @@ pub fn relational_residual<C: Calc>(
     }
     let mut sum_eq = zero;
     for i in 0..l {
-        if wvec[i] > 0.0 { sum_eq = ctx.add(sum_eq, ctx.scale(cov_eq[i], wvec[i])); }
+        if wvec[i] > 0.0 {
+            let t = ctx.scale(cov_eq[i], wvec[i]);
+            sum_eq = ctx.add(sum_eq, t);
+        }
     }
-    let r_eq = if wsum > 0.0 {
-        ctx.sub(one, ctx.scale(sum_eq, 1.0 / wsum))
-    } else { zero };
+    let scaled = ctx.scale(sum_eq, 1.0 / wsum);
+    let r_eq = if wsum > 0.0 { ctx.sub(one, scaled) } else { zero };
 
-    let r_rel = ctx.scale(ctx.add(r_adj, r_eq), 0.5);
+    let half = ctx.add(r_adj, r_eq);
+    let r_rel = ctx.scale(half, 0.5);
 
     // --- résidu par nœud ancré (biaisage des fenêtres, ferme la chambre noire) ---
     let mut miss_e = vec![one; me];
@@ -713,7 +708,8 @@ pub fn relational_residual<C: Calc>(
             let t = ctx.mul(env.all[e][i], cv);
             num = ctx.add(num, t);
         }
-        let cov = ctx.div(num, ctx.addc(env.mass_all[e], EPS));
+        let den = ctx.addc(env.mass_all[e], EPS);
+        let cov = ctx.div(num, den);
         miss_e[e] = ctx.sub(one, cov);
     }
 
