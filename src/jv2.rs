@@ -193,52 +193,38 @@ pub fn search_window(
     let mut per_t: Vec<TransformTrace> = Vec::with_capacity(transforms.len());
     let mut best = f64::INFINITY;
     let mut winner = 0usize;
-
     for (i, &t) in transforms.iter().enumerate() {
         let (k2, b2) = apply_transform(&mut ctx, win, &sl.kl, &sl.bl, &sl.bl_dep, &sl.a_local, t);
         let ver = veracity_factor(&mut ctx, &sl.tau, &k2);
-
         let mut tt = TransformTrace {
             t, value: 0.0, ver, ge: 0.0, phis: None, phi22: None,
             live_mech: 0, killed: Stage::Ver, dead_factor: false,
             h_star: 0, s_star: 0, sys: None, mech: None,
         };
-
-        // ordre = coût croissant : V (n²) -> G_E+ (n) -> phi_s (~23M) -> Phi22 (~14M)
         let wt = build_window_tpm(&mut ctx, win, sl.s_obs_bits, &k2, &b2, cfg.tau_temp, None);
         tt.h_star = wt.h_star;
         tt.s_star = wt.s_star;
         tt.ge = g_e_plus(&mut ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
-        tt.killed = Stage::Ge;
-        if tt.ge == 0.0 { tt.dead_factor = true; }
-
-        if !tt.dead_factor || cfg.force_full_eval {
-            let (ps, st) = phi_s(&mut ctx, &wt.p1, wt.s_star, None);
-            tt.phis = Some(ps);
-            tt.sys = Some(st);
-            tt.killed = Stage::PhiS;
-            if ps == 0.0 { tt.dead_factor = true; }
-
-            if !tt.dead_factor || cfg.force_full_eval {
-                let (p22, mt) = phi22(&mut ctx, &wt.p1, wt.s_star, None);
-                tt.live_mech = mt.iter().filter(|m| !m.dead).count();
-                tt.phi22 = Some(p22);
-                tt.mech = Some(mt);
-                tt.killed = Stage::Phi22;
-                if p22 == 0.0 { tt.dead_factor = true; }
-            }
+        // phi_s toujours calculé : G_E signé ne tue plus structurellement.
+        let (ps, st) = phi_s(&mut ctx, &wt.p1, wt.s_star, None);
+        tt.phis = Some(ps);
+        tt.sys = Some(st);
+        tt.killed = Stage::PhiS;
+        let mut dead = ps == 0.0;
+        if !dead || cfg.force_full_eval {
+            let (p22, mt) = phi22(&mut ctx, &wt.p1, wt.s_star, None);
+            tt.live_mech = mt.iter().filter(|m| !m.dead).count();
+            tt.phi22 = Some(p22);
+            tt.mech = Some(mt);
+            if p22 == 0.0 { dead = true; tt.killed = Stage::Phi22; }
         }
-
-        tt.value = combine(&mut ctx, ver, tt.ge,
-                   tt.phis.unwrap_or(0.0), tt.phi22.unwrap_or(0.0));
-        if tt.value > 0.0 { tt.killed = Stage::Full; }
-
+        tt.dead_factor = dead;
+        tt.value = combine(&mut ctx, ver, tt.ge, tt.phis.unwrap_or(0.0), tt.phi22.unwrap_or(0.0));
+        if !dead { tt.killed = Stage::Full; }
         if tt.value < best { best = tt.value; winner = i; }
         per_t.push(tt);
-        // min sur T atteint 0 : les autres (tous >= 0) ne peuvent pas faire mieux.
-        if best == 0.0 && !cfg.force_full_eval { break; }
+        // PAS de court-circuit à 0 : les valeurs signées exigent de voir toutes les transformations.
     }
-
     WindowTrace { per_t, winner, value: best }
 }
 
@@ -254,7 +240,7 @@ pub fn replay_window<C: Calc>(
     cfg: &Jv2Config,
 ) -> C::V {
     if tr.dead_factor && !cfg.force_full_eval {
-        return ctx.cst(0.0); // lemme : gradient exactement nul
+        return ctx.cst(0.0);
     }
     let (k2, b2) = apply_transform(ctx, win, &sl.kl, &sl.bl, &sl.bl_dep, &sl.a_local, tr.t);
     let ver = veracity_factor(ctx, &sl.tau, &k2);
@@ -262,7 +248,6 @@ pub fn replay_window<C: Calc>(
     let ge = g_e_plus(ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
     let (ps, _) = phi_s(ctx, &wt.p1, wt.s_star, tr.sys.as_ref());
     let (p22, _) = phi22(ctx, &wt.p1, wt.s_star, tr.mech.as_deref());
-
     combine(ctx, ver, ge, ps, p22)
 }
 
@@ -368,68 +353,46 @@ fn finite_mean(vals: impl Iterator<Item = f64>) -> f64 {
     if n == 0 { 0.0 } else { s * (1.0 / n as f64) }
 }
 
-/// Seau d'arrêt déduit des FACTEURS, pas de l'étiquette posée en forward.
-/// NaN != 0.0 en Rust, donc un facteur non évalué ne déclenche rien.
-/// bucket 0 (V) est structurellement inatteignable : V = exp(-beta·Sigma) avec
-/// clamp ±80 donne V >= 1.8e-35 > 0. S'il bouge, le clamp a sauté.
 #[inline]
 fn kill_bucket(r: &WindowReport) -> Option<usize> {
-    if r.ge == 0.0 { Some(1) }
-    else if r.phis == 0.0 { Some(2) }
+    if r.phis == 0.0 { Some(2) }
     else if r.phi22 == 0.0 { Some(3) }
+    else if r.ge <= 0.0 { Some(1) }
     else { None }
 }
 
 fn summarize(
     reps: Vec<WindowReport>,
-    r: (f64, f64, f64),   // (r_rel, r_adj, r_eq)
+    r: (f64, f64, f64),
     lambda_rel: f64,
 ) -> Jv2Report {
     let nw = reps.len();
-
-    // phi# : SEULE moyenne qui entre dans J. Même germe, même ordre, même
-    // opération que eval_on_windows et eval_trajectory_tape.
     let phi_sum = accumulate(reps.iter().map(|w| w.value));
     let phi_mean = mean_of(phi_sum, nw);
-
     let mut kill_hist = [0usize; 4];
     let mut n_underflow = 0usize;
     let mut n_dead = 0usize;
     for w in &reps {
-        match kill_bucket(w) {
-            Some(i) => kill_hist[i] += 1,
-            None => {
-                // produit nul sans facteur nul : sous-versement f64.
-                // Non court-circuité (cf. lemme), donc gradient non nul.
-                if w.value == 0.0 { n_underflow += 1; }
-            }
-        }
-        if w.value == 0.0 { n_dead += 1; }
+        let structural = w.phis == 0.0 || w.phi22 == 0.0;
+        if structural { n_dead += 1; }
+        else if w.value == 0.0 { n_underflow += 1; }
+        if let Some(i) = kill_bucket(w) { kill_hist[i] += 1; }
     }
-
     let obs_on: usize = reps.iter().map(|w| w.n_obs_on).sum();
     let obs_tot: usize = reps.iter().map(|w| w.n_e).sum();
-
-    // live_mech n'a de sens que là où Phi22 a été évalué : sinon 0 signifie
-    // « non mesuré », pas « tous les mécanismes morts ».
     let live_mech_mean = finite_mean(
         reps.iter().filter(|w| w.phi22.is_finite()).map(|w| w.live_mech as f64)
     );
-
     Jv2Report {
         phi_mean,
-        r_rel: r.0,
-        r_adj: r.1,
-        r_eq: r.2,
+        r_rel: r.0, r_adj: r.1, r_eq: r.2,
         j: phi_mean - lambda_rel * r.0,
-        n_windows: nw,
-        n_dead,
-        n_underflow,
+        n_windows: nw, n_dead, n_underflow,
         obs_on_frac: if obs_tot > 0 { obs_on as f64 / obs_tot as f64 } else { 0.0 },
         live_mech_mean,
-        ver_mean:   finite_mean(reps.iter().map(|w| w.ver)),
-        ge_mean:    finite_mean(reps.iter().map(|w| w.ge)),
-        phis_mean:  finite_mean(reps.iter().map(|w| w.phis)),
+        ver_mean: finite_mean(reps.iter().map(|w| w.ver)),
+        ge_mean: finite_mean(reps.iter().map(|w| w.ge)),
+        phis_mean: finite_mean(reps.iter().map(|w| w.phis)),
         phi22_mean: finite_mean(reps.iter().map(|w| w.phi22)),
         kill_hist,
         windows: reps,
