@@ -1145,55 +1145,55 @@ pub struct Params {
 }
 impl Params {
     pub fn init_random(cfg: ModelConfig, rng: &mut Rng64) -> Self {
-    let layout = ParamLayout::from_config(&cfg);
-    let mut data = vec![0.0; layout.total];
-    let d = cfg.d_z;
-    fill_mat(&mut data, rng, layout.w_span_gate, 5, layout.in_span_gate, 0.5);
-    data[layout.b_span_gate] = 0.4;       
-    data[layout.b_span_gate + 1] = -0.3;  
-    data[layout.b_span_gate + 2] = 0.6;   
-    data[layout.b_span_gate + 3] = 0.2;   
-    data[layout.b_span_gate + 4] = 0.3;   
-    fill_mat(&mut data, rng, layout.w_prev_q, d, d, 0.6);
-    fill_mat(&mut data, rng, layout.w_prev_k, d, d, 0.6);
-    fill_mat(&mut data, rng, layout.z_init_span, d, 1, 0.3);
-    data[layout.gamma_seed_raw] = 1.0;
-    fill_mat(&mut data, rng, layout.w_self, d, d, 0.5);
-    fill_mat(&mut data, rng, layout.w_fwd, d, d, 0.6);
-    fill_mat(&mut data, rng, layout.w_bwd, d, d, 0.6);
-    fill_mat(&mut data, rng, layout.w_rho, d, 3, 0.8);
-    fill_mat(&mut data, rng, layout.w_u, d, 1, 0.4);
-    fill_mat(&mut data, rng, layout.z_init_y, d, 1, 0.3);
-    fill_mat(&mut data, rng, layout.z_init_h, d, 1, 0.3);
-    data[layout.alpha_z_raw] = 0.0;
-    fill_mat(&mut data, rng, layout.psi_w1, cfg.h_edge, layout.in_edge, 0.8);
-    fill_mat(&mut data, rng, layout.psi_w2, 4, cfg.h_edge, 0.5);
-    fill_mat(&mut data, rng, layout.phi_w1, cfg.h_bias, layout.in_bias, 0.8);
-    fill_mat(&mut data, rng, layout.phi_w2, 2, cfg.h_bias, 0.4);
-    data[layout.gamma_u_raw] = -0.8;
-    data[layout.beta_u_raw] = -0.5;
-    data[layout.delta_k_raw] = -1.2;
-    data[layout.eta_k_raw] = 0.4;
-    data[layout.eta_b_raw] = -0.2;
-    data[layout.kappa_sens_raw] = 0.0;
-    data[layout.kappa_abd_raw] = 0.2;
-    data[layout.init_bi_scale_raw] = 0.8;
-    fill_mat(&mut data, rng, layout.out_w_z, d, 1, 0.4);
-    data[layout.out_w_rho] = 0.5;
-    data[layout.out_w_rho + 1] = -0.2;
-    data[layout.out_w_rho + 2] = 0.8;
-    data[layout.out_tau_h_raw] = -0.5;
-    data[layout.out_tau_e_raw] = -0.8;
-    data[layout.out_beta_h_raw] = 0.5;
-    data[layout.out_beta_e_raw] = 1.0;
-    data[layout.out_gamma_h_raw] = -0.5;
-    data[layout.out_gamma_e_raw] = 0.5;
-    data[layout.out_kappa_stop_raw] = 0.5;
-    data[layout.out_theta_stop] = 0.0;
-    data[layout.out_mix_ee_raw] = 0.0;
-    data[layout.out_mix_he_raw] = 0.0;
-    Self { cfg, layout, data }
-}
+        let layout = ParamLayout::from_config(&cfg);
+        let mut data = vec![0.0; layout.total];
+        let d = cfg.d_z;
+        fill_mat(&mut data, rng, layout.w_span_gate, 5, layout.in_span_gate, 0.5);
+        data[layout.b_span_gate] = 0.4;       
+        data[layout.b_span_gate + 1] = -0.3;  
+        data[layout.b_span_gate + 2] = 0.6;   
+        data[layout.b_span_gate + 3] = 0.2;   
+        data[layout.b_span_gate + 4] = 0.3;   
+        fill_mat(&mut data, rng, layout.w_prev_q, d, d, 0.6);
+        fill_mat(&mut data, rng, layout.w_prev_k, d, d, 0.6);
+        fill_mat(&mut data, rng, layout.z_init_span, d, 1, 0.3);
+        data[layout.gamma_seed_raw] = 1.0;
+        fill_mat(&mut data, rng, layout.w_self, d, d, 0.5);
+        fill_mat(&mut data, rng, layout.w_fwd, d, d, 0.6);
+        fill_mat(&mut data, rng, layout.w_bwd, d, d, 0.6);
+        fill_mat(&mut data, rng, layout.w_rho, d, 3, 0.8);
+        fill_mat(&mut data, rng, layout.w_u, d, 1, 0.4);
+        fill_mat(&mut data, rng, layout.z_init_y, d, 1, 0.3);
+        fill_mat(&mut data, rng, layout.z_init_h, d, 1, 0.3);
+        data[layout.alpha_z_raw] = 0.0;
+        fill_mat(&mut data, rng, layout.psi_w1, cfg.h_edge, layout.in_edge, 0.8);
+        fill_mat(&mut data, rng, layout.psi_w2, 4, cfg.h_edge, 0.5);
+        fill_mat(&mut data, rng, layout.phi_w1, cfg.h_bias, layout.in_bias, 0.8);
+        fill_mat(&mut data, rng, layout.phi_w2, 2, cfg.h_bias, 0.4);
+        data[layout.gamma_u_raw] = -0.8;
+        data[layout.beta_u_raw] = -0.5;
+        data[layout.delta_k_raw] = -1.2;
+        data[layout.eta_k_raw] = 0.4;
+        data[layout.eta_b_raw] = -0.2;
+        data[layout.kappa_sens_raw] = 0.0;
+        data[layout.kappa_abd_raw] = 0.2;
+        data[layout.init_bi_scale_raw] = 0.8;
+        fill_mat(&mut data, rng, layout.out_w_z, d, 1, 0.4);
+        data[layout.out_w_rho] = 0.5;
+        data[layout.out_w_rho + 1] = -0.2;
+        data[layout.out_w_rho + 2] = 0.8;
+        data[layout.out_tau_h_raw] = -0.5;
+        data[layout.out_tau_e_raw] = -0.8;
+        data[layout.out_beta_h_raw] = 0.5;
+        data[layout.out_beta_e_raw] = 1.0;
+        data[layout.out_gamma_h_raw] = -0.5;
+        data[layout.out_gamma_e_raw] = 0.5;
+        data[layout.out_kappa_stop_raw] = 0.5;
+        data[layout.out_theta_stop] = 0.0;
+        data[layout.out_mix_ee_raw] = 0.0;
+        data[layout.out_mix_he_raw] = 0.0;
+        Self { cfg, layout, data }
+    }
     pub fn to_vars(&self, tape: &mut Tape) -> ParamsVar {
         let mut vars = Vec::with_capacity(self.data.len());
         for &v in &self.data {
@@ -5273,15 +5273,15 @@ pub fn seek_differentiable(
     }
     for r in 0..m_e {
         for j in 0..m_h {
-            k_eh[r][j] = tape.constant(rng.next_normal() * 0.40);
+            k_eh[r][j] = tape.constant(rng.next_normal() * 0.15);
         }
     }
     for i in 0..m_h {
         for c in 0..m_e {
-            k_he[i][c] = tape.constant(rng.next_normal() * 0.40);
+            k_he[i][c] = tape.constant(rng.next_normal() * 0.15);
         }
         for j in 0..m_h {
-            k_hh[i][j] = tape.constant(rng.next_normal() * 0.40);
+            k_hh[i][j] = tape.constant(rng.next_normal() * 0.15);
         }
     }
     let mut u_edge = vec![vec![zero; m_tot]; m_tot];
@@ -5342,12 +5342,7 @@ pub fn seek_differentiable(
                 let noisy = tape.add_const(r_miss_pos[pos], slot_sym_noise(pos, slot));
                 seed_logits.push(tape.mul(gamma_seed_pos, noisy));
             }
-            let seed_raw = tape.softmax(&seed_logits);
-            let mut max_s = tape.constant(1e-12);
-            for &v in &seed_raw {
-                max_s = tape.max2(max_s, v);
-            }
-            let seed_dist: Vec<Var> = seed_raw.into_iter().map(|v| tape.div(v, max_s)).collect();
+            let seed_dist = tape.softmax(&seed_logits);
             let mut base_v = Vec::with_capacity(l);
             let mut base_sum = tape.constant(1e-6);
             for pos in 0..l {
@@ -5387,8 +5382,6 @@ pub fn seek_differentiable(
         let mut h_prev_mem = h_cur.clone();
         let mut x_in_prev_mem = vec![zero; m_e];
         let mut has_prev_step = false;
-        let mut x_in_prev2_mem = vec![zero; m_e];
-        let mut has_prev2_step = false;
         let mut miss_e = vec![zero; m_e];
         let mut cont_e = vec![zero; m_e];
         let mut sens_e = vec![zero; m_e];
@@ -5408,7 +5401,6 @@ pub fn seek_differentiable(
             if !seq.adj_valid[pos] {
                 h_cur = vec![tape.constant(0.5); m_h];
                 has_prev_step = false;
-                has_prev2_step = false;
                 continue;
             }
             valid_count += 1;
@@ -5494,11 +5486,6 @@ pub fn seek_differentiable(
             }
             next_r_miss_pos[pos + 1] = pos_err;
             if has_prev_step {
-                let mut err_mag = zero;
-                for dst in 0..m_e {
-                    let ae = tape.abs(err_e[dst]);
-                    err_mag = tape.add(err_mag, ae);
-                }
                 for i in 0..m_h {
                     let mut back = zero;
                     for dst in 0..m_e {
@@ -5507,21 +5494,11 @@ pub fn seek_differentiable(
                     }
                     let one_m_h = tape.sub(one, h_cur[i]);
                     let sig_d = tape.mul(h_cur[i], one_m_h);
-                    let err_h_back = tape.mul(back, sig_d);
-                    let two_h = tape.scale(h_cur[i], 2.0);
-                    let centered_h = tape.add_const(two_h, -1.0);
-                    let temp_drive = tape.mul(err_mag, centered_h);
-                    let temp_scaled = tape.scale(temp_drive, 0.25);
-                    let err_h_i = tape.add(err_h_back, temp_scaled);
+                    let err_h_i = tape.mul(back, sig_d);
                     corr_bh[i] = tape.add(corr_bh[i], err_h_i);
                     for src in 0..m_e {
-                        let g1 = tape.mul(err_h_i, x_in_prev_mem[src]);
-                        corr_he[i][src] = tape.add(corr_he[i][src], g1);
-                        if has_prev2_step {
-                            let g2 = tape.mul(temp_scaled, x_in_prev2_mem[src]);
-                            let g2s = tape.scale(g2, 0.5);
-                            corr_he[i][src] = tape.add(corr_he[i][src], g2s);
-                        }
+                        let g = tape.mul(err_h_i, x_in_prev_mem[src]);
+                        corr_he[i][src] = tape.add(corr_he[i][src], g);
                     }
                     for j in 0..m_h {
                         let g = tape.mul(err_h_i, h_prev_mem[j]);
@@ -5553,10 +5530,6 @@ pub fn seek_differentiable(
                 h_next.push(hn);
             }
             h_prev_mem = h_cur;
-            if has_prev_step {
-                x_in_prev2_mem = x_in_prev_mem;
-                has_prev2_step = true;
-            }
             x_in_prev_mem = x_in;
             h_cur = h_next;
             has_prev_step = true;
@@ -5663,22 +5636,22 @@ pub fn seek_differentiable(
         rho_all.extend(rho_e.iter().cloned());
         rho_all.extend(rho_h.iter().cloned());
         let k_all: Vec<Vec<Var>> = (0..m_tot)
-    .map(|dst| {
-        (0..m_tot)
-            .map(|src| {
-                if dst < m_e && src < m_e {
-                    k_ee[dst][src]
-                } else if dst < m_e {
-                    k_eh[dst][src - m_e]
-                } else if src < m_e {
-                    k_he[dst - m_e][src]
-                } else {
-                    k_hh[dst - m_e][src - m_e]
-                }
+            .map(|dst| {
+                (0..m_tot)
+                    .map(|src| {
+                        if dst < m_e && src < m_e {
+                            k_ee[dst][src]
+                        } else if dst < m_e {
+                            k_eh[dst][src - m_e]
+                        } else if src < m_e {
+                            k_he[dst - m_e][src]
+                        } else {
+                            k_hh[dst - m_e][src - m_e]
+                        }
+                    })
+                .collect()
             })
-            .collect()
-    })
-    .collect();
+        .collect();
         let mut wf_z = Vec::with_capacity(m_tot);
         let mut wb_z = Vec::with_capacity(m_tot);
         for n in 0..m_tot {
@@ -5995,15 +5968,15 @@ pub fn seek_fast(
     }
     for r in 0..m_e {
         for j in 0..m_h {
-            k_eh[r][j] = rng.next_normal() * 0.40;
+            k_eh[r][j] = rng.next_normal() * 0.15;
         }
     }
     for i in 0..m_h {
         for c in 0..m_e {
-            k_he[i][c] = rng.next_normal() * 0.40;
+            k_he[i][c] = rng.next_normal() * 0.15;
         }
         for j in 0..m_h {
-            k_hh[i][j] = rng.next_normal() * 0.40;
+            k_hh[i][j] = rng.next_normal() * 0.15;
         }
     }
     let mut u_edge = vec![vec![0.0; m_tot]; m_tot];
@@ -6064,10 +6037,6 @@ pub fn seek_fast(
             }
             let mut seed_dist = vec![0.0; l];
             softmax_f64(&seed_logits, &mut seed_dist);
-            let max_s = seed_dist.iter().copied().fold(1e-12f64, f64::max);
-            for v in &mut seed_dist {
-                *v /= max_s;
-            }
             let mut base_v = vec![0.0; l];
             let mut base_sum = 1e-6;
             for pos in 0..l {
@@ -6099,8 +6068,6 @@ pub fn seek_fast(
         let mut h_prev_mem = h_cur.clone();
         let mut x_in_prev_mem = vec![0.0; m_e];
         let mut has_prev_step = false;
-        let mut x_in_prev2_mem = vec![0.0; m_e];
-        let mut has_prev2_step = false;
         let mut miss_e = vec![0.0; m_e];
         let mut cont_e = vec![0.0; m_e];
         let mut sens_e = vec![0.0; m_e];
@@ -6127,7 +6094,6 @@ pub fn seek_fast(
             if !seq.adj_valid[pos] {
                 h_cur.fill(0.5);
                 has_prev_step = false;
-                has_prev2_step = false;
                 continue;
             }
             valid_count += 1;
@@ -6195,21 +6161,15 @@ pub fn seek_fast(
             }
             next_r_miss_pos[pos + 1] = pos_err;
             if has_prev_step {
-                let err_mag: f64 = err_e.iter().map(|v| v.abs()).sum();
                 for i in 0..m_h {
                     let mut back = 0.0;
                     for dst in 0..m_e {
                         back += k_eh[dst][i] * err_e[dst];
                     }
-                    let err_h_back = back * h_cur[i] * (1.0 - h_cur[i]);
-                    let temp_scaled = 0.25 * err_mag * (2.0 * h_cur[i] - 1.0);
-                    let err_h_i = err_h_back + temp_scaled;
+                    let err_h_i = back * h_cur[i] * (1.0 - h_cur[i]);
                     corr_bh[i] += err_h_i;
                     for src in 0..m_e {
                         corr_he[i][src] += err_h_i * x_in_prev_mem[src];
-                        if has_prev2_step {
-                            corr_he[i][src] += 0.5 * temp_scaled * x_in_prev2_mem[src];
-                        }
                     }
                     for j in 0..m_h {
                         corr_hh[i][j] += err_h_i * h_prev_mem[j];
@@ -6234,10 +6194,6 @@ pub fn seek_fast(
                 h_next[i] = hn;
             }
             h_prev_mem.copy_from_slice(&h_cur);
-            if has_prev_step {
-                x_in_prev2_mem.copy_from_slice(&x_in_prev_mem);
-                has_prev2_step = true;
-            }
             x_in_prev_mem.copy_from_slice(&x_in);
             h_cur = h_next;
             has_prev_step = true;
@@ -6328,22 +6284,22 @@ pub fn seek_fast(
         rho_all.extend(rho_e.iter().cloned());
         rho_all.extend(rho_h.iter().cloned());
         let k_all: Vec<Vec<f64>> = (0..m_tot)
-    .map(|dst| {
-        (0..m_tot)
-            .map(|src| {
-                if dst < m_e && src < m_e {
-                    k_ee[dst][src]
-                } else if dst < m_e {
-                    k_eh[dst][src - m_e]
-                } else if src < m_e {
-                    k_he[dst - m_e][src]
-                } else {
-                    k_hh[dst - m_e][src - m_e]
-                }
+            .map(|dst| {
+                (0..m_tot)
+                    .map(|src| {
+                        if dst < m_e && src < m_e {
+                            k_ee[dst][src]
+                        } else if dst < m_e {
+                            k_eh[dst][src - m_e]
+                        } else if src < m_e {
+                            k_he[dst - m_e][src]
+                        } else {
+                            k_hh[dst - m_e][src - m_e]
+                        }
+                    })
+                .collect()
             })
-            .collect()
-    })
-    .collect();
+        .collect();
         let mut wf_z = Vec::with_capacity(m_tot);
         let mut wb_z = Vec::with_capacity(m_tot);
         for n in 0..m_tot {
@@ -6762,38 +6718,12 @@ pub fn segment_from_anchors(
         let mut best_sc = dp[pos + 1];
         let mut best_m = base_class[pos];
         let mut best_len = 1usize;
-        let mut span_valid_hits = vec![0usize; m_e];
-        for m in c_bytes..m_e {
-            let lm = unit_lens[m];
-            if lm < 2 || lm >= l || span_purity[m] < SPAN_MIN_PURITY {
-                continue;
-            }
-            for pos in 0..=(l - lm) {
-                let end_pos = pos + lm - 1;
-                if p_end[m][end_pos] < SPAN_MIN_ANCHOR {
-                    continue;
-                }
-                let mut ok = true;
-                for p in pos..end_pos {
-                    if !byte_adj_valid[p] {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    span_valid_hits[m] += 1;
-                }
-            }
-        }
         for m in c_bytes..m_e {
             let lm = unit_lens[m];
             if lm < 2 || lm >= l || pos + lm > l {
                 continue;
             }
             if span_purity[m] < SPAN_MIN_PURITY {
-                continue;
-            }
-            if span_valid_hits[m] < 2 {
                 continue;
             }
             let end_pos = pos + lm - 1;
@@ -6921,7 +6851,6 @@ pub struct HardSoftSeq {
     pub byte_denom_bits: f64,
     pub c: usize,
 }
-#[allow(dead_code)]
 pub fn compute_soft_bigram(rows: &[Vec<f64>], adj_valid: &[bool], c: usize) -> (Vec<Vec<f64>>, f64) {
     let mut cnt = vec![vec![0.0; c]; c];
     let mut row_sum = vec![0.0; c];
@@ -7007,11 +6936,12 @@ impl SoftSeq {
             .iter()
             .map(|r| r.iter().map(|&v| tape.val(v)).collect())
             .collect();
+        let (p_bi, _) = compute_soft_bigram(&raw_rows, &adj_valid, c);
         Self {
             rows,
             raw_rows,
             adj_valid,
-            p_bi: seq_e.p_bi.clone(),
+            p_bi,
             byte_denom_bits: seq_e.byte_denom_bits,
             c,
         }
@@ -7093,10 +7023,11 @@ impl HardSoftSeq {
         if ly > 0 && le > 0 {
             adj_valid[ly - 1] = false;
         }
+        let (p_bi, _) = compute_soft_bigram(&rows, &adj_valid, c);
         Self {
             rows,
             adj_valid,
-            p_bi: seq_e.p_bi.clone(),
+            p_bi,
             byte_denom_bits: seq_e.byte_denom_bits,
             c,
         }
@@ -7157,9 +7088,6 @@ pub struct TrainConfig {
     pub weight_decay: f64,
     pub max_grad_norm: f64,
     pub lambda_proj: f64,
-    pub proj_gate: f64,
-    pub proj_ramp: f64,
-    pub phi_ema_alpha: f64,
     pub eval_every: usize,
     pub seed: u64,
     pub out_path: PathBuf,
@@ -7173,96 +7101,13 @@ impl Default for TrainConfig {
             lr: 3e-3,
             weight_decay: 1e-4,
             max_grad_norm: 2.0,
-            lambda_proj: 0.5,
-            proj_gate: 0.02,
-            proj_ramp: 0.10,
-            phi_ema_alpha: 0.05,
+            lambda_proj: 0.5, 
             eval_every: 25,
             seed: 0x5EED_0001_CAFE_BABE,
             out_path: PathBuf::from("out/sharp.phis"),
             model_cfg: ModelConfig::default(),
         }
     }
-}
-#[inline]
-fn lambda_schedule(tcfg: &TrainConfig, phi_ema: f64) -> f64 {
-    if tcfg.lambda_proj <= 0.0 {
-        return 0.0;
-    }
-    let x = (phi_ema - tcfg.proj_gate) / tcfg.proj_ramp.max(1e-9);
-    tcfg.lambda_proj * x.clamp(0.0, 1.0)
-}
-#[derive(Clone, Copy, Debug)]
-pub struct PosthocEval {
-    pub mean_phi: f64,
-    pub mean_proj: f64,
-}
-impl PosthocEval {
-    #[inline]
-    pub fn score(&self, lambda: f64) -> f64 {
-        if lambda == 0.0 {
-            self.mean_phi
-        } else {
-            self.mean_phi + lambda * self.mean_proj
-        }
-    }
-}
-#[derive(Clone, Copy, Default)]
-struct FamAcc {
-    n: usize,
-    phi: f64,
-    g: f64,
-    eta: f64,
-    spans: f64,
-}
-fn fam_add(
-    acc: &mut Vec<(&'static str, FamAcc)>,
-    fam: &'static str,
-    phi: f64,
-    g: f64,
-    eta: f64,
-    spans: usize,
-) {
-    let idx = match acc.iter().position(|e| e.0 == fam) {
-        Some(i) => i,
-        None => {
-            acc.push((fam, FamAcc::default()));
-            acc.len() - 1
-        }
-    };
-    let a = &mut acc[idx].1;
-    a.n += 1;
-    a.phi += phi;
-    a.g += g;
-    a.eta += eta;
-    a.spans += spans as f64;
-}
-fn fam_flush(acc: &mut Vec<(&'static str, FamAcc)>, from_step: usize, to_step: usize) {
-    if acc.is_empty() {
-        return;
-    }
-    acc.sort_by_key(|e| e.0);
-    println!(
-        "  [par famille, entraînement, étapes {}..{}] (moyennes sur n épisodes)",
-        from_step, to_step
-    );
-    println!(
-        "    {:<22} {:>4} | {:>8} {:>8} {:>6} | {:>6}",
-        "famille", "n", "phi#", "G_abd", "eta", "spans"
-    );
-    for (fam, a) in acc.iter() {
-        let n = a.n.max(1) as f64;
-        println!(
-            "    {:<22} {:>4} | {:>+8.4} {:>+8.3} {:>6.3} | {:>6.2}",
-            fam,
-            a.n,
-            a.phi / n,
-            a.g / n,
-            a.eta / n,
-            a.spans / n
-        );
-    }
-    acc.clear();
 }
 fn format_bytes_preview(bytes: &[u8]) -> String {
     let mut s = String::new();
@@ -7278,11 +7123,10 @@ fn format_bytes_preview(bytes: &[u8]) -> String {
     }
     s
 }
-pub fn run_posthoc_eval(params: &Params, lambda_eff: f64, eval_seed: u64) -> PosthocEval {
+pub fn run_posthoc_eval(params: &Params, lambda_proj: f64, eval_seed: u64) -> f64 {
     let suite = canonical_eval_suite();
     let cfg = params.cfg;
-    let mut sum_phi = 0.0;
-    let mut sum_proj = 0.0;
+    let mut sum_j = 0.0;
     println!("  -----------------------------------------------------------------------------------------------------------------");
     println!(
         "  {:<16} | {:>3} {:>3} {:>2} | {:>7} | {:>6} {:>6} {:>6} {:>6} | {:>6} {:>5} | {:>7} {:>3} | {}",
@@ -7305,8 +7149,8 @@ pub fn run_posthoc_eval(params: &Params, lambda_eff: f64, eval_seed: u64) -> Pos
             m_h,
             eval_seed ^ ((idx as u64 + 101).wrapping_mul(0x517C_C1B7)),
         );
-        sum_phi += rep.phi_sharp;
-        sum_proj += proj.p_proj;
+        let j = rep.phi_sharp + lambda_proj * proj.p_proj;
+        sum_j += j;
         println!(
             "  {:<16} | {:>3} {:>3} {:>2} | {:>7.4} | {:>6.3} {:>6.3} {:>6.3} {:>6.3} | {:>6.3} {:>5} | {:>+7.4} {:>3} | \"{}\"",
             ep.hidden.family,
@@ -7325,37 +7169,23 @@ pub fn run_posthoc_eval(params: &Params, lambda_eff: f64, eval_seed: u64) -> Pos
             format_bytes_preview(&proj.y_bytes)
         );
     }
-    let n = suite.len().max(1) as f64;
-    let ev = PosthocEval {
-        mean_phi: sum_phi / n,
-        mean_proj: sum_proj / n,
-    };
+    let mean_j = sum_j / suite.len().max(1) as f64;
     println!("  -----------------------------------------------------------------------------------------------------------------");
-    println!(
-        "  => phi# moyen = {:+.4} | P_proj moyen = {:+.4} | J@λ={:.3} = {:+.4}",
-        ev.mean_phi,
-        ev.mean_proj,
-        lambda_eff,
-        ev.score(lambda_eff)
-    );
-    ev
+    println!("  => Moyenne post-hoc J = {:.4}", mean_j);
+    mean_j
 }
 pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
     let mut rng = Rng64::new(tcfg.seed);
     let mut params = Params::init_random(tcfg.model_cfg, &mut rng);
     let mut opt = AdamW::new(params.data.len(), tcfg.lr, tcfg.weight_decay);
-    let eval_seed = tcfg.seed ^ 0xDEAD_BEEF;
     println!("===================================================================================================================");
     println!(
-        "PHISHARP TRAIN (Rust pur CPU) | params={} | steps={} | batch={} | lr={} | lambda_proj max={} (rampe sur phi#: gate={}, largeur={}, ema={})",
+        "PHISHARP TRAIN (Rust pur CPU) | params={} | steps={} | batch={} | lr={} | lambda_proj={} (étape 0)",
         params.data.len(),
         tcfg.steps,
         tcfg.batch_size,
         tcfg.lr,
-        tcfg.lambda_proj,
-        tcfg.proj_gate,
-        tcfg.proj_ramp,
-        tcfg.phi_ema_alpha
+        tcfg.lambda_proj
     );
     println!(
         "Config: d_z={} | t_seek={} | dep_depth={} | max_win_mh={} | max_win_me={} | max_span_slots={} | out={}",
@@ -7369,19 +7199,13 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
     );
     println!("===================================================================================================================");
     println!("\n[Évaluation initiale — étape 0]");
-    let mut best = run_posthoc_eval(&params, 0.0, eval_seed);
+    let mut best_eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.seed ^ 0xDEAD_BEEF);
     params.save(&tcfg.out_path)?;
     println!("  [save] Modèle initial sauvegardé -> {}", tcfg.out_path.display());
     let t_start = Instant::now();
     let mut ep_counter = 0usize;
-    let mut lambda_eff = 0.0f64;
-    let mut phi_ema: Option<f64> = None;
-    let mut fam_acc: Vec<(&'static str, FamAcc)> = Vec::new();
-    let mut win_start = 1usize;
     for step in 1..=tcfg.steps {
         let step_t0 = Instant::now();
-        let lambda_step = lambda_eff;
-        let use_proj = lambda_step > 0.0;
         let mut grad_acc = vec![0.0f64; params.data.len()];
         let mut sum_j = 0.0;
         let mut sum_phi = 0.0;
@@ -7416,23 +7240,19 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
             );
             let (phi_var, _weak_var, rep_e) =
                 eval_phi_sharp_differentiable(&mut tape, &cause_e, &params.cfg, 0);
-            let (j_var, p_proj_val, y_len) = if use_proj {
-                let (p_proj_var, rep_proj) = eval_projection_differentiable(
-                    &mut tape,
-                    &params,
-                    &p_vars,
-                    &cause_e,
-                    &rep_e,
-                    &ep.seq,
-                    m_span,
-                    m_h,
-                    reread_seed,
-                );
-                let scaled_proj = tape.scale(p_proj_var, lambda_step);
-                (tape.add(phi_var, scaled_proj), rep_proj.p_proj, rep_proj.y_len)
-            } else {
-                (phi_var, 0.0, 0usize)
-            };
+            let (p_proj_var, rep_proj) = eval_projection_differentiable(
+                &mut tape,
+                &params,
+                &p_vars,
+                &cause_e,
+                &rep_e,
+                &ep.seq,
+                m_span,
+                m_h,
+                reread_seed,
+            );
+            let scaled_proj = tape.scale(p_proj_var, tcfg.lambda_proj);
+            let j_var = tape.add(phi_var, scaled_proj);
             let j_val = tape.val(j_var);
             let tape_grads = tape.backward(j_var);
             let g = p_vars.extract_grads(&tape_grads);
@@ -7443,24 +7263,14 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
                 valid_in_batch += 1;
                 sum_j += j_val;
                 sum_phi += rep_e.phi_sharp;
-                if use_proj {
-                    sum_proj += p_proj_val;
-                }
+                sum_proj += rep_proj.p_proj;
                 sum_g += rep_e.g_abd_avg;
                 sum_eta += rep_e.eta_max_avg;
                 sum_spans += cause_e.unit_seq.num_multi_byte_used;
                 sum_wins += rep_e.num_windows;
                 last_fam = ep.hidden.family;
                 last_mh = m_h;
-                last_ylen = y_len;
-                fam_add(
-                    &mut fam_acc,
-                    ep.hidden.family,
-                    rep_e.phi_sharp,
-                    rep_e.g_abd_avg,
-                    rep_e.eta_max_avg,
-                    cause_e.unit_seq.num_multi_byte_used,
-                );
+                last_ylen = rep_proj.y_len;
             }
         }
         if valid_in_batch == 0 {
@@ -7472,33 +7282,10 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
             *v *= inv_b;
         }
         let gnorm = opt.step_ascent(&mut params.data, &grad_acc, tcfg.max_grad_norm);
-        let batch_phi = sum_phi * inv_b;
-        if batch_phi.is_finite() {
-            let b = batch_phi.clamp(-0.25, 1.0);
-            phi_ema = Some(match phi_ema {
-                None => b,
-                Some(e) => e + tcfg.phi_ema_alpha * (b - e),
-            });
-        }
-        let ema = phi_ema.unwrap_or(f64::NAN);
-        if let Some(e) = phi_ema {
-            lambda_eff = lambda_eff.max(lambda_schedule(tcfg, e));
-        }
-        if lambda_step == 0.0 && lambda_eff > 0.0 {
-            println!(
-                "  [λ_proj] activé à l'étape {} (phi# EMA={:+.4}, λ={:.3})",
-                step, ema, lambda_eff
-            );
-        }
         let step_ms = step_t0.elapsed().as_millis();
         if step == 1 || step % 5 == 0 || step == tcfg.steps {
-            let p_str = if use_proj {
-                format!("{:>+7.4}", sum_proj * inv_b)
-            } else {
-                "    off".to_string()
-            };
             println!(
-                "step {:>4}/{:<4} | last={:<18} Mh={} W={} | J={:>+7.4} | phi#={:>+7.4} | P_proj={} | λ={:.3} ema={:>+6.3} | G={:>+6.3} eta={:.3} sp={} |Y|={:>2} | |g|={:.3} | {}ms",
+                "step {:>4}/{:<4} | {:<20} Mh={} W={} | J={:>+7.4} | phi#={:>+7.4} | P_proj={:>+7.4} | G={:>+6.3} eta={:.3} sp={} |Y|={:>2} | |g|={:.3} | {}ms",
                 step,
                 tcfg.steps,
                 last_fam,
@@ -7506,9 +7293,7 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
                 sum_wins / valid_in_batch,
                 sum_j * inv_b,
                 sum_phi * inv_b,
-                p_str,
-                lambda_step,
-                ema,
+                sum_proj * inv_b,
                 sum_g * inv_b,
                 sum_eta * inv_b,
                 sum_spans / valid_in_batch,
@@ -7519,21 +7304,17 @@ pub fn run_training(tcfg: &TrainConfig) -> std::io::Result<Params> {
         }
         if step % tcfg.eval_every == 0 || step == tcfg.steps {
             println!(
-                "\n[Évaluation post-hoc — étape {} | λ_proj={:.3} | temps cumulé {:.1}s]",
+                "\n[Évaluation post-hoc — étape {} | temps cumulé {:.1}s]",
                 step,
-                lambda_eff,
                 t_start.elapsed().as_secs_f64()
             );
-            fam_flush(&mut fam_acc, win_start, step);
-            win_start = step + 1;
-            let ev = run_posthoc_eval(&params, lambda_eff, eval_seed);
-            if ev.score(lambda_eff) >= best.score(lambda_eff) {
-                best = ev;
+            let eval_j = run_posthoc_eval(&params, tcfg.lambda_proj, tcfg.seed ^ 0xDEAD_BEEF);
+            if eval_j >= best_eval_j {
+                best_eval_j = eval_j;
                 params.save(&tcfg.out_path)?;
                 println!(
-                    "  [save] Nouveau meilleur modèle (J@λ={:.3} = {:+.4}) -> {}",
-                    lambda_eff,
-                    best.score(lambda_eff),
+                    "  [save] Nouveau meilleur modèle (J={:.4}) -> {}",
+                    best_eval_j,
                     tcfg.out_path.display()
                 );
             }
