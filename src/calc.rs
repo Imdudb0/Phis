@@ -1,0 +1,95 @@
+//! Contexte de calcul générique : le même code IIT tourne en f64 (recherche exacte)
+//! et sur Tape (rejeu Danskin de la branche gagnante). Aucune duplication de formule.
+
+use crate::autodiff::{Tape, Var};
+
+pub trait Calc {
+    type V: Copy;
+
+    fn cst(&mut self, x: f64) -> Self::V;
+    fn val(&self, v: Self::V) -> f64;
+
+    fn add(&mut self, a: Self::V, b: Self::V) -> Self::V;
+    fn sub(&mut self, a: Self::V, b: Self::V) -> Self::V;
+    fn mul(&mut self, a: Self::V, b: Self::V) -> Self::V;
+    fn div(&mut self, a: Self::V, b: Self::V) -> Self::V;
+    fn scale(&mut self, a: Self::V, s: f64) -> Self::V;
+    fn addc(&mut self, a: Self::V, c: f64) -> Self::V;
+    fn neg(&mut self, a: Self::V) -> Self::V;
+
+    fn sigmoid(&mut self, a: Self::V) -> Self::V;
+    fn log2s(&mut self, a: Self::V) -> Self::V;
+    fn relu(&mut self, a: Self::V) -> Self::V;
+
+    fn sum(&mut self, xs: &[Self::V]) -> Self::V {
+        if xs.is_empty() {
+            return self.cst(0.0);
+        }
+        let mut acc = xs[0];
+        for &x in &xs[1..] {
+            acc = self.add(acc, x);
+        }
+        acc
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+pub struct F64;
+
+#[inline]
+fn sig(x: f64) -> f64 {
+    if x >= 0.0 {
+        1.0 / (1.0 + (-x).exp())
+    } else {
+        let z = x.exp();
+        z / (1.0 + z)
+    }
+}
+
+impl Calc for F64 {
+    type V = f64;
+
+    #[inline] fn cst(&mut self, x: f64) -> f64 { x }
+    #[inline] fn val(&self, v: f64) -> f64 { v }
+    #[inline] fn add(&mut self, a: f64, b: f64) -> f64 { a + b }
+    #[inline] fn sub(&mut self, a: f64, b: f64) -> f64 { a - b }
+    #[inline] fn mul(&mut self, a: f64, b: f64) -> f64 { a * b }
+    #[inline] fn div(&mut self, a: f64, b: f64) -> f64 {
+        a / if b.abs() < 1e-30 { if b >= 0.0 { 1e-30 } else { -1e-30 } } else { b }
+    }
+    #[inline] fn scale(&mut self, a: f64, s: f64) -> f64 { a * s }
+    #[inline] fn addc(&mut self, a: f64, c: f64) -> f64 { a + c }
+    #[inline] fn neg(&mut self, a: f64) -> f64 { -a }
+    #[inline] fn sigmoid(&mut self, a: f64) -> f64 { sig(a) }
+    #[inline] fn log2s(&mut self, a: f64) -> f64 { a.max(1e-30).log2() }
+    #[inline] fn relu(&mut self, a: f64) -> f64 { if a > 0.0 { a } else { 0.0 } }
+}
+
+// ---------------------------------------------------------------------------
+
+pub struct OnTape<'a> {
+    pub tape: &'a mut Tape,
+}
+
+impl<'a> OnTape<'a> {
+    #[inline]
+    pub fn new(tape: &'a mut Tape) -> Self { Self { tape } }
+}
+
+impl<'a> Calc for OnTape<'a> {
+    type V = Var;
+
+    #[inline] fn cst(&mut self, x: f64) -> Var { self.tape.constant(x) }
+    #[inline] fn val(&self, v: Var) -> f64 { self.tape.val(v) }
+    #[inline] fn add(&mut self, a: Var, b: Var) -> Var { self.tape.add(a, b) }
+    #[inline] fn sub(&mut self, a: Var, b: Var) -> Var { self.tape.sub(a, b) }
+    #[inline] fn mul(&mut self, a: Var, b: Var) -> Var { self.tape.mul(a, b) }
+    #[inline] fn div(&mut self, a: Var, b: Var) -> Var { self.tape.div(a, b) }
+    #[inline] fn scale(&mut self, a: Var, s: f64) -> Var { self.tape.scale(a, s) }
+    #[inline] fn addc(&mut self, a: Var, c: f64) -> Var { self.tape.add_const(a, c) }
+    #[inline] fn neg(&mut self, a: Var) -> Var { self.tape.neg(a) }
+    #[inline] fn sigmoid(&mut self, a: Var) -> Var { self.tape.sigmoid(a) }
+    #[inline] fn log2s(&mut self, a: Var) -> Var { self.tape.log2_safe(a) }
+    #[inline] fn relu(&mut self, a: Var) -> Var { self.tape.relu(a) }
+}
