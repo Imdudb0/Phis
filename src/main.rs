@@ -23,6 +23,7 @@ use projection::{eval_projection, unit_profiles, unfold, ProjConfig};
 use seeker::{seek, SeekConfig, SeekParams};
 use train::{run_training, TrainConfig};
 use veracity::{Cause, Eff};
+use iit::test_cut_exactness;
 
 fn usage() {
     eprintln!("Phisharp v3 — compréhension par abduction (Rust pur, CPU)");
@@ -296,6 +297,8 @@ fn tests() -> Result<(), String> {
         if back.v != params.v { return Err("T6 : cycle save/load non identique".into()); }
         println!("  [PASS] T6 : {} paramètres, bit à bit.", params.v.len());
     }
+
+    test_cut_exactness();
 
     println!("==========================================================================");
     println!("TOUS LES TESTS PASSENT (6/6)");
