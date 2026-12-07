@@ -658,7 +658,6 @@ fn pic_get<C: Calc>(
     cells
 }
 
-/// Phi^(2,2)(s; S). Recherche exacte si `trace = None`, rejeu Danskin sinon.
 pub fn phi22<C: Calc>(
     ctx: &mut C,
     p1: &P1<C::V>,
@@ -672,8 +671,6 @@ pub fn phi22<C: Calc>(
     for (k, nodes) in sets.iter().enumerate() { idx_of[mask_of(nodes)] = k; }
     let mut cache = Caches::<C::V>::new();
     let zero = ctx.cst(0.0);
-    let one = ctx.cst(1.0);
-
     let mut total = zero;
     let mut traces: Vec<MechTrace> = Vec::with_capacity(nset - 1);
 
@@ -685,9 +682,10 @@ pub fn phi22<C: Calc>(
         let nm = mnodes.len();
         let mass = local_state(s, mnodes);
 
-        // ---- côté effet : max sur purviews, min sur partitions ----
-        let (mut best_e, mut be_pur, mut be_z, mut be_part) = (f64::NEG_INFINITY, 0usize, 0usize, 0usize);
+        // ---------------- EFFET : max sur purviews du min sur partitions ----------------
+        let mut best_e = f64::NEG_INFINITY;   // MAX : -inf est correct ici
         let mut be_val = zero;
+        let (mut be_pur, mut be_z, mut be_part) = (0usize, 0usize, 0usize);
         let pur_range_e: Vec<usize> = match trace {
             Some(t) => vec![t[mi - 1].pur_e],
             None => (1..nset).collect(),
@@ -698,7 +696,6 @@ pub fn phi22<C: Calc>(
             let nc = 1usize << nz;
             let intact = pie_get(ctx, p1, &sets, mi, mass, zi, &mut cache);
             let unc = pie_get(ctx, p1, &sets, 0, 0, zi, &mut cache);
-            // état effet maximal du mécanisme
             let zstar = match trace {
                 Some(t) if t[mi - 1].pur_e == zi => t[mi - 1].ze_star,
                 _ => {
@@ -718,6 +715,10 @@ pub fn phi22<C: Calc>(
                 Some(t) if t[mi - 1].pur_e == zi => vec![t[mi - 1].part_e],
                 _ => (0..parts.len()).collect(),
             };
+            // MIP : MIN sur les partitions, à purview fixé
+            let mut mip_val = f64::INFINITY;
+            let mut mip_var = zero;
+            let mut mip_pi = 0usize;
             for pi in part_range {
                 let (m1, z1, m2, z2, cap) = parts[pi];
                 let mn1: Vec<usize> = (0..nm).filter(|&k| bit(m1, k) == 1).collect();
@@ -745,13 +746,19 @@ pub fn phi22<C: Calc>(
                 let id = ctx.mul(intact[zstar], pos);
                 let nv = ctx.scale(id, 1.0 / cap);
                 let v = ctx.val(nv);
-                if v < best_e { best_e = v; be_val = nv; be_pur = zi; be_z = zstar; be_part = pi; }
+                if v < mip_val { mip_val = v; mip_var = nv; mip_pi = pi; }
+            }
+            // cœur du mécanisme : MAX sur les purviews
+            if mip_val > best_e {
+                best_e = mip_val; be_val = mip_var;
+                be_pur = zi; be_z = zstar; be_part = mip_pi;
             }
         }
 
-        // ---- côté cause ----
-        let (mut best_c, mut bc_pur, mut bc_z, mut bc_part) = (f64::NEG_INFINITY, 0usize, 0usize, 0usize);
+        // ---------------- CAUSE : même structure ----------------
+        let mut best_c = f64::NEG_INFINITY;
         let mut bc_val = zero;
+        let (mut bc_pur, mut bc_z, mut bc_part) = (0usize, 0usize, 0usize);
         let pur_range_c: Vec<usize> = match trace {
             Some(t) => vec![t[mi - 1].pur_c],
             None => (1..nset).collect(),
@@ -781,6 +788,9 @@ pub fn phi22<C: Calc>(
                 Some(t) if t[mi - 1].pur_c == zi => vec![t[mi - 1].part_c],
                 _ => (0..parts.len()).collect(),
             };
+            let mut mip_val = f64::INFINITY;
+            let mut mip_var = zero;
+            let mut mip_pi = 0usize;
             for pi in part_range {
                 let (m1, z1, m2, z2, cap) = parts[pi];
                 let mn1: Vec<usize> = (0..nm).filter(|&k| bit(m1, k) == 1).collect();
@@ -808,7 +818,11 @@ pub fn phi22<C: Calc>(
                 let id = ctx.mul(intact[zstar], pos);
                 let nv = ctx.scale(id, 1.0 / cap);
                 let v = ctx.val(nv);
-                if v < best_c { best_c = v; bc_val = nv; bc_pur = zi; bc_z = zstar; bc_part = pi; }
+                if v < mip_val { mip_val = v; mip_var = nv; mip_pi = pi; }
+            }
+            if mip_val > best_c {
+                best_c = mip_val; bc_val = mip_var;
+                bc_pur = zi; bc_z = zstar; bc_part = mip_pi;
             }
         }
 
@@ -826,7 +840,6 @@ pub fn phi22<C: Calc>(
             });
         }
     }
-    let _ = one;
     (total, traces)
 }
 
