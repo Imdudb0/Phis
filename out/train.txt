@@ -6,6 +6,32 @@
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
+[1m[33mwarning[0m[1m: unused variable: `ctx`[0m
+   [1m[94m--> [0msrc/iit.rs:233:5
+    [1m[94m|[0m
+[1m[94m233[0m [1m[94m|[0m     ctx: &mut C,
+    [1m[94m|[0m     [1m[33m^^^[0m [1m[33mhelp: if this is intentional, prefix it with an underscore: `_ctx`[0m
+
+[1m[33mwarning[0m[1m: value assigned to `za` is never read[0m
+   [1m[94m--> [0msrc/iit.rs:281:22
+    [1m[94m|[0m
+[1m[94m281[0m [1m[94m|[0m         let mut za = one;
+    [1m[94m|[0m                      [1m[33m^^^[0m [1m[33mthis value is reassigned later and never used[0m
+[1m[94m...[0m
+[1m[94m293[0m [1m[94m|[0m             za = acc;
+    [1m[94m|[0m             [1m[94m--------[0m [1m[94m`za` is overwritten here before the previous value is read[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: value assigned to `zb` is never read[0m
+   [1m[94m--> [0msrc/iit.rs:295:22
+    [1m[94m|[0m
+[1m[94m295[0m [1m[94m|[0m         let mut zb = one;
+    [1m[94m|[0m                      [1m[33m^^^[0m [1m[33mthis value is reassigned later and never used[0m
+[1m[94m...[0m
+[1m[94m307[0m [1m[94m|[0m             zb = acc;
+    [1m[94m|[0m             [1m[94m--------[0m [1m[94m`zb` is overwritten here before the previous value is read[0m
+
 [1m[33mwarning[0m[1m: field `1` is never read[0m
   [1m[94m--> [0msrc/autodiff.rs:16:21
    [1m[94m|[0m
@@ -187,7 +213,242 @@
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `SpanUnitSeq` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 14 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
+[1m[33mwarning[0m[1m: constant `MAX_N` is never used[0m
+  [1m[94m--> [0msrc/iit.rs:29:11
+   [1m[94m|[0m
+[1m[94m29[0m [1m[94m|[0m pub const MAX_N: usize = 10;
+   [1m[94m|[0m           [1m[33m^^^^^[0m
+
+[1m[33mwarning[0m[1m: constant `EPS` is never used[0m
+  [1m[94m--> [0msrc/iit.rs:30:7
+   [1m[94m|[0m
+[1m[94m30[0m [1m[94m|[0m const EPS: f64 = 1e-15;
+   [1m[94m|[0m       [1m[33m^^^[0m
+
+[1m[33mwarning[0m[1m: function `bit` is never used[0m
+  [1m[94m--> [0msrc/iit.rs:37:8
+   [1m[94m|[0m
+[1m[94m37[0m [1m[94m|[0m pub fn bit(s: usize, i: usize) -> usize { (s >> i) & 1 }
+   [1m[94m|[0m        [1m[33m^^^[0m
+
+[1m[33mwarning[0m[1m: function `bits_of` is never used[0m
+  [1m[94m--> [0msrc/iit.rs:40:4
+   [1m[94m|[0m
+[1m[94m40[0m [1m[94m|[0m fn bits_of(mask: usize, n: usize) -> Vec<usize> {
+   [1m[94m|[0m    [1m[33m^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `compress` is never used[0m
+  [1m[94m--> [0msrc/iit.rs:45:4
+   [1m[94m|[0m
+[1m[94m45[0m [1m[94m|[0m fn compress(s: usize, bits: &[usize]) -> usize {
+   [1m[94m|[0m    [1m[33m^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `expand` is never used[0m
+  [1m[94m--> [0msrc/iit.rs:54:4
+   [1m[94m|[0m
+[1m[94m54[0m [1m[94m|[0m fn expand(x: usize, bits: &[usize]) -> usize {
+   [1m[94m|[0m    [1m[33m^^^^^^[0m
+
+[1m[33mwarning[0m[1m: struct `BinSys` is never constructed[0m
+  [1m[94m--> [0msrc/iit.rs:68:12
+   [1m[94m|[0m
+[1m[94m68[0m [1m[94m|[0m pub struct BinSys<V> {
+   [1m[94m|[0m            [1m[33m^^^^^^[0m
+
+[1m[33mwarning[0m[1m: struct `P1` is never constructed[0m
+  [1m[94m--> [0msrc/iit.rs:76:12
+   [1m[94m|[0m
+[1m[94m76[0m [1m[94m|[0m pub struct P1<V> {
+   [1m[94m|[0m            [1m[33m^^[0m
+
+[1m[33mwarning[0m[1m: function `build_p1` is never used[0m
+  [1m[94m--> [0msrc/iit.rs:82:8
+   [1m[94m|[0m
+[1m[94m82[0m [1m[94m|[0m pub fn build_p1<C: Calc>(ctx: &mut C, sys: &BinSys<C::V>) -> P1<C::V> {
+   [1m[94m|[0m        [1m[33m^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `state_prob` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:115:4
+    [1m[94m|[0m
+[1m[94m115[0m [1m[94m|[0m fn state_prob<C: Calc>(ctx: &mut C, p1: &P1<C::V>, s: usize, sp: usize) -> C::V {
+    [1m[94m|[0m    [1m[33m^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `pe_unconstrained` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:127:4
+    [1m[94m|[0m
+[1m[94m127[0m [1m[94m|[0m fn pe_unconstrained<C: Calc>(ctx: &mut C, p1: &P1<C::V>) -> Vec<C::V> {
+    [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: struct `CutTables` is never constructed[0m
+   [1m[94m--> [0msrc/iit.rs:169:8
+    [1m[94m|[0m
+[1m[94m169[0m [1m[94m|[0m struct CutTables<V> {
+    [1m[94m|[0m        [1m[33m^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `build_cut_tables` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:176:4
+    [1m[94m|[0m
+[1m[94m176[0m [1m[94m|[0m fn build_cut_tables<C: Calc>(ctx: &mut C, p1: &P1<C::V>, a_mask: usize) -> CutTables<C::V> {
+    [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `cut_sides` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:227:4
+    [1m[94m|[0m
+[1m[94m227[0m [1m[94m|[0m fn cut_sides(cut_type: usize) -> (bool, bool) {
+    [1m[94m|[0m    [1m[33m^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `cut_probs_at` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:232:4
+    [1m[94m|[0m
+[1m[94m232[0m [1m[94m|[0m fn cut_probs_at<C: Calc>(
+    [1m[94m|[0m    [1m[33m^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `z_cut` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:261:4
+    [1m[94m|[0m
+[1m[94m261[0m [1m[94m|[0m fn z_cut<C: Calc>(
+    [1m[94m|[0m    [1m[33m^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `cut_capacity` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:359:4
+    [1m[94m|[0m
+[1m[94m359[0m [1m[94m|[0m fn cut_capacity(na: usize, nb: usize, cut_type: usize) -> f64 {
+    [1m[94m|[0m    [1m[33m^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: struct `SysTrace` is never constructed[0m
+   [1m[94m--> [0msrc/iit.rs:369:12
+    [1m[94m|[0m
+[1m[94m369[0m [1m[94m|[0m pub struct SysTrace {
+    [1m[94m|[0m            [1m[33m^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `phi_s` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:380:8
+    [1m[94m|[0m
+[1m[94m380[0m [1m[94m|[0m pub fn phi_s<C: Calc>(
+    [1m[94m|[0m        [1m[33m^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `subsets_le2` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:512:8
+    [1m[94m|[0m
+[1m[94m512[0m [1m[94m|[0m pub fn subsets_le2(n: usize) -> Vec<Vec<usize>> {
+    [1m[94m|[0m        [1m[33m^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `mask_of` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:519:4
+    [1m[94m|[0m
+[1m[94m519[0m [1m[94m|[0m fn mask_of(nodes: &[usize]) -> usize {
+    [1m[94m|[0m    [1m[33m^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `local_state` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:523:4
+    [1m[94m|[0m
+[1m[94m523[0m [1m[94m|[0m fn local_state(s: usize, nodes: &[usize]) -> usize {
+    [1m[94m|[0m    [1m[33m^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: struct `MechTrace` is never constructed[0m
+   [1m[94m--> [0msrc/iit.rs:530:12
+    [1m[94m|[0m
+[1m[94m530[0m [1m[94m|[0m pub struct MechTrace {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: associated function `dead` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:542:8
+    [1m[94m|[0m
+[1m[94m541[0m [1m[94m|[0m impl MechTrace {
+    [1m[94m|[0m [1m[94m--------------[0m [1m[94massociated function in this implementation[0m
+[1m[94m542[0m [1m[94m|[0m     fn dead() -> Self {
+    [1m[94m|[0m        [1m[33m^^^^[0m
+
+[1m[33mwarning[0m[1m: function `partitions` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:550:4
+    [1m[94m|[0m
+[1m[94m550[0m [1m[94m|[0m fn partitions(nm: usize, nz: usize) -> Vec<(usize, usize, usize, usize, f64)> {
+    [1m[94m|[0m    [1m[33m^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `sub_index` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:573:4
+    [1m[94m|[0m
+[1m[94m573[0m [1m[94m|[0m fn sub_index(z: usize, locals: &[usize]) -> usize {
+    [1m[94m|[0m    [1m[33m^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: struct `Caches` is never constructed[0m
+   [1m[94m--> [0msrc/iit.rs:579:8
+    [1m[94m|[0m
+[1m[94m579[0m [1m[94m|[0m struct Caches<V> {
+    [1m[94m|[0m        [1m[33m^^^^^^[0m
+
+[1m[33mwarning[0m[1m: associated function `new` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:587:8
+    [1m[94m|[0m
+[1m[94m586[0m [1m[94m|[0m impl<V: Copy> Caches<V> {
+    [1m[94m|[0m [1m[94m-----------------------[0m [1m[94massociated function in this implementation[0m
+[1m[94m587[0m [1m[94m|[0m     fn new() -> Self {
+    [1m[94m|[0m        [1m[33m^^^[0m
+
+[1m[33mwarning[0m[1m: function `qm_get` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:593:4
+    [1m[94m|[0m
+[1m[94m593[0m [1m[94m|[0m fn qm_get<C: Calc>(
+    [1m[94m|[0m    [1m[33m^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `pie_get` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:622:4
+    [1m[94m|[0m
+[1m[94m622[0m [1m[94m|[0m fn pie_get<C: Calc>(
+    [1m[94m|[0m    [1m[33m^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `mlik_get` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:646:4
+    [1m[94m|[0m
+[1m[94m646[0m [1m[94m|[0m fn mlik_get<C: Calc>(
+    [1m[94m|[0m    [1m[33m^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `pic_get` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:668:4
+    [1m[94m|[0m
+[1m[94m668[0m [1m[94m|[0m fn pic_get<C: Calc>(
+    [1m[94m|[0m    [1m[33m^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `phi22` is never used[0m
+   [1m[94m--> [0msrc/iit.rs:696:8
+    [1m[94m|[0m
+[1m[94m696[0m [1m[94m|[0m pub fn phi22<C: Calc>(
+    [1m[94m|[0m        [1m[33m^^^^^[0m
+
+[1m[33mwarning[0m[1m: trait `Calc` is never used[0m
+ [1m[94m--> [0msrc/calc.rs:6:11
+  [1m[94m|[0m
+[1m[94m6[0m [1m[94m|[0m pub trait Calc {
+  [1m[94m|[0m           [1m[33m^^^^[0m
+
+[1m[33mwarning[0m[1m: struct `F64` is never constructed[0m
+  [1m[94m--> [0msrc/calc.rs:38:12
+   [1m[94m|[0m
+[1m[94m38[0m [1m[94m|[0m pub struct F64;
+   [1m[94m|[0m            [1m[33m^^^[0m
+
+[1m[33mwarning[0m[1m: function `sig` is never used[0m
+  [1m[94m--> [0msrc/calc.rs:41:4
+   [1m[94m|[0m
+[1m[94m41[0m [1m[94m|[0m fn sig(x: f64) -> f64 {
+   [1m[94m|[0m    [1m[33m^^^[0m
+
+[1m[33mwarning[0m[1m: struct `OnTape` is never constructed[0m
+  [1m[94m--> [0msrc/calc.rs:71:12
+   [1m[94m|[0m
+[1m[94m71[0m [1m[94m|[0m pub struct OnTape<'a> {
+   [1m[94m|[0m            [1m[33m^^^^^^[0m
+
+[1m[33mwarning[0m[1m: associated function `new` is never used[0m
+  [1m[94m--> [0msrc/calc.rs:77:12
+   [1m[94m|[0m
+[1m[94m75[0m [1m[94m|[0m impl<'a> OnTape<'a> {
+   [1m[94m|[0m [1m[94m-------------------[0m [1m[94massociated function in this implementation[0m
+[1m[94m76[0m [1m[94m|[0m     #[inline]
+[1m[94m77[0m [1m[94m|[0m     pub fn new(tape: &'a mut Tape) -> Self { Self { tape } }
+   [1m[94m|[0m            [1m[33m^^^[0m
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 55 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 2 suggestions)
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp train --steps 600 --batch 2 --eval-every 150 --out out/sharp.phis`
 ===================================================================================================================
@@ -207,39 +468,39 @@ Config: d_z=8 | t_seek=6 | dep_depth=5 | max_win_mh=4 | max_win_me=8 | max_span_
   -----------------------------------------------------------------------------------------------------------------
   => Moyenne post-hoc J = -0.4133
   [save] Modèle initial sauvegardé -> out/sharp.phis
-step    1/600  | DelayedBridge        Mh=2 W=1 | J=-0.3063 | phi#=-0.1617 | P_proj=-0.2891 | G=-0.048 eta=0.304 sp=0 |Y|= 6 | |g|=0.334 | 89ms
-step    5/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3242 | phi#=-0.2193 | P_proj=-0.2098 | G=-0.050 eta=0.029 sp=0 |Y|=11 | |g|=0.381 | 93ms
-step   10/600  | DelayedBridge        Mh=3 W=1 | J=-0.2425 | phi#=-0.1712 | P_proj=-0.1427 | G=-0.032 eta=0.024 sp=0 |Y|=15 | |g|=0.252 | 71ms
-step   15/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3517 | phi#=-0.1519 | P_proj=-0.3995 | G=-0.041 eta=0.006 sp=0 |Y|=17 | |g|=0.253 | 485ms
-step   20/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5272 | phi#=-0.1545 | P_proj=-0.7455 | G=-0.033 eta=0.000 sp=0 |Y|=25 | |g|=0.364 | 102ms
-step   25/600  | DelayedBridge        Mh=2 W=1 | J=-0.6435 | phi#=-0.1828 | P_proj=-0.9215 | G=-0.038 eta=0.027 sp=0 |Y|=30 | |g|=0.506 | 92ms
-step   30/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2443 | phi#=-0.1166 | P_proj=-0.2552 | G=-0.027 eta=0.009 sp=0 |Y|=29 | |g|=0.303 | 500ms
-step   35/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4755 | phi#=-0.1079 | P_proj=-0.7352 | G=-0.015 eta=0.009 sp=0 |Y|=25 | |g|=0.286 | 88ms
-step   40/600  | DelayedBridge        Mh=2 W=1 | J=-0.1791 | phi#=-0.0492 | P_proj=-0.2598 | G=-0.007 eta=0.014 sp=0 |Y|=24 | |g|=0.164 | 79ms
-step   45/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3229 | phi#=-0.1187 | P_proj=-0.4085 | G=-0.020 eta=0.005 sp=0 |Y|=17 | |g|=0.214 | 538ms
-step   50/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2919 | phi#=-0.0599 | P_proj=-0.4640 | G=-0.010 eta=0.019 sp=0 |Y|=23 | |g|=0.554 | 105ms
-step   55/600  | DelayedBridge        Mh=3 W=1 | J=-0.5844 | phi#=-0.0967 | P_proj=-0.9755 | G=-0.009 eta=0.012 sp=0 |Y|=29 | |g|=0.293 | 172ms
-step   60/600  | SharedHomonymic      Mh=3 W=1 | J=-0.3054 | phi#=-0.0763 | P_proj=-0.4580 | G=-0.010 eta=0.020 sp=0 |Y|=17 | |g|=0.252 | 223ms
-step   65/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2106 | phi#=-0.0738 | P_proj=-0.2735 | G=-0.011 eta=0.069 sp=0 |Y|=13 | |g|=0.206 | 128ms
-step   70/600  | DelayedBridge        Mh=3 W=1 | J=-0.3069 | phi#=-0.0497 | P_proj=-0.5145 | G=-0.003 eta=0.014 sp=0 |Y|=18 | |g|=0.343 | 113ms
-step   75/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1300 | phi#=-0.0573 | P_proj=-0.1454 | G=-0.010 eta=0.020 sp=0 |Y|=12 | |g|=0.080 | 549ms
-step   80/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2658 | phi#=-0.0374 | P_proj=-0.4568 | G=-0.003 eta=0.034 sp=0 |Y|=10 | |g|=0.242 | 122ms
-step   85/600  | DelayedBridge        Mh=3 W=1 | J=-0.5252 | phi#=-0.1032 | P_proj=-0.8440 | G=-0.005 eta=0.028 sp=0 |Y|=16 | |g|=0.261 | 122ms
-step   90/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1407 | phi#=-0.0567 | P_proj=-0.1681 | G=-0.005 eta=0.008 sp=0 |Y|=12 | |g|=0.168 | 576ms
-step   95/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1665 | phi#=-0.0638 | P_proj=-0.2054 | G=-0.014 eta=0.009 sp=0 |Y|=11 | |g|=0.340 | 129ms
-step  100/600  | DelayedBridge        Mh=3 W=1 | J=-0.0960 | phi#=-0.0485 | P_proj=-0.0950 | G=-0.002 eta=0.004 sp=0 |Y|= 9 | |g|=0.097 | 82ms
-step  105/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1303 | phi#=-0.0474 | P_proj=-0.1659 | G=-0.006 eta=0.030 sp=0 |Y|= 8 | |g|=0.114 | 711ms
-step  110/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1709 | phi#=-0.0474 | P_proj=-0.2469 | G=-0.002 eta=0.011 sp=0 |Y|= 9 | |g|=0.160 | 83ms
-step  115/600  | DelayedBridge        Mh=3 W=1 | J=-0.1271 | phi#=-0.0355 | P_proj=-0.1833 | G=-0.001 eta=0.055 sp=0 |Y|=10 | |g|=0.082 | 67ms
-step  120/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1096 | phi#=-0.0410 | P_proj=-0.1373 | G=+0.000 eta=0.061 sp=0 |Y|= 7 | |g|=0.142 | 495ms
-step  125/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3418 | phi#=-0.0431 | P_proj=-0.5975 | G=-0.001 eta=0.080 sp=0 |Y|=16 | |g|=0.156 | 91ms
-step  130/600  | DelayedBridge        Mh=2 W=1 | J=-0.2482 | phi#=-0.0326 | P_proj=-0.4311 | G=+0.000 eta=0.069 sp=0 |Y|=18 | |g|=0.286 | 92ms
-step  135/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1132 | phi#=-0.0445 | P_proj=-0.1373 | G=-0.001 eta=0.058 sp=0 |Y|= 9 | |g|=0.123 | 466ms
-step  140/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2216 | phi#=-0.0308 | P_proj=-0.3815 | G=-0.001 eta=0.024 sp=0 |Y|=14 | |g|=0.230 | 87ms
-step  145/600  | DelayedBridge        Mh=2 W=1 | J=-0.1776 | phi#=-0.0126 | P_proj=-0.3300 | G=-0.000 eta=0.066 sp=0 |Y|=21 | |g|=0.045 | 80ms
-step  150/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1990 | phi#=-0.0438 | P_proj=-0.3106 | G=-0.004 eta=0.087 sp=0 |Y|= 8 | |g|=0.163 | 460ms
+step    1/600  | DelayedBridge        Mh=2 W=1 | J=-0.3063 | phi#=-0.1617 | P_proj=-0.2891 | G=-0.048 eta=0.304 sp=0 |Y|= 6 | |g|=0.334 | 76ms
+step    5/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3242 | phi#=-0.2193 | P_proj=-0.2098 | G=-0.050 eta=0.029 sp=0 |Y|=11 | |g|=0.381 | 80ms
+step   10/600  | DelayedBridge        Mh=3 W=1 | J=-0.2425 | phi#=-0.1712 | P_proj=-0.1427 | G=-0.032 eta=0.024 sp=0 |Y|=15 | |g|=0.252 | 64ms
+step   15/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3517 | phi#=-0.1519 | P_proj=-0.3995 | G=-0.041 eta=0.006 sp=0 |Y|=17 | |g|=0.253 | 401ms
+step   20/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5272 | phi#=-0.1545 | P_proj=-0.7455 | G=-0.033 eta=0.000 sp=0 |Y|=25 | |g|=0.364 | 85ms
+step   25/600  | DelayedBridge        Mh=2 W=1 | J=-0.6435 | phi#=-0.1828 | P_proj=-0.9215 | G=-0.038 eta=0.027 sp=0 |Y|=30 | |g|=0.506 | 81ms
+step   30/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2443 | phi#=-0.1166 | P_proj=-0.2552 | G=-0.027 eta=0.009 sp=0 |Y|=29 | |g|=0.303 | 439ms
+step   35/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4755 | phi#=-0.1079 | P_proj=-0.7352 | G=-0.015 eta=0.009 sp=0 |Y|=25 | |g|=0.286 | 86ms
+step   40/600  | DelayedBridge        Mh=2 W=1 | J=-0.1791 | phi#=-0.0492 | P_proj=-0.2598 | G=-0.007 eta=0.014 sp=0 |Y|=24 | |g|=0.164 | 74ms
+step   45/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3229 | phi#=-0.1187 | P_proj=-0.4085 | G=-0.020 eta=0.005 sp=0 |Y|=17 | |g|=0.214 | 462ms
+step   50/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2919 | phi#=-0.0599 | P_proj=-0.4640 | G=-0.010 eta=0.019 sp=0 |Y|=23 | |g|=0.554 | 98ms
+step   55/600  | DelayedBridge        Mh=3 W=1 | J=-0.5844 | phi#=-0.0967 | P_proj=-0.9755 | G=-0.009 eta=0.012 sp=0 |Y|=29 | |g|=0.293 | 158ms
+step   60/600  | SharedHomonymic      Mh=3 W=1 | J=-0.3054 | phi#=-0.0763 | P_proj=-0.4580 | G=-0.010 eta=0.020 sp=0 |Y|=17 | |g|=0.252 | 196ms
+step   65/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2106 | phi#=-0.0738 | P_proj=-0.2735 | G=-0.011 eta=0.069 sp=0 |Y|=13 | |g|=0.206 | 118ms
+step   70/600  | DelayedBridge        Mh=3 W=1 | J=-0.3069 | phi#=-0.0497 | P_proj=-0.5145 | G=-0.003 eta=0.014 sp=0 |Y|=18 | |g|=0.343 | 94ms
+step   75/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1300 | phi#=-0.0573 | P_proj=-0.1454 | G=-0.010 eta=0.020 sp=0 |Y|=12 | |g|=0.080 | 450ms
+step   80/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2658 | phi#=-0.0374 | P_proj=-0.4568 | G=-0.003 eta=0.034 sp=0 |Y|=10 | |g|=0.242 | 110ms
+step   85/600  | DelayedBridge        Mh=3 W=1 | J=-0.5252 | phi#=-0.1032 | P_proj=-0.8440 | G=-0.005 eta=0.028 sp=0 |Y|=16 | |g|=0.261 | 111ms
+step   90/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1407 | phi#=-0.0567 | P_proj=-0.1681 | G=-0.005 eta=0.008 sp=0 |Y|=12 | |g|=0.168 | 519ms
+step   95/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1665 | phi#=-0.0638 | P_proj=-0.2054 | G=-0.014 eta=0.009 sp=0 |Y|=11 | |g|=0.340 | 117ms
+step  100/600  | DelayedBridge        Mh=3 W=1 | J=-0.0960 | phi#=-0.0485 | P_proj=-0.0950 | G=-0.002 eta=0.004 sp=0 |Y|= 9 | |g|=0.097 | 76ms
+step  105/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1303 | phi#=-0.0474 | P_proj=-0.1659 | G=-0.006 eta=0.030 sp=0 |Y|= 8 | |g|=0.114 | 656ms
+step  110/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.1709 | phi#=-0.0474 | P_proj=-0.2469 | G=-0.002 eta=0.011 sp=0 |Y|= 9 | |g|=0.160 | 76ms
+step  115/600  | DelayedBridge        Mh=3 W=1 | J=-0.1271 | phi#=-0.0355 | P_proj=-0.1833 | G=-0.001 eta=0.055 sp=0 |Y|=10 | |g|=0.082 | 58ms
+step  120/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1096 | phi#=-0.0410 | P_proj=-0.1373 | G=+0.000 eta=0.061 sp=0 |Y|= 7 | |g|=0.142 | 455ms
+step  125/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3418 | phi#=-0.0431 | P_proj=-0.5975 | G=-0.001 eta=0.080 sp=0 |Y|=16 | |g|=0.156 | 82ms
+step  130/600  | DelayedBridge        Mh=2 W=1 | J=-0.2482 | phi#=-0.0326 | P_proj=-0.4311 | G=+0.000 eta=0.069 sp=0 |Y|=18 | |g|=0.286 | 76ms
+step  135/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1132 | phi#=-0.0445 | P_proj=-0.1373 | G=-0.001 eta=0.058 sp=0 |Y|= 9 | |g|=0.123 | 408ms
+step  140/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2216 | phi#=-0.0308 | P_proj=-0.3815 | G=-0.001 eta=0.024 sp=0 |Y|=14 | |g|=0.230 | 76ms
+step  145/600  | DelayedBridge        Mh=2 W=1 | J=-0.1776 | phi#=-0.0126 | P_proj=-0.3300 | G=-0.000 eta=0.066 sp=0 |Y|=21 | |g|=0.045 | 82ms
+step  150/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1990 | phi#=-0.0438 | P_proj=-0.3106 | G=-0.004 eta=0.087 sp=0 |Y|= 8 | |g|=0.163 | 407ms
 
-[Évaluation post-hoc — étape 150 | temps cumulé 32.4s]
+[Évaluation post-hoc — étape 150 | temps cumulé 28.7s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
@@ -251,38 +512,38 @@ step  150/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1990 | phi#=-0.0438 | P_pr
   -----------------------------------------------------------------------------------------------------------------
   => Moyenne post-hoc J = -0.2470
   [save] Nouveau meilleur modèle (J=-0.2470) -> out/sharp.phis
-step  155/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2885 | phi#=-0.0326 | P_proj=-0.5118 | G=-0.002 eta=0.000 sp=0 |Y|=22 | |g|=0.108 | 100ms
-step  160/600  | DelayedBridge        Mh=3 W=1 | J=-0.5550 | phi#=-0.0710 | P_proj=-0.9680 | G=-0.004 eta=0.144 sp=0 |Y|=30 | |g|=0.339 | 138ms
-step  165/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1648 | phi#=-0.0406 | P_proj=-0.2484 | G=-0.004 eta=0.108 sp=0 |Y|=13 | |g|=0.170 | 490ms
-step  170/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2273 | phi#=-0.0606 | P_proj=-0.3333 | G=-0.009 eta=0.057 sp=0 |Y|=14 | |g|=0.204 | 96ms
-step  175/600  | DelayedBridge        Mh=3 W=1 | J=-0.2196 | phi#=-0.0345 | P_proj=-0.3703 | G=-0.001 eta=0.123 sp=0 |Y|=32 | |g|=0.149 | 101ms
-step  180/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2253 | phi#=-0.0410 | P_proj=-0.3687 | G=-0.004 eta=0.326 sp=0 |Y|=20 | |g|=0.227 | 505ms
-step  185/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5434 | phi#=-0.0494 | P_proj=-0.9881 | G=-0.007 eta=0.495 sp=0 |Y|=25 | |g|=0.334 | 138ms
-step  190/600  | DelayedBridge        Mh=2 W=1 | J=-0.7280 | phi#=-0.0346 | P_proj=-1.3867 | G=+0.001 eta=0.210 sp=0 |Y|=25 | |g|=0.134 | 80ms
-step  195/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2404 | phi#=-0.0317 | P_proj=-0.4174 | G=-0.003 eta=0.286 sp=0 |Y|=24 | |g|=0.091 | 582ms
-step  200/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3285 | phi#=-0.0302 | P_proj=-0.5968 | G=-0.002 eta=0.123 sp=0 |Y|=25 | |g|=0.197 | 100ms
-step  205/600  | DelayedBridge        Mh=2 W=1 | J=-0.2286 | phi#=-0.0512 | P_proj=-0.3549 | G=-0.002 eta=0.071 sp=0 |Y|=18 | |g|=0.631 | 81ms
-step  210/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1675 | phi#=-0.0353 | P_proj=-0.2645 | G=-0.003 eta=0.048 sp=0 |Y|=14 | |g|=0.254 | 229ms
-step  215/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6192 | phi#=-0.0295 | P_proj=-1.1795 | G=-0.001 eta=0.049 sp=0 |Y|=25 | |g|=0.251 | 130ms
-step  220/600  | DelayedBridge        Mh=3 W=1 | J=-0.2978 | phi#=-0.0324 | P_proj=-0.5307 | G=-0.000 eta=0.045 sp=0 |Y|=19 | |g|=0.186 | 128ms
-step  225/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1491 | phi#=-0.0384 | P_proj=-0.2213 | G=-0.003 eta=0.239 sp=0 |Y|=13 | |g|=0.169 | 476ms
-step  230/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2876 | phi#=-0.0320 | P_proj=-0.5112 | G=-0.001 eta=0.131 sp=0 |Y|=19 | |g|=0.304 | 110ms
-step  235/600  | DelayedBridge        Mh=2 W=1 | J=-0.4430 | phi#=-0.0519 | P_proj=-0.7822 | G=-0.000 eta=0.128 sp=0 |Y|=21 | |g|=1.901 | 76ms
-step  240/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3074 | phi#=-0.0611 | P_proj=-0.4924 | G=-0.013 eta=0.224 sp=0 |Y|=26 | |g|=0.418 | 568ms
-step  245/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7805 | phi#=-0.0412 | P_proj=-1.4787 | G=+0.001 eta=0.211 sp=0 |Y|=25 | |g|=0.421 | 98ms
-step  250/600  | DelayedBridge        Mh=3 W=1 | J=-0.5810 | phi#=-0.0530 | P_proj=-1.0559 | G=-0.003 eta=0.103 sp=0 |Y|=25 | |g|=0.266 | 112ms
-step  255/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1922 | phi#=-0.0431 | P_proj=-0.2981 | G=-0.002 eta=0.038 sp=0 |Y|=13 | |g|=0.129 | 537ms
-step  260/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.8961 | phi#=-0.0493 | P_proj=-1.6936 | G=-0.001 eta=0.035 sp=0 |Y|=25 | |g|=0.442 | 111ms
-step  265/600  | DelayedBridge        Mh=2 W=1 | J=-0.3340 | phi#=-0.0340 | P_proj=-0.6000 | G=+0.001 eta=0.157 sp=0 |Y|=17 | |g|=1.173 | 55ms
-step  270/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2689 | phi#=-0.0545 | P_proj=-0.4288 | G=-0.009 eta=0.125 sp=0 |Y|=26 | |g|=0.088 | 254ms
-step  275/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4810 | phi#=-0.0462 | P_proj=-0.8695 | G=-0.002 eta=0.198 sp=0 |Y|=25 | |g|=0.445 | 124ms
-step  280/600  | DelayedBridge        Mh=3 W=1 | J=-0.3326 | phi#=-0.0289 | P_proj=-0.6074 | G=+0.001 eta=0.288 sp=0 |Y|=18 | |g|=0.162 | 84ms
-step  285/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1800 | phi#=-0.0328 | P_proj=-0.2944 | G=-0.005 eta=0.462 sp=0 |Y|=27 | |g|=0.127 | 560ms
-step  290/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4038 | phi#=-0.0343 | P_proj=-0.7390 | G=-0.001 eta=0.088 sp=0 |Y|=25 | |g|=0.366 | 112ms
-step  295/600  | DelayedBridge        Mh=2 W=1 | J=-0.4057 | phi#=-0.0391 | P_proj=-0.7332 | G=+0.001 eta=0.304 sp=0 |Y|=32 | |g|=0.130 | 122ms
-step  300/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2489 | phi#=-0.0548 | P_proj=-0.3881 | G=-0.005 eta=0.267 sp=0 |Y|=26 | |g|=0.315 | 565ms
+step  155/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2885 | phi#=-0.0326 | P_proj=-0.5118 | G=-0.002 eta=0.000 sp=0 |Y|=22 | |g|=0.108 | 89ms
+step  160/600  | DelayedBridge        Mh=3 W=1 | J=-0.5550 | phi#=-0.0710 | P_proj=-0.9680 | G=-0.004 eta=0.144 sp=0 |Y|=30 | |g|=0.339 | 113ms
+step  165/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1648 | phi#=-0.0406 | P_proj=-0.2484 | G=-0.004 eta=0.108 sp=0 |Y|=13 | |g|=0.170 | 422ms
+step  170/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2273 | phi#=-0.0606 | P_proj=-0.3333 | G=-0.009 eta=0.057 sp=0 |Y|=14 | |g|=0.204 | 80ms
+step  175/600  | DelayedBridge        Mh=3 W=1 | J=-0.2196 | phi#=-0.0345 | P_proj=-0.3703 | G=-0.001 eta=0.123 sp=0 |Y|=32 | |g|=0.149 | 89ms
+step  180/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2253 | phi#=-0.0410 | P_proj=-0.3687 | G=-0.004 eta=0.326 sp=0 |Y|=20 | |g|=0.227 | 427ms
+step  185/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5434 | phi#=-0.0494 | P_proj=-0.9881 | G=-0.007 eta=0.495 sp=0 |Y|=25 | |g|=0.334 | 115ms
+step  190/600  | DelayedBridge        Mh=2 W=1 | J=-0.7280 | phi#=-0.0346 | P_proj=-1.3867 | G=+0.001 eta=0.210 sp=0 |Y|=25 | |g|=0.134 | 68ms
+step  195/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2404 | phi#=-0.0317 | P_proj=-0.4174 | G=-0.003 eta=0.286 sp=0 |Y|=24 | |g|=0.091 | 495ms
+step  200/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3285 | phi#=-0.0302 | P_proj=-0.5968 | G=-0.002 eta=0.123 sp=0 |Y|=25 | |g|=0.197 | 83ms
+step  205/600  | DelayedBridge        Mh=2 W=1 | J=-0.2286 | phi#=-0.0512 | P_proj=-0.3549 | G=-0.002 eta=0.071 sp=0 |Y|=18 | |g|=0.631 | 63ms
+step  210/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1675 | phi#=-0.0353 | P_proj=-0.2645 | G=-0.003 eta=0.048 sp=0 |Y|=14 | |g|=0.254 | 184ms
+step  215/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6192 | phi#=-0.0295 | P_proj=-1.1795 | G=-0.001 eta=0.049 sp=0 |Y|=25 | |g|=0.251 | 103ms
+step  220/600  | DelayedBridge        Mh=3 W=1 | J=-0.2978 | phi#=-0.0324 | P_proj=-0.5307 | G=-0.000 eta=0.045 sp=0 |Y|=19 | |g|=0.186 | 101ms
+step  225/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1491 | phi#=-0.0384 | P_proj=-0.2213 | G=-0.003 eta=0.239 sp=0 |Y|=13 | |g|=0.169 | 373ms
+step  230/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.2876 | phi#=-0.0320 | P_proj=-0.5112 | G=-0.001 eta=0.131 sp=0 |Y|=19 | |g|=0.304 | 90ms
+step  235/600  | DelayedBridge        Mh=2 W=1 | J=-0.4430 | phi#=-0.0519 | P_proj=-0.7822 | G=-0.000 eta=0.128 sp=0 |Y|=21 | |g|=1.901 | 62ms
+step  240/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3074 | phi#=-0.0611 | P_proj=-0.4924 | G=-0.013 eta=0.224 sp=0 |Y|=26 | |g|=0.418 | 480ms
+step  245/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7805 | phi#=-0.0412 | P_proj=-1.4787 | G=+0.001 eta=0.211 sp=0 |Y|=25 | |g|=0.421 | 78ms
+step  250/600  | DelayedBridge        Mh=3 W=1 | J=-0.5810 | phi#=-0.0530 | P_proj=-1.0559 | G=-0.003 eta=0.103 sp=0 |Y|=25 | |g|=0.266 | 104ms
+step  255/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1922 | phi#=-0.0431 | P_proj=-0.2981 | G=-0.002 eta=0.038 sp=0 |Y|=13 | |g|=0.129 | 495ms
+step  260/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.8961 | phi#=-0.0493 | P_proj=-1.6936 | G=-0.001 eta=0.035 sp=0 |Y|=25 | |g|=0.442 | 94ms
+step  265/600  | DelayedBridge        Mh=2 W=1 | J=-0.3340 | phi#=-0.0340 | P_proj=-0.6000 | G=+0.001 eta=0.157 sp=0 |Y|=17 | |g|=1.173 | 43ms
+step  270/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2689 | phi#=-0.0545 | P_proj=-0.4288 | G=-0.009 eta=0.125 sp=0 |Y|=26 | |g|=0.088 | 207ms
+step  275/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4810 | phi#=-0.0462 | P_proj=-0.8695 | G=-0.002 eta=0.198 sp=0 |Y|=25 | |g|=0.445 | 104ms
+step  280/600  | DelayedBridge        Mh=3 W=1 | J=-0.3326 | phi#=-0.0289 | P_proj=-0.6074 | G=+0.001 eta=0.288 sp=0 |Y|=18 | |g|=0.162 | 69ms
+step  285/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1800 | phi#=-0.0328 | P_proj=-0.2944 | G=-0.005 eta=0.462 sp=0 |Y|=27 | |g|=0.127 | 479ms
+step  290/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4038 | phi#=-0.0343 | P_proj=-0.7390 | G=-0.001 eta=0.088 sp=0 |Y|=25 | |g|=0.366 | 94ms
+step  295/600  | DelayedBridge        Mh=2 W=1 | J=-0.4057 | phi#=-0.0391 | P_proj=-0.7332 | G=+0.001 eta=0.304 sp=0 |Y|=32 | |g|=0.130 | 105ms
+step  300/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2489 | phi#=-0.0548 | P_proj=-0.3881 | G=-0.005 eta=0.267 sp=0 |Y|=26 | |g|=0.315 | 505ms
 
-[Évaluation post-hoc — étape 300 | temps cumulé 66.5s]
+[Évaluation post-hoc — étape 300 | temps cumulé 57.3s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
@@ -293,38 +554,38 @@ step  300/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2489 | phi#=-0.0548 | P_pr
   Eval_TwoMod_Win  |  12   6  3 | -0.0184 | -0.012 -0.013 -0.011 -0.018 |  0.000     0 | -0.1752  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
   => Moyenne post-hoc J = -0.5375
-step  305/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7836 | phi#=-0.0414 | P_proj=-1.4843 | G=-0.000 eta=0.251 sp=0 |Y|=25 | |g|=0.580 | 94ms
-step  310/600  | DelayedBridge        Mh=2 W=1 | J=-0.7103 | phi#=-0.0400 | P_proj=-1.3406 | G=-0.004 eta=0.136 sp=0 |Y|=25 | |g|=0.203 | 110ms
-step  315/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2098 | phi#=-0.0429 | P_proj=-0.3337 | G=-0.003 eta=0.465 sp=0 |Y|=22 | |g|=0.395 | 521ms
-step  320/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4991 | phi#=-0.0591 | P_proj=-0.8800 | G=-0.011 eta=0.173 sp=0 |Y|=25 | |g|=0.373 | 133ms
-step  325/600  | DelayedBridge        Mh=3 W=1 | J=-0.4680 | phi#=-0.0248 | P_proj=-0.8863 | G=+0.002 eta=0.258 sp=0 |Y|=25 | |g|=0.225 | 104ms
-step  330/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1741 | phi#=-0.0412 | P_proj=-0.2658 | G=-0.006 eta=0.389 sp=0 |Y|=32 | |g|=0.183 | 535ms
-step  335/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7751 | phi#=-0.0361 | P_proj=-1.4780 | G=-0.001 eta=0.214 sp=0 |Y|=25 | |g|=0.905 | 92ms
-step  340/600  | DelayedBridge        Mh=2 W=1 | J=-0.4586 | phi#=-0.0357 | P_proj=-0.8460 | G=-0.001 eta=0.089 sp=0 |Y|=32 | |g|=0.375 | 97ms
-step  345/600  | SharedHomonymic      Mh=3 W=2 | J=-0.5128 | phi#=-0.0642 | P_proj=-0.8971 | G=-0.005 eta=0.063 sp=0 |Y|=27 | |g|=1.431 | 679ms
-step  350/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3229 | phi#=-0.0374 | P_proj=-0.5710 | G=-0.001 eta=0.035 sp=0 |Y|=25 | |g|=0.626 | 120ms
-step  355/600  | DelayedBridge        Mh=2 W=1 | J=-0.4919 | phi#=-0.0352 | P_proj=-0.9134 | G=-0.000 eta=0.046 sp=0 |Y|=30 | |g|=0.176 | 102ms
-step  360/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2597 | phi#=-0.0456 | P_proj=-0.4283 | G=-0.005 eta=0.165 sp=0 |Y|=29 | |g|=0.500 | 238ms
-step  365/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5661 | phi#=-0.0532 | P_proj=-1.0259 | G=-0.008 eta=0.098 sp=0 |Y|=25 | |g|=0.243 | 110ms
-step  370/600  | DelayedBridge        Mh=2 W=1 | J=-0.9995 | phi#=-0.0478 | P_proj=-1.9034 | G=-0.005 eta=0.073 sp=0 |Y|=25 | |g|=0.334 | 108ms
-step  375/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2041 | phi#=-0.0477 | P_proj=-0.3130 | G=-0.003 eta=0.326 sp=0 |Y|=23 | |g|=0.157 | 558ms
-step  380/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3232 | phi#=-0.0541 | P_proj=-0.5383 | G=-0.012 eta=0.105 sp=0 |Y|=25 | |g|=0.570 | 107ms
-step  385/600  | DelayedBridge        Mh=2 W=1 | J=-0.5249 | phi#=-0.0331 | P_proj=-0.9835 | G=+0.002 eta=0.118 sp=0 |Y|=24 | |g|=0.550 | 70ms
-step  390/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2725 | phi#=-0.0537 | P_proj=-0.4376 | G=-0.007 eta=0.184 sp=0 |Y|=27 | |g|=0.657 | 164ms
-step  395/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.9944 | phi#=-0.0273 | P_proj=-1.9343 | G=-0.001 eta=0.184 sp=0 |Y|=25 | |g|=0.477 | 105ms
-step  400/600  | DelayedBridge        Mh=3 W=1 | J=-0.3511 | phi#=-0.0610 | P_proj=-0.5802 | G=-0.000 eta=0.098 sp=0 |Y|=18 | |g|=1.203 | 76ms
-step  405/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2205 | phi#=-0.0403 | P_proj=-0.3606 | G=+0.002 eta=0.412 sp=0 |Y|=23 | |g|=0.210 | 517ms
-step  410/600  | NonInjectiveFork     Mh=3 W=1 | J=-1.0427 | phi#=-0.0325 | P_proj=-2.0203 | G=-0.003 eta=0.189 sp=0 |Y|=25 | |g|=0.479 | 106ms
-step  415/600  | DelayedBridge        Mh=3 W=1 | J=-0.5004 | phi#=-0.0307 | P_proj=-0.9395 | G=+0.002 eta=0.092 sp=0 |Y|=15 | |g|=0.616 | 67ms
-step  420/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2917 | phi#=-0.0378 | P_proj=-0.5078 | G=-0.007 eta=0.337 sp=0 |Y|=32 | |g|=0.414 | 260ms
-step  425/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5908 | phi#=-0.0561 | P_proj=-1.0694 | G=-0.004 eta=0.234 sp=0 |Y|=25 | |g|=0.228 | 114ms
-step  430/600  | DelayedBridge        Mh=2 W=1 | J=-0.6671 | phi#=-0.0455 | P_proj=-1.2433 | G=-0.003 eta=0.139 sp=0 |Y|=25 | |g|=0.338 | 80ms
-step  435/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2032 | phi#=-0.0411 | P_proj=-0.3243 | G=-0.005 eta=0.448 sp=0 |Y|=32 | |g|=0.239 | 493ms
-step  440/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6409 | phi#=-0.0475 | P_proj=-1.1868 | G=-0.002 eta=0.752 sp=0 |Y|=23 | |g|=0.635 | 117ms
-step  445/600  | DelayedBridge        Mh=2 W=1 | J=-0.2599 | phi#=-0.0228 | P_proj=-0.4742 | G=+0.001 eta=0.380 sp=0 |Y|=19 | |g|=0.467 | 69ms
-step  450/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1695 | phi#=-0.0339 | P_proj=-0.2712 | G=-0.004 eta=0.497 sp=0 |Y|=24 | |g|=0.153 | 508ms
+step  305/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7836 | phi#=-0.0414 | P_proj=-1.4843 | G=-0.000 eta=0.251 sp=0 |Y|=25 | |g|=0.580 | 85ms
+step  310/600  | DelayedBridge        Mh=2 W=1 | J=-0.7103 | phi#=-0.0400 | P_proj=-1.3406 | G=-0.004 eta=0.136 sp=0 |Y|=25 | |g|=0.203 | 97ms
+step  315/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2098 | phi#=-0.0429 | P_proj=-0.3337 | G=-0.003 eta=0.465 sp=0 |Y|=22 | |g|=0.395 | 484ms
+step  320/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4991 | phi#=-0.0591 | P_proj=-0.8800 | G=-0.011 eta=0.173 sp=0 |Y|=25 | |g|=0.373 | 123ms
+step  325/600  | DelayedBridge        Mh=3 W=1 | J=-0.4680 | phi#=-0.0248 | P_proj=-0.8863 | G=+0.002 eta=0.258 sp=0 |Y|=25 | |g|=0.225 | 90ms
+step  330/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1741 | phi#=-0.0412 | P_proj=-0.2658 | G=-0.006 eta=0.389 sp=0 |Y|=32 | |g|=0.183 | 477ms
+step  335/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7751 | phi#=-0.0361 | P_proj=-1.4780 | G=-0.001 eta=0.214 sp=0 |Y|=25 | |g|=0.905 | 78ms
+step  340/600  | DelayedBridge        Mh=2 W=1 | J=-0.4586 | phi#=-0.0357 | P_proj=-0.8460 | G=-0.001 eta=0.089 sp=0 |Y|=32 | |g|=0.375 | 88ms
+step  345/600  | SharedHomonymic      Mh=3 W=2 | J=-0.5128 | phi#=-0.0642 | P_proj=-0.8971 | G=-0.005 eta=0.063 sp=0 |Y|=27 | |g|=1.431 | 667ms
+step  350/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3229 | phi#=-0.0374 | P_proj=-0.5710 | G=-0.001 eta=0.035 sp=0 |Y|=25 | |g|=0.626 | 111ms
+step  355/600  | DelayedBridge        Mh=2 W=1 | J=-0.4919 | phi#=-0.0352 | P_proj=-0.9134 | G=-0.000 eta=0.046 sp=0 |Y|=30 | |g|=0.176 | 100ms
+step  360/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2597 | phi#=-0.0456 | P_proj=-0.4283 | G=-0.005 eta=0.165 sp=0 |Y|=29 | |g|=0.500 | 225ms
+step  365/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5661 | phi#=-0.0532 | P_proj=-1.0259 | G=-0.008 eta=0.098 sp=0 |Y|=25 | |g|=0.243 | 102ms
+step  370/600  | DelayedBridge        Mh=2 W=1 | J=-0.9995 | phi#=-0.0478 | P_proj=-1.9034 | G=-0.005 eta=0.073 sp=0 |Y|=25 | |g|=0.334 | 102ms
+step  375/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2041 | phi#=-0.0477 | P_proj=-0.3130 | G=-0.003 eta=0.326 sp=0 |Y|=23 | |g|=0.157 | 514ms
+step  380/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.3232 | phi#=-0.0541 | P_proj=-0.5383 | G=-0.012 eta=0.105 sp=0 |Y|=25 | |g|=0.570 | 95ms
+step  385/600  | DelayedBridge        Mh=2 W=1 | J=-0.5249 | phi#=-0.0331 | P_proj=-0.9835 | G=+0.002 eta=0.118 sp=0 |Y|=24 | |g|=0.550 | 62ms
+step  390/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2725 | phi#=-0.0537 | P_proj=-0.4376 | G=-0.007 eta=0.184 sp=0 |Y|=27 | |g|=0.657 | 149ms
+step  395/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.9944 | phi#=-0.0273 | P_proj=-1.9343 | G=-0.001 eta=0.184 sp=0 |Y|=25 | |g|=0.477 | 93ms
+step  400/600  | DelayedBridge        Mh=3 W=1 | J=-0.3511 | phi#=-0.0610 | P_proj=-0.5802 | G=-0.000 eta=0.098 sp=0 |Y|=18 | |g|=1.203 | 68ms
+step  405/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2205 | phi#=-0.0403 | P_proj=-0.3606 | G=+0.002 eta=0.412 sp=0 |Y|=23 | |g|=0.210 | 504ms
+step  410/600  | NonInjectiveFork     Mh=3 W=1 | J=-1.0427 | phi#=-0.0325 | P_proj=-2.0203 | G=-0.003 eta=0.189 sp=0 |Y|=25 | |g|=0.479 | 97ms
+step  415/600  | DelayedBridge        Mh=3 W=1 | J=-0.5004 | phi#=-0.0307 | P_proj=-0.9395 | G=+0.002 eta=0.092 sp=0 |Y|=15 | |g|=0.616 | 62ms
+step  420/600  | SharedHomonymic      Mh=3 W=1 | J=-0.2917 | phi#=-0.0378 | P_proj=-0.5078 | G=-0.007 eta=0.337 sp=0 |Y|=32 | |g|=0.414 | 233ms
+step  425/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.5908 | phi#=-0.0561 | P_proj=-1.0694 | G=-0.004 eta=0.234 sp=0 |Y|=25 | |g|=0.228 | 103ms
+step  430/600  | DelayedBridge        Mh=2 W=1 | J=-0.6671 | phi#=-0.0455 | P_proj=-1.2433 | G=-0.003 eta=0.139 sp=0 |Y|=25 | |g|=0.338 | 74ms
+step  435/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2032 | phi#=-0.0411 | P_proj=-0.3243 | G=-0.005 eta=0.448 sp=0 |Y|=32 | |g|=0.239 | 423ms
+step  440/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6409 | phi#=-0.0475 | P_proj=-1.1868 | G=-0.002 eta=0.752 sp=0 |Y|=23 | |g|=0.635 | 96ms
+step  445/600  | DelayedBridge        Mh=2 W=1 | J=-0.2599 | phi#=-0.0228 | P_proj=-0.4742 | G=+0.001 eta=0.380 sp=0 |Y|=19 | |g|=0.467 | 58ms
+step  450/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1695 | phi#=-0.0339 | P_proj=-0.2712 | G=-0.004 eta=0.497 sp=0 |Y|=24 | |g|=0.153 | 460ms
 
-[Évaluation post-hoc — étape 450 | temps cumulé 99.0s]
+[Évaluation post-hoc — étape 450 | temps cumulé 87.1s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
@@ -335,38 +596,38 @@ step  450/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1695 | phi#=-0.0339 | P_pr
   Eval_TwoMod_Win  |  12   6  3 | -0.0209 | -0.015 -0.017 -0.014 -0.021 |  0.000     0 | -0.1867  32 | "111111111111111111111111..."
   -----------------------------------------------------------------------------------------------------------------
   => Moyenne post-hoc J = -0.4907
-step  455/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6472 | phi#=-0.0332 | P_proj=-1.2279 | G=-0.004 eta=0.492 sp=0 |Y|=25 | |g|=0.654 | 128ms
-step  460/600  | DelayedBridge        Mh=3 W=1 | J=-0.3383 | phi#=-0.0170 | P_proj=-0.6427 | G=+0.002 eta=0.468 sp=0 |Y|=24 | |g|=0.157 | 88ms
-step  465/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2631 | phi#=-0.0300 | P_proj=-0.4661 | G=-0.005 eta=0.316 sp=0 |Y|=27 | |g|=0.239 | 499ms
-step  470/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4377 | phi#=-0.0423 | P_proj=-0.7906 | G=-0.007 eta=0.274 sp=0 |Y|=25 | |g|=0.219 | 136ms
-step  475/600  | DelayedBridge        Mh=2 W=1 | J=-0.4911 | phi#=-0.0189 | P_proj=-0.9443 | G=+0.004 eta=0.116 sp=0 |Y|=20 | |g|=0.308 | 61ms
-step  480/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1707 | phi#=-0.0150 | P_proj=-0.3113 | G=-0.002 eta=0.252 sp=0 |Y|=18 | |g|=0.416 | 210ms
-step  485/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7097 | phi#=-0.0356 | P_proj=-1.3483 | G=-0.002 eta=0.541 sp=0 |Y|=25 | |g|=0.960 | 92ms
-step  490/600  | DelayedBridge        Mh=2 W=1 | J=-0.3021 | phi#=-0.0223 | P_proj=-0.5596 | G=+0.000 eta=0.163 sp=0 |Y|=24 | |g|=0.386 | 96ms
-step  495/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3051 | phi#=-0.0288 | P_proj=-0.5527 | G=+0.000 eta=0.460 sp=0 |Y|=27 | |g|=0.319 | 557ms
-step  500/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6458 | phi#=-0.0282 | P_proj=-1.2351 | G=-0.001 eta=0.095 sp=0 |Y|=25 | |g|=1.408 | 127ms
-step  505/600  | DelayedBridge        Mh=3 W=1 | J=-0.2249 | phi#=-0.0520 | P_proj=-0.3459 | G=-0.003 eta=0.127 sp=0 |Y|=18 | |g|=0.536 | 67ms
-step  510/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1995 | phi#=-0.0323 | P_proj=-0.3343 | G=-0.001 eta=0.226 sp=0 |Y|=21 | |g|=0.162 | 550ms
-step  515/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.9017 | phi#=-0.0244 | P_proj=-1.7546 | G=-0.001 eta=0.112 sp=0 |Y|=25 | |g|=0.357 | 124ms
-step  520/600  | DelayedBridge        Mh=3 W=1 | J=-0.4514 | phi#=-0.0400 | P_proj=-0.8227 | G=+0.001 eta=0.173 sp=0 |Y|=32 | |g|=0.443 | 118ms
-step  525/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2513 | phi#=-0.0335 | P_proj=-0.4355 | G=-0.001 eta=0.382 sp=0 |Y|=20 | |g|=0.226 | 444ms
-step  530/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6815 | phi#=-0.0294 | P_proj=-1.3041 | G=-0.001 eta=0.288 sp=0 |Y|=25 | |g|=1.136 | 112ms
-step  535/600  | DelayedBridge        Mh=3 W=1 | J=-0.7039 | phi#=-0.0947 | P_proj=-1.2185 | G=-0.017 eta=0.062 sp=0 |Y|=32 | |g|=0.531 | 134ms
-step  540/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3094 | phi#=-0.0288 | P_proj=-0.5611 | G=-0.002 eta=0.245 sp=0 |Y|=31 | |g|=0.208 | 529ms
-step  545/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4059 | phi#=-0.0427 | P_proj=-0.7266 | G=-0.006 eta=0.211 sp=0 |Y|=25 | |g|=0.549 | 110ms
-step  550/600  | DelayedBridge        Mh=2 W=1 | J=-0.5567 | phi#=-0.0471 | P_proj=-1.0193 | G=-0.003 eta=0.068 sp=0 |Y|=20 | |g|=0.383 | 59ms
-step  555/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2543 | phi#=-0.0377 | P_proj=-0.4331 | G=-0.003 eta=0.160 sp=0 |Y|=32 | |g|=0.189 | 515ms
-step  560/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.9812 | phi#=-0.0332 | P_proj=-1.8959 | G=-0.001 eta=0.000 sp=0 |Y|=25 | |g|=0.525 | 106ms
-step  565/600  | DelayedBridge        Mh=3 W=1 | J=-0.2263 | phi#=-0.0289 | P_proj=-0.3948 | G=-0.003 eta=0.050 sp=0 |Y|=21 | |g|=0.782 | 74ms
-step  570/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2457 | phi#=-0.0369 | P_proj=-0.4177 | G=-0.008 eta=0.067 sp=0 |Y|=12 | |g|=0.248 | 443ms
-step  575/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7399 | phi#=-0.0288 | P_proj=-1.4222 | G=-0.001 eta=0.000 sp=0 |Y|=25 | |g|=0.616 | 92ms
-step  580/600  | DelayedBridge        Mh=3 W=1 | J=-0.4549 | phi#=-0.0807 | P_proj=-0.7485 | G=-0.003 eta=0.059 sp=0 |Y|=24 | |g|=1.439 | 87ms
-step  585/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1931 | phi#=-0.0515 | P_proj=-0.2833 | G=-0.003 eta=0.213 sp=0 |Y|=17 | |g|=0.207 | 570ms
-step  590/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7570 | phi#=-0.0367 | P_proj=-1.4405 | G=-0.001 eta=0.256 sp=0 |Y|=25 | |g|=0.889 | 127ms
-step  595/600  | DelayedBridge        Mh=2 W=1 | J=-0.3126 | phi#=-0.0459 | P_proj=-0.5334 | G=+0.001 eta=0.079 sp=0 |Y|=23 | |g|=0.360 | 112ms
-step  600/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1482 | phi#=-0.0347 | P_proj=-0.2269 | G=-0.000 eta=0.239 sp=0 |Y|=10 | |g|=0.263 | 511ms
+step  455/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6472 | phi#=-0.0332 | P_proj=-1.2279 | G=-0.004 eta=0.492 sp=0 |Y|=25 | |g|=0.654 | 117ms
+step  460/600  | DelayedBridge        Mh=3 W=1 | J=-0.3383 | phi#=-0.0170 | P_proj=-0.6427 | G=+0.002 eta=0.468 sp=0 |Y|=24 | |g|=0.157 | 78ms
+step  465/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2631 | phi#=-0.0300 | P_proj=-0.4661 | G=-0.005 eta=0.316 sp=0 |Y|=27 | |g|=0.239 | 468ms
+step  470/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4377 | phi#=-0.0423 | P_proj=-0.7906 | G=-0.007 eta=0.274 sp=0 |Y|=25 | |g|=0.219 | 115ms
+step  475/600  | DelayedBridge        Mh=2 W=1 | J=-0.4911 | phi#=-0.0189 | P_proj=-0.9443 | G=+0.004 eta=0.116 sp=0 |Y|=20 | |g|=0.308 | 53ms
+step  480/600  | SharedHomonymic      Mh=3 W=1 | J=-0.1707 | phi#=-0.0150 | P_proj=-0.3113 | G=-0.002 eta=0.252 sp=0 |Y|=18 | |g|=0.416 | 181ms
+step  485/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7097 | phi#=-0.0356 | P_proj=-1.3483 | G=-0.002 eta=0.541 sp=0 |Y|=25 | |g|=0.960 | 74ms
+step  490/600  | DelayedBridge        Mh=2 W=1 | J=-0.3021 | phi#=-0.0223 | P_proj=-0.5596 | G=+0.000 eta=0.163 sp=0 |Y|=24 | |g|=0.386 | 82ms
+step  495/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3051 | phi#=-0.0288 | P_proj=-0.5527 | G=+0.000 eta=0.460 sp=0 |Y|=27 | |g|=0.319 | 487ms
+step  500/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6458 | phi#=-0.0282 | P_proj=-1.2351 | G=-0.001 eta=0.095 sp=0 |Y|=25 | |g|=1.408 | 103ms
+step  505/600  | DelayedBridge        Mh=3 W=1 | J=-0.2249 | phi#=-0.0520 | P_proj=-0.3459 | G=-0.003 eta=0.127 sp=0 |Y|=18 | |g|=0.536 | 54ms
+step  510/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1995 | phi#=-0.0323 | P_proj=-0.3343 | G=-0.001 eta=0.226 sp=0 |Y|=21 | |g|=0.162 | 440ms
+step  515/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.9017 | phi#=-0.0244 | P_proj=-1.7546 | G=-0.001 eta=0.112 sp=0 |Y|=25 | |g|=0.357 | 97ms
+step  520/600  | DelayedBridge        Mh=3 W=1 | J=-0.4514 | phi#=-0.0400 | P_proj=-0.8227 | G=+0.001 eta=0.173 sp=0 |Y|=32 | |g|=0.443 | 103ms
+step  525/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2513 | phi#=-0.0335 | P_proj=-0.4355 | G=-0.001 eta=0.382 sp=0 |Y|=20 | |g|=0.226 | 377ms
+step  530/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.6815 | phi#=-0.0294 | P_proj=-1.3041 | G=-0.001 eta=0.288 sp=0 |Y|=25 | |g|=1.136 | 90ms
+step  535/600  | DelayedBridge        Mh=3 W=1 | J=-0.7039 | phi#=-0.0947 | P_proj=-1.2185 | G=-0.017 eta=0.062 sp=0 |Y|=32 | |g|=0.531 | 106ms
+step  540/600  | SharedHomonymic      Mh=3 W=2 | J=-0.3094 | phi#=-0.0288 | P_proj=-0.5611 | G=-0.002 eta=0.245 sp=0 |Y|=31 | |g|=0.208 | 424ms
+step  545/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.4059 | phi#=-0.0427 | P_proj=-0.7266 | G=-0.006 eta=0.211 sp=0 |Y|=25 | |g|=0.549 | 90ms
+step  550/600  | DelayedBridge        Mh=2 W=1 | J=-0.5567 | phi#=-0.0471 | P_proj=-1.0193 | G=-0.003 eta=0.068 sp=0 |Y|=20 | |g|=0.383 | 52ms
+step  555/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2543 | phi#=-0.0377 | P_proj=-0.4331 | G=-0.003 eta=0.160 sp=0 |Y|=32 | |g|=0.189 | 451ms
+step  560/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.9812 | phi#=-0.0332 | P_proj=-1.8959 | G=-0.001 eta=0.000 sp=0 |Y|=25 | |g|=0.525 | 85ms
+step  565/600  | DelayedBridge        Mh=3 W=1 | J=-0.2263 | phi#=-0.0289 | P_proj=-0.3948 | G=-0.003 eta=0.050 sp=0 |Y|=21 | |g|=0.782 | 58ms
+step  570/600  | SharedHomonymic      Mh=3 W=2 | J=-0.2457 | phi#=-0.0369 | P_proj=-0.4177 | G=-0.008 eta=0.067 sp=0 |Y|=12 | |g|=0.248 | 395ms
+step  575/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7399 | phi#=-0.0288 | P_proj=-1.4222 | G=-0.001 eta=0.000 sp=0 |Y|=25 | |g|=0.616 | 78ms
+step  580/600  | DelayedBridge        Mh=3 W=1 | J=-0.4549 | phi#=-0.0807 | P_proj=-0.7485 | G=-0.003 eta=0.059 sp=0 |Y|=24 | |g|=1.439 | 76ms
+step  585/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1931 | phi#=-0.0515 | P_proj=-0.2833 | G=-0.003 eta=0.213 sp=0 |Y|=17 | |g|=0.207 | 522ms
+step  590/600  | NonInjectiveFork     Mh=3 W=1 | J=-0.7570 | phi#=-0.0367 | P_proj=-1.4405 | G=-0.001 eta=0.256 sp=0 |Y|=25 | |g|=0.889 | 111ms
+step  595/600  | DelayedBridge        Mh=2 W=1 | J=-0.3126 | phi#=-0.0459 | P_proj=-0.5334 | G=+0.001 eta=0.079 sp=0 |Y|=23 | |g|=0.360 | 94ms
+step  600/600  | SharedHomonymic      Mh=3 W=2 | J=-0.1482 | phi#=-0.0347 | P_proj=-0.2269 | G=-0.000 eta=0.239 sp=0 |Y|=10 | |g|=0.263 | 439ms
 
-[Évaluation post-hoc — étape 600 | temps cumulé 131.7s]
+[Évaluation post-hoc — étape 600 | temps cumulé 115.1s]
   -----------------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Mh  W |    phi# |   S_Id  S_dep  S_abs  S_ref |  G_abd spUse |  P_proj |Y| | Y (aperçu)
   -----------------------------------------------------------------------------------------------------------------
