@@ -249,7 +249,8 @@ fn span_cont_field<C: Calc>(
         if eff.chain_ok(s, e) { ends.push(e); mass = ctx.add(mass, p_end[e]); }
     }
     if ends.is_empty() || ctx.val(mass) < 1e-7 { return out; }
-    let den = ctx.addc(mass, 1e-9);
+    let cs = ctx.cst(1e-9);
+    let den = ctx.max2(mass, cs);
     let mut q = vec![vec![zero; eff.c]; lm];
     for off in 0..lm {
         for &e in &ends {
@@ -523,7 +524,7 @@ pub fn seek<C: Calc>(
             let seed = ctx.softmax(&sl);
 
             let mut base = vec![zero; l];
-            let mut bsum = ctx.cst(1e-6);
+            let mut bsum = ctx.cst(0.0);
             for i in 0..l {
                 let add = ctx.mul(a_miss, seed[i]);
                 let b = ctx.add(p_end[mm][i], add);
@@ -531,11 +532,11 @@ pub fn seek<C: Calc>(
                 bsum = ctx.add(bsum, b);
             }
             let eq_raw = eff.apply_eq(ctx, &base);
+            let eq_den = ctx.max2(bsum, ctx.cst(1e-9));
             let e_eq: Vec<C::V> = (0..l).map(|i| {
-                let v = ctx.div(eq_raw[i], bsum);
+                let v = ctx.div(eq_raw[i], eq_den);
                 ctx.clamp(v, 0.0, 1.0)
             }).collect();
-
             let cont = span_cont_field(ctx, eff, &p_end[mm], unit_lens[mm]);
 
             let mut np = vec![zero; l];
