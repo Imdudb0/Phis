@@ -1,30 +1,3 @@
-//! J_v2 : la formule verrouillée, évaluée exactement sur la cause sculptée.
-//!
-//!   phi#(S,E) = min_{T ∈ {Id, Ref+, Ref-, Dep, Abs}}
-//!                 V(T(S),E) · G_E^+(s*;T(S)) · phi~_s(s*;T(S)) · Phi^(2,2)(s*;T(S))
-//!   J_v2(H,E) = E_S[phi#(S,E)] - lambda_rel · R_rel(H,E)
-//!   J_traj    = sum_k omega_k · J_v2(H(t_k),E) + bonus de frontière monotone
-//!
-//! ---------------------------------------------------------------------------
-//! LEMME DE COURT-CIRCUIT (énoncé CORRIGÉ : il porte sur les FACTEURS)
-//! ---------------------------------------------------------------------------
-//! `produit == 0.0` n'implique PAS `un facteur == 0.0` : à tau=0.25 avec budget
-//! L1 saturé, p* ~ 2.6e-261 et Phi22 ~ 1e-70 sous-versent en f64 alors qu'aucun
-//! ReLU n'est mort — le gradient y est NON nul. On ne court-circuite donc que
-//! si G_E^+ == 0 OU phi~_s == 0 OU Phi^(2,2) == 0.
-//! Chacun de ces trois est porté par un ReLU mort => dérivée EXACTEMENT nulle.
-//! V = exp(-beta·Sigma) avec clamp ±80 => V >= 1.8e-35 > 0 : jamais facteur nul.
-//! Le produit A·B·C·D avec un facteur nul ET de dérivée nulle a un gradient nul.
-//! /!\ Dépend du budget ‖K‖₁ <= w_max_l1 et de tau > 0.
-//!
-//! CONVENTIONS :
-//! (C10) shared_windows = true : mêmes S à tous les checkpoints, tirés sur H(T).
-//! (C11) omega_k ∝ (k+1), normalisé. Croissant : aucun gain à retarder.
-//! (C12) records DÉTACHÉS, amorcés sur le checkpoint 0, bonus à partir de k=1.
-//!
-//! ASSUMÉ (Danskin) : s^obs, s*_H, choix de S, de T*, de coupe, de purview,
-//! de partition. Gradient = branche gagnante, rejouée sur tape enfant.
-
 use std::collections::HashMap;
 
 use crate::autodiff::{Rng64, Tape, Var};
@@ -755,4 +728,47 @@ pub fn test_shortcircuit_exact(
         n_checked, n_underflow
     );
     Ok(())
+}
+
+fn slice_read<C: Calc>(ctx: &C, s: &LocalSlice<C::V>) -> LocalSlice<f64> {
+    let m = |x: &[Vec<C::V>]| -> Vec<Vec<f64>> {
+        x.iter().map(|r| r.iter().map(|&v| ctx.val(v)).collect()).collect()
+    };
+    let v = |x: &[C::V]| -> Vec<f64> { x.iter().map(|&t| ctx.val(t)).collect() };
+    LocalSlice {
+        kl: m(&s.kl), bl: v(&s.bl), bl_dep: v(&s.bl_dep),
+        a_local: v(&s.a_local), tau: m(&s.tau), s_obs_bits: s.s_obs_bits,
+    }
+}
+
+/// Evaluation generique (f64 ou tape) sur un jeu de fenetres impose.
+/// Retourne la MOYENNE de phi# (pas J) : c'est la mesure de fermeture utilisee
+/// par Projection. Recherche exacte en f64 via ctx.val, puis rejeu Danskin sur
+/// ctx. Pas de tape enfant ici : n_weak est petit (3 par defaut).
+pub fn eval_on_windows<C: Calc>(
+    ctx: &mut C,
+    cause: &Cause<C::V>,
+    eff: &Eff<C::V>,
+    cfg: &Jv2Config,
+    seed: u64,
+    shared: Option<&[Window]>,
+) -> (C::V, Jv2Report) {
+    let mut rng = Rng64::new(seed);
+    let mut prep = prepare(ctx, cause, eff, cfg, &mut rng);
+    if let Some(w) = shared { prep.windows = w.to_vec(); }
+    let mut reps = Vec::with_capacity(prep.windows.len());
+    let mut acc = ctx.cst(0.0);
+    for win in &prep.windows {
+        let sl = local_slice(ctx, cause, win, &prep);
+        let sv = slice_read(ctx, &sl);
+        let ts = transforms_for(ctx, win, &prep.env);
+        let wt = search_window(win, &sv, &ts, cfg);
+        let v = replay_window(ctx, win, &sl, &wt.per_t[wt.winner], cfg);
+        acc = ctx.add(acc, v);
+        reps.push(window_report(win, &sv, &wt));
+    }
+    let nw = prep.windows.len().max(1) as f64;
+    let mean = ctx.scale(acc, 1.0 / nw);
+    let r = (ctx.val(prep.rel.r_rel), ctx.val(prep.rel.r_adj), ctx.val(prep.rel.r_eq));
+    (mean, summarize(reps, r, cfg.lambda_rel))
 }
