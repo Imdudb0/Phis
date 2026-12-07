@@ -1,1964 +1,825 @@
-use crate::autodiff::{Rng64, Tape, Var};
-use crate::model::{ParamLayout, Params, ParamsVar, SculptedCauseF64, SculptedCauseVar};
-use crate::seq::{segment_from_anchors, HardSoftSeq, SoftSeq};
+//! Le chercheur F_Theta : sculpte la cause H(t) a partir de (egalite, adjacence, conjonction).
+//!
+//! UN SEUL CODE pour f64 (ask) et tape (train) : genericite sur Calc.
+//!
+//! VERROUS STRUCTURELS :
+//!   - `Cause` n'a pas de champ b_e         => b_E = 0 par construction.
+//!   - `Cause` n'a pas d'etat latent libre  => a_H = point fixe de champ moyen de (K,b_h).
+//!   - `z` n'entre JAMAIS dans la TPM       => regimes/messages/propositions only.
+//!   - K(0) = 0 : AUCUNE initialisation bigramme. Le pavage n'est plus amorce.
+//!   - K est EXACTEMENT creux (seuil dur) => tous les `if k == 0.0 { skip }` sont exacts.
+//!
+//! DISCRET ASSUME (Danskin, gradient nul sur la selection) :
+//!   choix de unit_lens (argmax attention), support top-k, seuil s^obs, seuil |K|<EDGE_MIN,
+//!   signe de K dans tau, projection L1 (branche active).
+//!
+//! EQUIVARIANCE : aucune identite d'octet ne touche un poids. Le bruit de brisure de
+//!   symetrie est indexe par le RANG DE PREMIERE APPARITION de la classe, qui est
+//!   invariant par permutation d'alphabet (verifie : meme suite d'indices).
 
-const SIGMA_PROBE: f64 = 0.15;
+use crate::autodiff::Rng64;
+use crate::calc::Calc;
+use crate::veracity::{
+    activations, envelopes, fork, observe, relational_residual, truth, Cause, Eff, Support,
+    EDGE_MIN,
+};
 
-// ============================================================================
-// UTILITAIRES MATHEMATIQUES (f64 ET Tape)
-// ============================================================================
+// ===========================================================================
+// configuration et layout
+// ===========================================================================
+
+#[derive(Clone, Copy, Debug)]
+pub struct SeekConfig {
+    pub d_z: usize,
+    pub h_edge: usize,
+    pub h_bias: usize,
+    pub t_steps: usize,
+    pub checkpoints: [usize; 3],
+    pub n_span_slots: usize,
+    pub max_span_len: usize,
+    pub max_mh: usize,
+    pub top_k: usize,
+    pub w_max_l1: f64,
+    pub tau_temp: f64,
+    pub sigma_probe: f64,
+}
+
+impl Default for SeekConfig {
+    fn default() -> Self {
+        SeekConfig {
+            d_z: 8, h_edge: 16, h_bias: 8,
+            t_steps: 6, checkpoints: [2, 4, 6],
+            n_span_slots: 4, max_span_len: 4, max_mh: 8,
+            top_k: 6, w_max_l1: 12.0, tau_temp: 0.70, sigma_probe: 0.15,
+        }
+    }
+}
+
+#[inline] pub fn in_edge(c: &SeekConfig) -> usize { 2 * c.d_z + 12 }
+#[inline] pub fn in_bias(c: &SeekConfig) -> usize { c.d_z + 5 }
+#[inline] pub fn in_gate(c: &SeekConfig) -> usize { c.d_z + 3 }
+
+/// Budget de biais latent : |b_h| <= w_max_l1/4. Avec ||K[m]||_1 <= w_max_l1,
+/// |logit| <= (w_max + w_max/4)/tau = 21.43 a tau=0.70  => p* >= 8e-93 > 0,
+/// et p*ln(lik) dans [-21.4, 0], loin des gardes +-80. Le lemme de court-circuit
+/// de jv2.rs tient donc avec ces constantes.
+#[inline] pub fn b_h_cap(c: &SeekConfig) -> f64 { 0.25 * c.w_max_l1 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct SeekLayout {
+    pub w_span_gate: usize, pub b_span_gate: usize,
+    pub w_prev_q: usize, pub w_prev_k: usize,
+    pub w_prop_q: usize, pub w_prop_k: usize, pub prop_w_miss: usize,
+    pub gamma_seed_raw: usize,
+    pub z_init_e: usize, pub z_init_span: usize, pub z_init_h: usize,
+    pub w_self: usize, pub w_to: usize, pub w_bwd: usize,
+    pub w_rho: usize, pub w_u: usize, pub b_z: usize, pub alpha_z_raw: usize,
+    pub psi_w1: usize, pub psi_b1: usize, pub psi_w2: usize, pub psi_b2: usize,
+    pub phi_w1: usize, pub phi_b1: usize, pub phi_w2: usize, pub phi_b2: usize,
+    pub gamma_u_raw: usize, pub beta_u_raw: usize, pub delta_k_raw: usize,
+    pub eta_k_raw: usize, pub eta_b_raw: usize,
+    pub kappa_sens_raw: usize, pub kappa_abd_raw: usize, pub probe_raw: usize,
+    pub out_w_z: usize, pub out_w_rho: usize,
+    pub out_tau_h: usize, pub out_tau_e: usize,
+    pub out_beta_h: usize, pub out_beta_e: usize,
+    pub out_gamma_h: usize, pub out_gamma_e: usize,
+    pub out_kappa_stop: usize, pub out_theta_stop: usize,
+    pub out_mix_ee: usize, pub out_mix_he: usize,
+    pub total: usize,
+}
+
+impl SeekLayout {
+    pub fn new(c: &SeekConfig) -> Self {
+        let d = c.d_z;
+        let mut cur = 0usize;
+        let mut a = |n: usize| { let o = cur; cur += n; o };
+        let l = SeekLayout {
+            w_span_gate: a(5 * in_gate(c)), b_span_gate: a(5),
+            w_prev_q: a(d * d), w_prev_k: a(d * d),
+            w_prop_q: a(d * d), w_prop_k: a(d * d), prop_w_miss: a(1),
+            gamma_seed_raw: a(1),
+            z_init_e: a(d), z_init_span: a(d), z_init_h: a(d),
+            w_self: a(d * d), w_to: a(d * d), w_bwd: a(d * d),
+            w_rho: a(d * 3), w_u: a(d), b_z: a(d), alpha_z_raw: a(1),
+            psi_w1: a(c.h_edge * in_edge(c)), psi_b1: a(c.h_edge),
+            psi_w2: a(4 * c.h_edge), psi_b2: a(4),
+            phi_w1: a(c.h_bias * in_bias(c)), phi_b1: a(c.h_bias),
+            phi_w2: a(c.h_bias), phi_b2: a(1),
+            gamma_u_raw: a(1), beta_u_raw: a(1), delta_k_raw: a(1),
+            eta_k_raw: a(1), eta_b_raw: a(1),
+            kappa_sens_raw: a(1), kappa_abd_raw: a(1), probe_raw: a(1),
+            out_w_z: a(d), out_w_rho: a(3),
+            out_tau_h: a(1), out_tau_e: a(1),
+            out_beta_h: a(1), out_beta_e: a(1),
+            out_gamma_h: a(1), out_gamma_e: a(1),
+            out_kappa_stop: a(1), out_theta_stop: a(1),
+            out_mix_ee: a(1), out_mix_he: a(1),
+            total: cur,
+        };
+        l
+    }
+}
+
+pub struct SeekParams<V> { pub cfg: SeekConfig, pub lay: SeekLayout, pub v: Vec<V> }
+
+impl SeekParams<f64> {
+    pub fn init_random(cfg: SeekConfig, rng: &mut Rng64) -> Self {
+        let lay = SeekLayout::new(&cfg);
+        let d = cfg.d_z;
+        let mut v = vec![0.0f64; lay.total];
+        let mut fill = |off: usize, rows: usize, cols: usize, scale: f64, r: &mut Rng64| {
+            let std = scale / (cols.max(1) as f64).sqrt();
+            for i in 0..rows * cols { v[off + i] = r.next_normal() * std; }
+        };
+        fill(lay.w_span_gate, 5, in_gate(&cfg), 0.5, rng);
+        v[lay.b_span_gate]     = 0.4;   // alpha_0    : maintien
+        v[lay.b_span_gate + 1] = -0.3;  // alpha_eq   : diffusion d'egalite
+        v[lay.b_span_gate + 2] = 0.6;   // alpha_conj : conjonction
+        v[lay.b_span_gate + 3] = 0.2;   // alpha_miss : recrutement sur residu
+        v[lay.b_span_gate + 4] = 0.3;   // alpha_prune: elagage des contradictions
+        fill(lay.w_prev_q, d, d, 0.6, rng);
+        fill(lay.w_prev_k, d, d, 0.6, rng);
+        fill(lay.w_prop_q, d, d, 0.6, rng);
+        fill(lay.w_prop_k, d, d, 0.6, rng);
+        v[lay.prop_w_miss] = 0.5;
+        v[lay.gamma_seed_raw] = 1.0;
+        fill(lay.z_init_e, d, 1, 0.3, rng);
+        fill(lay.z_init_span, d, 1, 0.3, rng);
+        fill(lay.z_init_h, d, 1, 0.3, rng);
+        fill(lay.w_self, d, d, 0.5, rng);
+        fill(lay.w_to, d, d, 0.6, rng);
+        fill(lay.w_bwd, d, d, 0.6, rng);
+        fill(lay.w_rho, d, 3, 0.8, rng);
+        fill(lay.w_u, d, 1, 0.4, rng);
+        fill(lay.b_z, d, 1, 0.2, rng);
+        v[lay.alpha_z_raw] = 0.0;
+        fill(lay.psi_w1, cfg.h_edge, in_edge(&cfg), 0.8, rng);
+        fill(lay.psi_w2, 4, cfg.h_edge, 0.5, rng);
+        fill(lay.phi_w1, cfg.h_bias, in_bias(&cfg), 0.8, rng);
+        fill(lay.phi_w2, 1, cfg.h_bias, 0.4, rng);
+        v[lay.gamma_u_raw] = -0.8;
+        v[lay.beta_u_raw] = -0.5;
+        v[lay.delta_k_raw] = -1.2;
+        v[lay.eta_k_raw] = 0.4;
+        v[lay.eta_b_raw] = -0.2;
+        v[lay.kappa_sens_raw] = 0.0;
+        v[lay.kappa_abd_raw] = 0.2;
+        v[lay.probe_raw] = 0.0;
+        fill(lay.out_w_z, d, 1, 0.4, rng);
+        v[lay.out_w_rho] = 0.5; v[lay.out_w_rho + 1] = -0.2; v[lay.out_w_rho + 2] = 0.8;
+        v[lay.out_tau_h] = -0.5; v[lay.out_tau_e] = -0.8;
+        v[lay.out_beta_h] = 0.5; v[lay.out_beta_e] = 1.0;
+        v[lay.out_gamma_h] = -0.5; v[lay.out_gamma_e] = 0.5;
+        v[lay.out_kappa_stop] = 0.5;
+        SeekParams { cfg, lay, v }
+    }
+}
+
+impl<V: Copy> SeekParams<V> {
+    pub fn lift<C: Calc<V = V>>(ctx: &mut C, src: &SeekParams<f64>) -> Self {
+        SeekParams { cfg: src.cfg, lay: src.lay, v: src.v.iter().map(|&x| ctx.cst(x)).collect() }
+    }
+    pub fn grads(&self, g: &[f64]) -> Vec<f64> {
+        // surcharge inutile en f64 : garde la symetrie d'appel avec la version Var
+        let _ = g; self.v.len().to_string().parse().unwrap_or_default()
+    }
+}
+
+// ===========================================================================
+// utilitaires
+// ===========================================================================
+
 #[inline]
-fn sigmoid_f64(x: f64) -> f64 {
-    if x >= 0.0 {
-        1.0 / (1.0 + (-x).exp())
-    } else {
-        let z = x.exp();
-        z / (1.0 + z)
+fn sigmoid_pos<C: Calc>(ctx: &mut C, x: C::V) -> C::V { ctx.sigmoid(x) }
+
+fn softplus<C: Calc>(ctx: &mut C, x: C::V) -> C::V {
+    if ctx.val(x) > 20.0 { x } else {
+        let e = ctx.exp(x);
+        let o = ctx.addc(e, 1.0);
+        ctx.ln(o)
     }
 }
 
-#[inline]
-fn softplus_f64(x: f64) -> f64 {
-    if x > 20.0 {
-        x
-    } else if x < -20.0 {
-        x.exp()
-    } else {
-        (1.0 + x.exp()).ln()
-    }
-}
-
-fn softplus_var(tape: &mut Tape, x: Var) -> Var {
-    let v = tape.val(x);
-    if v > 20.0 {
-        x
-    } else {
-        let ex = tape.exp(x);
-        let one_ex = tape.add_const(ex, 1.0);
-        tape.ln_safe(one_ex)
-    }
-}
-
-fn softmax_f64(logits: &[f64], out: &mut [f64]) {
-    let mut m = f64::NEG_INFINITY;
-    for &x in logits {
-        if x > m {
-            m = x;
-        }
-    }
-    let mut s = 0.0;
-    for (i, &x) in logits.iter().enumerate() {
-        let e = (x - m).exp();
-        out[i] = e;
-        s += e;
-    }
-    let inv = 1.0 / s.max(1e-300);
-    for v in out.iter_mut() {
-        *v *= inv;
-    }
-}
-
-/// Bruit déterministe de brisure de symétrie entre slots multi-octets (indépendant des octets).
-#[inline]
-fn slot_sym_noise(pos: usize, slot: usize) -> f64 {
-    let mut x = ((pos as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        ^ ((slot as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
-        ^ 0x94D0_49BB_1331_11EB;
-    x ^= x >> 30;
-    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    x ^= x >> 27;
-    let u = (x >> 11) as f64 / ((1u64 << 53) as f64);
-    (u - 0.5) * 0.18
-}
-
-/// Vérifie que toutes les adjacences internes d'un span [start..=end] sont valides.
-#[inline]
-fn span_internal_valid(adj_valid: &[bool], start: usize, end: usize) -> bool {
-    for p in start..end {
-        if !adj_valid[p] {
-            return false;
-        }
-    }
-    true
-}
-
-/// Construit p_start[s] = p_end[s + len - 1] (si adjacences internes valides), version Tape.
-fn derive_p_start_var(
-    tape: &mut Tape,
-    p_end: &[Var],
-    len_m: usize,
-    adj_valid: &[bool],
-) -> Vec<Var> {
-    let l = p_end.len();
-    let zero = tape.constant(0.0);
-    if len_m <= 1 {
-        return p_end.to_vec();
-    }
-    let mut out = vec![zero; l];
-    for s in 0..l {
-        let e = s + len_m - 1;
-        if e < l && span_internal_valid(adj_valid, s, e) {
-            out[s] = p_end[e];
-        }
-    }
-    out
-}
-
-/// Version f64 de `derive_p_start_var`.
-fn derive_p_start_f64(p_end: &[f64], len_m: usize, adj_valid: &[bool]) -> Vec<f64> {
-    let l = p_end.len();
-    if len_m <= 1 {
-        return p_end.to_vec();
-    }
-    let mut out = vec![0.0; l];
-    for s in 0..l {
-        let e = s + len_m - 1;
-        if e < l && span_internal_valid(adj_valid, s, e) {
-            out[s] = p_end[e];
-        }
-    }
-    out
-}
-
-// ============================================================================
-// MLP ASYMETRIQUES PARTAGES (Tape ET f64)
-// ============================================================================
-fn eval_psi_head_var(
-    tape: &mut Tape,
-    p: &ParamsVar,
-    input: &[Var],
-    head: usize,
-) -> Var {
-    let lay = &p.layout;
-    let he = lay.h_edge;
-    let ie = lay.in_edge;
-    let mut hid = Vec::with_capacity(he);
-    for h in 0..he {
-        let row_off = lay.psi_w1 + h * ie;
-        let mut acc = p.vars[lay.psi_b1 + h];
-        for j in 0..ie {
-            let prod = tape.mul(p.vars[row_off + j], input[j]);
-            acc = tape.add(acc, prod);
-        }
-        hid.push(tape.tanh(acc));
-    }
-    let out_off = lay.psi_w2 + head * he;
-    let mut out = p.vars[lay.psi_b2 + head];
-    for h in 0..he {
-        let prod = tape.mul(p.vars[out_off + h], hid[h]);
-        out = tape.add(out, prod);
-    }
-    tape.tanh(out)
-}
-
-fn eval_psi_head_f64(p: &Params, input: &[f64], head: usize) -> f64 {
-    let lay = &p.layout;
-    let he = lay.h_edge;
-    let ie = lay.in_edge;
-    let mut out = p.data[lay.psi_b2 + head];
-    let out_off = lay.psi_w2 + head * he;
-    for h in 0..he {
-        let row_off = lay.psi_w1 + h * ie;
-        let mut acc = p.data[lay.psi_b1 + h];
-        for j in 0..ie {
-            acc += p.data[row_off + j] * input[j];
-        }
-        out += p.data[out_off + h] * acc.tanh();
-    }
-    out.tanh()
-}
-
-fn eval_phi_head_var(
-    tape: &mut Tape,
-    p: &ParamsVar,
-    input: &[Var],
-    head: usize,
-) -> Var {
-    let lay = &p.layout;
-    let hb = lay.h_bias;
-    let ib = lay.in_bias;
-    let mut hid = Vec::with_capacity(hb);
-    for h in 0..hb {
-        let row_off = lay.phi_w1 + h * ib;
-        let mut acc = p.vars[lay.phi_b1 + h];
-        for j in 0..ib {
-            let prod = tape.mul(p.vars[row_off + j], input[j]);
-            acc = tape.add(acc, prod);
-        }
-        hid.push(tape.tanh(acc));
-    }
-    let out_off = lay.phi_w2 + head * hb;
-    let mut out = p.vars[lay.phi_b2 + head];
-    for h in 0..hb {
-        let prod = tape.mul(p.vars[out_off + h], hid[h]);
-        out = tape.add(out, prod);
-    }
-    tape.tanh(out)
-}
-
-fn eval_phi_head_f64(p: &Params, input: &[f64], head: usize) -> f64 {
-    let lay = &p.layout;
-    let hb = lay.h_bias;
-    let ib = lay.in_bias;
-    let mut out = p.data[lay.phi_b2 + head];
-    let out_off = lay.phi_w2 + head * hb;
-    for h in 0..hb {
-        let row_off = lay.phi_w1 + h * ib;
-        let mut acc = p.data[lay.phi_b1 + h];
-        for j in 0..ib {
-            acc += p.data[row_off + j] * input[j];
-        }
-        out += p.data[out_off + h] * acc.tanh();
-    }
-    out.tanh()
-}
-
-fn matvec_var(tape: &mut Tape, vars: &[Var], off: usize, rows: usize, cols: usize, x: &[Var]) -> Vec<Var> {
-    let mut out = Vec::with_capacity(rows);
-    for r in 0..rows {
-        let row_off = off + r * cols;
-        let mut acc = tape.mul(vars[row_off], x[0]);
-        for c in 1..cols {
-            let p = tape.mul(vars[row_off + c], x[c]);
-            acc = tape.add(acc, p);
-        }
-        out.push(acc);
-    }
-    out
-}
-
-fn matvec_f64(data: &[f64], off: usize, rows: usize, cols: usize, x: &[f64]) -> Vec<f64> {
-    let mut out = vec![0.0; rows];
-    for r in 0..rows {
-        let row_off = off + r * cols;
-        let mut acc = 0.0;
+fn matvec<C: Calc>(ctx: &mut C, w: &[C::V], off: usize, rows: usize, cols: usize, x: &[C::V]) -> Vec<C::V> {
+    (0..rows).map(|r| {
+        let mut acc = ctx.cst(0.0);
         for c in 0..cols {
-            acc += data[row_off + c] * x[c];
+            let t = ctx.mul(w[off + r * cols + c], x[c]);
+            acc = ctx.add(acc, t);
         }
-        out[r] = acc;
+        acc
+    }).collect()
+}
+
+/// MLP 1 couche tanh -> tanh. `head` selectionne la ligne de sortie.
+fn mlp_head<C: Calc>(
+    ctx: &mut C, w: &[C::V],
+    w1: usize, b1: usize, w2: usize, b2: usize,
+    nh: usize, nin: usize, x: &[C::V], head: usize,
+) -> C::V {
+    let mut hid = Vec::with_capacity(nh);
+    for h in 0..nh {
+        let mut acc = w[b1 + h];
+        for j in 0..nin {
+            let t = ctx.mul(w[w1 + h * nin + j], x[j]);
+            acc = ctx.add(acc, t);
+        }
+        hid.push(ctx.tanh(acc));
+    }
+    let mut out = w[b2 + head];
+    for h in 0..nh {
+        let t = ctx.mul(w[w2 + head * nh + h], hid[h]);
+        out = ctx.add(out, t);
+    }
+    ctx.tanh(out)
+}
+
+/// Bruit de brisure de symetrie, indexe par des RANGS (pas des octets).
+#[inline]
+fn sym_noise(a: usize, b: usize) -> f64 {
+    let mut x = ((a as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        ^ ((b as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
+        ^ 0x94D0_49BB_1331_11EB;
+    x ^= x >> 30; x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9); x ^= x >> 27;
+    ((x >> 11) as f64 / ((1u64 << 53) as f64) - 0.5) * 0.18
+}
+
+pub fn infer_mh(c: usize, cfg: &SeekConfig) -> usize {
+    (2 + (c.max(2) as f64).log2().ceil() as usize).clamp(2, cfg.max_mh)
+}
+
+// ===========================================================================
+// champ de contradiction d'un span (relationnel : egalite de profil d'octets)
+// ===========================================================================
+
+/// cont[e] = 1 - (1/len) sum_off q_off(y[start+off]), q_off = profil du span a l'offset off.
+/// N'utilise que l'egalite d'octets, jamais une identite.
+fn span_cont_field<C: Calc>(ctx: &mut C, eff: &Eff, p_end: &[C::V], len: usize) -> Vec<C::V> {
+    let l = eff.l;
+    let zero = ctx.cst(0.0);
+    let mut out = vec![zero; l];
+    let lm = len.max(1);
+    if lm > l { return out; }
+    let mut ends = Vec::new();
+    let mut mass = zero;
+    for e in (lm - 1)..l {
+        let s = e + 1 - lm;
+        if eff.chain_ok(s, e) { ends.push(e); mass = ctx.add(mass, p_end[e]); }
+    }
+    if ends.is_empty() || ctx.val(mass) < 1e-7 { return out; }
+    let den = ctx.addc(mass, 1e-9);
+    let mut q = vec![vec![zero; eff.c]; lm];
+    for off in 0..lm {
+        for &e in &ends {
+            let bp = e + 1 - lm + off;
+            let cls = eff.y[bp];
+            let t = ctx.add(q[off][cls], p_end[e]);
+            q[off][cls] = t;
+        }
+        for b in 0..eff.c { let d = ctx.div(q[off][b], den); q[off][b] = d; }
+    }
+    let inv = 1.0 / lm as f64;
+    for &e in &ends {
+        let mut agree = zero;
+        for off in 0..lm {
+            let bp = e + 1 - lm + off;
+            agree = ctx.add(agree, q[off][eff.y[bp]]);
+        }
+        let a = ctx.scale(agree, inv);
+        let d = ctx.sub(ctx.cst(1.0), a);
+        out[e] = ctx.relu(d);
     }
     out
 }
 
-// ============================================================================
-// PROJECTION BUDGET L1 ENTRANT PAR NOEUD CIBLE (DIFFERENTIABLE ET f64)
-// ============================================================================
-fn project_budget_l1_var(
-    tape: &mut Tape,
-    k_ee: &mut [Vec<Var>],
-    k_eh: &mut [Vec<Var>],
-    b_e: &mut [Var],
-    k_he: &mut [Vec<Var>],
-    k_hh: &mut [Vec<Var>],
-    b_h: &mut [Var],
-    w_max: f64,
-) {
-    let m_e = b_e.len();
-    let m_h = b_h.len();
+fn shift_start<C: Calc>(ctx: &mut C, eff: &Eff, p_end: &[C::V], len: usize) -> Vec<C::V> {
+    let z = ctx.cst(0.0);
+    if len <= 1 { return p_end.to_vec(); }
+    (0..eff.l).map(|s| {
+        let e = s + len - 1;
+        if e < eff.l && eff.chain_ok(s, e) { p_end[e] } else { z }
+    }).collect()
+}
 
-    for r in 0..m_e {
-        b_e[r] = tape.clamp(b_e[r], -w_max, w_max);
-        for c in 0..m_e {
-            k_ee[r][c] = tape.clamp(k_ee[r][c], -w_max, w_max);
+// ===========================================================================
+// support creux : le seul endroit ou une selection discrete a lieu
+// ===========================================================================
+
+/// score de proposition :-equivariant, O(M^2 d), SANS veracite (tau n'est calcule
+/// que sur le support retenu, sinon le cout est O(M^2 L)).
+fn build_support<C: Calc>(
+    ctx: &mut C, p: &SeekParams<C::V>, cause: &Cause<C::V>,
+    rho: &[Vec<C::V>], top_k: usize,
+) -> Support {
+    let m = cause.m();
+    let d = p.cfg.d_z;
+    let lay = &p.lay;
+    let q: Vec<Vec<C::V>> = (0..m).map(|n| matvec(ctx, &p.v, lay.w_prop_q, d, d, &cause.z[n])).collect();
+    let kk: Vec<Vec<C::V>> = (0..m).map(|n| matvec(ctx, &p.v, lay.w_prop_k, d, d, &cause.z[n])).collect();
+    let inv = 1.0 / (d as f64).sqrt();
+    let wm = p.v[lay.prop_w_miss];
+
+    let mut in_n = vec![Vec::new(); m];
+    let mut out_n = vec![Vec::new(); m];
+    for t in 0..m {
+        let mut alive: Vec<usize> = (0..m).filter(|&n| n != t && ctx.val(cause.k[t][n]) != 0.0).collect();
+        let mut alive_set = vec![false; m];
+        for &n in &alive { alive_set[n] = true; }
+        let mut scored: Vec<(usize, f64)> = Vec::with_capacity(m);
+        for n in 0..m {
+            if n == t || alive_set[n] { continue; }
+            let mut dot = ctx.cst(0.0);
+            for j in 0..d { let x = ctx.mul(q[t][j], kk[n][j]); dot = ctx.add(dot, x); }
+            let s = ctx.scale(dot, inv);
+            // un effet inexplique cherche une cause qui, elle, est expliquee
+            let aff = ctx.mul(rho[t][0], ctx.sub(ctx.cst(1.0), rho[n][0]));
+            let bonus = ctx.mul(wm, aff);
+            let tot = ctx.add(s, bonus);
+            scored.push((n, ctx.val(tot)));
         }
-        if m_h > 0 {
-            let mut sum_abs = tape.constant(0.0);
-            for j in 0..m_h {
-                let a = tape.abs(k_eh[r][j]);
-                sum_abs = tape.add(sum_abs, a);
-            }
-            if tape.val(sum_abs) > w_max {
-                let wv = tape.constant(w_max);
-                let sc = tape.div(wv, sum_abs);
-                for j in 0..m_h {
-                    k_eh[r][j] = tape.mul(k_eh[r][j], sc);
-                }
-            }
-        }
+        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        for &(n, _) in scored.iter().take(top_k) { alive.push(n); }
+        alive.sort_unstable();
+        for &n in &alive { out_n[n].push(t); }
+        in_n[t] = alive;
     }
+    Support { in_n, out_n }
+}
 
-    for i in 0..m_h {
-        b_h[i] = tape.clamp(b_h[i], -w_max, w_max);
-        let mut sum_hh = tape.constant(0.0);
-        for j in 0..m_h {
-            let a = tape.abs(k_hh[i][j]);
-            sum_hh = tape.add(sum_hh, a);
+// ===========================================================================
+// projection de budget : ||K[m]||_1 <= w_max, puis seuil dur EXACT
+// ===========================================================================
+
+fn project_and_prune<C: Calc>(ctx: &mut C, k: &mut [Vec<C::V>], w_max: f64) {
+    for row in k.iter_mut() {
+        let mut s = ctx.cst(0.0);
+        for &x in row.iter() { s = ctx.add(s, ctx.abs(x)); }
+        if ctx.val(s) > w_max {
+            let sc = ctx.div(ctx.cst(w_max), s);
+            for x in row.iter_mut() { *x = ctx.mul(*x, sc); }
         }
-        let mut max_he = tape.constant(0.0);
-        for c in 0..m_e {
-            let a = tape.abs(k_he[i][c]);
-            max_he = tape.max2(max_he, a);
-        }
-        let total = tape.add(sum_hh, max_he);
-        if tape.val(total) > w_max {
-            let wv = tape.constant(w_max);
-            let sc = tape.div(wv, total);
-            for j in 0..m_h {
-                k_hh[i][j] = tape.mul(k_hh[i][j], sc);
-            }
-            for c in 0..m_e {
-                k_he[i][c] = tape.mul(k_he[i][c], sc);
-            }
+        for x in row.iter_mut() {
+            // seuil dur : sans lui, la decroissance multiplicative ne produit
+            // JAMAIS un zero exact (131 pas pour passer sous 1e-6) et tous les
+            // `if k == 0.0 { skip }` deviendraient des approximations.
+            if ctx.val(*x).abs() < EDGE_MIN { *x = ctx.cst(0.0); }
         }
     }
 }
 
-fn project_budget_l1_f64(
-    k_ee: &mut [Vec<f64>],
-    k_eh: &mut [Vec<f64>],
-    b_e: &mut [f64],
-    k_he: &mut [Vec<f64>],
-    k_hh: &mut [Vec<f64>],
-    b_h: &mut [f64],
-    w_max: f64,
-) {
-    let m_e = b_e.len();
-    let m_h = b_h.len();
+// ===========================================================================
+// trace
+// ===========================================================================
 
-    for r in 0..m_e {
-        b_e[r] = b_e[r].clamp(-w_max, w_max);
-        for c in 0..m_e {
-            k_ee[r][c] = k_ee[r][c].clamp(-w_max, w_max);
-        }
-        let sum_eh: f64 = k_eh[r].iter().map(|x| x.abs()).sum();
-        if sum_eh > w_max {
-            let sc = w_max / sum_eh;
-            for v in &mut k_eh[r] {
-                *v *= sc;
-            }
-        }
-    }
-
-    for i in 0..m_h {
-        b_h[i] = b_h[i].clamp(-w_max, w_max);
-        let sum_hh: f64 = k_hh[i].iter().map(|x| x.abs()).sum();
-        let max_he: f64 = k_he[i].iter().map(|x| x.abs()).fold(0.0, f64::max);
-        let total = sum_hh + max_he;
-        if total > w_max {
-            let sc = w_max / total;
-            for v in &mut k_hh[i] {
-                *v *= sc;
-            }
-            for v in &mut k_he[i] {
-                *v *= sc;
-            }
-        }
-    }
+#[derive(Clone, Debug)]
+pub struct StepDiag {
+    pub t: usize, pub nnz: usize, pub obs_on: usize,
+    pub r_rel: f64, pub r_adj: f64, pub r_eq: f64,
+    pub fork_max: f64, pub u_mean: f64, pub spans_pure: usize,
 }
 
-// ============================================================================
-// PURETE MULTI-OCTETS ET CONTRADICTION POSITIONNELLE SUR P(t)
-// ============================================================================
-fn compute_span_purity_and_cont_var(
-    tape: &mut Tape,
-    seq: &SoftSeq,
-    p_end_m: &[Var],
-    len_m: usize,
-) -> (Var, Var, Vec<Var>) {
-    let l = seq.rows.len();
-    let c = seq.c;
-    let zero = tape.constant(0.0);
-    let mut r_cont = vec![zero; l];
-
-    let mut mass = tape.constant(1e-8);
-    let mut valid_ends = Vec::new();
-    if len_m >= 1 && len_m <= l {
-        for e in (len_m - 1)..l {
-            let s = e + 1 - len_m;
-            if span_internal_valid(&seq.adj_valid, s, e) {
-                valid_ends.push(e);
-                mass = tape.add(mass, p_end_m[e]);
-            }
-        }
-    }
-    if valid_ends.is_empty() || tape.val(mass) <= 1e-7 {
-        return (zero, zero, r_cont);
-    }
-
-    // Profil moyen q_off[c] pour chaque décalage interne du span + pureté Rényi-2
-    let mut q_offs: Vec<Vec<Var>> = Vec::with_capacity(len_m);
-    let mut pur_prod = tape.constant(1.0);
-    for off in 0..len_m {
-        let mut q = Vec::with_capacity(c);
-        let mut pur_off = tape.constant(0.0);
-        for k in 0..c {
-            let mut acc = tape.constant(0.0);
-            for &e in &valid_ends {
-                let bp = e + 1 - len_m + off;
-                let prod = tape.mul(p_end_m[e], seq.rows[bp][k]);
-                acc = tape.add(acc, prod);
-            }
-            let qk = tape.div(acc, mass);
-            let qk2 = tape.mul(qk, qk);
-            pur_off = tape.add(pur_off, qk2);
-            q.push(qk);
-        }
-        pur_prod = tape.mul(pur_prod, pur_off);
-        q_offs.push(q);
-    }
-
-    // Atténuation continue par masse : filtre les slots vides ou mono-occurrence faible
-    let mass_denom = tape.add_const(mass, 0.15);
-    let mass_gate = tape.div(mass, mass_denom);
-    let eff_purity = tape.mul(pur_prod, mass_gate);
-
-    // Contradiction positionnelle r_cont[e] = 1 - accord moyen sur les len_m octets
-    let inv_len = 1.0 / len_m as f64;
-    let one = tape.constant(1.0);
-    for &e in &valid_ends {
-        let mut agree = tape.constant(0.0);
-        for off in 0..len_m {
-            let bp = e + 1 - len_m + off;
-            let mut dot = tape.constant(0.0);
-            for k in 0..c {
-                let prod = tape.mul(seq.rows[bp][k], q_offs[off][k]);
-                dot = tape.add(dot, prod);
-            }
-            agree = tape.add(agree, dot);
-        }
-        let agree_avg = tape.scale(agree, inv_len);
-        let diff = tape.sub(one, agree_avg);
-        r_cont[e] = tape.relu(diff);
-    }
-
-    (eff_purity, mass_gate, r_cont)
+pub struct SeekTrace<V> {
+    pub causes: Vec<Cause<V>>,
+    pub times: Vec<usize>,
+    pub diag: Vec<StepDiag>,
+    pub m_e: usize,
+    pub m_h: usize,
 }
 
-fn compute_span_purity_and_cont_f64(
-    seq: &HardSoftSeq,
-    p_end_m: &[f64],
-    len_m: usize,
-) -> (f64, f64, Vec<f64>) {
-    let l = seq.rows.len();
-    let c = seq.c;
-    let mut r_cont = vec![0.0; l];
+// ===========================================================================
+// la dynamique
+// ===========================================================================
 
-    let mut mass = 1e-8;
-    let mut valid_ends = Vec::new();
-    if len_m >= 1 && len_m <= l {
-        for e in (len_m - 1)..l {
-            let s = e + 1 - len_m;
-            if span_internal_valid(&seq.adj_valid, s, e) {
-                valid_ends.push(e);
-                mass += p_end_m[e];
-            }
-        }
-    }
-    if valid_ends.is_empty() || mass <= 1e-7 {
-        return (0.0, 0.0, r_cont);
-    }
-
-    let mut q_offs = vec![vec![0.0; c]; len_m];
-    let mut pur_prod = 1.0;
-    for off in 0..len_m {
-        let mut pur_off = 0.0;
-        for k in 0..c {
-            let mut acc = 0.0;
-            for &e in &valid_ends {
-                let bp = e + 1 - len_m + off;
-                acc += p_end_m[e] * seq.rows[bp][k];
-            }
-            let qk = acc / mass;
-            q_offs[off][k] = qk;
-            pur_off += qk * qk;
-        }
-        pur_prod *= pur_off;
-    }
-
-    let mass_gate = mass / (mass + 0.15);
-    let eff_purity = pur_prod * mass_gate;
-
-    let inv_len = 1.0 / len_m as f64;
-    for &e in &valid_ends {
-        let mut agree = 0.0;
-        for off in 0..len_m {
-            let bp = e + 1 - len_m + off;
-            for k in 0..c {
-                agree += seq.rows[bp][k] * q_offs[off][k];
-            }
-        }
-        r_cont[e] = (1.0 - agree * inv_len).max(0.0);
-    }
-
-    (eff_purity, mass_gate, r_cont)
-}
-
-// ============================================================================
-// CHERCHEUR DIFFERENTIABLE COMPLET (BPTT SUR Tape)
-// ============================================================================
-pub fn seek_differentiable(
-    tape: &mut Tape,
-    p: &ParamsVar,
-    seq: &SoftSeq,
-    m_span: usize,
-    m_h: usize,
-    t_steps: usize,
+pub fn seek<C: Calc>(
+    ctx: &mut C,
+    p: &SeekParams<C::V>,
+    eff: &Eff,
     rng: &mut Rng64,
-) -> SculptedCauseVar {
+) -> SeekTrace<C::V> {
     let cfg = p.cfg;
-    let lay: &ParamLayout = &p.layout;
+    let lay = p.lay;
     let d = cfg.d_z;
-    let l = seq.rows.len();
-    let c_bytes = seq.c;
-    let m_e = c_bytes + m_span;
-    let m_tot = m_e + m_h;
-    let zero = tape.constant(0.0);
-    let one = tape.constant(1.0);
+    let l = eff.l;
+    let c = eff.c;
+    let m_e = c + cfg.n_span_slots;
+    let m_h = infer_mh(c, &cfg);
+    let m = m_e + m_h;
+    let zero = ctx.cst(0.0);
+    let one = ctx.cst(1.0);
+    let inv_tau = 1.0 / cfg.tau_temp.max(1e-6);
 
-    // Scalaires de dynamique abductive
-    let lambda_z = tape.sigmoid(p.vars[lay.alpha_z_raw]);
-    let one_m_lz = tape.sub(one, lambda_z);
-    let gamma_u = tape.sigmoid(p.vars[lay.gamma_u_raw]);
-    let one_m_gu = tape.sub(one, gamma_u);
-    let beta_u = softplus_var(tape, p.vars[lay.beta_u_raw]);
-    let delta_k_sig = tape.sigmoid(p.vars[lay.delta_k_raw]);
-    let delta_k = tape.scale(delta_k_sig, 0.25);
-    let one_m_dk = tape.sub(one, delta_k);
-    let eta_k = softplus_var(tape, p.vars[lay.eta_k_raw]);
-    let eta_b = softplus_var(tape, p.vars[lay.eta_b_raw]);
-    let kappa_sens = softplus_var(tape, p.vars[lay.kappa_sens_raw]);
-    let kappa_abd = softplus_var(tape, p.vars[lay.kappa_abd_raw]);
-    let init_bi_scale = softplus_var(tape, p.vars[lay.init_bi_scale_raw]);
-    let gamma_seed = softplus_var(tape, p.vars[lay.gamma_seed_raw]);
-    let gamma_seed_pos = tape.add_const(gamma_seed, 1.0);
+    // ---- constantes derivees des parametres ----
+    let lambda_z = sigmoid_pos(ctx, p.v[lay.alpha_z_raw]);
+    let one_m_lz = ctx.sub(one, lambda_z);
+    let gamma_u = sigmoid_pos(ctx, p.v[lay.gamma_u_raw]);
+    let one_m_gu = ctx.sub(one, gamma_u);
+    let beta_u = softplus(ctx, p.v[lay.beta_u_raw]);
+    let dk = ctx.scale(sigmoid_pos(ctx, p.v[lay.delta_k_raw]), 0.25);
+    let one_m_dk = ctx.sub(one, dk);
+    let eta_k = softplus(ctx, p.v[lay.eta_k_raw]);
+    let eta_b = softplus(ctx, p.v[lay.eta_b_raw]);
+    let kappa_sens = softplus(ctx, p.v[lay.kappa_sens_raw]);
+    let kappa_abd = softplus(ctx, p.v[lay.kappa_abd_raw]);
+    let gamma_seed = ctx.addc(softplus(ctx, p.v[lay.gamma_seed_raw]), 1.0);
+    let probe_scale = softplus(ctx, p.v[lay.probe_raw]);
 
-    // 1. Initialisation de la couche d'ancrage P(0) = (p_start, p_end)
-    let mut p_end: Vec<Vec<Var>> = Vec::with_capacity(m_e);
-    let mut p_start: Vec<Vec<Var>> = Vec::with_capacity(m_e);
-    let mut unit_lens: Vec<usize> = vec![1; m_e];
-    let mut span_purity: Vec<Var> = vec![one; m_e];
-
-    for c in 0..c_bytes {
-        let col: Vec<Var> = (0..l).map(|pos| seq.rows[pos][c]).collect();
-        p_end.push(col.clone());
-        p_start.push(col);
+    // ---- ancrage fige : un noeud par classe d'octets, non apprenable ----
+    let mut p_end: Vec<Vec<C::V>> = Vec::with_capacity(m_e);
+    let mut p_start: Vec<Vec<C::V>> = Vec::with_capacity(m_e);
+    let mut unit_lens = vec![1usize; m_e];
+    for cls in 0..c {
+        let mut row = vec![zero; l];
+        for &i in &eff.class_pos[cls] { row[i] = one; }
+        p_start.push(row.clone());
+        p_end.push(row);
     }
-    for s in 0..m_span {
+    for s in 0..cfg.n_span_slots {
         p_end.push(vec![zero; l]);
         p_start.push(vec![zero; l]);
-        unit_lens[c_bytes + s] = 2;
-        span_purity[c_bytes + s] = zero;
+        unit_lens[c + s] = 2;
     }
 
-    // 2. Initialisation des régimes z_e, z_h (équivariants + brisure de symétrie)
-    let mut z_e: Vec<Vec<Var>> = Vec::with_capacity(m_e);
-    for c in 0..c_bytes {
-        let mut z = Vec::with_capacity(d);
-        for k in 0..d {
-            let n = slot_sym_noise(c + 1, k + 3) * 0.2;
-            z.push(tape.add_const(p.vars[lay.z_init_y + k], n));
-        }
-        z_e.push(z);
+    // ---- regimes z : init partagee + brisure de symetrie par RANG ----
+    let mut z: Vec<Vec<C::V>> = Vec::with_capacity(m);
+    for e in 0..c {
+        z.push((0..d).map(|j| ctx.addc(p.v[lay.z_init_e + j], sym_noise(e + 1, j + 3) * 0.2)).collect());
     }
-    for s in 0..m_span {
-        let mut z = Vec::with_capacity(d);
-        for k in 0..d {
-            let n = slot_sym_noise(s + 17, k + 11) * 0.4;
-            z.push(tape.add_const(p.vars[lay.z_init_span + k], n));
-        }
-        z_e.push(z);
+    for s in 0..cfg.n_span_slots {
+        z.push((0..d).map(|j| ctx.addc(p.v[lay.z_init_span + j], sym_noise(s + 17, j + 11) * 0.4)).collect());
     }
-    let mut z_h: Vec<Vec<Var>> = Vec::with_capacity(m_h);
-    for i in 0..m_h {
-        let mut z = Vec::with_capacity(d);
-        for k in 0..d {
-            let n = rng.next_normal() * 0.25;
-            z.push(tape.add_const(p.vars[lay.z_init_h + k], n));
-        }
-        z_h.push(z);
+    for _ in 0..m_h {
+        let n: Vec<f64> = (0..d).map(|_| rng.next_normal() * 0.25).collect();
+        z.push((0..d).map(|j| ctx.addc(p.v[lay.z_init_h + j], n[j])).collect());
     }
 
-    // 3. Initialisation de la cause K(0), b(0) et fatigue d'arêtes u(0)
-    let mut k_ee = vec![vec![zero; m_e]; m_e];
-    let mut k_eh = vec![vec![zero; m_h]; m_e];
-    let mut b_e = vec![zero; m_e];
-    let mut k_he = vec![vec![zero; m_e]; m_h];
-    let mut k_hh = vec![vec![zero; m_h]; m_h];
+    // ---- K(0) = 0 : aucune amorce bigramme, aucun pavage pre-cable ----
+    let mut k = vec![vec![zero; m]; m];
     let mut b_h = vec![zero; m_h];
+    let mut u = vec![vec![zero; m]; m];
+    let mut rho = vec![vec![one, zero, zero]; m]; // miss=1, cont=0, fork=0
+    let mut miss_pos = vec![one; l];
 
-    // Surface bigramme initiale invariante à l'alphabet sur les classes d'octets de base
-    for prev in 0..c_bytes {
-        let mut probs = vec![0.0; c_bytes];
-        let mut sum = 0.0;
-        for next in 0..c_bytes {
-            probs[next] = seq.p_bi[prev][next].max(1e-3);
-            sum += probs[next];
-        }
-        for v in &mut probs {
-            *v /= sum;
-        }
-        let mean_log: f64 = probs.iter().map(|v| v.ln()).sum::<f64>() / c_bytes as f64;
-        for next in 0..c_bytes {
-            let l_val = (probs[next].ln() - mean_log).clamp(-4.0, 4.0);
-            k_ee[next][prev] = tape.scale(init_bi_scale, l_val);
-        }
-    }
-    // Petite brisure de symétrie sur les latents (indépendante de l'identité des octets)
-    for r in 0..m_e {
-        for j in 0..m_h {
-            k_eh[r][j] = tape.constant(rng.next_normal() * 0.15);
-        }
-    }
-    for i in 0..m_h {
-        for c in 0..m_e {
-            k_he[i][c] = tape.constant(rng.next_normal() * 0.15);
-        }
-        for j in 0..m_h {
-            k_hh[i][j] = tape.constant(rng.next_normal() * 0.15);
-        }
-    }
+    let mut causes = Vec::new();
+    let mut times = Vec::new();
+    let mut diag = Vec::new();
 
-    let mut u_edge = vec![vec![zero; m_tot]; m_tot];
-    let mut rho_e = vec![vec![zero; 3]; m_e];
-    let mut rho_h = vec![vec![zero; 3]; m_h];
-    let mut r_miss_pos = vec![tape.constant(0.5); l];
+    let mut snap = |ctx: &mut C, t: usize, causes: &mut Vec<Cause<C::V>>, times: &mut Vec<usize>| {
+        let _ = ctx;
+        if cfg.checkpoints.contains(&t) {
+            causes.push(Cause {
+                m_e, m_h, unit_lens: unit_lens.clone(),
+                p_start: p_start.clone(), p_end: p_end.clone(),
+                k: k.clone(), b_h: b_h.clone(), z: z.clone(),
+            });
+            times.push(t);
+        }
+    };
+    // (la fermeture capture les Vec par reference mutable : voir note d'implementation)
 
-    // ========================================================================
-    // BOUCLE DE DELIBERATION ABDUCTIVE (t = 0 .. t_steps)
-    // ========================================================================
-    for _step in 0..t_steps {
-        // --------------------------------------------------------------------
-        // ETAPE A : Cristallisation de spans multi-octets P(t) par A_eq, A_adj, conjonction (o)
-        // --------------------------------------------------------------------
-        for slot in 0..m_span {
-            let m = c_bytes + slot;
-
-            // 5 portes positives (alpha_0, alpha_eq, alpha_conj, alpha_miss, alpha_prune)
-            let mut gate_in = Vec::with_capacity(d + 3);
-            gate_in.extend_from_slice(&z_e[m]);
-            gate_in.extend_from_slice(&rho_e[m]);
-            let mut gates = [zero; 5];
-            for g in 0..5 {
-                let row_off = lay.w_span_gate + g * (d + 3);
-                let mut acc = p.vars[lay.b_span_gate + g];
+    for t in 0..cfg.t_steps {
+        // -------------------------------------------------------------------
+        // 1. cristallisation de spans par conjonction
+        // -------------------------------------------------------------------
+        for slot in 0..cfg.n_span_slots {
+            let mm = c + slot;
+            let mut gin = Vec::with_capacity(d + 3);
+            gin.extend_from_slice(&z[mm]);
+            gin.extend_from_slice(&rho[mm]);
+            let mut g = Vec::with_capacity(5);
+            for h in 0..5 {
+                let mut acc = p.v[lay.b_span_gate + h];
                 for j in 0..(d + 3) {
-                    let prod = tape.mul(p.vars[row_off + j], gate_in[j]);
-                    acc = tape.add(acc, prod);
+                    let x = ctx.mul(p.v[lay.w_span_gate + h * (d + 3) + j], gin[j]);
+                    acc = ctx.add(acc, x);
                 }
-                gates[g] = tape.sigmoid(acc);
+                g.push(ctx.sigmoid(acc));
             }
-            let (a0, a_eq, a_conj, a_miss, a_prune) =
-                (gates[0], gates[1], gates[2], gates[3], gates[4]);
+            let (a0, a_eq, a_conj, a_miss, a_prune) = (g[0], g[1], g[2], g[3], g[4]);
 
-            // Sélection attentionnelle équivariante du prédécesseur n < m dans V_E
-            let q_m = matvec_var(tape, &p.vars, lay.w_prev_q, d, d, &z_e[m]);
-            let inv_sqrt_d = 1.0 / (d as f64).sqrt();
-            let mut prev_logits = Vec::with_capacity(m);
-            for n in 0..m {
-                let k_n = matvec_var(tape, &p.vars, lay.w_prev_k, d, d, &z_e[n]);
-                let sc = tape.dot(&q_m, &k_n);
-                let sc_scaled = tape.scale(sc, inv_sqrt_d);
-                // Couplage direct avec l'arête K_ee[m][n] déjà sculptée
-                let total = tape.add(sc_scaled, k_ee[m][n]);
-                prev_logits.push(total);
+            // attention sur les noeuds ancres precedents -> longueur du span (DISCRET)
+            let qm = matvec(ctx, &p.v, lay.w_prev_q, d, d, &z[mm]);
+            let inv_sd = 1.0 / (d as f64).sqrt();
+            let mut logits = Vec::with_capacity(mm);
+            for n in 0..mm {
+                let kn = matvec(ctx, &p.v, lay.w_prev_k, d, d, &z[n]);
+                let mut dot = ctx.cst(0.0);
+                for j in 0..d { let x = ctx.mul(qm[j], kn[j]); dot = ctx.add(dot, x); }
+                let s = ctx.scale(dot, inv_sd);
+                logits.push(ctx.add(s, k[mm][n]));
             }
-            let prev_attn = tape.softmax(&prev_logits);
+            let attn = ctx.softmax(&logits);
+            let mut best_prev = 0usize; let mut bv = f64::NEG_INFINITY;
+            for n in 0..mm { let v = ctx.val(attn[n]); if v > bv { bv = v; best_prev = n; } }
+            unit_lens[mm] = (unit_lens[best_prev] + 1).clamp(2, cfg.max_span_len);
 
-            // Longueur composée héritée du prédécesseur dominant (bornée à [2, max_span_len])
-            let mut best_prev = 0usize;
-            let mut best_att = f64::NEG_INFINITY;
-            for n in 0..m {
-                let v = tape.val(prev_attn[n]);
-                if v > best_att {
-                    best_att = v;
-                    best_prev = n;
-                }
-            }
-            unit_lens[m] = (unit_lens[best_prev] + 1).clamp(2, cfg.max_span_len);
-
-            // Agrégation P_prev_end = sum_{n < m} prev_attn[n] * p_end[n]
-            let mut p_prev_end = vec![zero; l];
-            for pos in 0..l {
+            let mut prev_end = vec![zero; l];
+            for i in 0..l {
                 let mut acc = zero;
-                for n in 0..m {
-                    let prod = tape.mul(prev_attn[n], p_end[n][pos]);
-                    acc = tape.add(acc, prod);
+                for n in 0..mm {
+                    let x = ctx.mul(attn[n], p_end[n][i]);
+                    acc = ctx.add(acc, x);
                 }
-                p_prev_end[pos] = acc;
+                prev_end[i] = acc;
             }
-            let shifted_prev = seq.apply_adj(tape, &p_prev_end);
+            let shifted = eff.apply_adj(ctx, &prev_end);
 
-            // Recrutement sur les pics de résidu manquant r_miss_pos + bruit de symétrie
-            let mut seed_logits = Vec::with_capacity(l);
-            for pos in 0..l {
-                let noisy = tape.add_const(r_miss_pos[pos], slot_sym_noise(pos, slot));
-                seed_logits.push(tape.mul(gamma_seed_pos, noisy));
+            // recrutement sur les pics de residu relationnel
+            let mut sl = Vec::with_capacity(l);
+            for i in 0..l {
+                let nz = ctx.addc(miss_pos[i], sym_noise(i, slot));
+                sl.push(ctx.mul(gamma_seed, nz));
             }
-            let seed_dist = tape.softmax(&seed_logits);
+            let seed = ctx.softmax(&sl);
 
-            // Base d'équivalence : p_end actuel + recrutement (assure e_m non nul dès t=0)
-            let mut base_v = Vec::with_capacity(l);
-            let mut base_sum = tape.constant(1e-6);
-            for pos in 0..l {
-                let add_s = tape.mul(a_miss, seed_dist[pos]);
-                let bv = tape.add(p_end[m][pos], add_s);
-                base_v.push(bv);
-                base_sum = tape.add(base_sum, bv);
+            // base = ancre courante + recrutement, puis diffusion d'egalite
+            let mut base = vec![zero; l];
+            let mut bsum = ctx.cst(1e-6);
+            for i in 0..l {
+                let add = ctx.mul(a_miss, seed[i]);
+                let b = ctx.add(p_end[mm][i], add);
+                base[i] = b;
+                bsum = ctx.add(bsum, b);
             }
-            let eq_raw = seq.apply_eq(tape, &base_v);
-            let mut e_eq = Vec::with_capacity(l);
-            for pos in 0..l {
-                let ev = tape.div(eq_raw[pos], base_sum);
-                e_eq.push(tape.clamp(ev, 0.0, 1.0));
+            let eq_raw = eff.apply_eq(ctx, &base);
+            let e_eq: Vec<C::V> = (0..l).map(|i| {
+                let v = ctx.div(eq_raw[i], bsum);
+                ctx.clamp(v, 0.0, 1.0)
+            }).collect();
+
+            let cont = span_cont_field(ctx, eff, &p_end[mm], unit_lens[mm]);
+
+            let mut np = vec![zero; l];
+            for i in 0..l {
+                let t0 = ctx.mul(a0, p_end[mm][i]);
+                let te = ctx.mul(a_eq, e_eq[i]);
+                let cj = ctx.mul(shifted[i], e_eq[i]);   // <-- CONJONCTION
+                let tc = ctx.mul(a_conj, cj);
+                let tm = ctx.mul(a_miss, seed[i]);
+                let pc = ctx.mul(cont[i], p_end[mm][i]);
+                let tp = ctx.mul(a_prune, pc);
+                let s1 = ctx.add(t0, te);
+                let s2 = ctx.add(s1, tc);
+                let s3 = ctx.add(s2, tm);
+                let s4 = ctx.sub(s3, tp);
+                np[i] = ctx.clamp(s4, 0.0, 1.0);
             }
-
-            // Contradiction positionnelle actuelle pour l'élagage
-            let (_, _, r_cont_m) = compute_span_purity_and_cont_var(tape, seq, &p_end[m], unit_lens[m]);
-
-            // Mise à jour par les 5 portes : rétention + égalité + CONJONCTION + recrutement - élagage
-            let mut new_p_end = Vec::with_capacity(l);
-            for pos in 0..l {
-                let t0 = tape.mul(a0, p_end[m][pos]);
-                let t_eq = tape.mul(a_eq, e_eq[pos]);
-                let conj_pos = tape.mul(shifted_prev[pos], e_eq[pos]);
-                let t_conj = tape.mul(a_conj, conj_pos);
-                let t_miss = tape.mul(a_miss, seed_dist[pos]);
-                let cont_cur = tape.mul(r_cont_m[pos], p_end[m][pos]);
-                let t_prune = tape.mul(a_prune, cont_cur);
-
-                let s1 = tape.add(t0, t_eq);
-                let s2 = tape.add(s1, t_conj);
-                let s3 = tape.add(s2, t_miss);
-                let s4 = tape.sub(s3, t_prune);
-                new_p_end.push(tape.clamp(s4, 0.0, 1.0));
-            }
-            p_end[m] = new_p_end;
-            p_start[m] = derive_p_start_var(tape, &p_end[m], unit_lens[m], &seq.adj_valid);
-            let (pur_m, _, _) = compute_span_purity_and_cont_var(tape, seq, &p_end[m], unit_lens[m]);
-            span_purity[m] = pur_m;
+            p_end[mm] = np;
+            p_start[mm] = shift_start(ctx, eff, &p_end[mm], unit_lens[mm]);
         }
 
-        // --------------------------------------------------------------------
-        // ETAPE B : Déroulement causal continu + sondage actif + résidu 3-canaux
-        // --------------------------------------------------------------------
-        let mut h_cur = vec![tape.constant(0.5); m_h];
-        let mut h_prev_mem = h_cur.clone();
-        let mut x_in_prev_mem = vec![zero; m_e];
-        let mut has_prev_step = false;
-
-        let mut miss_e = vec![zero; m_e];
-        let mut cont_e = vec![zero; m_e];
-        let mut sens_e = vec![zero; m_e];
-        let mut sens_h = vec![zero; m_h];
-        let mut act_e_avg = vec![zero; m_e];
-        let mut act_h_avg = vec![zero; m_h];
-
-        let mut corr_ee = vec![vec![zero; m_e]; m_e];
-        let mut corr_eh = vec![vec![zero; m_h]; m_e];
-        let mut corr_he = vec![vec![zero; m_e]; m_h];
-        let mut corr_hh = vec![vec![zero; m_h]; m_h];
-        let mut corr_be = vec![zero; m_e];
-        let mut corr_bh = vec![zero; m_h];
-
-        let mut next_r_miss_pos = vec![zero; l];
-        let mut valid_count = 0usize;
-
-        // Bruit de sondage actif constant sur ce pas (reparamétré)
-        let eta_probe_h: Vec<f64> = (0..m_h).map(|_| rng.next_normal() * SIGMA_PROBE).collect();
-
-        for pos in 0..l.saturating_sub(1) {
-            if !seq.adj_valid[pos] {
-                h_cur = vec![tape.constant(0.5); m_h];
-                has_prev_step = false;
-                continue;
-            }
-            valid_count += 1;
-
-            // Distribution d'entrée (unités qui se terminent en pos) et cible (qui commencent en pos+1)
-            let mut x_in_raw = Vec::with_capacity(m_e);
-            let mut x_tgt_raw = Vec::with_capacity(m_e);
-            let mut sum_in = tape.constant(1e-8);
-            let mut sum_tgt = tape.constant(1e-8);
-            for m in 0..m_e {
-                let xi = if m < c_bytes {
-                    p_end[m][pos]
-                } else {
-                    tape.mul(p_end[m][pos], span_purity[m])
-                };
-                let xt = if m < c_bytes {
-                    p_start[m][pos + 1]
-                } else {
-                    tape.mul(p_start[m][pos + 1], span_purity[m])
-                };
-                x_in_raw.push(xi);
-                x_tgt_raw.push(xt);
-                sum_in = tape.add(sum_in, xi);
-                sum_tgt = tape.add(sum_tgt, xt);
-            }
-            let mut x_in = Vec::with_capacity(m_e);
-            let mut x_tgt = Vec::with_capacity(m_e);
-            for m in 0..m_e {
-                let xi = tape.div(x_in_raw[m], sum_in);
-                let xt = tape.div(x_tgt_raw[m], sum_tgt);
-                x_in.push(xi);
-                x_tgt.push(xt);
-                act_e_avg[m] = tape.add(act_e_avg[m], xi);
-            }
-            for i in 0..m_h {
-                act_h_avg[i] = tape.add(act_h_avg[i], h_cur[i]);
-            }
-
-            // Prédiction déductive p_hat_e et prédiction sondée p_hat_probe
-            let mut logits_e = Vec::with_capacity(m_e);
-            let mut logits_e_probe = Vec::with_capacity(m_e);
-            for dst in 0..m_e {
-                let mut acc = b_e[dst];
-                for src in 0..m_e {
-                    let prod = tape.mul(k_ee[dst][src], x_in[src]);
-                    acc = tape.add(acc, prod);
-                }
-                let mut acc_p = acc;
-                for j in 0..m_h {
-                    let prod = tape.mul(k_eh[dst][j], h_cur[j]);
-                    acc = tape.add(acc, prod);
-                    let hp = tape.add_const(h_cur[j], eta_probe_h[j]);
-                    let hpc = tape.clamp(hp, 0.0, 1.0);
-                    let prodp = tape.mul(k_eh[dst][j], hpc);
-                    acc_p = tape.add(acc_p, prodp);
-                }
-                logits_e.push(acc);
-                logits_e_probe.push(acc_p);
-            }
-            let p_hat = tape.softmax(&logits_e);
-            let p_hat_p = tape.softmax(&logits_e_probe);
-
-            // Erreur locale et résidu manquant positionnel pour le recrutement de spans
-            let mut err_e = Vec::with_capacity(m_e);
-            let mut pos_err = zero;
-            for dst in 0..m_e {
-                let diff = tape.sub(x_tgt[dst], p_hat[dst]);
-                err_e.push(diff);
-                let miss_d = tape.relu(diff);
-                let neg_diff = tape.neg(diff);
-                let cont_d = tape.relu(neg_diff);
-                let dp = tape.sub(p_hat_p[dst], p_hat[dst]);
-                let abs_dp = tape.abs(dp);
-
-                miss_e[dst] = tape.add(miss_e[dst], miss_d);
-                cont_e[dst] = tape.add(cont_e[dst], cont_d);
-                sens_e[dst] = tape.add(sens_e[dst], abs_dp);
-                corr_be[dst] = tape.add(corr_be[dst], diff);
-
-                if dst < c_bytes {
-                    pos_err = tape.add(pos_err, miss_d);
-                }
-                for src in 0..m_e {
-                    let g = tape.mul(diff, x_in[src]);
-                    corr_ee[dst][src] = tape.add(corr_ee[dst][src], g);
-                }
-                for j in 0..m_h {
-                    let g = tape.mul(diff, h_cur[j]);
-                    corr_eh[dst][j] = tape.add(corr_eh[dst][j], g);
-                }
-            }
-            next_r_miss_pos[pos + 1] = pos_err;
-
-            // Rappel abductif vers les latents h_cur (pour sculpter K_he et K_hh sur le pas précédent)
-            if has_prev_step {
-                for i in 0..m_h {
-                    let mut back = zero;
-                    for dst in 0..m_e {
-                        let prod = tape.mul(k_eh[dst][i], err_e[dst]);
-                        back = tape.add(back, prod);
-                    }
-                    let one_m_h = tape.sub(one, h_cur[i]);
-                    let sig_d = tape.mul(h_cur[i], one_m_h);
-                    let err_h_i = tape.mul(back, sig_d);
-                    corr_bh[i] = tape.add(corr_bh[i], err_h_i);
-                    for src in 0..m_e {
-                        let g = tape.mul(err_h_i, x_in_prev_mem[src]);
-                        corr_he[i][src] = tape.add(corr_he[i][src], g);
-                    }
-                    for j in 0..m_h {
-                        let g = tape.mul(err_h_i, h_prev_mem[j]);
-                        corr_hh[i][j] = tape.add(corr_hh[i][j], g);
-                    }
-                }
-            }
-
-            // Transition latente h_next + sensibilité sondée
-            let mut h_next = Vec::with_capacity(m_h);
-            for i in 0..m_h {
-                let mut acc = b_h[i];
-                for src in 0..m_e {
-                    let prod = tape.mul(k_he[i][src], x_in[src]);
-                    acc = tape.add(acc, prod);
-                }
-                let mut acc_p = acc;
-                for j in 0..m_h {
-                    let prod = tape.mul(k_hh[i][j], h_cur[j]);
-                    acc = tape.add(acc, prod);
-                    let hp = tape.add_const(h_cur[j], eta_probe_h[j]);
-                    let hpc = tape.clamp(hp, 0.0, 1.0);
-                    let prodp = tape.mul(k_hh[i][j], hpc);
-                    acc_p = tape.add(acc_p, prodp);
-                }
-                let hn = tape.sigmoid(acc);
-                let hnp = tape.sigmoid(acc_p);
-                let dh = tape.sub(hnp, hn);
-                let abs_dh = tape.abs(dh);
-                sens_h[i] = tape.add(sens_h[i], abs_dh);
-                h_next.push(hn);
-            }
-
-            h_prev_mem = h_cur;
-            x_in_prev_mem = x_in;
-            h_cur = h_next;
-            has_prev_step = true;
-        }
-
-        r_miss_pos = next_r_miss_pos;
-        let inv_n = 1.0 / valid_count.max(1) as f64;
-        for m in 0..m_e {
-            miss_e[m] = tape.scale(miss_e[m], inv_n);
-            cont_e[m] = tape.scale(cont_e[m], inv_n);
-            sens_e[m] = tape.scale(sens_e[m], inv_n);
-            act_e_avg[m] = tape.scale(act_e_avg[m], inv_n);
-            corr_be[m] = tape.scale(corr_be[m], inv_n);
-            for src in 0..m_e {
-                corr_ee[m][src] = tape.scale(corr_ee[m][src], inv_n);
-            }
-            for j in 0..m_h {
-                corr_eh[m][j] = tape.scale(corr_eh[m][j], inv_n);
-            }
-        }
-        for i in 0..m_h {
-            sens_h[i] = tape.scale(sens_h[i], inv_n);
-            act_h_avg[i] = tape.scale(act_h_avg[i], inv_n);
-            corr_bh[i] = tape.scale(corr_bh[i], inv_n);
-            for src in 0..m_e {
-                corr_he[i][src] = tape.scale(corr_he[i][src], inv_n);
-            }
-            for j in 0..m_h {
-                corr_hh[i][j] = tape.scale(corr_hh[i][j], inv_n);
-            }
-        }
-
-        // Canal 3 : fourche par suffisance individuelle par paire de parents (distingue OU de ET)
-        let mut fork_e = vec![zero; m_e];
-        for dst in 0..m_e {
-            let mut suffs = Vec::with_capacity(m_tot);
-            for src in 0..m_e {
-                if src == dst {
-                    continue;
-                }
-                let ka = tape.mul(k_ee[dst][src], act_e_avg[src]);
-                let l = tape.add(ka, b_e[dst]);
-                suffs.push(tape.sigmoid(l));
-            }
-            for j in 0..m_h {
-                let ka = tape.mul(k_eh[dst][j], act_h_avg[j]);
-                let l = tape.add(ka, b_e[dst]);
-                suffs.push(tape.sigmoid(l));
-            }
-            let mut best_f = zero;
-            for a in 0..suffs.len() {
-                for b in (a + 1)..suffs.len() {
-                    let mn = tape.min2(suffs[a], suffs[b]);
-                    best_f = tape.max2(best_f, mn);
-                }
-            }
-            fork_e[dst] = best_f;
-        }
-        let mut fork_h = vec![zero; m_h];
-        for i in 0..m_h {
-            let mut suffs = Vec::with_capacity(m_tot);
-            for src in 0..m_e {
-                let ka = tape.mul(k_he[i][src], act_e_avg[src]);
-                let l = tape.add(ka, b_h[i]);
-                suffs.push(tape.sigmoid(l));
-            }
-            for j in 0..m_h {
-                if j == i {
-                    continue;
-                }
-                let ka = tape.mul(k_hh[i][j], act_h_avg[j]);
-                let l = tape.add(ka, b_h[i]);
-                suffs.push(tape.sigmoid(l));
-            }
-            let mut best_f = zero;
-            for a in 0..suffs.len() {
-                for b in (a + 1)..suffs.len() {
-                    let mn = tape.min2(suffs[a], suffs[b]);
-                    best_f = tape.max2(best_f, mn);
-                }
-            }
-            fork_h[i] = best_f;
-        }
-
-        // Assemblage du résidu 3-canaux rho_e et rappel abductif sur rho_h via |K_eh^T|
-        for m in 0..m_e {
-            rho_e[m] = vec![miss_e[m], cont_e[m], fork_e[m]];
-        }
-        for i in 0..m_h {
-            let mut w_sum = tape.constant(1e-6);
-            let mut r0 = zero;
-            let mut r1 = zero;
-            for dst in 0..m_e {
-                let aw = tape.abs(k_eh[dst][i]);
-                w_sum = tape.add(w_sum, aw);
-                let t0 = tape.mul(aw, miss_e[dst]);
-                let t1 = tape.mul(aw, cont_e[dst]);
-                r0 = tape.add(r0, t0);
-                r1 = tape.add(r1, t1);
-            }
-            let rm0 = tape.div(r0, w_sum);
-            let rm1 = tape.div(r1, w_sum);
-            rho_h[i] = vec![rm0, rm1, fork_h[i]];
-        }
-
-        // --------------------------------------------------------------------
-        // ETAPE C : Passage de messages asymétrique (W_fwd != W_bwd^T) sur z
-        // --------------------------------------------------------------------
-        let mut z_all: Vec<Vec<Var>> = Vec::with_capacity(m_tot);
-        z_all.extend(z_e.iter().cloned());
-        z_all.extend(z_h.iter().cloned());
-        let mut rho_all: Vec<Vec<Var>> = Vec::with_capacity(m_tot);
-        rho_all.extend(rho_e.iter().cloned());
-        rho_all.extend(rho_h.iter().cloned());
-
-        let k_all: Vec<Vec<Var>> = (0..m_tot)
-            .map(|dst| {
-                (0..m_tot)
-                    .map(|src| {
-                        if dst < m_e && src < m_e {
-                            k_ee[dst][src]
-                        } else if dst < m_e {
-                            k_eh[dst][src - m_e]
-                        } else if src < m_e {
-                            k_he[dst - m_e][src]
-                        } else {
-                            k_hh[dst - m_e][src - m_e]
-                        }
-                    })
-                .collect()
-            })
-        .collect();
-
-        let mut wf_z = Vec::with_capacity(m_tot);
-        let mut wb_z = Vec::with_capacity(m_tot);
-        for n in 0..m_tot {
-            wf_z.push(matvec_var(tape, &p.vars, lay.w_fwd, d, d, &z_all[n]));
-            wb_z.push(matvec_var(tape, &p.vars, lay.w_bwd, d, d, &z_all[n]));
-        }
-
-        let inv_m = 1.0 / m_tot as f64;
-        let mut new_z_all = Vec::with_capacity(m_tot);
-        for m in 0..m_tot {
-            let self_v = matvec_var(tape, &p.vars, lay.w_self, d, d, &z_all[m]);
-            let rho_v = matvec_var(tape, &p.vars, lay.w_rho, d, 3, &rho_all[m]);
-
-            // Fatigue moyenne entrante sur le nœud m
-            let mut u_bar = zero;
-            for n in 0..m_tot {
-                u_bar = tape.add(u_bar, u_edge[m][n]);
-            }
-            u_bar = tape.scale(u_bar, inv_m);
-
-            let mut msg_fwd = vec![zero; d];
-            let mut msg_bwd = vec![zero; d];
-            for n in 0..m_tot {
-                let k_mn = tape.tanh(k_all[m][n]);
-                let k_nm = tape.tanh(k_all[n][m]);
-                for k in 0..d {
-                    let tf = tape.mul(k_mn, wf_z[n][k]);
-                    let tb = tape.mul(k_nm, wb_z[n][k]);
-                    msg_fwd[k] = tape.add(msg_fwd[k], tf);
-                    msg_bwd[k] = tape.add(msg_bwd[k], tb);
-                }
-            }
-
-            let mut zn = Vec::with_capacity(d);
-            for k in 0..d {
-                let mf = tape.scale(msg_fwd[k], inv_m);
-                let mb = tape.scale(msg_bwd[k], inv_m);
-                let wu_u = tape.mul(p.vars[lay.w_u + k], u_bar);
-                let s1 = tape.add(self_v[k], mf);
-                let s2 = tape.add(s1, mb);
-                let s3 = tape.add(s2, rho_v[k]);
-                let s4 = tape.sub(s3, wu_u);
-                let s5 = tape.add(s4, p.vars[lay.b_z + k]);
-                let s6 = tape.add_const(s5, rng.next_normal() * 0.03);
-                let act = tape.tanh(s6);
-                let keep = tape.mul(one_m_lz, z_all[m][k]);
-                let upd = tape.mul(lambda_z, act);
-                zn.push(tape.add(keep, upd));
-            }
-            new_z_all.push(zn);
-        }
-        for m in 0..m_e {
-            z_e[m] = new_z_all[m].clone();
-        }
-        for i in 0..m_h {
-            z_h[i] = new_z_all[m_e + i].clone();
-        }
-
-        // --------------------------------------------------------------------
-        // ETAPE D : Fatigue sur les arêtes u(t) et sculpture asymétrique de K, b
-        // --------------------------------------------------------------------
-        let mut act_all = Vec::with_capacity(m_tot);
-        act_all.extend(act_e_avg.iter().copied());
-        act_all.extend(act_h_avg.iter().copied());
-        let mut sens_all = Vec::with_capacity(m_tot);
-        sens_all.extend(sens_e.iter().copied());
-        sens_all.extend(sens_h.iter().copied());
-
-        for dst in 0..m_tot {
-            let ks = tape.mul(kappa_sens, sens_all[dst]);
-            let fail_dst = tape.add(rho_all[dst][1], ks); // contradiction + fragilité sondée
-            for src in 0..m_tot {
-                let k_cur = k_all[dst][src];
-                let ak = tape.abs(k_cur);
-                let aka = tape.mul(ak, act_all[src]);
-                let omega = tape.mul(aka, fail_dst);
-                let u_keep = tape.mul(one_m_gu, u_edge[dst][src]);
-                let u_add = tape.mul(gamma_u, omega);
-                let u_new = tape.add(u_keep, u_add);
-                u_edge[dst][src] = tape.clamp(u_new, 0.0, 2.0);
-            }
-        }
-
-        // Sculpture des 4 blocs de K via psi_Theta + direction résiduelle locale + répulsion u
-        let mut edge_in = vec![zero; lay.in_edge];
-        for dst in 0..m_tot {
-            for src in 0..m_tot {
-                let k_cur = k_all[dst][src];
-                let (head, corr_pos) = if dst < m_e && src < m_e {
-                    (0usize, corr_ee[dst][src])
-                } else if dst < m_e {
-                    (1usize, corr_eh[dst][src - m_e])
-                } else if src < m_e {
-                    (2usize, corr_he[dst - m_e][src])
-                } else {
-                    (3usize, corr_hh[dst - m_e][src - m_e])
-                };
-                let corr_probe = tape.mul(sens_all[dst], act_all[src]);
-
-                let mut idx = 0;
-                for k in 0..d {
-                    edge_in[idx] = new_z_all[dst][k];
-                    idx += 1;
-                }
-                for k in 0..d {
-                    edge_in[idx] = new_z_all[src][k];
-                    idx += 1;
-                }
-                for k in 0..3 {
-                    edge_in[idx] = rho_all[dst][k];
-                    idx += 1;
-                }
-                for k in 0..3 {
-                    edge_in[idx] = rho_all[src][k];
-                    idx += 1;
-                }
-                edge_in[idx] = tape.scale(k_cur, 0.1);
-                edge_in[idx + 1] = u_edge[dst][src];
-                edge_in[idx + 2] = corr_pos;
-                edge_in[idx + 3] = corr_probe;
-
-                let psi_val = eval_psi_head_var(tape, p, &edge_in, head);
-                let direct_f = tape.mul(kappa_abd, corr_pos);
-                let drive = tape.add(psi_val, direct_f);
-                let step_k = tape.mul(eta_k, drive);
-
-                let decayed = tape.mul(one_m_dk, k_cur);
-                let added = tape.add(decayed, step_k);
-                let uk = tape.mul(u_edge[dst][src], k_cur);
-                let rep = tape.mul(beta_u, uk);
-                let k_new = tape.sub(added, rep);
-
-                if dst < m_e && src < m_e {
-                    k_ee[dst][src] = k_new;
-                } else if dst < m_e {
-                    k_eh[dst][src - m_e] = k_new;
-                } else if src < m_e {
-                    k_he[dst - m_e][src] = k_new;
-                } else {
-                    k_hh[dst - m_e][src - m_e] = k_new;
-                }
-            }
-        }
-
-        // Sculpture des biais b_e et b_h via phi_Theta
-        let mut bias_in = vec![zero; lay.in_bias];
-        for m in 0..m_e {
-            for k in 0..d {
-                bias_in[k] = z_e[m][k];
-            }
-            for k in 0..3 {
-                bias_in[d + k] = rho_e[m][k];
-            }
-            bias_in[d + 3] = tape.scale(b_e[m], 0.1);
-            bias_in[d + 4] = corr_be[m];
-            let d_b = eval_phi_head_var(tape, p, &bias_in, 0);
-            let step_b = tape.mul(eta_b, d_b);
-            b_e[m] = tape.add(b_e[m], step_b);
-        }
-        for i in 0..m_h {
-            for k in 0..d {
-                bias_in[k] = z_h[i][k];
-            }
-            for k in 0..3 {
-                bias_in[d + k] = rho_h[i][k];
-            }
-            bias_in[d + 3] = tape.scale(b_h[i], 0.1);
-            bias_in[d + 4] = corr_bh[i];
-            let d_b = eval_phi_head_var(tape, p, &bias_in, 1);
-            let step_b = tape.mul(eta_b, d_b);
-            b_h[i] = tape.add(b_h[i], step_b);
-        }
-
-        project_budget_l1_var(
-            tape,
-            &mut k_ee,
-            &mut k_eh,
-            &mut b_e,
-            &mut k_he,
-            &mut k_hh,
-            &mut b_h,
-            cfg.w_max_l1,
-        );
-    }
-
-    // ------------------------------------------------------------------------
-    // FINALISATION : segmentation exacte O(L * M_span) + modulation différentiable par P(T)
-    // ------------------------------------------------------------------------
-    let p_end_f64: Vec<Vec<f64>> = p_end
-        .iter()
-        .map(|row| row.iter().map(|&v| tape.val(v)).collect())
-        .collect();
-    let pur_f64: Vec<f64> = span_purity.iter().map(|&v| tape.val(v)).collect();
-    let unit_seq = segment_from_anchors(
-        &seq.raw_rows,
-        &seq.adj_valid,
-        &p_end_f64,
-        &unit_lens,
-        &pur_f64,
-        c_bytes,
-        seq.byte_denom_bits,
-    );
-
-    // Porte différentiable g_m reliant la cristallisation de P(T) aux poids finaux de la TPM
-    let mut unit_gates = vec![one; m_e];
-    for m in c_bytes..m_e {
-        let occs = &unit_seq.unit_occ_ends[m];
-        let g_m = if occs.is_empty() {
-            span_purity[m]
-        } else {
-            let mut sum_a = zero;
-            for &end_pos in occs {
-                sum_a = tape.add(sum_a, p_end[m][end_pos]);
-            }
-            let mean_a = tape.scale(sum_a, 1.0 / occs.len() as f64);
-            let raw = tape.mul(span_purity[m], mean_a);
-            tape.clamp(raw, 0.0, 1.0)
+        // -------------------------------------------------------------------
+        // 2. support creux, puis tout le reel sur ce support
+        // -------------------------------------------------------------------
+        let cause_now = Cause {
+            m_e, m_h, unit_lens: unit_lens.clone(),
+            p_start: p_start.clone(), p_end: p_end.clone(),
+            k: k.clone(), b_h: b_h.clone(), z: z.clone(),
         };
-        unit_gates[m] = g_m;
-        for j in 0..m_h {
-            k_eh[m][j] = tape.mul(k_eh[m][j], g_m);
-            k_he[j][m] = tape.mul(k_he[j][m], g_m);
-        }
-        for n in 0..m_e {
-            k_ee[m][n] = tape.mul(k_ee[m][n], g_m);
-            k_ee[n][m] = tape.mul(k_ee[n][m], g_m);
-        }
-    }
+        let sup = build_support(ctx, p, &cause_now, &rho, cfg.top_k);
+        let env = envelopes(ctx, &cause_now, eff, &sup);
+        let tr = truth(ctx, &cause_now, eff, &env, &sup);
+        let obs = observe(ctx, &cause_now, eff, &tr, cfg.tau_temp, &sup);
+        let a = activations(ctx, &obs, m_e);
+        let rel = relational_residual(ctx, &cause_now, eff, &env, &tr);
+        let fk = fork(ctx, &cause_now, &a, cfg.tau_temp);
 
-    project_budget_l1_var(
-        tape,
-        &mut k_ee,
-        &mut k_eh,
-        &mut b_e,
-        &mut k_he,
-        &mut k_hh,
-        &mut b_h,
-        cfg.w_max_l1,
-    );
-
-    SculptedCauseVar {
-        c_bytes,
-        m_span,
-        m_e,
-        m_h,
-        p_start,
-        p_end,
-        unit_lens,
-        span_purity,
-        unit_gates,
-        unit_seq,
-        k_ee,
-        k_eh,
-        b_e,
-        k_he,
-        k_hh,
-        b_h,
-        z_e,
-        z_h,
-        rho_e,
-        rho_h,
-    }
-}
-
-// ============================================================================
-// CHERCHEUR RAPIDE f64 (POUR `ask` ET BASELINES DETACHEES — ZERO MIP)
-// ============================================================================
-pub fn seek_fast(
-    p: &Params,
-    seq: &HardSoftSeq,
-    m_span: usize,
-    m_h: usize,
-    t_steps: usize,
-    rng: &mut Rng64,
-) -> SculptedCauseF64 {
-    let cfg = p.cfg;
-    let lay: &ParamLayout = &p.layout;
-    let d = cfg.d_z;
-    let l = seq.rows.len();
-    let c_bytes = seq.c;
-    let m_e = c_bytes + m_span;
-    let m_tot = m_e + m_h;
-
-    let lambda_z = sigmoid_f64(p.data[lay.alpha_z_raw]);
-    let gamma_u = sigmoid_f64(p.data[lay.gamma_u_raw]);
-    let beta_u = softplus_f64(p.data[lay.beta_u_raw]);
-    let delta_k = sigmoid_f64(p.data[lay.delta_k_raw]) * 0.25;
-    let eta_k = softplus_f64(p.data[lay.eta_k_raw]);
-    let eta_b = softplus_f64(p.data[lay.eta_b_raw]);
-    let kappa_sens = softplus_f64(p.data[lay.kappa_sens_raw]);
-    let kappa_abd = softplus_f64(p.data[lay.kappa_abd_raw]);
-    let init_bi_scale = softplus_f64(p.data[lay.init_bi_scale_raw]);
-    let gamma_seed_pos = softplus_f64(p.data[lay.gamma_seed_raw]) + 1.0;
-
-    let mut p_end = vec![vec![0.0; l]; m_e];
-    let mut p_start = vec![vec![0.0; l]; m_e];
-    let mut unit_lens = vec![1usize; m_e];
-    let mut span_purity = vec![1.0; m_e];
-
-    for c in 0..c_bytes {
-        for pos in 0..l {
-            p_end[c][pos] = seq.rows[pos][c];
-            p_start[c][pos] = seq.rows[pos][c];
+        // -------------------------------------------------------------------
+        // 3. deduction sous la TPM EXACTE + erreur de presence + sondage
+        // -------------------------------------------------------------------
+        let eta: Vec<f64> = (0..m).map(|_| rng.next_normal() * cfg.sigma_probe).collect();
+        let mut a_probe = Vec::with_capacity(m);
+        for n in 0..m {
+            let e = ctx.scale(ctx.cst(eta[n]), probe_scale);
+            let ap = ctx.add(a[n], e);
+            a_probe.push(ctx.clamp(ap, 0.0, 1.0));
         }
-    }
-    for s in 0..m_span {
-        unit_lens[c_bytes + s] = 2;
-        span_purity[c_bytes + s] = 0.0;
-    }
-
-    let mut z_e = vec![vec![0.0; d]; m_e];
-    for c in 0..c_bytes {
-        for k in 0..d {
-            z_e[c][k] = p.data[lay.z_init_y + k] + slot_sym_noise(c + 1, k + 3) * 0.2;
-        }
-    }
-    for s in 0..m_span {
-        for k in 0..d {
-            z_e[c_bytes + s][k] = p.data[lay.z_init_span + k] + slot_sym_noise(s + 17, k + 11) * 0.4;
-        }
-    }
-    let mut z_h = vec![vec![0.0; d]; m_h];
-    for i in 0..m_h {
-        for k in 0..d {
-            z_h[i][k] = p.data[lay.z_init_h + k] + rng.next_normal() * 0.25;
-        }
-    }
-
-    let mut k_ee = vec![vec![0.0; m_e]; m_e];
-    let mut k_eh = vec![vec![0.0; m_h]; m_e];
-    let mut b_e = vec![0.0; m_e];
-    let mut k_he = vec![vec![0.0; m_e]; m_h];
-    let mut k_hh = vec![vec![0.0; m_h]; m_h];
-    let mut b_h = vec![0.0; m_h];
-
-    for prev in 0..c_bytes {
-        let mut probs = vec![0.0; c_bytes];
-        let mut sum = 0.0;
-        for next in 0..c_bytes {
-            probs[next] = seq.p_bi[prev][next].max(1e-3);
-            sum += probs[next];
-        }
-        for v in &mut probs {
-            *v /= sum;
-        }
-        let mean_log: f64 = probs.iter().map(|v| v.ln()).sum::<f64>() / c_bytes as f64;
-        for next in 0..c_bytes {
-            let l_val = (probs[next].ln() - mean_log).clamp(-4.0, 4.0);
-            k_ee[next][prev] = init_bi_scale * l_val;
-        }
-    }
-    for r in 0..m_e {
-        for j in 0..m_h {
-            k_eh[r][j] = rng.next_normal() * 0.15;
-        }
-    }
-    for i in 0..m_h {
-        for c in 0..m_e {
-            k_he[i][c] = rng.next_normal() * 0.15;
-        }
-        for j in 0..m_h {
-            k_hh[i][j] = rng.next_normal() * 0.15;
-        }
-    }
-
-    let mut u_edge = vec![vec![0.0; m_tot]; m_tot];
-    let mut rho_e = vec![vec![0.0; 3]; m_e];
-    let mut rho_h = vec![vec![0.0; 3]; m_h];
-    let mut r_miss_pos = vec![0.5; l];
-
-    for _step in 0..t_steps {
-        // ETAPE A : P(t) multi-octets
-        for slot in 0..m_span {
-            let m = c_bytes + slot;
-            let mut gate_in = Vec::with_capacity(d + 3);
-            gate_in.extend_from_slice(&z_e[m]);
-            gate_in.extend_from_slice(&rho_e[m]);
-            let mut gates = [0.0; 5];
-            for g in 0..5 {
-                let row_off = lay.w_span_gate + g * (d + 3);
-                let mut acc = p.data[lay.b_span_gate + g];
-                for j in 0..(d + 3) {
-                    acc += p.data[row_off + j] * gate_in[j];
-                }
-                gates[g] = sigmoid_f64(acc);
+        let mut a_hat = vec![zero; m];
+        let mut a_hat_p = vec![zero; m];
+        for t2 in 0..m {
+            let bias = if t2 < m_e { zero } else { b_h[t2 - m_e] };
+            let mut acc = bias;
+            let mut accp = bias;
+            for &n in &sup.in_n[t2] {
+                let x = ctx.mul(k[t2][n], a[n]);
+                acc = ctx.add(acc, x);
+                let xp = ctx.mul(k[t2][n], a_probe[n]);
+                accp = ctx.add(accp, xp);
             }
-            let (a0, a_eq, a_conj, a_miss, a_prune) =
-                (gates[0], gates[1], gates[2], gates[3], gates[4]);
+            a_hat[t2] = ctx.sigmoid(ctx.scale(acc, inv_tau));
+            a_hat_p[t2] = ctx.sigmoid(ctx.scale(accp, inv_tau));
+        }
+        // cible = presence OBSERVEE (E seulement). Aucune identite d'unite.
+        let mut err = vec![zero; m];
+        for t2 in 0..m_e {
+            err[t2] = ctx.sub(obs.a_obs[t2], a_hat[t2]);
+        }
+        // rappel abductif le long de K^T vers les latents
+        for h in 0..m_h {
+            let hg = m_e + h;
+            let mut back = zero;
+            for &t2 in &sup.out_n[hg] {
+                if t2 >= m_e { continue; }
+                let x = ctx.mul(k[t2][hg], err[t2]);
+                back = ctx.add(back, x);
+            }
+            let ah = a[hg];
+            let oma = ctx.sub(one, ah);
+            let sd = ctx.mul(ah, oma);
+            err[hg] = ctx.mul(back, sd);
+        }
+        let mut sens = vec![zero; m];
+        for t2 in 0..m {
+            let dd = ctx.sub(a_hat_p[t2], a_hat[t2]);
+            sens[t2] = ctx.abs(dd);
+        }
 
-            let q_m = matvec_f64(&p.data, lay.w_prev_q, d, d, &z_e[m]);
-            let inv_sqrt_d = 1.0 / (d as f64).sqrt();
-            let mut prev_logits = vec![0.0; m];
+        // -------------------------------------------------------------------
+        // 4. residu 3 canaux, RELATIONNEL (pas positionnel)
+        // -------------------------------------------------------------------
+        let mut new_rho = vec![vec![zero; 3]; m];
+        for t2 in 0..m_e {
+            let mut num = zero; let mut den = ctx.cst(1e-9);
+            for &n in &sup.in_n[t2] {
+                let ak = ctx.abs(k[t2][n]);
+                let imt = ctx.sub(one, tr.tau[t2][n]);
+                let x = ctx.mul(ak, imt);
+                num = ctx.add(num, x);
+                den = ctx.add(den, ak);
+            }
+            let cont = ctx.div(num, den);
+            new_rho[t2] = vec![rel.miss_e[t2], cont, fk[t2]];
+        }
+        for h in 0..m_h {
+            let hg = m_e + h;
+            let mut w = ctx.cst(1e-9);
+            let mut r0 = zero; let mut r1 = zero;
+            for &t2 in &sup.out_n[hg] {
+                if t2 >= m_e { continue; }
+                let ak = ctx.abs(k[t2][hg]);
+                w = ctx.add(w, ak);
+                let x0 = ctx.mul(ak, new_rho[t2][0]); r0 = ctx.add(r0, x0);
+                let x1 = ctx.mul(ak, new_rho[t2][1]); r1 = ctx.add(r1, x1);
+            }
+            let m0 = ctx.div(r0, w);
+            let m1 = ctx.div(r1, w);
+            new_rho[hg] = vec![m0, m1, fk[hg]];
+        }
+        rho = new_rho;
+        for i in 0..l {
+            let cv = if ctx.val(rel.cov_adj[i]) >= ctx.val(rel.cov_eq[i]) { rel.cov_adj[i] } else { rel.cov_eq[i] };
+            miss_pos[i] = ctx.sub(one, cv);
+        }
+
+        // -------------------------------------------------------------------
+        // 5. messages asymetriques sur z (W_to != W_bwd), sur le support
+        // -------------------------------------------------------------------
+        let wf: Vec<Vec<C::V>> = (0..m).map(|n| matvec(ctx, &p.v, lay.w_to, d, d, &z[n])).collect();
+        let wb: Vec<Vec<C::V>> = (0..m).map(|n| matvec(ctx, &p.v, lay.w_bwd, d, d, &z[n])).collect();
+        let inv_m = 1.0 / m as f64;
+        let mut new_z = vec![vec![zero; d]; m];
+        for t2 in 0..m {
+            let sv = matvec(ctx, &p.v, lay.w_self, d, d, &z[t2]);
+            let rv = matvec(ctx, &p.v, lay.w_rho, d, 3, &rho[t2]);
+            let mut ub = zero;
+            for &n in &sup.in_n[t2] { ub = ctx.add(ub, u[t2][n]); }
+            let ub = ctx.scale(ub, inv_m);
+            let mut mf = vec![zero; d];
+            let mut mb = vec![zero; d];
+            for &n in &sup.in_n[t2] {
+                let kf = ctx.tanh(k[t2][n]);
+                for j in 0..d { let x = ctx.mul(kf, wf[n][j]); mf[j] = ctx.add(mf[j], x); }
+            }
+            for &n in &sup.out_n[t2] {
+                let kb = ctx.tanh(k[n][t2]);
+                for j in 0..d { let x = ctx.mul(kb, wb[n][j]); mb[j] = ctx.add(mb[j], x); }
+            }
+            let noise: Vec<f64> = (0..d).map(|_| rng.next_normal() * 0.03).collect();
+            for j in 0..d {
+                let f = ctx.scale(mf[j], inv_m);
+                let b = ctx.scale(mb[j], inv_m);
+                let wu = ctx.mul(p.v[lay.w_u + j], ub);
+                let s1 = ctx.add(sv[j], f);
+                let s2 = ctx.add(s1, b);
+                let s3 = ctx.add(s2, rv[j]);
+                let s4 = ctx.sub(s3, wu);
+                let s5 = ctx.add(s4, p.v[lay.b_z + j]);
+                let s6 = ctx.addc(s5, noise[j]);
+                let act = ctx.tanh(s6);
+                let keep = ctx.mul(one_m_lz, z[t2][j]);
+                let upd = ctx.mul(lambda_z, act);
+                new_z[t2][j] = ctx.add(keep, upd);
+            }
+        }
+        z = new_z;
+
+        // -------------------------------------------------------------------
+        // 6. fatigue sur les ARETES (jamais sur les positions de E)
+        // -------------------------------------------------------------------
+        for t2 in 0..m {
+            let ks = ctx.mul(kappa_sens, sens[t2]);
+            let fail = ctx.add(rho[t2][1], ks);
+            for &n in &sup.in_n[t2] {
+                let ak = ctx.abs(k[t2][n]);
+                let aka = ctx.mul(ak, a[n]);
+                let om = ctx.mul(aka, fail);
+                let keep = ctx.mul(one_m_gu, u[t2][n]);
+                let add = ctx.mul(gamma_u, om);
+                let un = ctx.add(keep, add);
+                u[t2][n] = ctx.clamp(un, 0.0, 2.0);
+            }
+        }
+
+        // -------------------------------------------------------------------
+        // 7. sculpture de K : psi_theta sur le SUPPORT seulement
+        // -------------------------------------------------------------------
+        let ie = in_edge(&cfg);
+        let mut ein = vec![zero; ie];
+        for t2 in 0..m {
+            for &n in &sup.in_n[t2] {
+                let head = if t2 < m_e && n < m_e { 0 }
+                    else if t2 < m_e { 1 }
+                    else if n < m_e { 2 } else { 3 };
+                let corr = ctx.mul(err[t2], a[n]);
+                let probe = ctx.mul(sens[t2], a[n]);
+                let mut i = 0;
+                for j in 0..d { ein[i] = z[t2][j]; i += 1; }
+                for j in 0..d { ein[i] = z[n][j]; i += 1; }
+                for j in 0..3 { ein[i] = rho[t2][j]; i += 1; }
+                for j in 0..3 { ein[i] = rho[n][j]; i += 1; }
+                ein[i]     = ctx.scale(k[t2][n], 0.1);
+                ein[i + 1] = u[t2][n];
+                ein[i + 2] = corr;
+                ein[i + 3] = probe;
+                ein[i + 4] = tr.tau[t2][n];      // veracite signee de l'arete
+                ein[i + 5] = tr.v_pos[t2][n];    // relation positive brute
+                ein[i + 6] = a[t2];
+                ein[i + 7] = a[n];
+                let psi = mlp_head(ctx, &p.v, lay.psi_w1, lay.psi_b1, lay.psi_w2, lay.psi_b2,
+                                   cfg.h_edge, ie, &ein, head);
+                let direct = ctx.mul(kappa_abd, corr);
+                let drive = ctx.add(psi, direct);
+                let step = ctx.mul(eta_k, drive);
+                let decayed = ctx.mul(one_m_dk, k[t2][n]);
+                let added = ctx.add(decayed, step);
+                let uk = ctx.mul(u[t2][n], k[t2][n]);
+                let rep = ctx.mul(beta_u, uk);
+                k[t2][n] = ctx.sub(added, rep);
+            }
+        }
+        // hors support : decroissance seule (definition du top-k, pas un raccourci)
+        for t2 in 0..m {
+            let mut on = vec![false; m];
+            for &n in &sup.in_n[t2] { on[n] = true; }
             for n in 0..m {
-                let k_n = matvec_f64(&p.data, lay.w_prev_k, d, d, &z_e[n]);
-                let mut dot = 0.0;
-                for k in 0..d {
-                    dot += q_m[k] * k_n[k];
-                }
-                prev_logits[n] = dot * inv_sqrt_d + k_ee[m][n];
-            }
-            let mut prev_attn = vec![0.0; m];
-            softmax_f64(&prev_logits, &mut prev_attn);
-
-            let mut best_prev = 0usize;
-            let mut best_att = f64::NEG_INFINITY;
-            for n in 0..m {
-                if prev_attn[n] > best_att {
-                    best_att = prev_attn[n];
-                    best_prev = n;
-                }
-            }
-            unit_lens[m] = (unit_lens[best_prev] + 1).clamp(2, cfg.max_span_len);
-
-            let mut p_prev_end = vec![0.0; l];
-            for pos in 0..l {
-                let mut acc = 0.0;
-                for n in 0..m {
-                    acc += prev_attn[n] * p_end[n][pos];
-                }
-                p_prev_end[pos] = acc;
-            }
-            let shifted_prev = seq.apply_adj(&p_prev_end);
-
-            let mut seed_logits = vec![0.0; l];
-            for pos in 0..l {
-                seed_logits[pos] = gamma_seed_pos * (r_miss_pos[pos] + slot_sym_noise(pos, slot));
-            }
-            let mut seed_dist = vec![0.0; l];
-            softmax_f64(&seed_logits, &mut seed_dist);
-
-            let mut base_v = vec![0.0; l];
-            let mut base_sum = 1e-6;
-            for pos in 0..l {
-                let bv = p_end[m][pos] + a_miss * seed_dist[pos];
-                base_v[pos] = bv;
-                base_sum += bv;
-            }
-            let eq_raw = seq.apply_eq(&base_v);
-            let mut e_eq = vec![0.0; l];
-            for pos in 0..l {
-                e_eq[pos] = (eq_raw[pos] / base_sum).clamp(0.0, 1.0);
-            }
-
-            let (_, _, r_cont_m) = compute_span_purity_and_cont_f64(seq, &p_end[m], unit_lens[m]);
-
-            let mut new_p_end = vec![0.0; l];
-            for pos in 0..l {
-                let v = a0 * p_end[m][pos]
-                    + a_eq * e_eq[pos]
-                    + a_conj * (shifted_prev[pos] * e_eq[pos])
-                    + a_miss * seed_dist[pos]
-                    - a_prune * (r_cont_m[pos] * p_end[m][pos]);
-                new_p_end[pos] = v.clamp(0.0, 1.0);
-            }
-            p_end[m] = new_p_end;
-            p_start[m] = derive_p_start_f64(&p_end[m], unit_lens[m], &seq.adj_valid);
-            let (pur_m, _, _) = compute_span_purity_and_cont_f64(seq, &p_end[m], unit_lens[m]);
-            span_purity[m] = pur_m;
-        }
-
-        // ETAPE B : Déroulement causal continu + sondage + résidu 3-canaux
-        let mut h_cur = vec![0.5; m_h];
-        let mut h_prev_mem = h_cur.clone();
-        let mut x_in_prev_mem = vec![0.0; m_e];
-        let mut has_prev_step = false;
-
-        let mut miss_e = vec![0.0; m_e];
-        let mut cont_e = vec![0.0; m_e];
-        let mut sens_e = vec![0.0; m_e];
-        let mut sens_h = vec![0.0; m_h];
-        let mut act_e_avg = vec![0.0; m_e];
-        let mut act_h_avg = vec![0.0; m_h];
-
-        let mut corr_ee = vec![vec![0.0; m_e]; m_e];
-        let mut corr_eh = vec![vec![0.0; m_h]; m_e];
-        let mut corr_he = vec![vec![0.0; m_e]; m_h];
-        let mut corr_hh = vec![vec![0.0; m_h]; m_h];
-        let mut corr_be = vec![0.0; m_e];
-        let mut corr_bh = vec![0.0; m_h];
-
-        let mut next_r_miss_pos = vec![0.0; l];
-        let mut valid_count = 0usize;
-        let eta_probe_h: Vec<f64> = (0..m_h).map(|_| rng.next_normal() * SIGMA_PROBE).collect();
-
-        let mut logits_e = vec![0.0; m_e];
-        let mut logits_e_p = vec![0.0; m_e];
-        let mut p_hat = vec![0.0; m_e];
-        let mut p_hat_p = vec![0.0; m_e];
-        let mut x_in = vec![0.0; m_e];
-        let mut x_tgt = vec![0.0; m_e];
-        let mut err_e = vec![0.0; m_e];
-
-        for pos in 0..l.saturating_sub(1) {
-            if !seq.adj_valid[pos] {
-                h_cur.fill(0.5);
-                has_prev_step = false;
-                continue;
-            }
-            valid_count += 1;
-
-            let mut sum_in = 1e-8;
-            let mut sum_tgt = 1e-8;
-            for m in 0..m_e {
-                let xi = if m < c_bytes {
-                    p_end[m][pos]
-                } else {
-                    p_end[m][pos] * span_purity[m]
-                };
-                let xt = if m < c_bytes {
-                    p_start[m][pos + 1]
-                } else {
-                    p_start[m][pos + 1] * span_purity[m]
-                };
-                x_in[m] = xi;
-                x_tgt[m] = xt;
-                sum_in += xi;
-                sum_tgt += xt;
-            }
-            for m in 0..m_e {
-                x_in[m] /= sum_in;
-                x_tgt[m] /= sum_tgt;
-                act_e_avg[m] += x_in[m];
-            }
-            for i in 0..m_h {
-                act_h_avg[i] += h_cur[i];
-            }
-
-            for dst in 0..m_e {
-                let mut acc = b_e[dst];
-                for src in 0..m_e {
-                    acc += k_ee[dst][src] * x_in[src];
-                }
-                let mut acc_p = acc;
-                for j in 0..m_h {
-                    acc += k_eh[dst][j] * h_cur[j];
-                    let hp = (h_cur[j] + eta_probe_h[j]).clamp(0.0, 1.0);
-                    acc_p += k_eh[dst][j] * hp;
-                }
-                logits_e[dst] = acc;
-                logits_e_p[dst] = acc_p;
-            }
-            softmax_f64(&logits_e, &mut p_hat);
-            softmax_f64(&logits_e_p, &mut p_hat_p);
-
-            let mut pos_err = 0.0;
-            for dst in 0..m_e {
-                let diff = x_tgt[dst] - p_hat[dst];
-                err_e[dst] = diff;
-                let miss_d = diff.max(0.0);
-                let cont_d = (-diff).max(0.0);
-                miss_e[dst] += miss_d;
-                cont_e[dst] += cont_d;
-                sens_e[dst] += (p_hat_p[dst] - p_hat[dst]).abs();
-                corr_be[dst] += diff;
-                if dst < c_bytes {
-                    pos_err += miss_d;
-                }
-                for src in 0..m_e {
-                    corr_ee[dst][src] += diff * x_in[src];
-                }
-                for j in 0..m_h {
-                    corr_eh[dst][j] += diff * h_cur[j];
-                }
-            }
-            next_r_miss_pos[pos + 1] = pos_err;
-
-            if has_prev_step {
-                for i in 0..m_h {
-                    let mut back = 0.0;
-                    for dst in 0..m_e {
-                        back += k_eh[dst][i] * err_e[dst];
-                    }
-                    let err_h_i = back * h_cur[i] * (1.0 - h_cur[i]);
-                    corr_bh[i] += err_h_i;
-                    for src in 0..m_e {
-                        corr_he[i][src] += err_h_i * x_in_prev_mem[src];
-                    }
-                    for j in 0..m_h {
-                        corr_hh[i][j] += err_h_i * h_prev_mem[j];
-                    }
-                }
-            }
-
-            let mut h_next = vec![0.0; m_h];
-            for i in 0..m_h {
-                let mut acc = b_h[i];
-                for src in 0..m_e {
-                    acc += k_he[i][src] * x_in[src];
-                }
-                let mut acc_p = acc;
-                for j in 0..m_h {
-                    acc += k_hh[i][j] * h_cur[j];
-                    let hp = (h_cur[j] + eta_probe_h[j]).clamp(0.0, 1.0);
-                    acc_p += k_hh[i][j] * hp;
-                }
-                let hn = sigmoid_f64(acc);
-                let hnp = sigmoid_f64(acc_p);
-                sens_h[i] += (hnp - hn).abs();
-                h_next[i] = hn;
-            }
-
-            h_prev_mem.copy_from_slice(&h_cur);
-            x_in_prev_mem.copy_from_slice(&x_in);
-            h_cur = h_next;
-            has_prev_step = true;
-        }
-
-        r_miss_pos = next_r_miss_pos;
-        let inv_n = 1.0 / valid_count.max(1) as f64;
-        for m in 0..m_e {
-            miss_e[m] *= inv_n;
-            cont_e[m] *= inv_n;
-            sens_e[m] *= inv_n;
-            act_e_avg[m] *= inv_n;
-            corr_be[m] *= inv_n;
-            for src in 0..m_e {
-                corr_ee[m][src] *= inv_n;
-            }
-            for j in 0..m_h {
-                corr_eh[m][j] *= inv_n;
-            }
-        }
-        for i in 0..m_h {
-            sens_h[i] *= inv_n;
-            act_h_avg[i] *= inv_n;
-            corr_bh[i] *= inv_n;
-            for src in 0..m_e {
-                corr_he[i][src] *= inv_n;
-            }
-            for j in 0..m_h {
-                corr_hh[i][j] *= inv_n;
-            }
-        }
-
-        let mut fork_e = vec![0.0; m_e];
-        for dst in 0..m_e {
-            let mut suffs = Vec::with_capacity(m_tot);
-            for src in 0..m_e {
-                if src != dst {
-                    suffs.push(sigmoid_f64(k_ee[dst][src] * act_e_avg[src] + b_e[dst]));
-                }
-            }
-            for j in 0..m_h {
-                suffs.push(sigmoid_f64(k_eh[dst][j] * act_h_avg[j] + b_e[dst]));
-            }
-            let mut best_f = 0.0f64;
-            for a in 0..suffs.len() {
-                for b in (a + 1)..suffs.len() {
-                    best_f = best_f.max(suffs[a].min(suffs[b]));
-                }
-            }
-            fork_e[dst] = best_f;
-        }
-        let mut fork_h = vec![0.0; m_h];
-        for i in 0..m_h {
-            let mut suffs = Vec::with_capacity(m_tot);
-            for src in 0..m_e {
-                suffs.push(sigmoid_f64(k_he[i][src] * act_e_avg[src] + b_h[i]));
-            }
-            for j in 0..m_h {
-                if j != i {
-                    suffs.push(sigmoid_f64(k_hh[i][j] * act_h_avg[j] + b_h[i]));
-                }
-            }
-            let mut best_f = 0.0f64;
-            for a in 0..suffs.len() {
-                for b in (a + 1)..suffs.len() {
-                    best_f = best_f.max(suffs[a].min(suffs[b]));
-                }
-            }
-            fork_h[i] = best_f;
-        }
-
-        for m in 0..m_e {
-            rho_e[m] = vec![miss_e[m], cont_e[m], fork_e[m]];
-        }
-        for i in 0..m_h {
-            let mut w_sum = 1e-6;
-            let mut r0 = 0.0;
-            let mut r1 = 0.0;
-            for dst in 0..m_e {
-                let aw = k_eh[dst][i].abs();
-                w_sum += aw;
-                r0 += aw * miss_e[dst];
-                r1 += aw * cont_e[dst];
-            }
-            rho_h[i] = vec![r0 / w_sum, r1 / w_sum, fork_h[i]];
-        }
-
-        // ETAPE C : Passage de messages asymétrique
-        let mut z_all = Vec::with_capacity(m_tot);
-        z_all.extend(z_e.iter().cloned());
-        z_all.extend(z_h.iter().cloned());
-        let mut rho_all = Vec::with_capacity(m_tot);
-        rho_all.extend(rho_e.iter().cloned());
-        rho_all.extend(rho_h.iter().cloned());
-
-        let k_all: Vec<Vec<f64>> = (0..m_tot)
-            .map(|dst| {
-                (0..m_tot)
-                    .map(|src| {
-                        if dst < m_e && src < m_e {
-                            k_ee[dst][src]
-                        } else if dst < m_e {
-                            k_eh[dst][src - m_e]
-                        } else if src < m_e {
-                            k_he[dst - m_e][src]
-                        } else {
-                            k_hh[dst - m_e][src - m_e]
-                        }
-                    })
-                .collect()
-            })
-        .collect();
-
-        let mut wf_z = Vec::with_capacity(m_tot);
-        let mut wb_z = Vec::with_capacity(m_tot);
-        for n in 0..m_tot {
-            wf_z.push(matvec_f64(&p.data, lay.w_fwd, d, d, &z_all[n]));
-            wb_z.push(matvec_f64(&p.data, lay.w_bwd, d, d, &z_all[n]));
-        }
-
-        let inv_m = 1.0 / m_tot as f64;
-        let mut new_z_all = vec![vec![0.0; d]; m_tot];
-        for m in 0..m_tot {
-            let self_v = matvec_f64(&p.data, lay.w_self, d, d, &z_all[m]);
-            let rho_v = matvec_f64(&p.data, lay.w_rho, d, 3, &rho_all[m]);
-            let u_bar: f64 = u_edge[m].iter().sum::<f64>() * inv_m;
-
-            let mut msg_fwd = vec![0.0; d];
-            let mut msg_bwd = vec![0.0; d];
-            for n in 0..m_tot {
-                let k_mn = k_all[m][n].tanh();
-                let k_nm = k_all[n][m].tanh();
-                for k in 0..d {
-                    msg_fwd[k] += k_mn * wf_z[n][k];
-                    msg_bwd[k] += k_nm * wb_z[n][k];
-                }
-            }
-
-            for k in 0..d {
-                let v = self_v[k]
-                    + msg_fwd[k] * inv_m
-                    + msg_bwd[k] * inv_m
-                    + rho_v[k]
-                    - p.data[lay.w_u + k] * u_bar
-                    + p.data[lay.b_z + k]
-                    + rng.next_normal() * 0.03;
-                new_z_all[m][k] = (1.0 - lambda_z) * z_all[m][k] + lambda_z * v.tanh();
-            }
-        }
-        for m in 0..m_e {
-            z_e[m] = new_z_all[m].clone();
-        }
-        for i in 0..m_h {
-            z_h[i] = new_z_all[m_e + i].clone();
-        }
-
-        // ETAPE D : Fatigue et sculpture de K, b
-        let mut act_all = Vec::with_capacity(m_tot);
-        act_all.extend_from_slice(&act_e_avg);
-        act_all.extend_from_slice(&act_h_avg);
-        let mut sens_all = Vec::with_capacity(m_tot);
-        sens_all.extend_from_slice(&sens_e);
-        sens_all.extend_from_slice(&sens_h);
-
-        for dst in 0..m_tot {
-            let fail_dst = rho_all[dst][1] + kappa_sens * sens_all[dst];
-            for src in 0..m_tot {
-                let k_cur = k_all[dst][src];
-                let omega = k_cur.abs() * act_all[src] * fail_dst;
-                u_edge[dst][src] = ((1.0 - gamma_u) * u_edge[dst][src] + gamma_u * omega).clamp(0.0, 2.0);
-            }
-        }
-
-        let mut edge_in = vec![0.0; lay.in_edge];
-        for dst in 0..m_tot {
-            for src in 0..m_tot {
-                let k_cur = k_all[dst][src];
-                let (head, corr_pos) = if dst < m_e && src < m_e {
-                    (0usize, corr_ee[dst][src])
-                } else if dst < m_e {
-                    (1usize, corr_eh[dst][src - m_e])
-                } else if src < m_e {
-                    (2usize, corr_he[dst - m_e][src])
-                } else {
-                    (3usize, corr_hh[dst - m_e][src - m_e])
-                };
-                let corr_probe = sens_all[dst] * act_all[src];
-
-                let mut idx = 0;
-                for k in 0..d {
-                    edge_in[idx] = new_z_all[dst][k];
-                    idx += 1;
-                }
-                for k in 0..d {
-                    edge_in[idx] = new_z_all[src][k];
-                    idx += 1;
-                }
-                for k in 0..3 {
-                    edge_in[idx] = rho_all[dst][k];
-                    idx += 1;
-                }
-                for k in 0..3 {
-                    edge_in[idx] = rho_all[src][k];
-                    idx += 1;
-                }
-                edge_in[idx] = k_cur * 0.1;
-                edge_in[idx + 1] = u_edge[dst][src];
-                edge_in[idx + 2] = corr_pos;
-                edge_in[idx + 3] = corr_probe;
-
-                let psi_val = eval_psi_head_f64(p, &edge_in, head);
-                let k_new = (1.0 - delta_k) * k_cur
-                    + eta_k * (psi_val + kappa_abd * corr_pos)
-                    - beta_u * u_edge[dst][src] * k_cur;
-
-                if dst < m_e && src < m_e {
-                    k_ee[dst][src] = k_new;
-                } else if dst < m_e {
-                    k_eh[dst][src - m_e] = k_new;
-                } else if src < m_e {
-                    k_he[dst - m_e][src] = k_new;
-                } else {
-                    k_hh[dst - m_e][src - m_e] = k_new;
+                if !on[n] && ctx.val(k[t2][n]) != 0.0 {
+                    k[t2][n] = ctx.mul(one_m_dk, k[t2][n]);
                 }
             }
         }
+        project_and_prune(ctx, &mut k, cfg.w_max_l1);
 
-        let mut bias_in = vec![0.0; lay.in_bias];
-        for m in 0..m_e {
-            for k in 0..d {
-                bias_in[k] = z_e[m][k];
-            }
-            for k in 0..3 {
-                bias_in[d + k] = rho_e[m][k];
-            }
-            bias_in[d + 3] = b_e[m] * 0.1;
-            bias_in[d + 4] = corr_be[m];
-            b_e[m] += eta_b * eval_phi_head_f64(p, &bias_in, 0);
-        }
-        for i in 0..m_h {
-            for k in 0..d {
-                bias_in[k] = z_h[i][k];
-            }
-            for k in 0..3 {
-                bias_in[d + k] = rho_h[i][k];
-            }
-            bias_in[d + 3] = b_h[i] * 0.1;
-            bias_in[d + 4] = corr_bh[i];
-            b_h[i] += eta_b * eval_phi_head_f64(p, &bias_in, 1);
+        // -------------------------------------------------------------------
+        // 8. biais LATENTS seulement (b_E n'existe pas)
+        // -------------------------------------------------------------------
+        let ib = in_bias(&cfg);
+        let mut bin = vec![zero; ib];
+        let cap = b_h_cap(&cfg);
+        for h in 0..m_h {
+            let hg = m_e + h;
+            for j in 0..d { bin[j] = z[hg][j]; }
+            for j in 0..3 { bin[d + j] = rho[hg][j]; }
+            bin[d + 3] = ctx.scale(b_h[h], 0.1);
+            bin[d + 4] = err[hg];
+            let dh = mlp_head(ctx, &p.v, lay.phi_w1, lay.phi_b1, lay.phi_w2, lay.phi_b2,
+                              cfg.h_bias, ib, &bin, 0);
+            let st = ctx.mul(eta_b, dh);
+            let nb = ctx.add(b_h[h], st);
+            b_h[h] = ctx.clamp(nb, -cap, cap);
         }
 
-        project_budget_l1_f64(
-            &mut k_ee,
-            &mut k_eh,
-            &mut b_e,
-            &mut k_he,
-            &mut k_hh,
-            &mut b_h,
-            cfg.w_max_l1,
-        );
-    }
-
-    let unit_seq = segment_from_anchors(
-        &seq.rows,
-        &seq.adj_valid,
-        &p_end,
-        &unit_lens,
-        &span_purity,
-        c_bytes,
-        seq.byte_denom_bits,
-    );
-
-    let mut unit_gates = vec![1.0; m_e];
-    for m in c_bytes..m_e {
-        let occs = &unit_seq.unit_occ_ends[m];
-        let g_m = if occs.is_empty() {
-            span_purity[m]
-        } else {
-            let mean_a: f64 = occs.iter().map(|&e| p_end[m][e]).sum::<f64>() / occs.len() as f64;
-            (span_purity[m] * mean_a).clamp(0.0, 1.0)
-        };
-        unit_gates[m] = g_m;
-        for j in 0..m_h {
-            k_eh[m][j] *= g_m;
-            k_he[j][m] *= g_m;
-        }
-        for n in 0..m_e {
-            k_ee[m][n] *= g_m;
-            k_ee[n][m] *= g_m;
+        // -------------------------------------------------------------------
+        // 9. diagnostic + snapshot
+        // -------------------------------------------------------------------
+        let nnz: usize = (0..m).map(|t2| (0..m).filter(|&n| ctx.val(k[t2][n]) != 0.0).count()).sum();
+        let um: f64 = (0..m).map(|t2| (0..m).map(|n| ctx.val(u[t2][n])).sum::<f64>()).sum::<f64>()
+            / (m * m) as f64;
+        diag.push(StepDiag {
+            t: t + 1, nnz,
+            obs_on: obs.s_obs.iter().filter(|&&b| b).count(),
+            r_rel: ctx.val(rel.r_rel), r_adj: ctx.val(rel.r_adj), r_eq: ctx.val(rel.r_eq),
+            fork_max: fk.iter().map(|&v| ctx.val(v)).fold(0.0f64, f64::max),
+            u_mean: um,
+            spans_pure: (c..m_e).filter(|&mm| ctx.val(obs.purity[mm]) > 0.85).count(),
+        });
+        if cfg.checkpoints.contains(&(t + 1)) {
+            causes.push(Cause {
+                m_e, m_h, unit_lens: unit_lens.clone(),
+                p_start: p_start.clone(), p_end: p_end.clone(),
+                k: k.clone(), b_h: b_h.clone(), z: z.clone(),
+            });
+            times.push(t + 1);
         }
     }
 
-    project_budget_l1_f64(
-        &mut k_ee,
-        &mut k_eh,
-        &mut b_e,
-        &mut k_he,
-        &mut k_hh,
-        &mut b_h,
-        cfg.w_max_l1,
-    );
-
-    SculptedCauseF64 {
-        c_bytes,
-        m_span,
-        m_e,
-        m_h,
-        p_start,
-        p_end,
-        unit_lens,
-        span_purity,
-        unit_gates,
-        unit_seq,
-        k_ee,
-        k_eh,
-        b_e,
-        k_he,
-        k_hh,
-        b_h,
-        z_e,
-        z_h,
-        rho_e,
-        rho_h,
-    }
+    SeekTrace { causes, times, diag, m_e, m_h }
 }
