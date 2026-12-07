@@ -1,27 +1,3 @@
-//! Cœur IIT 4.0 exact sur une fenêtre binaire S de taille n <= 10.
-//!
-//! EXACT :
-//!   - TPM factorisée p(s'_i=1|s) = sigmoid((sum_j K_ij s_j + b_i)/tau), tau > 0.
-//!   - Répertoire d'effet non contraint : prior d'intervention uniforme 2^-n.
-//!   - Répertoire de cause : inversion bayésienne exacte sous prior plat.
-//!   - Les 3*(2^(n-1)-1) bipartitions directionnelles (A->/B, B->/A, les deux).
-//!   - phi_s normalisé : min_theta min(phi_c, phi_e) / N(theta)   (continu, Danskin).
-//!   - Phi^(2,2) : mécanismes 1<=|M|<=2, purviews 1<=|Z|<=2, partitions exactes (<=7).
-//!
-//! CONVENTIONS FIXÉES EXPLICITEMENT (la spec J_v2 les laisse ouvertes) :
-//!   (C1) Mesure de différence intrinsèque, identique à tous les niveaux :
-//!        ID(p, p_cut) = p * [log2(p / p_cut)]_+ , p = sélectivité du répertoire intact.
-//!   (C2) Normalisation d'une partition de mécanisme (M1,Z1)|(M2,Z2) :
-//!        N = |M1|*|Z2| + |M2|*|Z1|  (nombre de liens mécanisme->purview sectionnés), plancher 1.
-//!   (C3) phi~_d(M,Z) = min_part ID/N ; puis
-//!        Phi^(2,2) = sum_M min( max_Z phi~_c(M,Z), max_Z phi~_e(M,Z) ).
-//!        C'est littéralement la formule du doc, avec (C1)/(C2) commeinstanciations.
-//!
-//! NON DIFFÉRENTIABLE (assumé, sous-gradient de Danskin) :
-//!   argmax s'_e / s'_c, argmax s*_H, seuil dur s^obs, sélection min/max de coupe,
-//!   de purview, de partition et de transformation. Le gradient est celui de la
-//!   branche sélectionnée, calculé par rejeu sur tape.
-
 use std::collections::HashMap;
 
 use crate::calc::Calc;
@@ -265,46 +241,37 @@ fn z_cut<C: Calc>(
     cut_type: usize,
     s: usize,
 ) -> C::V {
-    let n = p1.n;
     let ns = p1.ns;
     let one = ctx.cst(1.0);
     let zero = ctx.cst(0.0);
     let (cut_a, cut_b) = cut_sides(cut_type);
-    let na = tb.a_bits.len();
-    let nb = tb.b_bits.len();
-    let n_sa = 1usize << na;
-    let n_sb = 1usize << nb;
+    let n_sa = 1usize << tb.a_bits.len();
+    let n_sb = 1usize << tb.b_bits.len();
 
     if cut_a && cut_b {
-        // Tous les nœuds sont sectionnés : chaque côté ne dépend que des bits de l'autre.
-        // Z factorise exactement en Z_A * Z_B.
-        let mut za = one;
-        {
-            let mut acc = zero;
-            for sa in 0..n_sa {
-                let mut t = one;
-                for (li, &gi) in tb.b_bits.iter().enumerate() {
-                    let p = tb.q_b[li][sa];
-                    let f = if bit(s, gi) == 1 { p } else { ctx.sub(one, p) };
-                    t = ctx.mul(t, f);
-                }
-                acc = ctx.add(acc, t);
+        // Tous les nœuds sont sectionnés : i ∈ B ne dépend que de s_B (q_b),
+        // i ∈ A ne dépend que de s_A (q_a). Z se factorise EXACTEMENT :
+        //   Z = [Σ_{s_B} Π_{i∈B} f(q_b[i](s_B))] · [Σ_{s_A} Π_{i∈A} f(q_a[i](s_A))]
+        // Chaque somme parcourt l'ensemble d'index de SA PROPRE table.
+        let mut zb = zero;
+        for sb in 0..n_sb {
+            let mut t = one;
+            for (li, &gi) in tb.b_bits.iter().enumerate() {
+                let p = tb.q_b[li][sb];
+                let f = if bit(s, gi) == 1 { p } else { ctx.sub(one, p) };
+                t = ctx.mul(t, f);
             }
-            za = acc;
+            zb = ctx.add(zb, t);
         }
-        let mut zb = one;
-        {
-            let mut acc = zero;
-            for sb in 0..n_sb {
-                let mut t = one;
-                for (li, &gi) in tb.a_bits.iter().enumerate() {
-                    let p = tb.q_a[li][sb];
-                    let f = if bit(s, gi) == 1 { p } else { ctx.sub(one, p) };
-                    t = ctx.mul(t, f);
-                }
-                acc = ctx.add(acc, t);
+        let mut za = zero;
+        for sa in 0..n_sa {
+            let mut t = one;
+            for (li, &gi) in tb.a_bits.iter().enumerate() {
+                let p = tb.q_a[li][sa];
+                let f = if bit(s, gi) == 1 { p } else { ctx.sub(one, p) };
+                t = ctx.mul(t, f);
             }
-            zb = acc;
+            za = ctx.add(za, t);
         }
         return ctx.mul(za, zb);
     }
@@ -316,7 +283,7 @@ fn z_cut<C: Calc>(
         (&tb.b_bits, &tb.a_bits, &tb.q_a, n_sa)
     };
 
-    // v[s~] = prod_{i in intact} (bit(s,i) ? p1[s~][i] : 1-p1[s~][i])
+    // v[s~] = Π_{i ∈ intact} (bit(s,i) ? p1[s~][i] : 1 - p1[s~][i])
     let mut v: Vec<C::V> = vec![one; ns];
     for &i in intact_bits.iter() {
         let want = bit(s, i) == 1;
@@ -327,7 +294,7 @@ fn z_cut<C: Calc>(
             v[st] = t;
         }
     }
-    // repli sur les bits intacts : v[idx] <- sum sur ces bits
+    // repli sur les bits intacts : v[idx] <- somme sur ces bits
     for &i in intact_bits.iter() {
         let m = 1usize << i;
         for idx in 0..ns {
@@ -337,7 +304,6 @@ fn z_cut<C: Calc>(
             }
         }
     }
-    let _ = n;
 
     let mut acc = zero;
     for sx in 0..n_sev {
@@ -862,4 +828,96 @@ pub fn phi22<C: Calc>(
     }
     let _ = one;
     (total, traces)
+}
+
+// ===========================================================================
+// T8 — exactitude des répertoires coupés contre une référence par énumération
+// ===========================================================================
+
+/// Référence brute : pour chaque coupure, on reconstruit p^theta(s~_i | s~) en
+/// moyennant EXPLICITEMENT sur les bits du côté sectionné, sans CutTables et
+/// sans repli. Puis Z = sum_s~ prod_i f_i. Chemin de calcul disjoint de z_cut.
+pub fn test_cut_exactness() -> Result<(), String> {
+    use crate::calc::F64;
+    let mut rng = crate::autodiff::Rng64::new(0xC077_E000);
+    let mut worst_z = 0.0f64;
+    let mut worst_p = 0.0f64;
+    let mut n_checked = 0usize;
+
+    for n in 3usize..=5 {
+        let ns = 1usize << n;
+        let full = ns - 1;
+        let mut k = vec![vec![0.0f64; n]; n];
+        let mut b = vec![0.0f64; n];
+        for i in 0..n {
+            b[i] = rng.next_normal();
+            for j in 0..n { k[i][j] = rng.next_normal() * 2.0; }
+        }
+        let sys = BinSys { n, k, b, tau: 0.70 };
+        let mut ctx = F64;
+        let p1 = build_p1(&mut ctx, &sys);
+
+        for a_mask in 1..ns {
+            if a_mask & 1 == 0 || a_mask == full { continue; }
+            let a_bits = bits_of(a_mask, n);
+            let b_bits = bits_of(full ^ a_mask, n);
+            let a_m = a_bits.iter().fold(0usize, |m, &i| m | (1 << i));
+            let b_m = b_bits.iter().fold(0usize, |m, &i| m | (1 << i));
+            let tb = build_cut_tables(&mut ctx, &p1, a_mask);
+
+            for ct in 0usize..3 {
+                let (cut_a, cut_b) = cut_sides(ct);
+
+                // --- référence : p^theta[s~][i] ---
+                let mut pc = vec![vec![0.0f64; n]; ns];
+                for st in 0..ns {
+                    for i in 0..n {
+                        let in_a = (a_m >> i) & 1 == 1;
+                        let severed = (in_a && cut_a) || (!in_a && cut_b);
+                        if !severed { pc[st][i] = p1.p[st][i]; continue; }
+                        let (free, kept_m) = if in_a { (&b_bits, a_m) } else { (&a_bits, b_m) };
+                        let base = st & kept_m;
+                        let nf = 1usize << free.len();
+                        let mut acc = 0.0;
+                        for x in 0..nf {
+                            let st2 = base | expand(x, free);
+                            acc += p1.p[st2][i];
+                        }
+                        pc[st][i] = acc / nf as f64;
+                    }
+                }
+
+                for s in 0..ns {
+                    // (a) probabilités nodales sous coupure
+                    let got = cut_probs_at(&mut ctx, &p1, &tb, ct, s);
+                    for i in 0..n {
+                        worst_p = worst_p.max((got[i] - pc[s][i]).abs());
+                    }
+                    // (b) dénominateur du répertoire de cause
+                    let mut z_ref = 0.0;
+                    for st in 0..ns {
+                        let mut t = 1.0;
+                        for i in 0..n {
+                            let p = pc[st][i];
+                            t *= if bit(s, i) == 1 { p } else { 1.0 - p };
+                        }
+                        z_ref += t;
+                    }
+                    let z_got = z_cut(&mut ctx, &p1, &tb, ct, s);
+                    let e = (z_got - z_ref).abs();
+                    worst_z = worst_z.max(e);
+                    if e > 1e-12 {
+                        return Err(format!(
+                            "T8 : z_cut faux (n={} a={:b} ct={} s={:b}) got={:.9} ref={:.9}",
+                            n, a_mask, ct, s, z_got, z_ref));
+                    }
+                    n_checked += 1;
+                }
+            }
+        }
+    }
+    if n_checked == 0 { return Err("T8 VACUOUS : aucune coupure testée".into()); }
+    println!("  [PASS] T8 : {} coupures×états, |Δp|={:.2e} |ΔZ|={:.2e} (référence par énumération).",
+             n_checked, worst_p, worst_z);
+    Ok(())
 }
