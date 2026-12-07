@@ -1,6 +1,3 @@
-//! Moteur d'autodifférentiation en mode inverse (Rust pur, zéro dépendance)
-//! + optimiseur AdamW avec écrêtage de norme globale.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Var(pub usize);
 
@@ -315,18 +312,20 @@ impl Tape {
         let diff = self.sub(hm, avg_h);
         self.relu(diff)
     }
-
-    pub fn backward(&self, root: Var) -> Vec<f64> {
+    
+    pub fn backward_seeded(&self, root: Var, extra: &[(Var, f64)]) -> Vec<f64> {
         let n = self.nodes.len();
         let mut grads = vec![0.0f64; n];
-        grads[root.0] = 1.0;
+        grads[root.0] += 1.0;
+        let mut start = root.0;
+        for &(v, g) in extra {
+            grads[v.0] += g;
+            start = start.max(v.0);
+        }
         let inv_ln2 = 1.0 / std::f64::consts::LN_2;
-
-        for idx in (0..=root.0).rev() {
+        for idx in (0..=start).rev() {
             let g = grads[idx];
-            if g == 0.0 {
-                continue;
-            }
+            if g == 0.0 { continue; }
             let node = self.nodes[idx];
             match node.op {
                 Op::Leaf => {}
@@ -442,6 +441,10 @@ impl Tape {
             }
         }
         grads
+    }
+
+    pub fn backward(&self, root: Var) -> Vec<f64> {
+        self.backward_seeded(root, &[])
     }
 }
 
