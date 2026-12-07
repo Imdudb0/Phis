@@ -31,7 +31,7 @@ pub trait Calc {
 
     fn exp_neg(&mut self, a: Self::V) -> Self::V;
     fn pow_pos(&mut self, a: Self::V, p: f64) -> Self::V;
-    
+
     fn exp(&mut self, a: Self::V) -> Self::V;
     fn ln(&mut self, a: Self::V) -> Self::V;
     fn tanh(&mut self, a: Self::V) -> Self::V;
@@ -84,9 +84,15 @@ impl Calc for F64 {
     #[inline] fn sigmoid(&mut self, a: f64) -> f64 { sig(a) }
     #[inline] fn log2s(&mut self, a: f64) -> f64 { a.max(1e-30).log2() }
     #[inline] fn relu(&mut self, a: f64) -> f64 { if a > 0.0 { a } else { 0.0 } }
-    #[inline] fn exp_neg(&mut self, a: f64) -> f64 { (-a.clamp(-80.0, 80.0)).exp() }
-    #[inline]
-    fn pow_pos(&mut self, a: f64, p: f64) -> f64 {
+    #[inline] fn exp(&mut self, a: f64) -> f64 { a.clamp(-80.0, 80.0).exp() }
+    #[inline] fn ln(&mut self, a: f64) -> f64 { a.max(1e-30).ln() }
+    #[inline] fn tanh(&mut self, a: f64) -> f64 { a.tanh() }
+    #[inline] fn abs(&mut self, a: f64) -> f64 { a.abs() }
+    #[inline] fn min2(&mut self, a: f64, b: f64) -> f64 { a.min(b) }
+    #[inline] fn max2(&mut self, a: f64, b: f64) -> f64 { a.max(b) }
+    #[inline] fn clamp(&mut self, a: f64, lo: f64, hi: f64) -> f64 { a.clamp(lo, hi) }
+    #[inline] fn exp_neg(&mut self, a: f64) -> f64 { (-a).clamp(-80.0, 80.0).exp() }
+    #[inline] fn pow_pos(&mut self, a: f64, p: f64) -> f64 {
         let l = a.max(1e-30).ln();
         (l * p).clamp(-80.0, 80.0).exp()
     }
@@ -118,11 +124,17 @@ impl<'a> Calc for OnTape<'a> {
     #[inline] fn sigmoid(&mut self, a: Var) -> Var { self.tape.sigmoid(a) }
     #[inline] fn log2s(&mut self, a: Var) -> Var { self.tape.log2_safe(a) }
     #[inline] fn relu(&mut self, a: Var) -> Var { self.tape.relu(a) }
-    #[inline] fn exp_neg(&mut self, a: Var) -> Var { let n = self.tape.neg(a); self.tape.exp(n) }
-    #[inline]
-    fn pow_pos(&mut self, a: Var, p: f64) -> Var {
-        let l  = self.tape.ln_safe(a);
+    #[inline] fn exp(&mut self, a: Var) -> Var { self.tape.exp(a) }
+    #[inline] fn ln(&mut self, a: Var) -> Var { self.tape.ln_safe(a) }
+    #[inline] fn tanh(&mut self, a: Var) -> Var { self.tape.tanh(a) }
+    #[inline] fn abs(&mut self, a: Var) -> Var { self.tape.abs(a) }
+    #[inline] fn min2(&mut self, a: Var, b: Var) -> Var { self.tape.min2(a, b) }
+    #[inline] fn max2(&mut self, a: Var, b: Var) -> Var { self.tape.max2(a, b) }
+    #[inline] fn clamp(&mut self, a: Var, lo: f64, hi: f64) -> Var { self.tape.clamp(a, lo, hi) }
+    #[inline] fn exp_neg(&mut self, a: Var) -> Var { let n = self.tape.neg(a); self.tape.exp(n) }   
+    #[inline] fn pow_pos(&mut self, a: Var, p: f64) -> Var {
+        let l = self.tape.ln_safe(a);
         let lp = self.tape.scale(l, p);
         self.tape.exp(lp)
-    }
+    }   
 }
