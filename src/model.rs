@@ -1,31 +1,28 @@
 //! Paramètres persistants du chercheur connexionniste asymétrique équivariant
-//! (incluant la couche d'ancrage de spans multi-octets P(t) à 5 portes + conjonction)
-//! et de la projection (sauvegardés dans `out/sharp.phis`), plus structure de la
-//! cause éphémère sculptée H(T).
+//! et de la projection (sauvegardés dans `out/sharp.phis`), plus structure de
+//! la cause éphémère sculptée H(T).
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
 use crate::autodiff::{Rng64, Tape, Var};
-use crate::seq::{SeqData, SpanUnitSeq};
+use crate::seq::SeqData;
 
 pub const MAGIC: &[u8; 8] = b"PHISHARP";
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 1;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ModelConfig {
-    pub d_z: usize,            // Dimension du régime causal z_m (défaut: 8)
-    pub h_edge: usize,         // Largeur cachée du MLP asymétrique psi_Theta (16)
-    pub h_bias: usize,         // Largeur cachée du MLP phi_Theta (8)
-    pub w_max_l1: f64,         // Budget L1 entrant par nœud cible dans H(T) (12.0)
-    pub t_seek: usize,         // Pas de délibération abductive du chercheur (6)
-    pub dep_depth: usize,      // Profondeur O(L*D) pour T_dep et T_abs (5)
-    pub max_win_mh: usize,     // Plafond M_H d'une fenêtre exacte phi_sharp (4)
-    pub max_win_me: usize,     // Plafond M_E (classes + spans) d'une fenêtre exacte (8)
-    pub max_mh: usize,         // Plafond dynamique de M_H en inférence `ask` (8)
-    pub max_span_slots: usize, // Nombre max de slots multi-octets M_span dans P(t) (4)
-    pub max_span_len: usize,   // Longueur max d'un span composé par conjonction (4)
+    pub d_z: usize,        // Dimension du régime causal z_m (défaut: 8)
+    pub h_edge: usize,     // Largeur cachée du MLP asymétrique de sculpture d'arête (16)
+    pub h_bias: usize,     // Largeur cachée du MLP de sculpture de biais (8)
+    pub w_max_l1: f64,     // Budget L1 entrant par nœud cible dans H(T) (12.0)
+    pub t_seek: usize,     // Nombre d'étapes de délibération abductive du chercheur (6)
+    pub dep_depth: usize,  // Profondeur O(L*D) pour T_dep et T_abs (5)
+    pub max_win_mh: usize, // Taille maximale M_H d'une fenêtre exacte phi_sharp (4)
+    pub max_win_c: usize,  // Nombre max de classes C d'une fenêtre exacte phi_sharp (8)
+    pub max_mh: usize,     // Plafond dynamique de M_H en inférence `ask` (8)
 }
 
 impl Default for ModelConfig {
@@ -38,10 +35,8 @@ impl Default for ModelConfig {
             t_seek: 6,
             dep_depth: 5,
             max_win_mh: 4,
-            max_win_me: 8,
+            max_win_c: 8,
             max_mh: 8,
-            max_span_slots: 4,
-            max_span_len: 4,
         }
     }
 }
@@ -58,28 +53,14 @@ impl ModelConfig {
         // [z_m (D), rho_m (3), b_cur, corr_bias]
         self.d_z + 5
     }
-
-    #[inline]
-    pub fn in_span_gate(&self) -> usize {
-        // [z_m (D), rho_m (3)] -> 5 portes: (alpha_0, alpha_eq, alpha_conj, alpha_miss, alpha_prune)
-        self.d_z + 3
-    }
 }
 
-/// Règle de dimensionnement dynamique de M_H pour `ask` (zéro prior NL).
+/// Règle de dimensionnement dynamique de M_H pour `ask` (zéro prior NL) :
+/// dépend uniquement de l'entropie résiduelle de surface et du nombre de classes C.
 pub fn infer_mh_for_seq(seq: &SeqData, cfg: &ModelConfig) -> usize {
     let h_bi = (-seq.l_bi).max(0.0);
     let est = (1.0 + h_bi * 2.5 + (seq.c as f64).log2() * 0.6).round() as usize;
     est.clamp(2, cfg.max_mh)
-}
-
-/// Dimensionnement dynamique du nombre de slots multi-octets M_span (zéro prior NL).
-pub fn infer_span_slots_for_seq(seq: &SeqData, cfg: &ModelConfig) -> usize {
-    if seq.y.len() < 8 {
-        return 1.min(cfg.max_span_slots);
-    }
-    let est = ((seq.y.len() as f64 / 8.0).floor() as usize).max(2);
-    est.min(cfg.max_span_slots)
 }
 
 /// Layout unique garantissant l'alignement strict entre `Params` (f64) et `ParamsVar` (Tape).
@@ -90,40 +71,31 @@ pub struct ParamLayout {
     pub h_bias: usize,
     pub in_edge: usize,
     pub in_bias: usize,
-    pub in_span_gate: usize,
 
-    // 1. Couche d'ancrage de spans multi-octets P(t) (égalité, adjacence, conjonction)
-    pub w_span_gate: usize,    // 5 * (d_z + 3)
-    pub b_span_gate: usize,    // 5
-    pub w_prev_q: usize,       // d_z * d_z
-    pub w_prev_k: usize,       // d_z * d_z
-    pub z_init_span: usize,    // d_z
-    pub gamma_seed_raw: usize, // 1
-
-    // 2. Passage de messages asymétrique sur le graphe V_E U V_H
-    pub w_self: usize,      // d_z * d_z
-    pub w_fwd: usize,       // d_z * d_z (W_to)
-    pub w_bwd: usize,       // d_z * d_z (W_from != W_to^T)
-    pub w_rho: usize,       // d_z * 3
-    pub w_u: usize,         // d_z
-    pub b_z: usize,         // d_z
-    pub z_init_y: usize,    // d_z
-    pub z_init_h: usize,    // d_z
+    // 1. Passage de messages asymétrique sur le graphe
+    pub w_self: usize, // d_z * d_z
+    pub w_fwd: usize,  // d_z * d_z (W_to)
+    pub w_bwd: usize,  // d_z * d_z (W_from != W_to^T)
+    pub w_rho: usize,  // d_z * 3
+    pub w_u: usize,    // d_z
+    pub b_z: usize,    // d_z
+    pub z_init_y: usize, // d_z (partagé par toutes les classes d'octets -> équivariant)
+    pub z_init_h: usize, // d_z (partagé par tous les latents -> équivariant)
     pub alpha_z_raw: usize, // 1
 
-    // 3. MLP asymétrique de sculpture d'arêtes psi_Theta (4 têtes: EE, EH, HE, HH)
+    // 2. MLP asymétrique de sculpture d'arêtes psi_Theta (4 têtes: YY, YH, HY, HH)
     pub psi_w1: usize, // h_edge * in_edge
     pub psi_b1: usize, // h_edge
     pub psi_w2: usize, // 4 * h_edge
     pub psi_b2: usize, // 4
 
-    // 4. MLP de sculpture de biais phi_Theta (2 têtes: b_E, b_H)
+    // 3. MLP de sculpture de biais phi_Theta (2 têtes: b_Y, b_H)
     pub phi_w1: usize, // h_bias * in_bias
     pub phi_b1: usize, // h_bias
     pub phi_w2: usize, // 2 * h_bias
     pub phi_b2: usize, // 2
 
-    // 5. Scalaires de dynamique abductive (fatigue, réfutation, sondage, plasticité, persistance)
+    // 4. Scalaires de dynamique abductive (fatigue, réfutation, sondage, plasticité)
     pub gamma_u_raw: usize,
     pub beta_u_raw: usize,
     pub delta_k_raw: usize,
@@ -132,21 +104,20 @@ pub struct ParamLayout {
     pub kappa_sens_raw: usize,
     pub kappa_abd_raw: usize,
     pub init_bi_scale_raw: usize,
-    pub k_hh_diag_raw: usize,
 
-    // 6. Projection / Dépliement double onde (Theta_out)
+    // 5. Projection / Dépliement double onde (Theta_out)
     pub out_w_z: usize,   // d_z
     pub out_w_rho: usize, // 3
     pub out_tau_h_raw: usize,
-    pub out_tau_e_raw: usize,
+    pub out_tau_y_raw: usize,
     pub out_beta_h_raw: usize,
-    pub out_beta_e_raw: usize,
+    pub out_beta_y_raw: usize,
     pub out_gamma_h_raw: usize,
-    pub out_gamma_e_raw: usize,
+    pub out_gamma_y_raw: usize,
     pub out_kappa_stop_raw: usize,
     pub out_theta_stop: usize,
-    pub out_mix_ee_raw: usize,
-    pub out_mix_he_raw: usize,
+    pub out_mix_yy_raw: usize,
+    pub out_mix_hy_raw: usize,
 
     pub total: usize,
 }
@@ -158,7 +129,6 @@ impl ParamLayout {
         let hb = cfg.h_bias;
         let ie = cfg.in_edge();
         let ib = cfg.in_bias();
-        let isg = cfg.in_span_gate();
 
         let mut cur = 0usize;
         let mut alloc = |n: usize| -> usize {
@@ -166,13 +136,6 @@ impl ParamLayout {
             cur += n;
             off
         };
-
-        let w_span_gate = alloc(5 * isg);
-        let b_span_gate = alloc(5);
-        let w_prev_q = alloc(d * d);
-        let w_prev_k = alloc(d * d);
-        let z_init_span = alloc(d);
-        let gamma_seed_raw = alloc(1);
 
         let w_self = alloc(d * d);
         let w_fwd = alloc(d * d);
@@ -202,20 +165,19 @@ impl ParamLayout {
         let kappa_sens_raw = alloc(1);
         let kappa_abd_raw = alloc(1);
         let init_bi_scale_raw = alloc(1);
-        let k_hh_diag_raw = alloc(1);
 
         let out_w_z = alloc(d);
         let out_w_rho = alloc(3);
         let out_tau_h_raw = alloc(1);
-        let out_tau_e_raw = alloc(1);
+        let out_tau_y_raw = alloc(1);
         let out_beta_h_raw = alloc(1);
-        let out_beta_e_raw = alloc(1);
+        let out_beta_y_raw = alloc(1);
         let out_gamma_h_raw = alloc(1);
-        let out_gamma_e_raw = alloc(1);
+        let out_gamma_y_raw = alloc(1);
         let out_kappa_stop_raw = alloc(1);
         let out_theta_stop = alloc(1);
-        let out_mix_ee_raw = alloc(1);
-        let out_mix_he_raw = alloc(1);
+        let out_mix_yy_raw = alloc(1);
+        let out_mix_hy_raw = alloc(1);
 
         Self {
             d_z: d,
@@ -223,13 +185,6 @@ impl ParamLayout {
             h_bias: hb,
             in_edge: ie,
             in_bias: ib,
-            in_span_gate: isg,
-            w_span_gate,
-            b_span_gate,
-            w_prev_q,
-            w_prev_k,
-            z_init_span,
-            gamma_seed_raw,
             w_self,
             w_fwd,
             w_bwd,
@@ -255,35 +210,20 @@ impl ParamLayout {
             kappa_sens_raw,
             kappa_abd_raw,
             init_bi_scale_raw,
-            k_hh_diag_raw,
             out_w_z,
             out_w_rho,
             out_tau_h_raw,
-            out_tau_e_raw,
+            out_tau_y_raw,
             out_beta_h_raw,
-            out_beta_e_raw,
+            out_beta_y_raw,
             out_gamma_h_raw,
-            out_gamma_e_raw,
+            out_gamma_y_raw,
             out_kappa_stop_raw,
             out_theta_stop,
-            out_mix_ee_raw,
-            out_mix_he_raw,
+            out_mix_yy_raw,
+            out_mix_hy_raw,
             total: cur,
         }
-    }
-}
-
-fn fill_mat(
-    data: &mut [f64],
-    rng: &mut Rng64,
-    off: usize,
-    rows: usize,
-    cols: usize,
-    scale: f64,
-) {
-    let std = scale / (cols.max(1) as f64).sqrt();
-    for i in 0..(rows * cols) {
-        data[off + i] = rng.next_normal() * std;
     }
 }
 
@@ -298,62 +238,55 @@ impl Params {
     pub fn init_random(cfg: ModelConfig, rng: &mut Rng64) -> Self {
         let layout = ParamLayout::from_config(&cfg);
         let mut data = vec![0.0; layout.total];
+
+        let mut fill_mat = |off: usize, rows: usize, cols: usize, scale: f64| {
+            let std = scale / (cols.max(1) as f64).sqrt();
+            for i in 0..(rows * cols) {
+                data[off + i] = rng.next_normal() * std;
+            }
+        };
+
         let d = cfg.d_z;
+        fill_mat(layout.w_self, d, d, 0.5);
+        fill_mat(layout.w_fwd, d, d, 0.6);
+        // Brisure explicite de réciprocité dès t=0 (W_bwd indépendant de W_fwd^T)
+        fill_mat(layout.w_bwd, d, d, 0.6);
+        fill_mat(layout.w_rho, d, 3, 0.8);
+        fill_mat(layout.w_u, d, 1, 0.4);
+        fill_mat(layout.z_init_y, d, 1, 0.3);
+        fill_mat(layout.z_init_h, d, 1, 0.3);
+        data[layout.alpha_z_raw] = 0.0; // lambda_z = 0.5
 
-        // 1. Ancrage multi-octets P(t) : conjonction dominante, élagage actif, diffusion d'égalité contenue
-        fill_mat(&mut data, rng, layout.w_span_gate, 5, layout.in_span_gate, 0.3);
-        data[layout.b_span_gate] = 0.6;      // alpha_0 (rétention)
-        data[layout.b_span_gate + 1] = -1.2; // alpha_eq (faible diffusion pure)
-        data[layout.b_span_gate + 2] = 1.4;  // alpha_conj (conjonction (A_adj prev) * e_eq)
-        data[layout.b_span_gate + 3] = 0.6;  // alpha_miss (recrutement auto-coupé par 1 - mass_gate)
-        data[layout.b_span_gate + 4] = 0.8;  // alpha_prune (élagage d'impureté)
-        fill_mat(&mut data, rng, layout.w_prev_q, d, d, 0.4);
-        fill_mat(&mut data, rng, layout.w_prev_k, d, d, 0.4);
-        fill_mat(&mut data, rng, layout.z_init_span, d, 1, 0.3);
-        data[layout.gamma_seed_raw] = 0.0; // utilisé avec +8.0 -> netteté ~8.7
+        fill_mat(layout.psi_w1, cfg.h_edge, layout.in_edge, 0.8);
+        fill_mat(layout.psi_w2, 4, cfg.h_edge, 0.5);
 
-        // 2. Passage de messages asymétrique (W_bwd indépendant de W_fwd^T)
-        fill_mat(&mut data, rng, layout.w_self, d, d, 0.5);
-        fill_mat(&mut data, rng, layout.w_fwd, d, d, 0.6);
-        fill_mat(&mut data, rng, layout.w_bwd, d, d, 0.6);
-        fill_mat(&mut data, rng, layout.w_rho, d, 3, 0.8);
-        fill_mat(&mut data, rng, layout.w_u, d, 1, 0.4);
-        fill_mat(&mut data, rng, layout.z_init_y, d, 1, 0.3);
-        fill_mat(&mut data, rng, layout.z_init_h, d, 1, 0.3);
-        data[layout.alpha_z_raw] = 0.0;
+        fill_mat(layout.phi_w1, cfg.h_bias, layout.in_bias, 0.8);
+        fill_mat(layout.phi_w2, 2, cfg.h_bias, 0.4);
 
-        // 3 & 4. MLPs de sculpture d'arêtes et de biais (sortie modérée à t=0 pour ne pas noyer la vague adjointe)
-        fill_mat(&mut data, rng, layout.psi_w1, cfg.h_edge, layout.in_edge, 0.6);
-        fill_mat(&mut data, rng, layout.psi_w2, 4, cfg.h_edge, 0.10);
-        fill_mat(&mut data, rng, layout.phi_w1, cfg.h_bias, layout.in_bias, 0.6);
-        fill_mat(&mut data, rng, layout.phi_w2, 2, cfg.h_bias, 0.10);
+        // Initialisation dynamique stable (fatigue lente, plasticité modérée)
+        data[layout.gamma_u_raw] = -0.8;       // gamma_u ~ 0.31
+        data[layout.beta_u_raw] = -0.5;        // beta_u ~ 0.47
+        data[layout.delta_k_raw] = -1.2;       // delta_K ~ 0.046
+        data[layout.eta_k_raw] = 0.4;          // eta_K ~ 0.91
+        data[layout.eta_b_raw] = -0.2;         // eta_b ~ 0.60
+        data[layout.kappa_sens_raw] = 0.0;     // kappa_sens ~ 0.69
+        data[layout.kappa_abd_raw] = 0.2;      // kappa_abd ~ 0.80
+        data[layout.init_bi_scale_raw] = 0.8;  // init bigram scale ~ 1.17
 
-        // 5. Dynamique abductive : vague adjointe active dès t=0, bigramme calibré, persistance latente équilibrée
-        data[layout.gamma_u_raw] = -0.8;
-        data[layout.beta_u_raw] = -0.8;
-        data[layout.delta_k_raw] = -2.2;     // faible décroissance passive (~0.025)
-        data[layout.eta_k_raw] = 0.5;        // softplus(0.5) ≈ 0.97
-        data[layout.eta_b_raw] = 0.0;        // softplus(0.0) ≈ 0.69
-        data[layout.kappa_sens_raw] = -0.5;
-        data[layout.kappa_abd_raw] = 2.8;    // softplus(2.8) ≈ 2.86 -> onde abductive dominante
-        data[layout.init_bi_scale_raw] = 0.55; // softplus(0.55) ≈ 1.005 (bigramme calibré)
-        data[layout.k_hh_diag_raw] = 1.5;    // softplus(1.5) ≈ 1.70 (bistabilité latente équivariante)
-
-        // 6. Projection double onde
-        fill_mat(&mut data, rng, layout.out_w_z, d, 1, 0.4);
+        fill_mat(layout.out_w_z, d, 1, 0.4);
         data[layout.out_w_rho] = 0.5;
         data[layout.out_w_rho + 1] = -0.2;
-        data[layout.out_w_rho + 2] = 0.8;
+        data[layout.out_w_rho + 2] = 0.8; // favorise les nœuds à tension de fourche / levier
         data[layout.out_tau_h_raw] = -0.5;
-        data[layout.out_tau_e_raw] = -0.8;
+        data[layout.out_tau_y_raw] = -0.8;
         data[layout.out_beta_h_raw] = 0.5;
-        data[layout.out_beta_e_raw] = 1.0;
+        data[layout.out_beta_y_raw] = 1.0;
         data[layout.out_gamma_h_raw] = -0.5;
-        data[layout.out_gamma_e_raw] = 0.5;
+        data[layout.out_gamma_y_raw] = 0.5;
         data[layout.out_kappa_stop_raw] = 0.5;
         data[layout.out_theta_stop] = 0.0;
-        data[layout.out_mix_ee_raw] = 0.0;
-        data[layout.out_mix_he_raw] = 0.0;
+        data[layout.out_mix_yy_raw] = 0.0;
+        data[layout.out_mix_hy_raw] = 0.0;
 
         Self { cfg, layout, data }
     }
@@ -398,10 +331,8 @@ impl Params {
         f.write_all(&(self.cfg.t_seek as u32).to_le_bytes())?;
         f.write_all(&(self.cfg.dep_depth as u32).to_le_bytes())?;
         f.write_all(&(self.cfg.max_win_mh as u32).to_le_bytes())?;
-        f.write_all(&(self.cfg.max_win_me as u32).to_le_bytes())?;
+        f.write_all(&(self.cfg.max_win_c as u32).to_le_bytes())?;
         f.write_all(&(self.cfg.max_mh as u32).to_le_bytes())?;
-        f.write_all(&(self.cfg.max_span_slots as u32).to_le_bytes())?;
-        f.write_all(&(self.cfg.max_span_len as u32).to_le_bytes())?;
         f.write_all(&(self.data.len() as u64).to_le_bytes())?;
         for &v in &self.data {
             f.write_all(&v.to_le_bytes())?;
@@ -452,10 +383,8 @@ impl Params {
             t_seek: read_u32(&mut f, &mut buf4)? as usize,
             dep_depth: read_u32(&mut f, &mut buf4)? as usize,
             max_win_mh: read_u32(&mut f, &mut buf4)? as usize,
-            max_win_me: read_u32(&mut f, &mut buf4)? as usize,
+            max_win_c: read_u32(&mut f, &mut buf4)? as usize,
             max_mh: read_u32(&mut f, &mut buf4)? as usize,
-            max_span_slots: read_u32(&mut f, &mut buf4)? as usize,
-            max_span_len: read_u32(&mut f, &mut buf4)? as usize,
         };
         let layout = ParamLayout::from_config(&cfg);
         let n = read_u64(&mut f, &mut buf8)? as usize;
@@ -489,57 +418,37 @@ impl ParamsVar {
     }
 }
 
+/// Cause éphémère sculptée H(T) portée sur le Tape d'autodiff (entraînement).
 #[derive(Clone)]
 pub struct SculptedCauseVar {
-    pub c_bytes: usize,
-    pub m_span: usize,
-    pub m_e: usize,
+    pub c: usize,
     pub m_h: usize,
-
-    pub p_start: Vec<Vec<Var>>,
-    pub p_end: Vec<Vec<Var>>,
-    pub unit_lens: Vec<usize>,
-    pub span_purity: Vec<Var>,
-    pub unit_gates: Vec<Var>,
-    pub unit_seq: SpanUnitSeq,
-
-    pub k_ee: Vec<Vec<Var>>,
-    pub k_eh: Vec<Vec<Var>>,
-    pub b_e: Vec<Var>,
-    pub k_he: Vec<Vec<Var>>,
-    pub k_hh: Vec<Vec<Var>>,
-    pub b_h: Vec<Var>,
-
-    pub z_e: Vec<Vec<Var>>,
-    pub z_h: Vec<Vec<Var>>,
-    pub rho_e: Vec<Vec<Var>>,
-    pub rho_h: Vec<Vec<Var>>,
+    pub k_yy: Vec<Vec<Var>>, // [c_next][c_prev]
+    pub k_yh: Vec<Vec<Var>>, // [c_next][h_idx]
+    pub b_y: Vec<Var>,       // [c_next]
+    pub k_hy: Vec<Vec<Var>>, // [h_idx][c_prev]
+    pub k_hh: Vec<Vec<Var>>, // [h_dst][h_src]
+    pub b_h: Vec<Var>,       // [h_idx]
+    pub z_y: Vec<Vec<Var>>,  // [c][d_z]
+    pub z_h: Vec<Vec<Var>>,  // [m_h][d_z]
+    pub rho_y: Vec<Vec<Var>>, // [c][3]
+    pub rho_h: Vec<Vec<Var>>, // [m_h][3]
 }
 
+/// Cause éphémère sculptée H(T) en f64 pur (inférence `ask`, évaluation rapide et Danskin).
 #[derive(Clone)]
 pub struct SculptedCauseF64 {
-    pub c_bytes: usize,
-    pub m_span: usize,
-    pub m_e: usize,
+    pub c: usize,
     pub m_h: usize,
-
-    pub p_start: Vec<Vec<f64>>,
-    pub p_end: Vec<Vec<f64>>,
-    pub unit_lens: Vec<usize>,
-    pub span_purity: Vec<f64>,
-    pub unit_gates: Vec<f64>,
-    pub unit_seq: SpanUnitSeq,
-
-    pub k_ee: Vec<Vec<f64>>,
-    pub k_eh: Vec<Vec<f64>>,
-    pub b_e: Vec<f64>,
-    pub k_he: Vec<Vec<f64>>,
+    pub k_yy: Vec<Vec<f64>>,
+    pub k_yh: Vec<Vec<f64>>,
+    pub b_y: Vec<f64>,
+    pub k_hy: Vec<Vec<f64>>,
     pub k_hh: Vec<Vec<f64>>,
     pub b_h: Vec<f64>,
-
-    pub z_e: Vec<Vec<f64>>,
+    pub z_y: Vec<Vec<f64>>,
     pub z_h: Vec<Vec<f64>>,
-    pub rho_e: Vec<Vec<f64>>,
+    pub rho_y: Vec<Vec<f64>>,
     pub rho_h: Vec<Vec<f64>>,
 }
 
@@ -552,25 +461,17 @@ impl SculptedCauseVar {
         };
         let vec1 = |v: &[Var]| -> Vec<f64> { v.iter().map(|&x| tape.val(x)).collect() };
         SculptedCauseF64 {
-            c_bytes: self.c_bytes,
-            m_span: self.m_span,
-            m_e: self.m_e,
+            c: self.c,
             m_h: self.m_h,
-            p_start: mat(&self.p_start),
-            p_end: mat(&self.p_end),
-            unit_lens: self.unit_lens.clone(),
-            span_purity: vec1(&self.span_purity),
-            unit_gates: vec1(&self.unit_gates),
-            unit_seq: self.unit_seq.clone(),
-            k_ee: mat(&self.k_ee),
-            k_eh: mat(&self.k_eh),
-            b_e: vec1(&self.b_e),
-            k_he: mat(&self.k_he),
+            k_yy: mat(&self.k_yy),
+            k_yh: mat(&self.k_yh),
+            b_y: vec1(&self.b_y),
+            k_hy: mat(&self.k_hy),
             k_hh: mat(&self.k_hh),
             b_h: vec1(&self.b_h),
-            z_e: mat(&self.z_e),
+            z_y: mat(&self.z_y),
             z_h: mat(&self.z_h),
-            rho_e: mat(&self.rho_e),
+            rho_y: mat(&self.rho_y),
             rho_h: mat(&self.rho_h),
         }
     }
