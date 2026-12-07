@@ -1,8 +1,3 @@
-//! Paramètres persistants du chercheur connexionniste asymétrique équivariant
-//! (incluant la couche d'ancrage de spans multi-octets P(t) à 5 portes + conjonction)
-//! et de la projection (sauvegardés dans `out/sharp.phis`), plus structure de la
-//! cause éphémère sculptée H(T).
-
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -270,6 +265,13 @@ impl ParamLayout {
     }
 }
 
+fn fill_mat(data: &mut [f64], rng: &mut Rng64, off: usize, rows: usize, cols: usize, scale: f64) {
+    let std = scale / (cols.max(1) as f64).sqrt();
+    for i in 0..(rows * cols) {
+        data[off + i] = rng.next_normal() * std;
+    }
+}
+
 #[derive(Clone)]
 pub struct Params {
     pub cfg: ModelConfig,
@@ -281,46 +283,30 @@ impl Params {
     pub fn init_random(cfg: ModelConfig, rng: &mut Rng64) -> Self {
         let layout = ParamLayout::from_config(&cfg);
         let mut data = vec![0.0; layout.total];
-
-        let mut fill_mat = |off: usize, rows: usize, cols: usize, scale: f64| {
-            let std = scale / (cols.max(1) as f64).sqrt();
-            for i in 0..(rows * cols) {
-                data[off + i] = rng.next_normal() * std;
-            }
-        };
-
         let d = cfg.d_z;
 
-        // 1. Ancrage multi-octets P(t)
-        fill_mat(layout.w_span_gate, 5, layout.in_span_gate, 0.5);
-        // Biais initiaux des 5 portes : [alpha_0, alpha_eq, alpha_conj, alpha_miss, alpha_prune]
-        data[layout.b_span_gate] = 0.4;      // rétention modérée
-        data[layout.b_span_gate + 1] = -0.3; // diffusion d'égalité
-        data[layout.b_span_gate + 2] = 0.6;  // conjonction (A_adj prev) * e active dès le départ
-        data[layout.b_span_gate + 3] = 0.2;  // recrutement sur résidu manquant
-        data[layout.b_span_gate + 4] = 0.3;  // élagage d'impureté
-        fill_mat(layout.w_prev_q, d, d, 0.6);
-        fill_mat(layout.w_prev_k, d, d, 0.6);
-        fill_mat(layout.z_init_span, d, 1, 0.3);
+        fill_mat(&mut data, rng, layout.w_span_gate, 5, layout.in_span_gate, 0.5);
+        data[layout.b_span_gate] = 0.4;       // rétention modérée
+        data[layout.b_span_gate + 1] = -0.3;  // diffusion d'égalité
+        data[layout.b_span_gate + 2] = 0.6;   // conjonction
+        data[layout.b_span_gate + 3] = 0.2;   // recrutement sur résidu manquant
+        data[layout.b_span_gate + 4] = 0.3;   // élagage d'impureté
+        fill_mat(&mut data, rng, layout.w_prev_q, d, d, 0.6);
+        fill_mat(&mut data, rng, layout.w_prev_k, d, d, 0.6);
+        fill_mat(&mut data, rng, layout.z_init_span, d, 1, 0.3);
         data[layout.gamma_seed_raw] = 1.0;
-
-        // 2. Passage de messages asymétrique (W_bwd indépendant de W_fwd^T)
-        fill_mat(layout.w_self, d, d, 0.5);
-        fill_mat(layout.w_fwd, d, d, 0.6);
-        fill_mat(layout.w_bwd, d, d, 0.6);
-        fill_mat(layout.w_rho, d, 3, 0.8);
-        fill_mat(layout.w_u, d, 1, 0.4);
-        fill_mat(layout.z_init_y, d, 1, 0.3);
-        fill_mat(layout.z_init_h, d, 1, 0.3);
+        fill_mat(&mut data, rng, layout.w_self, d, d, 0.5);
+        fill_mat(&mut data, rng, layout.w_fwd, d, d, 0.6);
+        fill_mat(&mut data, rng, layout.w_bwd, d, d, 0.6);
+        fill_mat(&mut data, rng, layout.w_rho, d, 3, 0.8);
+        fill_mat(&mut data, rng, layout.w_u, d, 1, 0.4);
+        fill_mat(&mut data, rng, layout.z_init_y, d, 1, 0.3);
+        fill_mat(&mut data, rng, layout.z_init_h, d, 1, 0.3);
         data[layout.alpha_z_raw] = 0.0;
-
-        // 3 & 4. MLPs de sculpture d'arêtes et de biais
-        fill_mat(layout.psi_w1, cfg.h_edge, layout.in_edge, 0.8);
-        fill_mat(layout.psi_w2, 4, cfg.h_edge, 0.5);
-        fill_mat(layout.phi_w1, cfg.h_bias, layout.in_bias, 0.8);
-        fill_mat(layout.phi_w2, 2, cfg.h_bias, 0.4);
-
-        // 5. Dynamique abductive
+        fill_mat(&mut data, rng, layout.psi_w1, cfg.h_edge, layout.in_edge, 0.8);
+        fill_mat(&mut data, rng, layout.psi_w2, 4, cfg.h_edge, 0.5);
+        fill_mat(&mut data, rng, layout.phi_w1, cfg.h_bias, layout.in_bias, 0.8);
+        fill_mat(&mut data, rng, layout.phi_w2, 2, cfg.h_bias, 0.4);
         data[layout.gamma_u_raw] = -0.8;
         data[layout.beta_u_raw] = -0.5;
         data[layout.delta_k_raw] = -1.2;
@@ -329,9 +315,7 @@ impl Params {
         data[layout.kappa_sens_raw] = 0.0;
         data[layout.kappa_abd_raw] = 0.2;
         data[layout.init_bi_scale_raw] = 0.8;
-
-        // 6. Projection double onde
-        fill_mat(layout.out_w_z, d, 1, 0.4);
+        fill_mat(&mut data, rng, layout.out_w_z, d, 1, 0.4);
         data[layout.out_w_rho] = 0.5;
         data[layout.out_w_rho + 1] = -0.2;
         data[layout.out_w_rho + 2] = 0.8;
@@ -345,7 +329,6 @@ impl Params {
         data[layout.out_theta_stop] = 0.0;
         data[layout.out_mix_ee_raw] = 0.0;
         data[layout.out_mix_he_raw] = 0.0;
-
         Self { cfg, layout, data }
     }
 
