@@ -51,6 +51,20 @@ pub trait Calc {
         for i in 0..a.len() { let x = self.mul(a[i], b[i]); acc = self.add(acc, x); }
         acc
     }
+    
+    fn st_onehot(&mut self, probs: &[Self::V]) -> Vec<Self::V>;
+
+    fn logsumexp(&mut self, logits: &[Self::V]) -> Self::V {
+        let m = logits.iter().map(|&v| self.val(v)).fold(f64::NEG_INFINITY, f64::max);
+        let mut acc = self.cst(0.0);
+        for &v in logits {
+            let s = self.addc(v, -m);
+            let e = self.exp(s);
+            acc = self.add(acc, e);
+        }
+        let l = self.ln(acc);
+        self.addc(l, m)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -96,6 +110,12 @@ impl Calc for F64 {
         let l = a.max(1e-30).ln();
         (l * p).clamp(-80.0, 80.0).exp()
     }
+    #[inline]
+    fn st_onehot(&mut self, probs: &[f64]) -> Vec<f64> {
+        let mut bi = 0usize; let mut bv = f64::NEG_INFINITY;
+        for (i, &p) in probs.iter().enumerate() { if p > bv { bv = p; bi = i; } }
+        (0..probs.len()).map(|i| if i == bi { 1.0 } else { 0.0 }).collect()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -137,4 +157,6 @@ impl<'a> Calc for OnTape<'a> {
         let lp = self.tape.scale(l, p);
         self.tape.exp(lp)
     }   
+    #[inline]
+    fn st_onehot(&mut self, probs: &[Var]) -> Vec<Var> { self.tape.straight_through_onehot(probs) }
 }
