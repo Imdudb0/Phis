@@ -1,6 +1,3 @@
-//! Contexte de calcul générique : le même code IIT tourne en f64 (recherche exacte)
-//! et sur Tape (rejeu Danskin de la branche gagnante). Aucune duplication de formule.
-
 use crate::autodiff::{Tape, Var};
 
 pub trait Calc {
@@ -34,6 +31,26 @@ pub trait Calc {
 
     fn exp_neg(&mut self, a: Self::V) -> Self::V;
     fn pow_pos(&mut self, a: Self::V, p: f64) -> Self::V;
+    
+    fn exp(&mut self, a: Self::V) -> Self::V;
+    fn ln(&mut self, a: Self::V) -> Self::V;
+    fn tanh(&mut self, a: Self::V) -> Self::V;
+    fn abs(&mut self, a: Self::V) -> Self::V;
+    fn min2(&mut self, a: Self::V, b: Self::V) -> Self::V;
+    fn max2(&mut self, a: Self::V, b: Self::V) -> Self::V;
+    fn clamp(&mut self, a: Self::V, lo: f64, hi: f64) -> Self::V;
+
+    fn softmax(&mut self, logits: &[Self::V]) -> Vec<Self::V> {
+        let m = logits.iter().map(|&v| self.val(v)).fold(f64::NEG_INFINITY, f64::max);
+        let ex: Vec<_> = logits.iter().map(|&v| { let s = self.addc(v, -m); self.exp(s) }).collect();
+        let den = self.sum(&ex);
+        ex.into_iter().map(|e| self.div(e, den)).collect()
+    }
+    fn dot(&mut self, a: &[Self::V], b: &[Self::V]) -> Self::V {
+        let mut acc = self.cst(0.0);
+        for i in 0..a.len() { let x = self.mul(a[i], b[i]); acc = self.add(acc, x); }
+        acc
+    }
 }
 
 // ---------------------------------------------------------------------------
