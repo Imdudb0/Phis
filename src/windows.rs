@@ -74,14 +74,6 @@ fn mk_window(nodes: Vec<usize>, me: usize, kind: WinKind) -> Option<Window> {
 fn coupling<C: Calc>(ctx: &C, k: &[Vec<C::V>], cand: usize, set: &[usize]) -> f64 {
     let mut s = 0.0;
     for &g in set {
-        s += ctx.val(k[cand][g]).abs() + ctx.val(k[g][cand]).abs();
-    }
-    s
-}
-
-fn coupling<C: Calc>(ctx: &C, k: &[Vec<C::V>], cand: usize, set: &[usize]) -> f64 {
-    let mut s = 0.0;
-    for &g in set {
         let a = ctx.val(k[cand][g]).abs();
         let b = ctx.val(k[g][cand]).abs();
         s += a + b + a.min(b);
