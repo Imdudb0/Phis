@@ -1016,7 +1016,7 @@ pub fn seek_differentiable(
         let mut rho_all: Vec<Vec<Var>> = Vec::with_capacity(m_tot);
         rho_all.extend(rho_e.iter().cloned());
         rho_all.extend(rho_h.iter().cloned());
-        
+
         let k_all: Vec<Vec<Var>> = (0..m_tot)
             .map(|dst| {
                 (0..m_tot)
@@ -1731,7 +1731,7 @@ pub fn seek_fast(
         let mut rho_all = Vec::with_capacity(m_tot);
         rho_all.extend(rho_e.iter().cloned());
         rho_all.extend(rho_h.iter().cloned());
-        
+
         let k_all: Vec<Vec<f64>> = (0..m_tot)
             .map(|dst| {
                 (0..m_tot)
@@ -1804,7 +1804,7 @@ pub fn seek_fast(
         for dst in 0..m_tot {
             let fail_dst = rho_all[dst][1] + kappa_sens * sens_all[dst];
             for src in 0..m_tot {
-                let k_cur = k_get[dst][src]);
+                let k_cur = k_get[dst][src];
                 let omega = k_cur.abs() * act_all[src] * fail_dst;
                 u_edge[dst][src] = ((1.0 - gamma_u) * u_edge[dst][src] + gamma_u * omega).clamp(0.0, 2.0);
             }
