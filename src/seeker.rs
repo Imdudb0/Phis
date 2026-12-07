@@ -1,10 +1,3 @@
-//! Le chercheur F_Theta : sculpte H(t) a partir de (egalite, adjacence, conjonction).
-//! UN SEUL CODE pour f64 (ask) et tape (train).
-//!
-//! VERROUS STRUCTURELS : pas de b_e ; pas d'etat latent libre ; z hors TPM ;
-//! K(0)=0 (aucune amorce bigramme) ; K exactement creux (seuil dur).
-//! DISCRET ASSUME : unit_lens, support top-k, s_obs, seuil |K|, signe dans tau.
-
 use crate::autodiff::{Rng64, Tape, Var};
 use crate::calc::Calc;
 use crate::veracity::{
@@ -183,7 +176,7 @@ impl<V: Copy> SeekParams<V> {
 
 // ---------------------------------------------------------------------------
 
-fn softplus<C: Calc>(ctx: &mut C, x: C::V) -> C::V {
+pub fn softplus<C: Calc>(ctx: &mut C, x: C::V) -> C::V {
     if ctx.val(x) > 20.0 { x } else {
         let e = ctx.exp(x);
         let o = ctx.addc(e, 1.0);
