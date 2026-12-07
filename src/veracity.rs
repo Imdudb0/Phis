@@ -1,20 +1,3 @@
-//! Le réel de E (ancrage figé), la cause sculptée H, et la vérité des arêtes.
-//!
-//! VERROUS STRUCTURELS (pas des pénalités) :
-//!   - `Cause` ne stocke aucun biais pour V_E  => b_E = 0 par construction.
-//!   - `Cause` ne stocke aucun état latent libre => l'état évalué vient de la TPM.
-//!   - `z` (régime du chercheur) n'entre JAMAIS dans la TPM.
-//!
-//! CONVENTIONS :
-//!   (C4) V_H : enveloppe héritée ET cohérence multi-saut, tau = min(base, hop).
-//!   (C5) fond latent = point fixe de champ moyen de (K, b_h), zéro paramètre appris.
-//!   (C5b) itération amortie à 0.5 (une itération pure peut osciller sur K asymétrique).
-//!   (C8) canal égalité pondéré par 1/(freq(classe)-1).
-//!   (C9) diagonale exclue de la véracité.
-//!
-//! EXACTITUDE DES SAUTS : `project_and_prune` (seeker) met les arêtes sous EDGE_MIN
-//! à zéro EXACT. Tous les `if k == 0.0 { skip }` sont donc exacts, pas approchés.
-
 use std::collections::HashMap;
 
 use crate::calc::Calc;
@@ -336,7 +319,8 @@ pub fn envelopes<C: Calc>(
         for (cls, pos) in eff.class_pos.iter().enumerate() {
             let mut acc = zero;
             for &i in pos { acc = ctx.add(acc, all[a][i]); }
-            hist[a][cls] = ctx.div(acc, ctx.addc(sa, EPS));
+            let den = ctx.addc(sa, EPS);
+            hist[a][cls] = ctx.div(acc, den);
         }
     }
 
@@ -483,12 +467,14 @@ pub fn veracity_factor<C: Calc>(
             let kv = k_eff[t][nn];
             if ctx.val(kv) == 0.0 { continue; }   // exact : zéros durs
             let av = ctx.abs(kv);
-            let one_m_tau = ctx.sub(ctx.cst(1.0), tau_local[t][nn]);
+            let one = ctx.cst(1.0);
+            let one_m_tau = ctx.sub(one, tau_local[t][nn]);
             let p = ctx.mul(av, one_m_tau);
             acc = ctx.add(acc, p);
         }
     }
-    ctx.exp_neg(ctx.scale(acc, BETA_VER))
+    let scaled = ctx.scale(acc, BETA_VER);
+    ctx.exp_neg(scaled)
 }
 
 // ===========================================================================
@@ -537,11 +523,13 @@ pub fn span_purity<C: Calc>(
         let mut s2 = zero;
         for b in 0..eff.c {
             let qb = ctx.div(q[b], den);
-            s2 = ctx.add(s2, ctx.mul(qb, qb));
+            let qb2 = ctx.mul(qb, qb);
+            s2 = ctx.add(s2, qb2);
         }
         pur = ctx.mul(pur, s2);
     }
-    let gate = ctx.div(mass, ctx.addc(mass, MASS_K));
+    let gate_den = ctx.addc(mass, MASS_K);
+    let gate = ctx.div(mass, gate_den);
     (pur, gate)
 }
 
@@ -573,7 +561,8 @@ pub fn latent_fixed_point<C: Calc>(
                 let t = ctx.mul(kv, a[j]);
                 acc = ctx.add(acc, t);
             }
-            let target = ctx.sigmoid(ctx.scale(acc, inv));
+            let scaled = ctx.scale(acc, inv);
+            let target = ctx.sigmoid(scaled);
             let keep = ctx.scale(a[i], 1.0 - MF_DAMP);
             let upd = ctx.scale(target, MF_DAMP);
             nxt.push(ctx.add(keep, upd));
@@ -652,7 +641,8 @@ pub fn fork<C: Calc>(
             if ctx.val(kv) == 0.0 { continue; }
             let x = ctx.mul(kv, a[n]);
             let s = ctx.add(x, bias);
-            suff.push(ctx.sigmoid(ctx.scale(s, inv)));
+            let scaled = ctx.scale(s, inv);
+            suff.push(ctx.sigmoid(scaled));
         }
         let mut best = ctx.cst(0.0);
         for i in 0..suff.len() {
@@ -738,7 +728,8 @@ pub fn relational_residual<C: Calc>(
         if eff.adj[i] { sum_adj = ctx.add(sum_adj, cov_adj[i]); }
     }
     let r_adj = if n_adj > 0 {
-        ctx.sub(one, ctx.scale(sum_adj, 1.0 / n_adj as f64))
+        let mean_adj = ctx.scale(sum_adj, 1.0 / n_adj as f64);
+        ctx.sub(one, mean_adj)
     } else { zero };
 
     // --- canal égalité (C8) ---
@@ -764,13 +755,18 @@ pub fn relational_residual<C: Calc>(
     }
     let mut sum_eq = zero;
     for i in 0..l {
-        if wvec[i] > 0.0 { sum_eq = ctx.add(sum_eq, ctx.scale(cov_eq[i], wvec[i])); }
+        if wvec[i] > 0.0 {
+            let term = ctx.scale(cov_eq[i], wvec[i]);
+            sum_eq = ctx.add(sum_eq, term);
+        }
     }
     let r_eq = if wsum > 0.0 {
-        ctx.sub(one, ctx.scale(sum_eq, 1.0 / wsum))
+        let mean_eq = ctx.scale(sum_eq, 1.0 / wsum);
+        ctx.sub(one, mean_eq)
     } else { zero };
 
-    let r_rel = ctx.scale(ctx.add(r_adj, r_eq), 0.5);
+    let sum_rel = ctx.add(r_adj, r_eq);
+    let r_rel = ctx.scale(sum_rel, 0.5);
 
     // --- résidu par ancre (biaisage des fenêtres, ferme la chambre noire) ---
     let mut miss_e = vec![one; me];
@@ -781,7 +777,8 @@ pub fn relational_residual<C: Calc>(
             let t = ctx.mul(env.all[e][i], cv);
             num = ctx.add(num, t);
         }
-        let cov = ctx.div(num, ctx.addc(env.mass_all[e], EPS));
+        let den = ctx.addc(env.mass_all[e], EPS);
+        let cov = ctx.div(num, den);
         miss_e[e] = ctx.sub(one, cov);
     }
 
