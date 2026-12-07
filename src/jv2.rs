@@ -298,6 +298,7 @@ pub struct Jv2Report {
     pub j: f64,
     pub n_windows: usize,
     pub n_dead: usize,
+    pub n_underflow: usize,
     pub obs_on_frac: f64,
     pub live_mech_mean: f64,
     pub ver_mean: f64,
@@ -728,7 +729,7 @@ pub fn eval_trajectory_tape(
             j = parent.add(j, t);
         }
     }
-    
+
     // ---- injection des amorces : valeur EXACTEMENT inchangée, gradient exact ----
     // detach(v) est une feuille de même valeur ; sub(v, detach(v)) vaut 0.0
     // exactement (même f64) et propage g vers v. scale(diff, g) porte l'amorce.
