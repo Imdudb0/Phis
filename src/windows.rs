@@ -227,7 +227,7 @@ pub struct Background<V> {
 pub fn background<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
-    eff: &Eff,
+    eff: &Eff<C::V>,
     obs: &Obs<C::V>,
     tau_temp: f64,
 ) -> Background<C::V> {
