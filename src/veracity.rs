@@ -369,48 +369,34 @@ pub fn envelopes<C: Calc>(
             all[h][i] = ctx.scale(acc, inv);
         }
     }
-
+    
     let mut mass_end = vec![zero; m];
     let mut mass_all = vec![zero; m];
     let mut hist = vec![vec![zero; eff.c]; m];
+
     for a in 0..m {
         let mut s = zero;
         for i in 0..l { s = ctx.add(s, end[a][i]); }
         mass_end[a] = s;
+
         let mut sa = zero;
         for i in 0..l { sa = ctx.add(sa, all[a][i]); }
         mass_all[a] = sa;
-        for (cls, pos) in eff.class_pos.iter().enumerate() {
-            let mut acc = zero;
-            for &i in pos { acc = ctx.add(acc, all[a][i]); }
-            let den = ctx.addc(sa, EPS);
-            hist[a][cls] = ctx.div(acc, den);
+
+        // hist[a][b] = (Σ_i all[a][i] · rows[i][b]) / (sa + EPS)
+        // Une seule passe sur i. `add_to_class` choisit le chemin dur ou doux.
+        let mut acc = vec![zero; eff.c];
+        for i in 0..l {
+            eff.add_to_class(ctx, &mut acc, i, all[a][i]);
+        }
+        let sd = ctx.addc(sa, EPS);   // hoisté : même valeur pour tout b, et E0499 évité
+        for b in 0..eff.c {
+            hist[a][b] = ctx.div(acc[b], sd);
         }
     }
 
     Envelopes { start, end, all, mass_end, mass_all, hist, len, w_down, w_up }
 }
-
-// --- dans envelopes : le bloc hist ---
-        for b in 0..eff.c {
-            let mut acc = zero;
-            for i in 0..l {
-                let w = ctx.mul(all[a][i], eff.rows[i][b]);
-                acc = ctx.add(acc, w);
-            }
-            let sd = ctx.addc(sa, EPS);
-            hist[a][b] = ctx.div(acc, sd);
-        }
-// (remplace la boucle `for (cls, pos) in eff.class_pos.iter().enumerate()`)
-// NOTE : pour n_soft=0 ceci est O(L*C). Utiliser le chemin rapide :
-//   let mut acc = vec![zero; eff.c];
-//   for i in 0..l { eff.add_to_class(ctx, &mut acc, i, all[a][i]); }
-//   for b in 0..eff.c { let sd = ctx.addc(sa, EPS); hist[a][b] = ctx.div(acc[b], sd); }
-
-// --- relational_residual : derniere ligne de miss_e ---
-        let md = ctx.addc(env.mass_all[e], EPS);
-        let cov = ctx.div(num, md);
-        miss_e[e] = ctx.sub(one, cov);
 
 /// Recouvrement lexical brut entre deux ancres (indépendant de K).
 pub fn hist_overlap<C: Calc>(ctx: &C, env: &Envelopes<C::V>, a: usize, b: usize) -> f64 {
@@ -845,7 +831,7 @@ pub fn relational_residual<C: Calc>(
 
     let sum_rel = ctx.add(r_adj, r_eq);
     let r_rel = ctx.scale(sum_rel, 0.5);
-
+    
     // --- résidu par ancre (biaisage des fenêtres, ferme la chambre noire) ---
     let mut miss_e = vec![one; me];
     for e in 0..me {
@@ -855,8 +841,8 @@ pub fn relational_residual<C: Calc>(
             let t = ctx.mul(env.all[e][i], cv);
             num = ctx.add(num, t);
         }
-        let den = ctx.addc(env.mass_all[e], EPS);
-        let cov = ctx.div(num, den);
+        let md  = ctx.addc(env.mass_all[e], EPS);
+        let cov = ctx.div(num, md);
         miss_e[e] = ctx.sub(one, cov);
     }
 
