@@ -5,13 +5,10 @@ use crate::veracity::{
     activations, hist_overlap, latent_fixed_point, span_purity, Cause, Eff, Envelopes, Obs,
     Truth, EDGE_MIN,
 };
-
 pub const MAX_N: usize = 10;
 pub const MIN_NE: usize = 2;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WinKind { Micro, Macro, Proj }
-
 #[derive(Clone, Debug)]
 pub struct Window {
     pub nodes: Vec<usize>,
@@ -20,17 +17,11 @@ pub struct Window {
     pub h_local: Vec<usize>,
     pub kind: WinKind,
 }
-
 impl Window {
     #[inline] pub fn n(&self) -> usize { self.nodes.len() }
     #[inline] pub fn n_e(&self) -> usize { self.e_local.len() }
     #[inline] pub fn n_h(&self) -> usize { self.h_local.len() }
 }
-
-// ===========================================================================
-// échantillonnage
-// ===========================================================================
-
 #[derive(Clone, Debug)]
 pub struct SamplerCfg {
     pub n_micro: usize,
@@ -38,13 +29,11 @@ pub struct SamplerCfg {
     pub n_proj: usize,
     pub n_target: usize,
 }
-
 impl Default for SamplerCfg {
     fn default() -> Self {
         SamplerCfg { n_micro: 4, n_macro: 2, n_proj: 2, n_target: MAX_N }
     }
 }
-
 fn roulette(rng: &mut Rng64, w: &[f64], banned: &[bool]) -> Option<usize> {
     let mut tot = 0.0;
     for (i, &x) in w.iter().enumerate() {
@@ -59,7 +48,6 @@ fn roulette(rng: &mut Rng64, w: &[f64], banned: &[bool]) -> Option<usize> {
     }
     (0..w.len()).rev().find(|&i| !banned[i])
 }
-
 fn mk_window(nodes: Vec<usize>, me: usize, kind: WinKind) -> Option<Window> {
     let mut nodes = nodes;
     nodes.sort_unstable();
@@ -70,17 +58,13 @@ fn mk_window(nodes: Vec<usize>, me: usize, kind: WinKind) -> Option<Window> {
     if nodes.len() < 3 || e_local.len() < MIN_NE || nodes.len() > MAX_N { return None; }
     Some(Window { nodes, is_e, e_local, h_local, kind })
 }
-
 fn coupling<C: Calc>(ctx: &C, k: &[Vec<C::V>], cand: usize, set: &[usize]) -> f64 {
     let mut s = 0.0;
     for &g in set {
-        let a = ctx.val(k[cand][g]).abs();
-        let b = ctx.val(k[g][cand]).abs();
-        s += a + b + a.min(b);
+        s += ctx.val(k[cand][g]).abs() + ctx.val(k[g][cand]).abs();
     }
     s
 }
-
 pub fn sample_windows<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
@@ -103,7 +87,6 @@ pub fn sample_windows<C: Calc>(
     };
     if me < MIN_NE { return out; }
     let miss: Vec<f64> = (0..me).map(|e| ctx.val(miss_e[e]).max(0.0)).collect();
-
     for k in 0..cfg.n_micro {
         let n_e = (4 + (k % 2)).min(me).min(nt - 1);
         if n_e < MIN_NE { continue; }
@@ -118,33 +101,18 @@ pub fn sample_windows<C: Calc>(
         }
         if picked.len() < MIN_NE { continue; }
         let mut nodes = picked.clone();
-        // F5 : chaque graine doit avoir un voisin causal dans la fenêtre (sinon coupure gratuite).
-        for &seed in &picked {
-            if nodes.len() >= nt { break; }
-            let has = nodes.iter().any(|&g| {
-                g != seed && (ctx.val(cause.k[seed][g]).abs() + ctx.val(cause.k[g][seed]).abs()) > 0.0
-            });
-            if has { continue; }
-            let mut best = None; let mut bs = -1.0;
-            for u in 0..m {
-                if u == seed || nodes.contains(&u) { continue; }
-                let s = ctx.val(cause.k[seed][u]).abs() + ctx.val(cause.k[u][seed]).abs();
-                if s > bs { bs = s; best = Some(u); }
-            }
-            if let Some(u) = best { if bs > 0.0 { nodes.push(u); } }
-        }
         while nodes.len() < nt && nodes.len() < m {
-            let mut best = None; let mut bs = -1.0;
-            for u in 0..m {
-                if nodes.contains(&u) { continue; }
-                let s = coupling(ctx, &cause.k, u, &nodes);
-                if s > bs { bs = s; best = Some(u); }
+            let mut best = None;
+            let mut bs = -1.0;
+            for h in me..m {
+                if nodes.contains(&h) { continue; }
+                let s = coupling(ctx, &cause.k, h, &nodes);
+                if s > bs { bs = s; best = Some(h); }
             }
-            match best { Some(u) => nodes.push(u), None => break }
+            match best { Some(h) => nodes.push(h), None => break }
         }
         push(mk_window(nodes, me, WinKind::Micro), &mut out);
     }
-
     if cause.m_h > 0 && nt >= 4 {
         let mut hscore: Vec<(usize, f64)> = (me..m)
             .map(|h| {
@@ -160,7 +128,8 @@ pub fn sample_windows<C: Calc>(
             let seed = hscore[k % hscore.len()].0;
             let mut nodes = vec![seed];
             while nodes.len() < nt - MIN_NE && nodes.len() < cause.m_h {
-                let mut best = None; let mut bs = -1.0;
+                let mut best = None;
+                let mut bs = -1.0;
                 for h in me..m {
                     if nodes.contains(&h) { continue; }
                     let s = coupling(ctx, &cause.k, h, &nodes);
@@ -176,7 +145,6 @@ pub fn sample_windows<C: Calc>(
             push(mk_window(nodes, me, WinKind::Macro), &mut out);
         }
     }
-
     if me >= 4 && nt >= 6 {
         for _ in 0..cfg.n_proj {
             let mut banned = vec![false; me];
@@ -184,7 +152,8 @@ pub fn sample_windows<C: Calc>(
             banned[a] = true;
             let mut s1 = vec![a];
             while s1.len() < 2 {
-                let mut best = None; let mut bs = -1.0;
+                let mut best = None;
+                let mut bs = -1.0;
                 for e in 0..me {
                     if banned[e] { continue; }
                     let s = coupling(ctx, &cause.k, e, &s1);
@@ -192,26 +161,26 @@ pub fn sample_windows<C: Calc>(
                 }
                 match best { Some(e) => { banned[e] = true; s1.push(e); }, None => break }
             }
-            let ov: Vec<(usize, f64)> = (0..me)
+            let mut ov: Vec<(usize, f64)> = (0..me)
                 .filter(|&e| !banned[e])
                 .map(|e| {
                     let o: f64 = s1.iter().map(|&g| hist_overlap(ctx, env, e, g)).sum();
                     (e, -o + 0.1 * coupling(ctx, &cause.k, e, &s1))
                 })
                 .collect();
-            let mut ov = ov;
             ov.sort_by(|x, y| y.1.partial_cmp(&x.1).unwrap_or(std::cmp::Ordering::Equal));
             let s2: Vec<usize> = ov.iter().take(2).map(|&(e, _)| e).collect();
             if s2.len() < MIN_NE { continue; }
             let mut nodes = s1.clone();
             nodes.extend(s2.iter().copied());
             while nodes.len() < nt && nodes.len() < m {
-                let mut best = None; let mut bs = -1.0;
+                let mut best = None;
+                let mut bs = -1.0;
                 for h in me..m {
                     if nodes.contains(&h) { continue; }
                     let c1 = coupling(ctx, &cause.k, h, &s1);
                     let c2 = coupling(ctx, &cause.k, h, &s2);
-                    let s = c1.min(c2);
+                    let s = c1.min(c2); 
                     if s > bs { bs = s; best = Some(h); }
                 }
                 match best { Some(h) if bs > EDGE_MIN => nodes.push(h), _ => break }
@@ -221,17 +190,11 @@ pub fn sample_windows<C: Calc>(
     }
     out
 }
-
-// ===========================================================================
-// fermeture du fond
-// ===========================================================================
-
 pub struct Background<V> {
     pub a: Vec<V>,
     pub b_tilde: Vec<V>,
     pub b_tilde_dep: Vec<V>,
 }
-
 pub fn background<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
@@ -243,7 +206,6 @@ pub fn background<C: Calc>(
     let me = cause.m_e;
     let a = activations(ctx, obs, me);
     let zero = ctx.cst(0.0);
-
     let mut b_tilde = vec![zero; m];
     for i in 0..m {
         let base = if i < me { zero } else { cause.b_h[i - me] };
@@ -256,8 +218,6 @@ pub fn background<C: Calc>(
         }
         b_tilde[i] = acc;
     }
-
-    // (C6) T_dep : ancres translatées de L/2, pureté et fond recalculés.
     let d = (eff.l / 2).max(1);
     let mut a_shift = Vec::with_capacity(me);
     for e in 0..me {
@@ -280,14 +240,8 @@ pub fn background<C: Calc>(
         }
         b_dep[i] = acc;
     }
-
     Background { a, b_tilde, b_tilde_dep: b_dep }
 }
-
-// ===========================================================================
-// les 4 transformations abductives
-// ===========================================================================
-
 #[derive(Clone, Copy, Debug)]
 pub enum Transform {
     Id,
@@ -295,13 +249,8 @@ pub enum Transform {
     Dep,
     Abs { local: usize },
 }
-
 pub const EPS_REF: f64 = 0.25;
 pub const DELTA_REF: f64 = 0.30;
-
-/// Nœud V_E le plus redondant : recouvrement lexical BRUT avec les autres
-/// ancres de la fenêtre. N'utilise pas tr.v_eq (restreint au support, donc
-/// nul entre ancres sans arête directe — ce qui rendrait le choix arbitraire).
 pub fn redundant_e<C: Calc>(ctx: &mut C, win: &Window, env: &Envelopes<C::V>) -> usize {
     let mut best = win.e_local[0];
     let mut bs = f64::NEG_INFINITY;
@@ -316,7 +265,6 @@ pub fn redundant_e<C: Calc>(ctx: &mut C, win: &Window, env: &Envelopes<C::V>) ->
     }
     best
 }
-
 pub fn apply_transform<C: Calc>(
     ctx: &mut C,
     win: &Window,
@@ -339,8 +287,6 @@ pub fn apply_transform<C: Calc>(
         }
         Transform::Dep => { b2 = bl_dep.to_vec(); }
         Transform::Abs { local } => {
-            // marginalisation causale : la contribution de r devient K_ir * 0.5.
-            // `mul` et non `scale(val)` : le gradient doit traverser a_local.
             let half = ctx.cst(0.5);
             let delta = ctx.sub(half, a_local[local]);
             for a in 0..n {
@@ -352,11 +298,6 @@ pub fn apply_transform<C: Calc>(
     }
     (k2, b2)
 }
-
-// ===========================================================================
-// TPM, état latent argmax, fidélité générative
-// ===========================================================================
-
 pub struct WinTpm<V> {
     pub sys: BinSys<V>,
     pub p1: P1<V>,
@@ -364,7 +305,6 @@ pub struct WinTpm<V> {
     pub s_star: usize,
     pub h_star: usize,
 }
-
 pub fn build_window_tpm<C: Calc>(
     ctx: &mut C,
     win: &Window,
@@ -377,8 +317,6 @@ pub fn build_window_tpm<C: Calc>(
     let sys = BinSys { n: win.n(), k: k2.to_vec(), b: b2.to_vec(), tau: tau_temp };
     let p1 = build_p1(ctx, &sys);
     let one = ctx.cst(1.0);
-
-    // s*_H = argmax p(s'_E = s^obs | s_H, s_E = s^obs). Zéro readout appris.
     let h_star = match h_star {
         Some(h) => h,
         None => {
@@ -407,7 +345,6 @@ pub fn build_window_tpm<C: Calc>(
     }
     WinTpm { sys, p1, s_obs_bits, s_star, h_star }
 }
-
 pub fn g_e_plus<C: Calc>(
     ctx: &mut C,
     p1: &P1<C::V>,
@@ -424,6 +361,7 @@ pub fn g_e_plus<C: Calc>(
     }
     let gm = ctx.pow_pos(lik, 1.0 / win.n_e() as f64);
     let cs = ctx.cst(0.5);
-    let excess = ctx.sub(gm, cs); // signé : 0 exact au hasard, <0 si anti-prédictif
-    ctx.scale(excess, 2.0)
+    let excess = ctx.sub(gm, cs);
+    let pos = ctx.relu(excess);
+    ctx.scale(pos, 2.0)
 }
