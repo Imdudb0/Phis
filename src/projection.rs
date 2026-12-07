@@ -1,23 +1,3 @@
-//! Projection(H,E) — face catalytique, version VERROUILLEE par la critique :
-//!   (a) FERMETURE a horizon T (pas acceleration t_fast), mesuree sur les
-//!       fenetres ou E seul a sa coupure la moins chere (la boucle ouverte).
-//!   (b) straight-through : emission dure en valeur, gradient de q.
-//!   (c) AUCUNE normalisation L_eff : ni penalite ni prime de longueur.
-//!
-//!   P_cat(Y,E) = C_T(E|Y) - sg[ max(C_T(E), C_T(E|E)) ]
-//!
-//! La face referentielle P_ref n'est PAS ici : les fenetres WinKind::Proj sont
-//! deja dans J_v2 via sample_windows, donc dans phi_mean.
-//!
-//! (C13) alphabet de Y⊕E fixe a celui de E => correspondance des noeuds par
-//!       IDENTITE. La cause re-lue est ensuite RESTREINTE a la moitie E par
-//!       decalage des ancres : la mesure est strictement sur E.
-//! (C14) les rangées de B_Y sont DURES (one-hot straight-through). alpha_alive
-//!       ne les multiplie PAS : il ne fait que tronquer. Sinon alpha<1 rendrait
-//!       les ancres impures et creerait une prime a la longueur (MDL inverse).
-//!       CONSEQUENCE ASSUMEE : out_kappa_stop / out_theta_stop ne recoivent
-//!       AUCUN gradient de J. Ils sont fixes par le budget d'emission.
-
 use crate::autodiff::Rng64;
 use crate::calc::Calc;
 use crate::jv2::{eval_on_windows, Jv2Config, Jv2Report};
@@ -125,7 +105,6 @@ pub fn unfold<C: Calc>(
     let c = eff.c;
     let zero = ctx.cst(0.0);
     let one = ctx.cst(1.0);
-
     let th = softplus(ctx, p.v[lay.out_tau_h]);
     let tau_h = ctx.addc(th, 0.25);
     let te = softplus(ctx, p.v[lay.out_tau_e]);
@@ -145,8 +124,6 @@ pub fn unfold<C: Calc>(
     let theta_stop = p.v[lay.out_theta_stop];
     let mix_ee = ctx.sigmoid(p.v[lay.out_mix_ee]);
     let mix_he = ctx.sigmoid(p.v[lay.out_mix_he]);
-
-    // tete equivoquante : d + 3 scalaires, aucune identite d'octet
     let mut s_e = Vec::with_capacity(m_e);
     let mut s_h = Vec::with_capacity(m_h);
     for m in 0..m_e + m_h {
@@ -163,18 +140,14 @@ pub fn unfold<C: Calc>(
     }
     let mut w_e = ctx.softmax(&s_e);
     let mut w_h = if m_h > 0 { ctx.softmax(&s_h) } else { Vec::new() };
-
     let mut v_e = vec![zero; m_e];
     let mut v_h = vec![zero; m_h];
     let mut alpha_alive = one;
     let mut rows: Vec<Vec<C::V>> = Vec::new();
     let mut classes = Vec::new();
     let mut bytes = Vec::new();
-
     for _step in 0..max_out_bytes.max(1) {
         if rows.len() >= max_out_bytes { break; }
-
-        // routage latent silencieux
         if m_h > 0 {
             for _r in 0..LATENT_ROUTING_STEPS {
                 let mut l_h = Vec::with_capacity(m_h);
@@ -198,8 +171,6 @@ pub fn unfold<C: Calc>(
                 w_h = ctx.softmax(&l_h);
             }
         }
-
-        // projection sur la surface ancree. b_E = 0 structurel : pas de terme.
         let mut l_e_raw = Vec::with_capacity(m_e);
         let mut l_e_sc = Vec::with_capacity(m_e);
         for m in 0..m_e {
@@ -220,16 +191,12 @@ pub fn unfold<C: Calc>(
             l_e_sc.push(ctx.div(a2, tau_e));
         }
         w_e = ctx.softmax(&l_e_sc);
-
-        // arret naturel (discret, sans gradient : assume)
         let force_d = ctx.logsumexp(&l_e_raw);
         let diff = ctx.sub(force_d, theta_stop);
         let gate_in = ctx.mul(kappa_stop, diff);
         let alive = ctx.sigmoid(gate_in);
         alpha_alive = ctx.mul(alpha_alive, alive);
         if ctx.val(alpha_alive) < 0.5 { break; }
-
-        // (b) straight-through sur le noeud, puis sur l'octet
         let w_st = ctx.st_onehot(&w_e);
         let mut m_star = 0usize;
         for m in 0..m_e { if ctx.val(w_st[m]) > 0.5 { m_star = m; break; } }
@@ -249,12 +216,12 @@ pub fn unfold<C: Calc>(
             let oh = ctx.st_onehot(&q);
             let mut best = 0usize;
             for b in 0..c { if ctx.val(oh[b]) > 0.5 { best = b; break; } }
-            // (C14) rangee DURE, non multipliee par alpha_alive
-            rows.push(oh);
+            // F4 : trace douce = alpha_alive * onehot (spec B_Y), gradient vers out_arret.
+            let gated: Vec<C::V> = oh.iter().map(|&x| ctx.mul(alpha_alive, x)).collect();
+            rows.push(gated);
             classes.push(best);
             bytes.push(eff.byte_of[best]);
         }
-
         for m in 0..m_e {
             let keep = ctx.mul(one_m_ge, v_e[m]);
             v_e[m] = ctx.add(keep, w_e[m]);
@@ -264,7 +231,6 @@ pub fn unfold<C: Calc>(
             v_h[i] = ctx.add(keep, w_h[i]);
         }
     }
-
     Unfold { rows, classes, bytes }
 }
 
