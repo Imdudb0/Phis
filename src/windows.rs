@@ -1,11 +1,3 @@
-//! Fenêtres multi-échelles S ⊂ V (|S| <= 10, |S_E| >= 2), fermeture du fond,
-//! TPM exacte, état latent par argmax, G_E^+, et les 4 transformations abductives.
-//!
-//! EXACT : fermeture b̃_i = b_i + Σ_{j∉S} K_ij a_j ; argmax s*_H sur 2^|S_H| ;
-//!         G_E^+ ; TPM factorisée passée telle quelle à iit.rs.
-//! ASSUMÉ : s^obs est un seuil dur (gradient ne traverse pas la sélection) ;
-//!          le fond latent est un point fixe de champ moyen (C5), pas une marginale exacte.
-
 use crate::calc::Calc;
 use crate::iit::{build_p1, BinSys, P1};
 use crate::veracity::{activations, Cause, Eff, Envelopes, Obs, Truth, EDGE_MIN, EPS};
@@ -443,7 +435,8 @@ pub fn g_e_plus<C: Calc>(ctx: &mut C, wt: &WinTpm<C::V>, win: &Window) -> C::V {
     let inv = 1.0 / win.n_e() as f64;
     // racine |S_E|-ième via exp(log(.)/n) : continu, gradient exact.
     let gm = ctx.pow_pos(lik, inv);
-    let excess = ctx.sub(gm, ctx.cst(0.5));
+    let half = ctx.cst(0.5);
+    let excess = ctx.sub(gm, half);
     let pos = ctx.relu(excess);
     ctx.scale(pos, 2.0)
 }
