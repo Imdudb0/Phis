@@ -249,7 +249,8 @@ pub struct Envelopes<V> {
 fn norm_row<C: Calc>(ctx: &mut C, r: &mut [C::V]) {
     let mut s = ctx.cst(0.0);
     for &x in r.iter() { s = ctx.add(s, x); }
-    let sd = ctx.addc(s, EPS);
+    let cs = ctx.cst(EPS);
+    let sd = ctx.max2(s, cs);
     for x in r.iter_mut() { *x = ctx.div(*x, sd); }
 }
 
@@ -389,7 +390,8 @@ pub fn envelopes<C: Calc>(
         for i in 0..l {
             eff.add_to_class(ctx, &mut acc, i, all[a][i]);
         }
-        let sd = ctx.addc(sa, EPS);   // hoisté : même valeur pour tout b, et E0499 évité
+        let cs = ctx.cst(EPS);
+        let sd = ctx.max2(sa, cs);
         for b in 0..eff.c {
             hist[a][b] = ctx.div(acc[b], sd);
         }
@@ -435,7 +437,8 @@ fn pair_truth<C: Calc>(
     if let Some(v) = cache.get(&(n, t)) { return *v; }
     let zero = ctx.cst(0.0);
     let shifted = eff.apply_adj(ctx, &env.end[n]);
-    let den = ctx.addc(env.mass_end[n], EPS);
+    let cs = ctx.cst(EPS);
+    let den = ctx.max2(env.mass_end[n], cs);
     let mut num = zero;
     for i in 0..eff.l {
         if ctx.val(shifted[i]) < 1e-14 { continue; }
@@ -574,7 +577,8 @@ pub fn span_purity<C: Calc>(
         if eff.chain_ok(s, e) { ends.push(e); mass = ctx.add(mass, p_end_m[e]); }
     }
     if ends.is_empty() || ctx.val(mass) < 1e-7 { return (zero, zero); }
-    let den = ctx.addc(mass, EPS);
+    let cs = ctx.cst(EPS);
+    let den = ctx.max2(mass, cs);
     let mut pur = one;
     for off in 0..lm {
         let mut q = vec![zero; eff.c];
@@ -733,8 +737,6 @@ pub struct RelResidual<V> {
     pub miss_e: Vec<V>,
 }
 
-/// Une arête explique une relation ssi elle est POSITIVE et VRAIE.
-/// Directe (K_EE) ou médiée par un latent (n->h->m), force τ·τ·hop.
 pub fn relational_residual<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
@@ -744,36 +746,61 @@ pub fn relational_residual<C: Calc>(
 ) -> RelResidual<C::V> {
     let me = cause.m_e;
     let mh = cause.m_h;
+    let m = cause.m();
     let l = eff.l;
     let zero = ctx.cst(0.0);
     let one = ctx.cst(1.0);
+    let c0 = ctx.cst(0.05);
+
+    // |K| pour la participation aux cycles (exactement nulle sur un graphe acyclique)
+    let mut a_abs = vec![vec![zero; m]; m];
+    for t in 0..m {
+        for n in 0..m {
+            a_abs[t][n] = ctx.abs(cause.k[t][n]);
+        }
+    }
 
     let mut paths: Vec<(usize, usize, C::V)> = Vec::new();
+
+    // Direct n->t (K[t][n]>0) : crédité seulement si l'arête est sur un 2/3-cycle.
     for n in 0..me {
         for t in 0..me {
             if t == n { continue; }
-            let k = cause.k[t][n];
-            if ctx.val(k) <= 0.0 { continue; }
-            paths.push((n, t, tr.tau[t][n]));
+            if ctx.val(cause.k[t][n]) <= 0.0 { continue; }
+            let mut ret = a_abs[n][t]; // retour direct t->n
+            for h in 0..mh {
+                let hg = me + h;       // retour médié t->h->n
+                let p = ctx.mul(a_abs[hg][t], a_abs[n][hg]);
+                ret = ctx.add(ret, p);
+            }
+            let cyc = ctx.mul(a_abs[t][n], ret);
+            let d = ctx.add(cyc, c0);
+            let g = ctx.div(cyc, d);
+            let s = ctx.mul(tr.tau[t][n], g);
+            paths.push((n, t, s));
         }
     }
+
+    // Médié n->h->t : crédité seulement si le chemin se referme (h->n, t->h, ou t->n).
     for h in 0..mh {
         let hg = me + h;
         for n in 0..me {
-            let k1 = cause.k[hg][n];
-            if ctx.val(k1) == 0.0 { continue; }
+            if ctx.val(cause.k[hg][n]) == 0.0 { continue; }
             for t in 0..me {
                 if t == n { continue; }
-                let k2 = cause.k[t][hg];
-                if ctx.val(k2) <= 0.0 { continue; }
+                if ctx.val(cause.k[t][hg]) <= 0.0 { continue; }
+                let closure = ctx.add(ctx.add(a_abs[n][hg], a_abs[hg][t]), a_abs[n][t]);
+                let e1 = ctx.mul(a_abs[hg][n], a_abs[t][hg]);
+                let cyc = ctx.mul(e1, closure);
+                let d = ctx.add(cyc, c0);
+                let g = ctx.div(cyc, d);
                 let s1 = ctx.mul(tr.tau[hg][n], tr.tau[t][hg]);
-                let s = ctx.mul(s1, tr.hop[hg]);
+                let s = ctx.mul(ctx.mul(s1, tr.hop[hg]), g);
                 paths.push((n, t, s));
             }
         }
     }
 
-    // --- canal adjacence ---
     let mut cov_adj = vec![zero; l];
     let mut n_adj = 0usize;
     for i in 0..l.saturating_sub(1) {
@@ -796,7 +823,6 @@ pub fn relational_residual<C: Calc>(
         ctx.sub(one, mean_adj)
     } else { zero };
 
-    // --- canal égalité (C8) ---
     let mut cov_eq = vec![zero; l];
     let mut wsum = 0.0f64;
     let mut wvec = vec![0.0f64; l];
@@ -832,7 +858,6 @@ pub fn relational_residual<C: Calc>(
     let sum_rel = ctx.add(r_adj, r_eq);
     let r_rel = ctx.scale(sum_rel, 0.5);
 
-    // --- résidu par ancre (biaisage des fenêtres, ferme la chambre noire) ---
     let mut miss_e = vec![one; me];
     for e in 0..me {
         let mut num = zero;
@@ -841,7 +866,7 @@ pub fn relational_residual<C: Calc>(
             let t = ctx.mul(env.all[e][i], cv);
             num = ctx.add(num, t);
         }
-        let md  = ctx.addc(env.mass_all[e], EPS);
+        let md = ctx.max2(env.mass_all[e], ctx.cst(EPS));
         let cov = ctx.div(num, md);
         miss_e[e] = ctx.sub(one, cov);
     }
