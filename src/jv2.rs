@@ -372,10 +372,9 @@ fn summarize(
 // ===========================================================================
 // évaluation f64 d'une cause
 // ===========================================================================
-
 pub fn eval_cause_f64(
     cause: &Cause<f64>,
-    eff: &Eff,
+    eff: &Eff<f64>,
     cfg: &Jv2Config,
     seed: u64,
     shared: Option<&[Window]>,
@@ -679,7 +678,7 @@ fn pavage_of(cause: &Cause<f64>) -> Cause<f64> {
 /// finies, qui le fait).
 pub fn test_shortcircuit_exact(
     cause: &Cause<f64>,
-    eff: &Eff,
+    eff: &Eff<f64>,
     cfg: &Jv2Config,
 ) -> Result<(), String> {
     let mut full = cfg.clone();
