@@ -1,21 +1,63 @@
+//! Le réel de E (ancrage figé), la cause sculptée H, et la vérité des arêtes.
+//!
+//! VERROUS STRUCTURELS (pas des pénalités) :
+//!   - `Cause` ne stocke aucun biais pour V_E  => b_E = 0 par construction.
+//!   - `Cause` ne stocke aucun état latent libre => l'état évalué vient de la TPM.
+//!   - `z` (régime du chercheur) n'entre JAMAIS dans la TPM.
+//!
+//! CONVENTIONS :
+//!   (C4) V_H : enveloppe héritée ET cohérence multi-saut, tau = min(base, hop).
+//!   (C5) fond latent = point fixe de champ moyen de (K, b_h), zéro paramètre appris.
+//!   (C5b) itération amortie à 0.5 (une itération pure peut osciller sur K asymétrique).
+//!   (C8) canal égalité pondéré par 1/(freq(classe)-1).
+//!   (C9) diagonale exclue de la véracité.
+//!
+//! EXACTITUDE DES SAUTS : `project_and_prune` (seeker) met les arêtes sous EDGE_MIN
+//! à zéro EXACT. Tous les `if k == 0.0 { skip }` sont donc exacts, pas approchés.
+
+use std::collections::HashMap;
+
 use crate::calc::Calc;
 
 pub const EPS: f64 = 1e-9;
-
-/// (C4) amortissement de la propagation d'enveloppe / d'ancrage transitive.
 pub const HOP_DECAY: f64 = 0.5;
 pub const HOP_ITERS: usize = 24;
-/// (C5) itérations de champ moyen sur le fond latent.
 pub const MF_ITERS: usize = 32;
-/// porte de masse d'ancrage (un nœud sans masse n'existe pas sur E).
+pub const MF_DAMP: f64 = 0.5;
 pub const MASS_K: f64 = 0.15;
-/// seuils durs de l'observation (aucun gradient ne les traverse — assumé).
 pub const THETA_OBS: f64 = 0.50;
 pub const THETA_REL: f64 = 0.50;
-/// sévérité de la véracité.
 pub const BETA_VER: f64 = 0.50;
-/// en dessous, une arête est considérée absente (parcimonie top-k du chercheur).
 pub const EDGE_MIN: f64 = 1e-6;
+
+// ===========================================================================
+// Support creux
+// ===========================================================================
+
+/// in_n[m] = sources n avec K[m][n] != 0 ; out_n[n] = cibles m.
+pub struct Support {
+    pub in_n: Vec<Vec<usize>>,
+    pub out_n: Vec<Vec<usize>>,
+}
+
+impl Support {
+    /// Support complet des arêtes non nulles (jv2::prepare). Le top-k du
+    /// chercheur restreint ce support : sélection discrète assumée.
+    pub fn from_k<C: Calc>(ctx: &C, k: &[Vec<C::V>]) -> Self {
+        let m = k.len();
+        let mut in_n = vec![Vec::new(); m];
+        let mut out_n = vec![Vec::new(); m];
+        for t in 0..m {
+            for n in 0..m {
+                if ctx.val(k[t][n]) != 0.0 {
+                    in_n[t].push(n);
+                    out_n[n].push(t);
+                }
+            }
+        }
+        Support { in_n, out_n }
+    }
+}
 
 // ===========================================================================
 // E : graphe d'ancrage figé (égalité + adjacence, rien d'autre)
@@ -26,11 +68,9 @@ pub struct Eff {
     pub c: usize,
     pub y: Vec<usize>,
     pub byte_of: Vec<u8>,
-    /// adj[i] = le lien i -> i+1 est réel (faux à la coupure Y|E).
     pub adj: Vec<bool>,
     pub class_pos: Vec<Vec<usize>>,
     pub class_count: Vec<usize>,
-    /// prefix[i] = nombre de coupures strictement avant i (chaîne valide en O(1)).
     pub cuts: Vec<usize>,
 }
 
@@ -52,7 +92,7 @@ impl Eff {
         Self::finish(y, c, byte_of, adj)
     }
 
-    /// Y ⊕ E avec coupure d'adjacence entre le dernier octet de Y et le premier de E.
+    /// Y ⊕ E avec coupure d'adjacence entre dernier octet de Y et premier de E.
     pub fn concat_with_cut(y_head: &[usize], tail: &Eff) -> Self {
         let mut y = y_head.to_vec();
         y.extend_from_slice(&tail.y);
@@ -78,14 +118,13 @@ impl Eff {
         Eff { l, c, y, byte_of, adj, class_pos, class_count, cuts }
     }
 
-    /// chaîne d'adjacence intacte de a à b inclus (a <= b).
     #[inline]
     pub fn chain_ok(&self, a: usize, b: usize) -> bool {
         if b >= self.l || a > b { return false; }
         self.cuts[b] == self.cuts[a]
     }
 
-    /// A_eq v = B (Bᵀ v), en O(L). Aucune identité d'octet ne touche un poids.
+    /// A_eq v = B (Bᵀ v), en O(L).
     pub fn apply_eq<C: Calc>(&self, ctx: &mut C, v: &[C::V]) -> Vec<C::V> {
         let mut proj = Vec::with_capacity(self.c);
         for pos in &self.class_pos {
@@ -107,7 +146,6 @@ impl Eff {
         out
     }
 
-    /// décalage arrière de g : out[i] = v[i+g] si la chaîne i..i+g est intacte.
     pub fn shift_back<C: Calc>(&self, ctx: &mut C, v: &[C::V], g: usize) -> Vec<C::V> {
         let z = ctx.cst(0.0);
         (0..self.l)
@@ -115,7 +153,6 @@ impl Eff {
             .collect()
     }
 
-    /// translation circulaire (utilisée par T_dep et par le seed de fenêtre).
     pub fn roll<C: Calc>(&self, ctx: &mut C, v: &[C::V], d: usize) -> Vec<C::V> {
         let _ = ctx;
         (0..self.l).map(|i| v[(i + d) % self.l]).collect()
@@ -126,19 +163,19 @@ impl Eff {
 // H : la cause sculptée
 // ===========================================================================
 
+#[derive(Clone)]
 pub struct Cause<V> {
     pub m_e: usize,
     pub m_h: usize,
-    /// longueur de span de chaque nœud ancré (1 pour un octet).
     pub unit_lens: Vec<usize>,
-    pub p_start: Vec<Vec<V>>, // m_e x L
-    pub p_end: Vec<Vec<V>>,   // m_e x L
+    pub p_start: Vec<Vec<V>>,
+    pub p_end: Vec<Vec<V>>,
     /// k[m][n] = poids de l'arête dirigée n -> m. Non réciproque.
-    pub k: Vec<Vec<V>>,       // M x M
+    pub k: Vec<Vec<V>>,
     /// biais des latents UNIQUEMENT. b_E = 0 structurellement.
-    pub b_h: Vec<V>,          // m_h
-    /// régime du chercheur : sélection de fenêtres et projection, JAMAIS la TPM.
-    pub z: Vec<Vec<V>>,       // M x d
+    pub b_h: Vec<V>,
+    /// régime du chercheur : sélection/projection, JAMAIS la TPM.
+    pub z: Vec<Vec<V>>,
 }
 
 impl<V: Copy> Cause<V> {
@@ -147,31 +184,34 @@ impl<V: Copy> Cause<V> {
 }
 
 // ===========================================================================
-// enveloppes (E : propres ; H : héritées de leurs effets ancrés)
+// enveloppes
 // ===========================================================================
 
 pub struct Envelopes<V> {
-    pub start: Vec<Vec<V>>, // M x L
-    pub end: Vec<Vec<V>>,   // M x L
-    pub all: Vec<Vec<V>>,   // M x L (couverture de span, normalisée en masse)
-    pub mass_end: Vec<V>,   // M
-    pub mass_all: Vec<V>,   // M
-    pub hist: Vec<Vec<V>>,  // M x C, histogramme d'octets normalisé
-    pub len: Vec<V>,        // M, longueur de span attendue
-    /// support ancré aval (M x m_e) et amont (M x m_e), lignes normalisées.
+    pub start: Vec<Vec<V>>,
+    pub end: Vec<Vec<V>>,
+    pub all: Vec<Vec<V>>,
+    pub mass_end: Vec<V>,
+    pub mass_all: Vec<V>,
+    pub hist: Vec<Vec<V>>,
+    pub len: Vec<V>,
     pub w_down: Vec<Vec<V>>,
     pub w_up: Vec<Vec<V>>,
 }
 
-fn norm_row<C: Calc>(ctx: &mut C, r: &mut [C::V]) -> C::V {
+fn norm_row<C: Calc>(ctx: &mut C, r: &mut [C::V]) {
     let mut s = ctx.cst(0.0);
     for &x in r.iter() { s = ctx.add(s, x); }
     let sd = ctx.addc(s, EPS);
     for x in r.iter_mut() { *x = ctx.div(*x, sd); }
-    s
 }
 
-pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelopes<C::V> {
+pub fn envelopes<C: Calc>(
+    ctx: &mut C,
+    cause: &Cause<C::V>,
+    eff: &Eff,
+    sup: &Support,
+) -> Envelopes<C::V> {
     let m = cause.m();
     let me = cause.m_e;
     let l = eff.l;
@@ -186,7 +226,6 @@ pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelo
         start[e] = cause.p_start[e].clone();
         end[e] = cause.p_end[e].clone();
         let lm = cause.unit_lens[e].max(1);
-        // couverture : all[i] = (1/lm) * sum_{d=0..lm-1} end[i+d]
         let inv = 1.0 / lm as f64;
         for i in 0..l {
             let mut acc = zero;
@@ -201,8 +240,6 @@ pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelo
     }
 
     // --- propagation amortie des supports ancrés (C4) ---
-    // w_down[h] : quels nœuds ancrés sont atteints en descendant depuis h (effets).
-    // w_up[h]   : quels nœuds ancrés alimentent h en remontant (causes).
     let mut w_down = vec![vec![zero; me]; m];
     let mut w_up = vec![vec![zero; me]; m];
     for e in 0..me {
@@ -210,10 +247,12 @@ pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelo
         w_up[e][e] = ctx.cst(1.0);
     }
     let mut abs_k = vec![vec![zero; m]; m];
-    for a in 0..m { for b in 0..m {
-        let v = cause.k[a][b];
-        abs_k[a][b] = if ctx.val(v) >= 0.0 { v } else { ctx.neg(v) };
-    }}
+    for a in 0..m {
+        for b in 0..m {
+            if ctx.val(cause.k[a][b]) == 0.0 { continue; }
+            abs_k[a][b] = ctx.abs(cause.k[a][b]);
+        }
+    }
 
     for _ in 0..HOP_ITERS {
         let mut nd = w_down.clone();
@@ -221,22 +260,20 @@ pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelo
         for h in me..m {
             let mut rd = vec![zero; me];
             let mut ru = vec![zero; me];
-            for src in 0..m {
-                // effets de h : cibles t avec k[t][h] != 0
+            // effets de h : cibles t avec K[t][h] != 0
+            for &src in &sup.out_n[h] {
                 let wd = ctx.scale(abs_k[src][h], HOP_DECAY);
-                if ctx.val(wd) > 1e-12 {
-                    for e in 0..me {
-                        let t = ctx.mul(wd, w_down[src][e]);
-                        rd[e] = ctx.add(rd[e], t);
-                    }
+                for e in 0..me {
+                    let t = ctx.mul(wd, w_down[src][e]);
+                    rd[e] = ctx.add(rd[e], t);
                 }
-                // causes de h : sources s avec k[h][s] != 0
+            }
+            // causes de h : sources s avec K[h][s] != 0
+            for &src in &sup.in_n[h] {
                 let wu = ctx.scale(abs_k[h][src], HOP_DECAY);
-                if ctx.val(wu) > 1e-12 {
-                    for e in 0..me {
-                        let t = ctx.mul(wu, w_up[src][e]);
-                        ru[e] = ctx.add(ru[e], t);
-                    }
+                for e in 0..me {
+                    let t = ctx.mul(wu, w_up[src][e]);
+                    ru[e] = ctx.add(ru[e], t);
                 }
             }
             nd[h] = rd;
@@ -245,11 +282,24 @@ pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelo
         w_down = nd;
         w_up = nu;
     }
+
     for h in me..m {
         norm_row(ctx, &mut w_down[h]);
         norm_row(ctx, &mut w_up[h]);
+
+        // longueur héritée : calculée HORS de la boucle de position
+        let mut sl = zero;
+        for e in 0..me {
+            let w = w_down[h][e];
+            if ctx.val(w) < 1e-12 { continue; }
+            let t = ctx.mul(w, len[e]);
+            sl = ctx.add(sl, t);
+        }
+        len[h] = sl;
+
         for i in 0..l {
-            let mut sa = zero; let mut se = zero; let mut sl = zero;
+            let mut sa = zero;
+            let mut se = zero;
             for e in 0..me {
                 let w = w_down[h][e];
                 if ctx.val(w) < 1e-12 { continue; }
@@ -258,14 +308,8 @@ pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelo
             }
             start[h][i] = sa;
             end[h][i] = se;
-            for e in 0..me {
-                let w = w_down[h][e];
-                if ctx.val(w) < 1e-12 { continue; }
-                let t = ctx.mul(w, len[e]); sl = ctx.add(sl, t);
-            }
-            len[h] = sl;
         }
-        // couverture de span du latent : convolution de son enveloppe end avec sa longueur
+
         let lh = ctx.val(len[h]).round().max(1.0) as usize;
         let inv = 1.0 / lh as f64;
         for i in 0..l {
@@ -292,12 +336,21 @@ pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelo
         for (cls, pos) in eff.class_pos.iter().enumerate() {
             let mut acc = zero;
             for &i in pos { acc = ctx.add(acc, all[a][i]); }
-            let den = ctx.addc(sa, EPS);
-            hist[a][cls] = ctx.div(acc, den);
+            hist[a][cls] = ctx.div(acc, ctx.addc(sa, EPS));
         }
     }
 
     Envelopes { start, end, all, mass_end, mass_all, hist, len, w_down, w_up }
+}
+
+/// Recouvrement lexical brut entre deux ancres (indépendant de K).
+pub fn hist_overlap<C: Calc>(ctx: &C, env: &Envelopes<C::V>, a: usize, b: usize) -> f64 {
+    let _ = ctx;
+    let mut s = 0.0;
+    for k in 0..env.hist[a].len() {
+        s += ctx.val(env.hist[a][k]) * ctx.val(env.hist[b][k]);
+    }
+    s
 }
 
 // ===========================================================================
@@ -305,12 +358,45 @@ pub fn envelopes<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, eff: &Eff) -> Envelo
 // ===========================================================================
 
 pub struct Truth<V> {
-    pub v_adj: Vec<Vec<V>>, // M x M, [m][n] = n -> m
+    pub v_adj: Vec<Vec<V>>,
     pub v_eq: Vec<Vec<V>>,
     pub v_pos: Vec<Vec<V>>,
-    /// (C4) cohérence multi-saut des latents (0 pour un nœud ancré : non utilisé).
     pub hop: Vec<V>,
-    pub tau: Vec<Vec<V>>,   // M x M
+    pub tau: Vec<Vec<V>>,
+}
+
+type Triple<V> = (V, V, V);
+
+/// Vérité BRUTE d'une paire (n -> m), calculée depuis les enveloppes seulement.
+/// Ne dépend pas de K : c'est le réel de E, pas une opinion du chercheur.
+fn pair_truth<C: Calc>(
+    ctx: &mut C,
+    eff: &Eff,
+    env: &Envelopes<C::V>,
+    n: usize,
+    t: usize,
+    cache: &mut HashMap<(usize, usize), Triple<C::V>>,
+) -> Triple<C::V> {
+    if let Some(v) = cache.get(&(n, t)) { return *v; }
+    let zero = ctx.cst(0.0);
+    let shifted = eff.apply_adj(ctx, &env.end[n]);
+    let den = ctx.addc(env.mass_end[n], EPS);
+    let mut num = zero;
+    for i in 0..eff.l {
+        if ctx.val(shifted[i]) < 1e-14 { continue; }
+        let p = ctx.mul(env.start[t][i], shifted[i]);
+        num = ctx.add(num, p);
+    }
+    let a = ctx.div(num, den);
+    let mut e = zero;
+    for b in 0..eff.c {
+        let p = ctx.mul(env.hist[n][b], env.hist[t][b]);
+        e = ctx.add(e, p);
+    }
+    let pos = ctx.max2(a, e);
+    let out = (a, e, pos);
+    cache.insert((n, t), out);
+    out
 }
 
 pub fn truth<C: Calc>(
@@ -318,55 +404,47 @@ pub fn truth<C: Calc>(
     cause: &Cause<C::V>,
     eff: &Eff,
     env: &Envelopes<C::V>,
+    sup: &Support,
 ) -> Truth<C::V> {
     let m = cause.m();
     let me = cause.m_e;
     let zero = ctx.cst(0.0);
     let one = ctx.cst(1.0);
+    let mut cache: HashMap<(usize, usize), Triple<C::V>> = HashMap::new();
 
     let mut v_adj = vec![vec![zero; m]; m];
     let mut v_eq = vec![vec![zero; m]; m];
     let mut v_pos = vec![vec![zero; m]; m];
 
     for n in 0..m {
-        let shifted = eff.apply_adj(ctx, &env.end[n]);
-        let den = ctx.addc(env.mass_end[n], EPS);
-        for t in 0..m {
-            // v_adj(n->t) = (P_t^start)ᵀ A_adj P_n^end / ||P_n^end||_1
-            let mut num = zero;
-            for i in 0..eff.l {
-                if ctx.val(shifted[i]) < 1e-14 { continue; }
-                let p = ctx.mul(env.start[t][i], shifted[i]);
-                num = ctx.add(num, p);
-            }
-            let a = ctx.div(num, den);
-            // v_eq(n->t) = Σ_b q_n(b) q_t(b)
-            let mut e = zero;
-            for b in 0..eff.c {
-                let p = ctx.mul(env.hist[n][b], env.hist[t][b]);
-                e = ctx.add(e, p);
-            }
+        for &t in &sup.out_n[n] {
+            if t == n { continue; }
+            let (a, e, p) = pair_truth(ctx, eff, env, n, t, &mut cache);
             v_adj[t][n] = a;
             v_eq[t][n] = e;
-            v_pos[t][n] = if ctx.val(a) >= ctx.val(e) { a } else { e };
+            v_pos[t][n] = p;
         }
     }
 
-    // (C4) hop(h) = compatibilité relationnelle réelle moyenne entre
-    // les ancres amont et aval de h. Un pont factice entre régions sans
-    // relation (ni adjacence ni égalité) donne hop = 0.
+    // (C4) hop(h) : compatibilité relationnelle RÉELLE entre ancres amont et
+    // aval de h. Calculée sur les paires effectivement reliées par h, depuis
+    // pair_truth (brut) — jamais depuis v_pos restreint au support, qui serait
+    // nul entre deux ancres sans arête directe et tuerait tout pont légitime.
     let mut hop = vec![one; m];
     for h in me..m {
         let mut num = zero;
         let mut den = zero;
-        for n in 0..me {
+        for &n in &sup.in_n[h] {
+            if n >= me { continue; }
             let un = env.w_up[h][n];
             if ctx.val(un) < 1e-12 { continue; }
-            for t in 0..me {
+            for &t in &sup.out_n[h] {
+                if t >= me || t == n { continue; }
                 let wt = env.w_down[h][t];
                 if ctx.val(wt) < 1e-12 { continue; }
+                let (_, _, vp) = pair_truth(ctx, eff, env, n, t, &mut cache);
                 let w = ctx.mul(un, wt);
-                let v = ctx.mul(w, v_pos[t][n]);
+                let v = ctx.mul(w, vp);
                 num = ctx.add(num, v);
                 den = ctx.add(den, w);
             }
@@ -376,17 +454,13 @@ pub fn truth<C: Calc>(
 
     let mut tau = vec![vec![zero; m]; m];
     for n in 0..m {
-        for t in 0..m {
+        for &t in &sup.out_n[n] {
             if t == n { continue; } // (C9)
             let kv = ctx.val(cause.k[t][n]);
             let base = if kv >= 0.0 { v_pos[t][n] } else { ctx.sub(one, v_pos[t][n]) };
             let mut v = base;
-            if !cause.is_e(t) {
-                v = if ctx.val(v) <= ctx.val(hop[t]) { v } else { hop[t] };
-            }
-            if !cause.is_e(n) {
-                v = if ctx.val(v) <= ctx.val(hop[n]) { v } else { hop[n] };
-            }
+            if !cause.is_e(t) { v = ctx.min2(v, hop[t]); }
+            if !cause.is_e(n) { v = ctx.min2(v, hop[n]); }
             tau[t][n] = v;
         }
     }
@@ -394,43 +468,42 @@ pub fn truth<C: Calc>(
     Truth { v_adj, v_eq, v_pos, hop, tau }
 }
 
+/// 𝒱(S,E) = exp(-β Σ_{m≠n∈S} |K_mn| (1 - τ_mn)). Continu en K=0.
+/// Toujours > 0 (clamp ±80 => 𝒱 >= 1.8e-35) : jamais le facteur nul du produit.
 pub fn veracity_factor<C: Calc>(
     ctx: &mut C,
-    _cause: &Cause<C::V>,
-    tr: &Truth<C::V>,
-    nodes: &[usize],
+    tau_local: &[Vec<C::V>],
     k_eff: &[Vec<C::V>],
 ) -> C::V {
+    let n = k_eff.len();
     let mut acc = ctx.cst(0.0);
-    let one = ctx.cst(1.0);
-    for (a, &t) in nodes.iter().enumerate() {
-        for (b, &n) in nodes.iter().enumerate() {
-            if a == b { continue; }
-            let kv = k_eff[a][b];
-            let av = if ctx.val(kv) >= 0.0 { kv } else { ctx.neg(kv) };
-            if ctx.val(av) < EDGE_MIN { continue; }
-            let one_m_tau = ctx.sub(one, tr.tau[t][n]);
+    for t in 0..n {
+        for nn in 0..n {
+            if t == nn { continue; }              // (C9)
+            let kv = k_eff[t][nn];
+            if ctx.val(kv) == 0.0 { continue; }   // exact : zéros durs
+            let av = ctx.abs(kv);
+            let one_m_tau = ctx.sub(ctx.cst(1.0), tau_local[t][nn]);
             let p = ctx.mul(av, one_m_tau);
             acc = ctx.add(acc, p);
         }
     }
-    let s = ctx.scale(acc, BETA_VER);
-    ctx.exp_neg(s)
+    ctx.exp_neg(ctx.scale(acc, BETA_VER))
 }
 
 // ===========================================================================
-// observation : pureté, a_obs, s_obs
+// observation
 // ===========================================================================
 
 pub struct Obs<V> {
-    pub purity: Vec<V>,   // m_e
-    pub a_obs: Vec<V>,    // m_e, continu
-    pub s_obs: Vec<bool>, // m_e, seuil dur (aucun gradient ne le traverse)
-    pub rel_ok: Vec<V>,   // m_e, meilleure véracité entrante
-    pub a_h: Vec<V>,      // m_h, (C5) point fixe de champ moyen de la TPM
+    pub purity: Vec<V>,
+    pub a_obs: Vec<V>,
+    pub s_obs: Vec<bool>,
+    pub rel_ok: Vec<V>,
+    pub a_h: Vec<V>,
 }
 
-/// pureté multi-octets : Π_off Σ_b q_off(b)², q_off = histogramme à l'offset off.
+/// pureté multi-octets : Π_off Σ_b q_off(b)², plus porte de masse.
 pub fn span_purity<C: Calc>(
     ctx: &mut C,
     eff: &Eff,
@@ -455,26 +528,25 @@ pub fn span_purity<C: Calc>(
     for off in 0..lm {
         let mut q = vec![zero; eff.c];
         for &e in &ends {
-            let bp = e + 1 - lm + off;
             let w = p_end_m[e];
             if ctx.val(w) < 1e-14 { continue; }
+            let bp = e + 1 - lm + off;
             let cls = eff.y[bp];
             q[cls] = ctx.add(q[cls], w);
         }
         let mut s2 = zero;
         for b in 0..eff.c {
             let qb = ctx.div(q[b], den);
-            let t = ctx.mul(qb, qb);
-            s2 = ctx.add(s2, t);
+            s2 = ctx.add(s2, ctx.mul(qb, qb));
         }
         pur = ctx.mul(pur, s2);
     }
-    let den = ctx.addc(mass, MASS_K);
-    let gate = ctx.div(mass, den);
+    let gate = ctx.div(mass, ctx.addc(mass, MASS_K));
     (pur, gate)
 }
 
-/// (C5) fond latent : point fixe de champ moyen de la TPM (K, b_h), zéro paramètre.
+/// (C5)+(C5b) fond latent : point fixe amorti de champ moyen de (K, b_h).
+/// Sert UNIQUEMENT aux conditions de bord ; l'état évalué vient de la TPM.
 pub fn latent_fixed_point<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
@@ -490,15 +562,21 @@ pub fn latent_fixed_point<C: Calc>(
         for i in 0..mh {
             let mut acc = cause.b_h[i];
             for n in 0..me {
-                let t = ctx.mul(cause.k[me + i][n], a_e[n]);
+                let kv = cause.k[me + i][n];
+                if ctx.val(kv) == 0.0 { continue; }
+                let t = ctx.mul(kv, a_e[n]);
                 acc = ctx.add(acc, t);
             }
             for j in 0..mh {
-                let t = ctx.mul(cause.k[me + i][me + j], a[j]);
+                let kv = cause.k[me + i][me + j];
+                if ctx.val(kv) == 0.0 { continue; }
+                let t = ctx.mul(kv, a[j]);
                 acc = ctx.add(acc, t);
             }
-            let s = ctx.scale(acc, inv);
-            nxt.push(ctx.sigmoid(s));
+            let target = ctx.sigmoid(ctx.scale(acc, inv));
+            let keep = ctx.scale(a[i], 1.0 - MF_DAMP);
+            let upd = ctx.scale(target, MF_DAMP);
+            nxt.push(ctx.add(keep, upd));
         }
         a = nxt;
     }
@@ -511,6 +589,7 @@ pub fn observe<C: Calc>(
     eff: &Eff,
     tr: &Truth<C::V>,
     tau_temp: f64,
+    sup: &Support,
 ) -> Obs<C::V> {
     let me = cause.m_e;
     let mut purity = Vec::with_capacity(me);
@@ -526,14 +605,13 @@ pub fn observe<C: Calc>(
     let mut rel_ok = vec![zero; me];
     for t in 0..me {
         let mut best = zero;
-        for n in 0..cause.m() {
+        for &n in &sup.in_n[t] {
             if n == t { continue; }
-            if ctx.val(cause.k[t][n]).abs() < EDGE_MIN { continue; }
-            let v = tr.tau[t][n];
-            if ctx.val(v) > ctx.val(best) { best = v; }
+            best = ctx.max2(best, tr.tau[t][n]);
         }
         rel_ok[t] = best;
     }
+    // seuil DUR : aucun gradient ne traverse la sélection (assumé).
     let s_obs: Vec<bool> = (0..me)
         .map(|e| ctx.val(a_obs[e]) >= THETA_OBS && ctx.val(rel_ok[e]) >= THETA_REL)
         .collect();
@@ -541,7 +619,6 @@ pub fn observe<C: Calc>(
     Obs { purity, a_obs, s_obs, rel_ok, a_h }
 }
 
-/// activation continue de chaque nœud (E : observée ; H : champ moyen).
 pub fn activations<C: Calc>(ctx: &mut C, obs: &Obs<C::V>, me: usize) -> Vec<C::V> {
     let _ = ctx;
     let mut a = obs.a_obs.clone();
@@ -554,8 +631,8 @@ pub fn activations<C: Calc>(ctx: &mut C, obs: &Obs<C::V>, me: usize) -> Vec<C::V
 // fourche par suffisance individuelle (ET vs OU)
 // ===========================================================================
 
-/// r_m^fork = max_{n≠n'} min(σ(K_mn a_n / τ), σ(K_mn' a_n' / τ)), b_E = 0.
-/// Une porte ET (synergie) ne déclenche pas ; deux causes suffisantes oui.
+/// r_m^fork = max_{n≠n'} min(σ((K_mn a_n + b_m)/τ), σ((K_mn' a_n' + b_m)/τ)).
+/// b_m = 0 sur V_E. Une porte ET ne déclenche pas ; deux causes suffisantes oui.
 pub fn fork<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
@@ -572,17 +649,16 @@ pub fn fork<C: Calc>(
         for n in 0..m {
             if n == t { continue; }
             let kv = cause.k[t][n];
-            if ctx.val(kv).abs() < EDGE_MIN { continue; }
+            if ctx.val(kv) == 0.0 { continue; }
             let x = ctx.mul(kv, a[n]);
-            let y = ctx.add(x, bias);
-            let s = ctx.scale(y, inv);
-            suff.push(ctx.sigmoid(s));
+            let s = ctx.add(x, bias);
+            suff.push(ctx.sigmoid(ctx.scale(s, inv)));
         }
         let mut best = ctx.cst(0.0);
         for i in 0..suff.len() {
             for j in (i + 1)..suff.len() {
-                let mn = if ctx.val(suff[i]) <= ctx.val(suff[j]) { suff[i] } else { suff[j] };
-                if ctx.val(mn) > ctx.val(best) { best = mn; }
+                let mn = ctx.min2(suff[i], suff[j]);
+                best = ctx.max2(best, mn);
             }
         }
         out.push(best);
@@ -591,20 +667,20 @@ pub fn fork<C: Calc>(
 }
 
 // ===========================================================================
-// R_rel : résidu relationnel global (calcul par relation, pas positionnel)
+// R_rel : résidu relationnel global
 // ===========================================================================
 
 pub struct RelResidual<V> {
     pub r_rel: V,
     pub r_adj: V,
     pub r_eq: V,
-    pub cov_adj: Vec<V>,  // L
-    pub cov_eq: Vec<V>,   // L
-    pub miss_e: Vec<V>,   // m_e, pour le biaisage des fenêtres
+    pub cov_adj: Vec<V>,
+    pub cov_eq: Vec<V>,
+    pub miss_e: Vec<V>,
 }
 
-/// Une arête (n->m) explique une relation ssi elle est POSITIVE et VRAIE.
-/// Directe (K_EE) ou médiée par un latent (n->h->m), avec force τ·τ·hop.
+/// Une arête explique une relation ssi elle est POSITIVE et VRAIE.
+/// Directe (K_EE) ou médiée par un latent (n->h->m), force τ·τ·hop.
 pub fn relational_residual<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
@@ -618,13 +694,12 @@ pub fn relational_residual<C: Calc>(
     let zero = ctx.cst(0.0);
     let one = ctx.cst(1.0);
 
-    // chemins porteurs : (src ancré, dst ancré, force ∈ [0,1])
     let mut paths: Vec<(usize, usize, C::V)> = Vec::new();
     for n in 0..me {
         for t in 0..me {
             if t == n { continue; }
             let k = cause.k[t][n];
-            if ctx.val(k) <= EDGE_MIN { continue; } // seules les arêtes positives affirment
+            if ctx.val(k) <= 0.0 { continue; }
             paths.push((n, t, tr.tau[t][n]));
         }
     }
@@ -632,11 +707,11 @@ pub fn relational_residual<C: Calc>(
         let hg = me + h;
         for n in 0..me {
             let k1 = cause.k[hg][n];
-            if ctx.val(k1).abs() <= EDGE_MIN { continue; }
+            if ctx.val(k1) == 0.0 { continue; }
             for t in 0..me {
                 if t == n { continue; }
                 let k2 = cause.k[t][hg];
-                if ctx.val(k2) <= EDGE_MIN { continue; }
+                if ctx.val(k2) <= 0.0 { continue; }
                 let s1 = ctx.mul(tr.tau[hg][n], tr.tau[t][hg]);
                 let s = ctx.mul(s1, tr.hop[hg]);
                 paths.push((n, t, s));
@@ -654,18 +729,19 @@ pub fn relational_residual<C: Calc>(
         for (n, t, s) in &paths {
             let a = ctx.mul(env.end[*n][i], env.start[*t][i + 1]);
             let v = ctx.mul(a, *s);
-            if ctx.val(v) > ctx.val(best) { best = v; }
+            best = ctx.max2(best, v);
         }
-        cov_adj[i] = if ctx.val(best) <= ctx.val(one) { best } else { one };
+        cov_adj[i] = ctx.min2(best, one);
     }
     let mut sum_adj = zero;
     for i in 0..l.saturating_sub(1) {
         if eff.adj[i] { sum_adj = ctx.add(sum_adj, cov_adj[i]); }
     }
-    let scaled = ctx.scale(sum_adj, 1.0 / n_adj as f64);
-    let r_adj = if n_adj > 0 { ctx.sub(one, scaled) } else { zero };
+    let r_adj = if n_adj > 0 {
+        ctx.sub(one, ctx.scale(sum_adj, 1.0 / n_adj as f64))
+    } else { zero };
 
-    // --- canal égalité (C8) : pondération 1/(freq-1) par classe récurrente ---
+    // --- canal égalité (C8) ---
     let mut cov_eq = vec![zero; l];
     let mut wsum = 0.0f64;
     let mut wvec = vec![0.0f64; l];
@@ -681,35 +757,31 @@ pub fn relational_residual<C: Calc>(
             for (n, t, s) in &paths {
                 let a = ctx.mul(env.all[*n][i], env.hist[*t][cls]);
                 let v = ctx.mul(a, *s);
-                if ctx.val(v) > ctx.val(best) { best = v; }
+                best = ctx.max2(best, v);
             }
-            cov_eq[i] = if ctx.val(best) <= ctx.val(one) { best } else { one };
+            cov_eq[i] = ctx.min2(best, one);
         }
     }
     let mut sum_eq = zero;
     for i in 0..l {
-        if wvec[i] > 0.0 {
-            let t = ctx.scale(cov_eq[i], wvec[i]);
-            sum_eq = ctx.add(sum_eq, t);
-        }
+        if wvec[i] > 0.0 { sum_eq = ctx.add(sum_eq, ctx.scale(cov_eq[i], wvec[i])); }
     }
-    let scaled = ctx.scale(sum_eq, 1.0 / wsum);
-    let r_eq = if wsum > 0.0 { ctx.sub(one, scaled) } else { zero };
+    let r_eq = if wsum > 0.0 {
+        ctx.sub(one, ctx.scale(sum_eq, 1.0 / wsum))
+    } else { zero };
 
-    let half = ctx.add(r_adj, r_eq);
-    let r_rel = ctx.scale(half, 0.5);
+    let r_rel = ctx.scale(ctx.add(r_adj, r_eq), 0.5);
 
-    // --- résidu par nœud ancré (biaisage des fenêtres, ferme la chambre noire) ---
+    // --- résidu par ancre (biaisage des fenêtres, ferme la chambre noire) ---
     let mut miss_e = vec![one; me];
     for e in 0..me {
         let mut num = zero;
         for i in 0..l {
-            let cv = if ctx.val(cov_adj[i]) >= ctx.val(cov_eq[i]) { cov_adj[i] } else { cov_eq[i] };
+            let cv = ctx.max2(cov_adj[i], cov_eq[i]);
             let t = ctx.mul(env.all[e][i], cv);
             num = ctx.add(num, t);
         }
-        let den = ctx.addc(env.mass_all[e], EPS);
-        let cov = ctx.div(num, den);
+        let cov = ctx.div(num, ctx.addc(env.mass_all[e], EPS));
         miss_e[e] = ctx.sub(one, cov);
     }
 
