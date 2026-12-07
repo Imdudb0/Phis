@@ -21,7 +21,7 @@
 use crate::autodiff::Rng64;
 use crate::calc::Calc;
 use crate::jv2::{eval_on_windows, Jv2Config, Jv2Report};
-use crate::seeker::{seek, SeekParams};
+use crate::seeker::{seek, SeekParams, softplus};
 use crate::veracity::{Cause, Eff};
 use crate::windows::Window;
 
@@ -126,12 +126,12 @@ pub fn unfold<C: Calc>(
     let zero = ctx.cst(0.0);
     let one = ctx.cst(1.0);
 
-    let th = crate::seeker_softplus(ctx, p.v[lay.out_tau_h]);
+    let th = softplus(ctx, p.v[lay.out_tau_h]);
     let tau_h = ctx.addc(th, 0.25);
-    let te = crate::seeker_softplus(ctx, p.v[lay.out_tau_e]);
+    let te = softplus(ctx, p.v[lay.out_tau_e]);
     let tau_e = ctx.addc(te, 0.25);
-    let beta_h = crate::seeker_softplus(ctx, p.v[lay.out_beta_h]);
-    let beta_e = crate::seeker_softplus(ctx, p.v[lay.out_beta_e]);
+    let beta_h = softplus(ctx, p.v[lay.out_beta_h]);
+    let beta_e = softplus(ctx, p.v[lay.out_beta_e]);
     let gh = ctx.sigmoid(p.v[lay.out_gamma_h]);
     let gh_s = ctx.scale(gh, 0.40);
     let gamma_h = ctx.addc(gh_s, 0.05);
@@ -140,7 +140,7 @@ pub fn unfold<C: Calc>(
     let ge_s = ctx.scale(ge, 0.65);
     let gamma_e = ctx.addc(ge_s, 0.30);
     let one_m_ge = ctx.sub(one, gamma_e);
-    let ks = crate::seeker_softplus(ctx, p.v[lay.out_kappa_stop]);
+    let ks = softplus(ctx, p.v[lay.out_kappa_stop]);
     let kappa_stop = ctx.addc(ks, 0.25);
     let theta_stop = p.v[lay.out_theta_stop];
     let mix_ee = ctx.sigmoid(p.v[lay.out_mix_ee]);
@@ -266,36 +266,6 @@ pub fn unfold<C: Calc>(
     }
 
     Unfold { rows, classes, bytes }
-}
-
-// ===========================================================================
-// fermeture : les fenetres les plus faibles de E seul
-// ===========================================================================
-
-fn weakest_windows(rep: &Jv2Report, n: usize) -> Vec<Window> {
-    let mut idx: Vec<usize> = (0..rep.windows.len()).collect();
-    idx.sort_by(|&a, &b| {
-        rep.windows[a].value.partial_cmp(&rep.windows[b].value)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    idx.iter().take(n).map(|&i| {
-        let w = &rep.windows[i];
-        let nodes = w.nodes.clone();
-        let is_e: Vec<bool> = nodes.iter().map(|&g| rep_is_e(w, g)).collect();
-        let e_local: Vec<usize> = (0..nodes.len()).filter(|&i| is_e[i]).collect();
-        let h_local: Vec<usize> = (0..nodes.len()).filter(|&i| !is_e[i]).collect();
-        Window { nodes, is_e, e_local, h_local, kind: w.kind }
-    }).collect()
-}
-
-/// Le rapport ne stocke pas m_e ; on le retrouve via n_e et les indices locaux.
-/// `WindowReport.n_e` compte les ancres : les n_e plus petits indices sont V_E
-/// puisque sample_windows trie les noeuds et que V_E precede V_H.
-#[inline]
-fn rep_is_e(w: &crate::jv2::WindowReport, g: usize) -> bool {
-    let _ = w;
-    // rempli par l'appelant via m_e : voir `weakest_windows_with_me`
-    g < usize::MAX
 }
 
 /// Version correcte : m_e est fourni explicitement (connu de SeekTrace).
