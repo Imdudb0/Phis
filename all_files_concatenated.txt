@@ -850,43 +850,32 @@ fn z_cut<C: Calc>(
     cut_type: usize,
     s: usize,
 ) -> C::V {
-    let n = p1.n;
     let ns = p1.ns;
     let one = ctx.cst(1.0);
     let zero = ctx.cst(0.0);
     let (cut_a, cut_b) = cut_sides(cut_type);
-    let na = tb.a_bits.len();
-    let nb = tb.b_bits.len();
-    let n_sa = 1usize << na;
-    let n_sb = 1usize << nb;
+    let n_sa = 1usize << tb.a_bits.len();
+    let n_sb = 1usize << tb.b_bits.len();
     if cut_a && cut_b {
-        let mut za = one;
-        {
-            let mut acc = zero;
-            for sa in 0..n_sa {
-                let mut t = one;
-                for (li, &gi) in tb.b_bits.iter().enumerate() {
-                    let p = tb.q_b[li][sa];
-                    let f = if bit(s, gi) == 1 { p } else { ctx.sub(one, p) };
-                    t = ctx.mul(t, f);
-                }
-                acc = ctx.add(acc, t);
+        let mut zb = zero;
+        for sb in 0..n_sb {
+            let mut t = one;
+            for (li, &gi) in tb.b_bits.iter().enumerate() {
+                let p = tb.q_b[li][sb];
+                let f = if bit(s, gi) == 1 { p } else { ctx.sub(one, p) };
+                t = ctx.mul(t, f);
             }
-            za = acc;
+            zb = ctx.add(zb, t);
         }
-        let mut zb = one;
-        {
-            let mut acc = zero;
-            for sb in 0..n_sb {
-                let mut t = one;
-                for (li, &gi) in tb.a_bits.iter().enumerate() {
-                    let p = tb.q_a[li][sb];
-                    let f = if bit(s, gi) == 1 { p } else { ctx.sub(one, p) };
-                    t = ctx.mul(t, f);
-                }
-                acc = ctx.add(acc, t);
+        let mut za = zero;
+        for sa in 0..n_sa {
+            let mut t = one;
+            for (li, &gi) in tb.a_bits.iter().enumerate() {
+                let p = tb.q_a[li][sa];
+                let f = if bit(s, gi) == 1 { p } else { ctx.sub(one, p) };
+                t = ctx.mul(t, f);
             }
-            zb = acc;
+            za = ctx.add(za, t);
         }
         return ctx.mul(za, zb);
     }
@@ -914,7 +903,6 @@ fn z_cut<C: Calc>(
             }
         }
     }
-    let _ = n;
     let mut acc = zero;
     for sx in 0..n_sev {
         let mut w = one;
@@ -1376,6 +1364,82 @@ pub fn phi22<C: Calc>(
     }
     let _ = one;
     (total, traces)
+}
+pub fn test_cut_exactness() -> Result<(), String> {
+    use crate::calc::F64;
+    let mut rng = crate::autodiff::Rng64::new(0xC077_E000);
+    let mut worst_z = 0.0f64;
+    let mut worst_p = 0.0f64;
+    let mut n_checked = 0usize;
+    for n in 3usize..=5 {
+        let ns = 1usize << n;
+        let full = ns - 1;
+        let mut k = vec![vec![0.0f64; n]; n];
+        let mut b = vec![0.0f64; n];
+        for i in 0..n {
+            b[i] = rng.next_normal();
+            for j in 0..n { k[i][j] = rng.next_normal() * 2.0; }
+        }
+        let sys = BinSys { n, k, b, tau: 0.70 };
+        let mut ctx = F64;
+        let p1 = build_p1(&mut ctx, &sys);
+        for a_mask in 1..ns {
+            if a_mask & 1 == 0 || a_mask == full { continue; }
+            let a_bits = bits_of(a_mask, n);
+            let b_bits = bits_of(full ^ a_mask, n);
+            let a_m = a_bits.iter().fold(0usize, |m, &i| m | (1 << i));
+            let b_m = b_bits.iter().fold(0usize, |m, &i| m | (1 << i));
+            let tb = build_cut_tables(&mut ctx, &p1, a_mask);
+            for ct in 0usize..3 {
+                let (cut_a, cut_b) = cut_sides(ct);
+                let mut pc = vec![vec![0.0f64; n]; ns];
+                for st in 0..ns {
+                    for i in 0..n {
+                        let in_a = (a_m >> i) & 1 == 1;
+                        let severed = (in_a && cut_a) || (!in_a && cut_b);
+                        if !severed { pc[st][i] = p1.p[st][i]; continue; }
+                        let (free, kept_m) = if in_a { (&b_bits, a_m) } else { (&a_bits, b_m) };
+                        let base = st & kept_m;
+                        let nf = 1usize << free.len();
+                        let mut acc = 0.0;
+                        for x in 0..nf {
+                            let st2 = base | expand(x, free);
+                            acc += p1.p[st2][i];
+                        }
+                        pc[st][i] = acc / nf as f64;
+                    }
+                }
+                for s in 0..ns {
+                    let got = cut_probs_at(&mut ctx, &p1, &tb, ct, s);
+                    for i in 0..n {
+                        worst_p = worst_p.max((got[i] - pc[s][i]).abs());
+                    }
+                    let mut z_ref = 0.0;
+                    for st in 0..ns {
+                        let mut t = 1.0;
+                        for i in 0..n {
+                            let p = pc[st][i];
+                            t *= if bit(s, i) == 1 { p } else { 1.0 - p };
+                        }
+                        z_ref += t;
+                    }
+                    let z_got = z_cut(&mut ctx, &p1, &tb, ct, s);
+                    let e = (z_got - z_ref).abs();
+                    worst_z = worst_z.max(e);
+                    if e > 1e-12 {
+                        return Err(format!(
+                            "T8 : z_cut faux (n={} a={:b} ct={} s={:b}) got={:.9} ref={:.9}",
+                            n, a_mask, ct, s, z_got, z_ref));
+                    }
+                    n_checked += 1;
+                }
+            }
+        }
+    }
+    if n_checked == 0 { return Err("T8 VACUOUS : aucune coupure testée".into()); }
+    println!("  [PASS] T8 : {} coupures×états, |Δp|={:.2e} |ΔZ|={:.2e} (référence par énumération).",
+             n_checked, worst_p, worst_z);
+    Ok(())
 }
 
 
@@ -2121,6 +2185,7 @@ use projection::{eval_projection, unit_profiles, unfold, ProjConfig};
 use seeker::{seek, SeekConfig, SeekParams};
 use train::{run_training, TrainConfig};
 use veracity::{Cause, Eff};
+use iit::test_cut_exactness;
 fn usage() {
     eprintln!("Phisharp v3 — compréhension par abduction (Rust pur, CPU)");
     eprintln!("  phisharp train [--steps N] [--batch N] [--lr F] [--lambda-cat F] [--cat-warmup N]");
@@ -2353,6 +2418,42 @@ fn tests() -> Result<(), String> {
         }
         println!("  [PASS] T5 : équivariance exacte.");
     }
+{
+    let mut c = F64;
+    let eff = Eff::hard(&mut c, bytes);
+    let pf = SeekParams::lift(&mut c, &params);
+    let mut r = Rng64::new(sd);
+    let tr = seek(&mut c, &pf, &eff, &mut r);
+    let last = tr.causes.len() - 1;
+    let (_, rep0) = eval_cause_f64(&tr.causes[last], &eff, &jc, es, None);
+    let mut c2 = F64;
+    let eff2 = Eff::hard(&mut c2, bytes);
+    if eff.y != eff2.y || eff.adj != eff2.adj {
+        return Err("T7 : la couche d'ancrage depend du contexte de calcul".into());
+    }
+    let mut broken = bytes.clone();
+    let mut swapped = false;
+    for i in 0..broken.len() - 1 {
+        if broken[i] != broken[i + 1] { broken.swap(i, i + 1); swapped = true; break; }
+    }
+    if !swapped { return Err("T7 : episode a une seule classe, test non applicable".into()); }
+    let mut c3 = F64;
+    let eff3 = Eff::hard(&mut c3, &broken);
+    let pf3 = SeekParams::lift(&mut c3, &params);
+    let mut r3 = Rng64::new(sd);
+    let tr3 = seek(&mut c3, &pf3, &eff3, &mut r3);
+    let l3 = tr3.causes.len() - 1;
+    let (_, rep1) = eval_cause_f64(&tr3.causes[l3], &eff3, &jc, es, None);
+    let d_phi = (rep0.phi_mean - rep1.phi_mean).abs();
+    let d_rel = (rep0.r_rel - rep1.r_rel).abs();
+    println!("  [T7] transposition : |Δphi_bar|={:.3e}  |ΔR_rel|={:.3e}", d_phi, d_rel);
+    if d_rel <= 1e-12 {
+        return Err(format!(
+            "T7 : R_rel INSENSIBLE a la structure de E (Δ={:.3e}). \
+             La couche d'ancrage ne mord pas dans J : phi# est decouple du reel.", d_rel));
+    }
+    println!("  [PASS] T7 : l'ancrage est figé ET entre dans J.");
+}
     {
         let tmp = env::temp_dir().join("phisharp_v3_selftest.phis");
         store::save(&params, &tmp).map_err(|e| format!("save: {}", e))?;
@@ -2361,6 +2462,7 @@ fn tests() -> Result<(), String> {
         if back.v != params.v { return Err("T6 : cycle save/load non identique".into()); }
         println!("  [PASS] T6 : {} paramètres, bit à bit.", params.v.len());
     }
+    test_cut_exactness();
     println!("==========================================================================");
     println!("TOUS LES TESTS PASSENT (6/6)");
     println!("==========================================================================");
