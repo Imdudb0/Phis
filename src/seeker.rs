@@ -1,13 +1,16 @@
-use crate::autodiff::Rng64;
+//! Le chercheur F_Theta : sculpte H(t) a partir de (egalite, adjacence, conjonction).
+//! UN SEUL CODE pour f64 (ask) et tape (train).
+//!
+//! VERROUS STRUCTURELS : pas de b_e ; pas d'etat latent libre ; z hors TPM ;
+//! K(0)=0 (aucune amorce bigramme) ; K exactement creux (seuil dur).
+//! DISCRET ASSUME : unit_lens, support top-k, s_obs, seuil |K|, signe dans tau.
+
+use crate::autodiff::{Rng64, Tape, Var};
 use crate::calc::Calc;
 use crate::veracity::{
     activations, envelopes, fork, observe, relational_residual, truth, Cause, Eff, Support,
     EDGE_MIN,
 };
-
-// ===========================================================================
-// configuration et layout
-// ===========================================================================
 
 #[derive(Clone, Copy, Debug)]
 pub struct SeekConfig {
@@ -36,14 +39,12 @@ impl Default for SeekConfig {
     }
 }
 
-#[inline] pub fn in_edge(c: &SeekConfig) -> usize { 2 * c.d_z + 12 }
+/// 2d + 14 : z_m, z_n, rho_m(3), rho_n(3), K, u, corr, probe, tau, v_pos, a_m, a_n.
+/// (Corrige : 2d+12 provoquait un index out of bounds a ein[i+7].)
+#[inline] pub fn in_edge(c: &SeekConfig) -> usize { 2 * c.d_z + 14 }
 #[inline] pub fn in_bias(c: &SeekConfig) -> usize { c.d_z + 5 }
 #[inline] pub fn in_gate(c: &SeekConfig) -> usize { c.d_z + 3 }
-
-/// Budget de biais latent : |b_h| <= w_max_l1/4. Avec ||K[m]||_1 <= w_max_l1,
-/// |logit| <= (w_max + w_max/4)/tau = 21.43 a tau=0.70  => p* >= 8e-93 > 0,
-/// et p*ln(lik) dans [-21.4, 0], loin des gardes +-80. Le lemme de court-circuit
-/// de jv2.rs tient donc avec ces constantes.
+/// |b_h| <= w_max/4 => |logit| <= 21.43 a tau=0.70 : le lemme de court-circuit tient.
 #[inline] pub fn b_h_cap(c: &SeekConfig) -> f64 { 0.25 * c.w_max_l1 }
 
 #[derive(Clone, Copy, Debug)]
@@ -74,7 +75,7 @@ impl SeekLayout {
         let d = c.d_z;
         let mut cur = 0usize;
         let mut a = |n: usize| { let o = cur; cur += n; o };
-        let l = SeekLayout {
+        SeekLayout {
             w_span_gate: a(5 * in_gate(c)), b_span_gate: a(5),
             w_prev_q: a(d * d), w_prev_k: a(d * d),
             w_prop_q: a(d * d), w_prop_k: a(d * d), prop_w_miss: a(1),
@@ -96,48 +97,51 @@ impl SeekLayout {
             out_kappa_stop: a(1), out_theta_stop: a(1),
             out_mix_ee: a(1), out_mix_he: a(1),
             total: cur,
-        };
-        l
+        }
     }
 }
 
+#[derive(Clone)]
 pub struct SeekParams<V> { pub cfg: SeekConfig, pub lay: SeekLayout, pub v: Vec<V> }
+
+/// Fonction LIBRE : la closure capturait `v` en mutable et entrait en conflit
+/// avec les affectations directes (E0499 x17).
+fn fill_mat(v: &mut [f64], rng: &mut Rng64, off: usize, rows: usize, cols: usize, scale: f64) {
+    let std = scale / (cols.max(1) as f64).sqrt();
+    for i in 0..rows * cols { v[off + i] = rng.next_normal() * std; }
+}
 
 impl SeekParams<f64> {
     pub fn init_random(cfg: SeekConfig, rng: &mut Rng64) -> Self {
         let lay = SeekLayout::new(&cfg);
         let d = cfg.d_z;
         let mut v = vec![0.0f64; lay.total];
-        let mut fill = |off: usize, rows: usize, cols: usize, scale: f64, r: &mut Rng64| {
-            let std = scale / (cols.max(1) as f64).sqrt();
-            for i in 0..rows * cols { v[off + i] = r.next_normal() * std; }
-        };
-        fill(lay.w_span_gate, 5, in_gate(&cfg), 0.5, rng);
-        v[lay.b_span_gate]     = 0.4;   // alpha_0    : maintien
-        v[lay.b_span_gate + 1] = -0.3;  // alpha_eq   : diffusion d'egalite
-        v[lay.b_span_gate + 2] = 0.6;   // alpha_conj : conjonction
-        v[lay.b_span_gate + 3] = 0.2;   // alpha_miss : recrutement sur residu
-        v[lay.b_span_gate + 4] = 0.3;   // alpha_prune: elagage des contradictions
-        fill(lay.w_prev_q, d, d, 0.6, rng);
-        fill(lay.w_prev_k, d, d, 0.6, rng);
-        fill(lay.w_prop_q, d, d, 0.6, rng);
-        fill(lay.w_prop_k, d, d, 0.6, rng);
+        fill_mat(&mut v, rng, lay.w_span_gate, 5, in_gate(&cfg), 0.5);
+        v[lay.b_span_gate]     = 0.4;
+        v[lay.b_span_gate + 1] = -0.3;
+        v[lay.b_span_gate + 2] = 0.6;
+        v[lay.b_span_gate + 3] = 0.2;
+        v[lay.b_span_gate + 4] = 0.3;
+        fill_mat(&mut v, rng, lay.w_prev_q, d, d, 0.6);
+        fill_mat(&mut v, rng, lay.w_prev_k, d, d, 0.6);
+        fill_mat(&mut v, rng, lay.w_prop_q, d, d, 0.6);
+        fill_mat(&mut v, rng, lay.w_prop_k, d, d, 0.6);
         v[lay.prop_w_miss] = 0.5;
         v[lay.gamma_seed_raw] = 1.0;
-        fill(lay.z_init_e, d, 1, 0.3, rng);
-        fill(lay.z_init_span, d, 1, 0.3, rng);
-        fill(lay.z_init_h, d, 1, 0.3, rng);
-        fill(lay.w_self, d, d, 0.5, rng);
-        fill(lay.w_to, d, d, 0.6, rng);
-        fill(lay.w_bwd, d, d, 0.6, rng);
-        fill(lay.w_rho, d, 3, 0.8, rng);
-        fill(lay.w_u, d, 1, 0.4, rng);
-        fill(lay.b_z, d, 1, 0.2, rng);
+        fill_mat(&mut v, rng, lay.z_init_e, d, 1, 0.3);
+        fill_mat(&mut v, rng, lay.z_init_span, d, 1, 0.3);
+        fill_mat(&mut v, rng, lay.z_init_h, d, 1, 0.3);
+        fill_mat(&mut v, rng, lay.w_self, d, d, 0.5);
+        fill_mat(&mut v, rng, lay.w_to, d, d, 0.6);
+        fill_mat(&mut v, rng, lay.w_bwd, d, d, 0.6);
+        fill_mat(&mut v, rng, lay.w_rho, d, 3, 0.8);
+        fill_mat(&mut v, rng, lay.w_u, d, 1, 0.4);
+        fill_mat(&mut v, rng, lay.b_z, d, 1, 0.2);
         v[lay.alpha_z_raw] = 0.0;
-        fill(lay.psi_w1, cfg.h_edge, in_edge(&cfg), 0.8, rng);
-        fill(lay.psi_w2, 4, cfg.h_edge, 0.5, rng);
-        fill(lay.phi_w1, cfg.h_bias, in_bias(&cfg), 0.8, rng);
-        fill(lay.phi_w2, 1, cfg.h_bias, 0.4, rng);
+        fill_mat(&mut v, rng, lay.psi_w1, cfg.h_edge, in_edge(&cfg), 0.8);
+        fill_mat(&mut v, rng, lay.psi_w2, 4, cfg.h_edge, 0.5);
+        fill_mat(&mut v, rng, lay.phi_w1, cfg.h_bias, in_bias(&cfg), 0.8);
+        fill_mat(&mut v, rng, lay.phi_w2, 1, cfg.h_bias, 0.4);
         v[lay.gamma_u_raw] = -0.8;
         v[lay.beta_u_raw] = -0.5;
         v[lay.delta_k_raw] = -1.2;
@@ -146,32 +150,38 @@ impl SeekParams<f64> {
         v[lay.kappa_sens_raw] = 0.0;
         v[lay.kappa_abd_raw] = 0.2;
         v[lay.probe_raw] = 0.0;
-        fill(lay.out_w_z, d, 1, 0.4, rng);
+        fill_mat(&mut v, rng, lay.out_w_z, d, 1, 0.4);
         v[lay.out_w_rho] = 0.5; v[lay.out_w_rho + 1] = -0.2; v[lay.out_w_rho + 2] = 0.8;
         v[lay.out_tau_h] = -0.5; v[lay.out_tau_e] = -0.8;
         v[lay.out_beta_h] = 0.5; v[lay.out_beta_e] = 1.0;
         v[lay.out_gamma_h] = -0.5; v[lay.out_gamma_e] = 0.5;
         v[lay.out_kappa_stop] = 0.5;
+        v[lay.out_theta_stop] = 0.0;
         SeekParams { cfg, lay, v }
     }
+
+    /// Feuilles ENTRAINABLES : on lira leurs gradients.
+    pub fn to_vars(&self, tape: &mut Tape) -> SeekParams<Var> {
+        SeekParams { cfg: self.cfg, lay: self.lay, v: self.v.iter().map(|&x| tape.leaf(x)).collect() }
+    }
+    /// Feuilles GELEES (re-lecteur sg[Theta]) : Vars distincts, aucune arete
+    /// vers les feuilles entrainables, donc aucun gradient ne les atteint.
+    pub fn to_detached(&self, tape: &mut Tape) -> SeekParams<Var> {
+        SeekParams { cfg: self.cfg, lay: self.lay, v: self.v.iter().map(|&x| tape.constant(x)).collect() }
+    }
+}
+
+impl SeekParams<Var> {
+    pub fn extract_grads(&self, g: &[f64]) -> Vec<f64> { self.v.iter().map(|v| g[v.0]).collect() }
 }
 
 impl<V: Copy> SeekParams<V> {
     pub fn lift<C: Calc<V = V>>(ctx: &mut C, src: &SeekParams<f64>) -> Self {
         SeekParams { cfg: src.cfg, lay: src.lay, v: src.v.iter().map(|&x| ctx.cst(x)).collect() }
     }
-    pub fn grads(&self, g: &[f64]) -> Vec<f64> {
-        // surcharge inutile en f64 : garde la symetrie d'appel avec la version Var
-        let _ = g; self.v.len().to_string().parse().unwrap_or_default()
-    }
 }
 
-// ===========================================================================
-// utilitaires
-// ===========================================================================
-
-#[inline]
-fn sigmoid_pos<C: Calc>(ctx: &mut C, x: C::V) -> C::V { ctx.sigmoid(x) }
+// ---------------------------------------------------------------------------
 
 fn softplus<C: Calc>(ctx: &mut C, x: C::V) -> C::V {
     if ctx.val(x) > 20.0 { x } else {
@@ -181,7 +191,9 @@ fn softplus<C: Calc>(ctx: &mut C, x: C::V) -> C::V {
     }
 }
 
-fn matvec<C: Calc>(ctx: &mut C, w: &[C::V], off: usize, rows: usize, cols: usize, x: &[C::V]) -> Vec<C::V> {
+fn matvec<C: Calc>(
+    ctx: &mut C, w: &[C::V], off: usize, rows: usize, cols: usize, x: &[C::V],
+) -> Vec<C::V> {
     (0..rows).map(|r| {
         let mut acc = ctx.cst(0.0);
         for c in 0..cols {
@@ -192,10 +204,8 @@ fn matvec<C: Calc>(ctx: &mut C, w: &[C::V], off: usize, rows: usize, cols: usize
     }).collect()
 }
 
-/// MLP 1 couche tanh -> tanh. `head` selectionne la ligne de sortie.
 fn mlp_head<C: Calc>(
-    ctx: &mut C, w: &[C::V],
-    w1: usize, b1: usize, w2: usize, b2: usize,
+    ctx: &mut C, w: &[C::V], w1: usize, b1: usize, w2: usize, b2: usize,
     nh: usize, nin: usize, x: &[C::V], head: usize,
 ) -> C::V {
     let mut hid = Vec::with_capacity(nh);
@@ -215,7 +225,7 @@ fn mlp_head<C: Calc>(
     ctx.tanh(out)
 }
 
-/// Bruit de brisure de symetrie, indexe par des RANGS (pas des octets).
+/// Bruit indexe par des RANGS, jamais par des octets : equivoquant.
 #[inline]
 fn sym_noise(a: usize, b: usize) -> f64 {
     let mut x = ((a as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
@@ -229,15 +239,13 @@ pub fn infer_mh(c: usize, cfg: &SeekConfig) -> usize {
     (2 + (c.max(2) as f64).log2().ceil() as usize).clamp(2, cfg.max_mh)
 }
 
-// ===========================================================================
-// champ de contradiction d'un span (relationnel : egalite de profil d'octets)
-// ===========================================================================
-
-/// cont[e] = 1 - (1/len) sum_off q_off(y[start+off]), q_off = profil du span a l'offset off.
-/// N'utilise que l'egalite d'octets, jamais une identite.
-fn span_cont_field<C: Calc>(ctx: &mut C, eff: &Eff, p_end: &[C::V], len: usize) -> Vec<C::V> {
+/// Champ de contradiction d'un span : egalite de profil d'octets, rien d'autre.
+fn span_cont_field<C: Calc>(
+    ctx: &mut C, eff: &Eff<C::V>, p_end: &[C::V], len: usize,
+) -> Vec<C::V> {
     let l = eff.l;
     let zero = ctx.cst(0.0);
+    let one = ctx.cst(1.0);
     let mut out = vec![zero; l];
     let lm = len.max(1);
     if lm > l { return out; }
@@ -253,27 +261,31 @@ fn span_cont_field<C: Calc>(ctx: &mut C, eff: &Eff, p_end: &[C::V], len: usize) 
     for off in 0..lm {
         for &e in &ends {
             let bp = e + 1 - lm + off;
-            let cls = eff.y[bp];
-            let t = ctx.add(q[off][cls], p_end[e]);
-            q[off][cls] = t;
+            eff.add_to_class(ctx, &mut q[off], bp, p_end[e]);
         }
-        for b in 0..eff.c { let d = ctx.div(q[off][b], den); q[off][b] = d; }
+        for b in 0..eff.c {
+            let d = ctx.div(q[off][b], den);
+            q[off][b] = d;
+        }
     }
     let inv = 1.0 / lm as f64;
     for &e in &ends {
         let mut agree = zero;
         for off in 0..lm {
             let bp = e + 1 - lm + off;
-            agree = ctx.add(agree, q[off][eff.y[bp]]);
+            let d = eff.row_dot(ctx, bp, &q[off]);
+            agree = ctx.add(agree, d);
         }
         let a = ctx.scale(agree, inv);
-        let d = ctx.sub(ctx.cst(1.0), a);
+        let d = ctx.sub(one, a);
         out[e] = ctx.relu(d);
     }
     out
 }
 
-fn shift_start<C: Calc>(ctx: &mut C, eff: &Eff, p_end: &[C::V], len: usize) -> Vec<C::V> {
+fn shift_start<C: Calc>(
+    ctx: &mut C, eff: &Eff<C::V>, p_end: &[C::V], len: usize,
+) -> Vec<C::V> {
     let z = ctx.cst(0.0);
     if len <= 1 { return p_end.to_vec(); }
     (0..eff.l).map(|s| {
@@ -282,12 +294,8 @@ fn shift_start<C: Calc>(ctx: &mut C, eff: &Eff, p_end: &[C::V], len: usize) -> V
     }).collect()
 }
 
-// ===========================================================================
-// support creux : le seul endroit ou une selection discrete a lieu
-// ===========================================================================
-
-/// score de proposition :-equivariant, O(M^2 d), SANS veracite (tau n'est calcule
-/// que sur le support retenu, sinon le cout est O(M^2 L)).
+/// Support creux : score de proposition equivoquant, SANS veracite (tau n'est
+/// calcule que sur le support retenu, sinon le cout est O(M^2 L)).
 fn build_support<C: Calc>(
     ctx: &mut C, p: &SeekParams<C::V>, cause: &Cause<C::V>,
     rho: &[Vec<C::V>], top_k: usize,
@@ -295,25 +303,32 @@ fn build_support<C: Calc>(
     let m = cause.m();
     let d = p.cfg.d_z;
     let lay = &p.lay;
-    let q: Vec<Vec<C::V>> = (0..m).map(|n| matvec(ctx, &p.v, lay.w_prop_q, d, d, &cause.z[n])).collect();
-    let kk: Vec<Vec<C::V>> = (0..m).map(|n| matvec(ctx, &p.v, lay.w_prop_k, d, d, &cause.z[n])).collect();
+    let one = ctx.cst(1.0);
+    let q: Vec<Vec<C::V>> = (0..m)
+        .map(|n| matvec(ctx, &p.v, lay.w_prop_q, d, d, &cause.z[n])).collect();
+    let kk: Vec<Vec<C::V>> = (0..m)
+        .map(|n| matvec(ctx, &p.v, lay.w_prop_k, d, d, &cause.z[n])).collect();
     let inv = 1.0 / (d as f64).sqrt();
     let wm = p.v[lay.prop_w_miss];
 
     let mut in_n = vec![Vec::new(); m];
     let mut out_n = vec![Vec::new(); m];
     for t in 0..m {
-        let mut alive: Vec<usize> = (0..m).filter(|&n| n != t && ctx.val(cause.k[t][n]) != 0.0).collect();
+        let mut alive: Vec<usize> =
+            (0..m).filter(|&n| n != t && ctx.val(cause.k[t][n]) != 0.0).collect();
         let mut alive_set = vec![false; m];
         for &n in &alive { alive_set[n] = true; }
         let mut scored: Vec<(usize, f64)> = Vec::with_capacity(m);
         for n in 0..m {
             if n == t || alive_set[n] { continue; }
             let mut dot = ctx.cst(0.0);
-            for j in 0..d { let x = ctx.mul(q[t][j], kk[n][j]); dot = ctx.add(dot, x); }
+            for j in 0..d {
+                let x = ctx.mul(q[t][j], kk[n][j]);
+                dot = ctx.add(dot, x);
+            }
             let s = ctx.scale(dot, inv);
-            // un effet inexplique cherche une cause qui, elle, est expliquee
-            let aff = ctx.mul(rho[t][0], ctx.sub(ctx.cst(1.0), rho[n][0]));
+            let om = ctx.sub(one, rho[n][0]);
+            let aff = ctx.mul(rho[t][0], om);
             let bonus = ctx.mul(wm, aff);
             let tot = ctx.add(s, bonus);
             scored.push((n, ctx.val(tot)));
@@ -327,30 +342,27 @@ fn build_support<C: Calc>(
     Support { in_n, out_n }
 }
 
-// ===========================================================================
-// projection de budget : ||K[m]||_1 <= w_max, puis seuil dur EXACT
-// ===========================================================================
-
+/// Projection L1 puis seuil DUR. Sans le seuil, la decroissance multiplicative
+/// met 131 pas a passer sous 1e-6 sans jamais atteindre zero, et tous les
+/// `if k == 0.0 { skip }` deviendraient des approximations.
 fn project_and_prune<C: Calc>(ctx: &mut C, k: &mut [Vec<C::V>], w_max: f64) {
+    let wmax_c = ctx.cst(w_max);
+    let zero = ctx.cst(0.0);
     for row in k.iter_mut() {
         let mut s = ctx.cst(0.0);
-        for &x in row.iter() { s = ctx.add(s, ctx.abs(x)); }
+        for &x in row.iter() {
+            let ax = ctx.abs(x);
+            s = ctx.add(s, ax);
+        }
         if ctx.val(s) > w_max {
-            let sc = ctx.div(ctx.cst(w_max), s);
+            let sc = ctx.div(wmax_c, s);
             for x in row.iter_mut() { *x = ctx.mul(*x, sc); }
         }
         for x in row.iter_mut() {
-            // seuil dur : sans lui, la decroissance multiplicative ne produit
-            // JAMAIS un zero exact (131 pas pour passer sous 1e-6) et tous les
-            // `if k == 0.0 { skip }` deviendraient des approximations.
-            if ctx.val(*x).abs() < EDGE_MIN { *x = ctx.cst(0.0); }
+            if ctx.val(*x).abs() < EDGE_MIN { *x = zero; }
         }
     }
 }
-
-// ===========================================================================
-// trace
-// ===========================================================================
 
 #[derive(Clone, Debug)]
 pub struct StepDiag {
@@ -363,18 +375,19 @@ pub struct SeekTrace<V> {
     pub causes: Vec<Cause<V>>,
     pub times: Vec<usize>,
     pub diag: Vec<StepDiag>,
+    pub rho_final: Vec<Vec<V>>,
     pub m_e: usize,
     pub m_h: usize,
 }
 
 // ===========================================================================
-// la dynamique
+// LA boucle : `for t in 0..cfg.t_steps`. Les "etapes 1..9" sont ses blocs.
 // ===========================================================================
 
 pub fn seek<C: Calc>(
     ctx: &mut C,
     p: &SeekParams<C::V>,
-    eff: &Eff,
+    eff: &Eff<C::V>,
     rng: &mut Rng64,
 ) -> SeekTrace<C::V> {
     let cfg = p.cfg;
@@ -389,78 +402,75 @@ pub fn seek<C: Calc>(
     let one = ctx.cst(1.0);
     let inv_tau = 1.0 / cfg.tau_temp.max(1e-6);
 
-    // ---- constantes derivees des parametres ----
-    let lambda_z = sigmoid_pos(ctx, p.v[lay.alpha_z_raw]);
+    let lambda_z = ctx.sigmoid(p.v[lay.alpha_z_raw]);
     let one_m_lz = ctx.sub(one, lambda_z);
-    let gamma_u = sigmoid_pos(ctx, p.v[lay.gamma_u_raw]);
+    let gamma_u = ctx.sigmoid(p.v[lay.gamma_u_raw]);
     let one_m_gu = ctx.sub(one, gamma_u);
     let beta_u = softplus(ctx, p.v[lay.beta_u_raw]);
-    let dk = ctx.scale(sigmoid_pos(ctx, p.v[lay.delta_k_raw]), 0.25);
+    let dk_s = ctx.sigmoid(p.v[lay.delta_k_raw]);
+    let dk = ctx.scale(dk_s, 0.25);
     let one_m_dk = ctx.sub(one, dk);
     let eta_k = softplus(ctx, p.v[lay.eta_k_raw]);
     let eta_b = softplus(ctx, p.v[lay.eta_b_raw]);
     let kappa_sens = softplus(ctx, p.v[lay.kappa_sens_raw]);
     let kappa_abd = softplus(ctx, p.v[lay.kappa_abd_raw]);
-    let gamma_seed = ctx.addc(softplus(ctx, p.v[lay.gamma_seed_raw]), 1.0);
+    let gs = softplus(ctx, p.v[lay.gamma_seed_raw]);
+    let gamma_seed = ctx.addc(gs, 1.0);
     let probe_scale = softplus(ctx, p.v[lay.probe_raw]);
 
-    // ---- ancrage fige : un noeud par classe d'octets, non apprenable ----
+    // ---- ancrage fige : un noeud par classe, non apprenable ----
     let mut p_end: Vec<Vec<C::V>> = Vec::with_capacity(m_e);
     let mut p_start: Vec<Vec<C::V>> = Vec::with_capacity(m_e);
     let mut unit_lens = vec![1usize; m_e];
     for cls in 0..c {
-        let mut row = vec![zero; l];
-        for &i in &eff.class_pos[cls] { row[i] = one; }
+        let row: Vec<C::V> = (0..l).map(|i| eff.rows[i][cls]).collect();
         p_start.push(row.clone());
         p_end.push(row);
     }
-    for s in 0..cfg.n_span_slots {
+    for _ in 0..cfg.n_span_slots {
         p_end.push(vec![zero; l]);
         p_start.push(vec![zero; l]);
-        unit_lens[c + s] = 2;
     }
+    for s in 0..cfg.n_span_slots { unit_lens[c + s] = 2; }
 
-    // ---- regimes z : init partagee + brisure de symetrie par RANG ----
+    // ---- regimes z ----
     let mut z: Vec<Vec<C::V>> = Vec::with_capacity(m);
     for e in 0..c {
-        z.push((0..d).map(|j| ctx.addc(p.v[lay.z_init_e + j], sym_noise(e + 1, j + 3) * 0.2)).collect());
+        let mut row = Vec::with_capacity(d);
+        for j in 0..d {
+            let t = ctx.addc(p.v[lay.z_init_e + j], sym_noise(e + 1, j + 3) * 0.2);
+            row.push(t);
+        }
+        z.push(row);
     }
     for s in 0..cfg.n_span_slots {
-        z.push((0..d).map(|j| ctx.addc(p.v[lay.z_init_span + j], sym_noise(s + 17, j + 11) * 0.4)).collect());
+        let mut row = Vec::with_capacity(d);
+        for j in 0..d {
+            let t = ctx.addc(p.v[lay.z_init_span + j], sym_noise(s + 17, j + 11) * 0.4);
+            row.push(t);
+        }
+        z.push(row);
     }
     for _ in 0..m_h {
         let n: Vec<f64> = (0..d).map(|_| rng.next_normal() * 0.25).collect();
-        z.push((0..d).map(|j| ctx.addc(p.v[lay.z_init_h + j], n[j])).collect());
+        let mut row = Vec::with_capacity(d);
+        for j in 0..d { row.push(ctx.addc(p.v[lay.z_init_h + j], n[j])); }
+        z.push(row);
     }
 
-    // ---- K(0) = 0 : aucune amorce bigramme, aucun pavage pre-cable ----
+    // ---- K(0) = 0 : aucune amorce bigramme ----
     let mut k = vec![vec![zero; m]; m];
     let mut b_h = vec![zero; m_h];
     let mut u = vec![vec![zero; m]; m];
-    let mut rho = vec![vec![one, zero, zero]; m]; // miss=1, cont=0, fork=0
+    let mut rho = vec![vec![one, zero, zero]; m];
     let mut miss_pos = vec![one; l];
 
     let mut causes = Vec::new();
     let mut times = Vec::new();
     let mut diag = Vec::new();
 
-    let mut snap = |ctx: &mut C, t: usize, causes: &mut Vec<Cause<C::V>>, times: &mut Vec<usize>| {
-        let _ = ctx;
-        if cfg.checkpoints.contains(&t) {
-            causes.push(Cause {
-                m_e, m_h, unit_lens: unit_lens.clone(),
-                p_start: p_start.clone(), p_end: p_end.clone(),
-                k: k.clone(), b_h: b_h.clone(), z: z.clone(),
-            });
-            times.push(t);
-        }
-    };
-    // (la fermeture capture les Vec par reference mutable : voir note d'implementation)
-
     for t in 0..cfg.t_steps {
-        // -------------------------------------------------------------------
-        // 1. cristallisation de spans par conjonction
-        // -------------------------------------------------------------------
+        // ---------------- 1. conjonction / cristallisation de spans ----------
         for slot in 0..cfg.n_span_slots {
             let mm = c + slot;
             let mut gin = Vec::with_capacity(d + 3);
@@ -477,20 +487,27 @@ pub fn seek<C: Calc>(
             }
             let (a0, a_eq, a_conj, a_miss, a_prune) = (g[0], g[1], g[2], g[3], g[4]);
 
-            // attention sur les noeuds ancres precedents -> longueur du span (DISCRET)
             let qm = matvec(ctx, &p.v, lay.w_prev_q, d, d, &z[mm]);
             let inv_sd = 1.0 / (d as f64).sqrt();
             let mut logits = Vec::with_capacity(mm);
             for n in 0..mm {
                 let kn = matvec(ctx, &p.v, lay.w_prev_k, d, d, &z[n]);
-                let mut dot = ctx.cst(0.0);
-                for j in 0..d { let x = ctx.mul(qm[j], kn[j]); dot = ctx.add(dot, x); }
+                let mut dot = zero;
+                for j in 0..d {
+                    let x = ctx.mul(qm[j], kn[j]);
+                    dot = ctx.add(dot, x);
+                }
                 let s = ctx.scale(dot, inv_sd);
-                logits.push(ctx.add(s, k[mm][n]));
+                let tot = ctx.add(s, k[mm][n]);
+                logits.push(tot);
             }
             let attn = ctx.softmax(&logits);
-            let mut best_prev = 0usize; let mut bv = f64::NEG_INFINITY;
-            for n in 0..mm { let v = ctx.val(attn[n]); if v > bv { bv = v; best_prev = n; } }
+            let mut best_prev = 0usize;
+            let mut bv = f64::NEG_INFINITY;
+            for n in 0..mm {
+                let v = ctx.val(attn[n]);
+                if v > bv { bv = v; best_prev = n; }
+            }
             unit_lens[mm] = (unit_lens[best_prev] + 1).clamp(2, cfg.max_span_len);
 
             let mut prev_end = vec![zero; l];
@@ -504,15 +521,14 @@ pub fn seek<C: Calc>(
             }
             let shifted = eff.apply_adj(ctx, &prev_end);
 
-            // recrutement sur les pics de residu relationnel
             let mut sl = Vec::with_capacity(l);
             for i in 0..l {
                 let nz = ctx.addc(miss_pos[i], sym_noise(i, slot));
-                sl.push(ctx.mul(gamma_seed, nz));
+                let t = ctx.mul(gamma_seed, nz);
+                sl.push(t);
             }
             let seed = ctx.softmax(&sl);
 
-            // base = ancre courante + recrutement, puis diffusion d'egalite
             let mut base = vec![zero; l];
             let mut bsum = ctx.cst(1e-6);
             for i in 0..l {
@@ -533,7 +549,7 @@ pub fn seek<C: Calc>(
             for i in 0..l {
                 let t0 = ctx.mul(a0, p_end[mm][i]);
                 let te = ctx.mul(a_eq, e_eq[i]);
-                let cj = ctx.mul(shifted[i], e_eq[i]);   // <-- CONJONCTION
+                let cj = ctx.mul(shifted[i], e_eq[i]);   // CONJONCTION
                 let tc = ctx.mul(a_conj, cj);
                 let tm = ctx.mul(a_miss, seed[i]);
                 let pc = ctx.mul(cont[i], p_end[mm][i]);
@@ -548,9 +564,7 @@ pub fn seek<C: Calc>(
             p_start[mm] = shift_start(ctx, eff, &p_end[mm], unit_lens[mm]);
         }
 
-        // -------------------------------------------------------------------
-        // 2. support creux, puis tout le reel sur ce support
-        // -------------------------------------------------------------------
+        // ---------------- 2. support creux, puis tout le reel dessus ---------
         let cause_now = Cause {
             m_e, m_h, unit_lens: unit_lens.clone(),
             p_start: p_start.clone(), p_end: p_end.clone(),
@@ -558,19 +572,18 @@ pub fn seek<C: Calc>(
         };
         let sup = build_support(ctx, p, &cause_now, &rho, cfg.top_k);
         let env = envelopes(ctx, &cause_now, eff, &sup);
-        let tr  = truth(ctx, &cause_now, eff, &env, &sup);
+        let tr = truth(ctx, &cause_now, eff, &env, &sup);
         let obs = observe(ctx, &cause_now, eff, &tr, cfg.tau_temp, &sup);
         let a = activations(ctx, &obs, m_e);
         let rel = relational_residual(ctx, &cause_now, eff, &env, &tr);
         let fk = fork(ctx, &cause_now, &a, cfg.tau_temp);
 
-        // -------------------------------------------------------------------
-        // 3. deduction sous la TPM EXACTE + erreur de presence + sondage
-        // -------------------------------------------------------------------
-        let eta: Vec<f64> = (0..m).map(|_| rng.next_normal() * cfg.sigma_probe).collect();
+        // ---------------- 3. deduction sous la TPM exacte + sondage ----------
         let mut a_probe = Vec::with_capacity(m);
         for n in 0..m {
-            let e = ctx.scale(ctx.cst(eta[n]), probe_scale);
+            let eta = rng.next_normal() * cfg.sigma_probe;
+            let ec = ctx.cst(eta);
+            let e = ctx.mul(ec, probe_scale);
             let ap = ctx.add(a[n], e);
             a_probe.push(ctx.clamp(ap, 0.0, 1.0));
         }
@@ -586,15 +599,13 @@ pub fn seek<C: Calc>(
                 let xp = ctx.mul(k[t2][n], a_probe[n]);
                 accp = ctx.add(accp, xp);
             }
-            a_hat[t2] = ctx.sigmoid(ctx.scale(acc, inv_tau));
-            a_hat_p[t2] = ctx.sigmoid(ctx.scale(accp, inv_tau));
+            let lg = ctx.scale(acc, inv_tau);
+            let lgp = ctx.scale(accp, inv_tau);
+            a_hat[t2] = ctx.sigmoid(lg);
+            a_hat_p[t2] = ctx.sigmoid(lgp);
         }
-        // cible = presence OBSERVEE (E seulement). Aucune identite d'unite.
         let mut err = vec![zero; m];
-        for t2 in 0..m_e {
-            err[t2] = ctx.sub(obs.a_obs[t2], a_hat[t2]);
-        }
-        // rappel abductif le long de K^T vers les latents
+        for t2 in 0..m_e { err[t2] = ctx.sub(obs.a_obs[t2], a_hat[t2]); }
         for h in 0..m_h {
             let hg = m_e + h;
             let mut back = zero;
@@ -614,12 +625,11 @@ pub fn seek<C: Calc>(
             sens[t2] = ctx.abs(dd);
         }
 
-        // -------------------------------------------------------------------
-        // 4. residu 3 canaux, RELATIONNEL (pas positionnel)
-        // -------------------------------------------------------------------
+        // ---------------- 4. residu 3 canaux, RELATIONNEL -------------------
         let mut new_rho = vec![vec![zero; 3]; m];
         for t2 in 0..m_e {
-            let mut num = zero; let mut den = ctx.cst(1e-9);
+            let mut num = zero;
+            let mut den = ctx.cst(1e-9);
             for &n in &sup.in_n[t2] {
                 let ak = ctx.abs(k[t2][n]);
                 let imt = ctx.sub(one, tr.tau[t2][n]);
@@ -633,7 +643,8 @@ pub fn seek<C: Calc>(
         for h in 0..m_h {
             let hg = m_e + h;
             let mut w = ctx.cst(1e-9);
-            let mut r0 = zero; let mut r1 = zero;
+            let mut r0 = zero;
+            let mut r1 = zero;
             for &t2 in &sup.out_n[hg] {
                 if t2 >= m_e { continue; }
                 let ak = ctx.abs(k[t2][hg]);
@@ -647,15 +658,15 @@ pub fn seek<C: Calc>(
         }
         rho = new_rho;
         for i in 0..l {
-            let cv = if ctx.val(rel.cov_adj[i]) >= ctx.val(rel.cov_eq[i]) { rel.cov_adj[i] } else { rel.cov_eq[i] };
+            let cv = ctx.max2(rel.cov_adj[i], rel.cov_eq[i]);
             miss_pos[i] = ctx.sub(one, cv);
         }
 
-        // -------------------------------------------------------------------
-        // 5. messages asymetriques sur z (W_to != W_bwd), sur le support
-        // -------------------------------------------------------------------
-        let wf: Vec<Vec<C::V>> = (0..m).map(|n| matvec(ctx, &p.v, lay.w_to, d, d, &z[n])).collect();
-        let wb: Vec<Vec<C::V>> = (0..m).map(|n| matvec(ctx, &p.v, lay.w_bwd, d, d, &z[n])).collect();
+        // ---------------- 5. messages asymetriques sur z --------------------
+        let wf: Vec<Vec<C::V>> = (0..m)
+            .map(|n| matvec(ctx, &p.v, lay.w_to, d, d, &z[n])).collect();
+        let wb: Vec<Vec<C::V>> = (0..m)
+            .map(|n| matvec(ctx, &p.v, lay.w_bwd, d, d, &z[n])).collect();
         let inv_m = 1.0 / m as f64;
         let mut new_z = vec![vec![zero; d]; m];
         for t2 in 0..m {
@@ -668,11 +679,17 @@ pub fn seek<C: Calc>(
             let mut mb = vec![zero; d];
             for &n in &sup.in_n[t2] {
                 let kf = ctx.tanh(k[t2][n]);
-                for j in 0..d { let x = ctx.mul(kf, wf[n][j]); mf[j] = ctx.add(mf[j], x); }
+                for j in 0..d {
+                    let x = ctx.mul(kf, wf[n][j]);
+                    mf[j] = ctx.add(mf[j], x);
+                }
             }
             for &n in &sup.out_n[t2] {
                 let kb = ctx.tanh(k[n][t2]);
-                for j in 0..d { let x = ctx.mul(kb, wb[n][j]); mb[j] = ctx.add(mb[j], x); }
+                for j in 0..d {
+                    let x = ctx.mul(kb, wb[n][j]);
+                    mb[j] = ctx.add(mb[j], x);
+                }
             }
             let noise: Vec<f64> = (0..d).map(|_| rng.next_normal() * 0.03).collect();
             for j in 0..d {
@@ -693,9 +710,7 @@ pub fn seek<C: Calc>(
         }
         z = new_z;
 
-        // -------------------------------------------------------------------
-        // 6. fatigue sur les ARETES (jamais sur les positions de E)
-        // -------------------------------------------------------------------
+        // ---------------- 6. fatigue sur les ARETES -------------------------
         for t2 in 0..m {
             let ks = ctx.mul(kappa_sens, sens[t2]);
             let fail = ctx.add(rho[t2][1], ks);
@@ -710,9 +725,7 @@ pub fn seek<C: Calc>(
             }
         }
 
-        // -------------------------------------------------------------------
-        // 7. sculpture de K : psi_theta sur le SUPPORT seulement
-        // -------------------------------------------------------------------
+        // ---------------- 7. sculpture de K sur le SUPPORT ------------------
         let ie = in_edge(&cfg);
         let mut ein = vec![zero; ie];
         for t2 in 0..m {
@@ -727,16 +740,18 @@ pub fn seek<C: Calc>(
                 for j in 0..d { ein[i] = z[n][j]; i += 1; }
                 for j in 0..3 { ein[i] = rho[t2][j]; i += 1; }
                 for j in 0..3 { ein[i] = rho[n][j]; i += 1; }
-                ein[i]     = ctx.scale(k[t2][n], 0.1);
+                let ks = ctx.scale(k[t2][n], 0.1);
+                ein[i]     = ks;
                 ein[i + 1] = u[t2][n];
                 ein[i + 2] = corr;
                 ein[i + 3] = probe;
-                ein[i + 4] = tr.tau[t2][n];      // veracite signee de l'arete
-                ein[i + 5] = tr.v_pos[t2][n];    // relation positive brute
+                ein[i + 4] = tr.tau[t2][n];
+                ein[i + 5] = tr.v_pos[t2][n];
                 ein[i + 6] = a[t2];
                 ein[i + 7] = a[n];
-                let psi = mlp_head(ctx, &p.v, lay.psi_w1, lay.psi_b1, lay.psi_w2, lay.psi_b2,
-                                   cfg.h_edge, ie, &ein, head);
+                debug_assert_eq!(i + 8, ie);
+                let psi = mlp_head(ctx, &p.v, lay.psi_w1, lay.psi_b1, lay.psi_w2,
+                                   lay.psi_b2, cfg.h_edge, ie, &ein, head);
                 let direct = ctx.mul(kappa_abd, corr);
                 let drive = ctx.add(psi, direct);
                 let step = ctx.mul(eta_k, drive);
@@ -747,7 +762,6 @@ pub fn seek<C: Calc>(
                 k[t2][n] = ctx.sub(added, rep);
             }
         }
-        // hors support : decroissance seule (definition du top-k, pas un raccourci)
         for t2 in 0..m {
             let mut on = vec![false; m];
             for &n in &sup.in_n[t2] { on[n] = true; }
@@ -759,9 +773,7 @@ pub fn seek<C: Calc>(
         }
         project_and_prune(ctx, &mut k, cfg.w_max_l1);
 
-        // -------------------------------------------------------------------
-        // 8. biais LATENTS seulement (b_E n'existe pas)
-        // -------------------------------------------------------------------
+        // ---------------- 8. biais LATENTS seulement ------------------------
         let ib = in_bias(&cfg);
         let mut bin = vec![zero; ib];
         let cap = b_h_cap(&cfg);
@@ -769,20 +781,21 @@ pub fn seek<C: Calc>(
             let hg = m_e + h;
             for j in 0..d { bin[j] = z[hg][j]; }
             for j in 0..3 { bin[d + j] = rho[hg][j]; }
-            bin[d + 3] = ctx.scale(b_h[h], 0.1);
+            let bs = ctx.scale(b_h[h], 0.1);
+            bin[d + 3] = bs;
             bin[d + 4] = err[hg];
-            let dh = mlp_head(ctx, &p.v, lay.phi_w1, lay.phi_b1, lay.phi_w2, lay.phi_b2,
-                              cfg.h_bias, ib, &bin, 0);
+            let dh = mlp_head(ctx, &p.v, lay.phi_w1, lay.phi_b1, lay.phi_w2,
+                              lay.phi_b2, cfg.h_bias, ib, &bin, 0);
             let st = ctx.mul(eta_b, dh);
             let nb = ctx.add(b_h[h], st);
             b_h[h] = ctx.clamp(nb, -cap, cap);
         }
 
-        // -------------------------------------------------------------------
-        // 9. diagnostic + snapshot
-        // -------------------------------------------------------------------
-        let nnz: usize = (0..m).map(|t2| (0..m).filter(|&n| ctx.val(k[t2][n]) != 0.0).count()).sum();
-        let um: f64 = (0..m).map(|t2| (0..m).map(|n| ctx.val(u[t2][n])).sum::<f64>()).sum::<f64>()
+        // ---------------- 9. diagnostic + snapshot --------------------------
+        let nnz: usize = (0..m)
+            .map(|t2| (0..m).filter(|&n| ctx.val(k[t2][n]) != 0.0).count()).sum();
+        let um: f64 = (0..m)
+            .map(|t2| (0..m).map(|n| ctx.val(u[t2][n])).sum::<f64>()).sum::<f64>()
             / (m * m) as f64;
         diag.push(StepDiag {
             t: t + 1, nnz,
@@ -802,5 +815,5 @@ pub fn seek<C: Calc>(
         }
     }
 
-    SeekTrace { causes, times, diag, m_e, m_h }
+    SeekTrace { causes, times, diag, rho_final: rho, m_e, m_h }
 }
