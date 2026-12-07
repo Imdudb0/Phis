@@ -412,6 +412,25 @@ pub fn cause_values(tape: &Tape, c: &Cause<Var>) -> Cause<f64> {
     }
 }
 
+pub fn eff_values(tape: &Tape, e: &Eff<Var>) -> Eff<f64> {
+    let rows = e.rows
+        .iter()
+        .map(|r| r.iter().map(|&v| tape.val(v)).collect())
+        .collect();
+    Eff {
+        l: e.l,
+        c: e.c,
+        n_soft: e.n_soft,
+        rows,
+        y: e.y.clone(),
+        byte_of: e.byte_of.clone(),
+        adj: e.adj.clone(),
+        class_pos: e.class_pos.clone(),
+        class_count: e.class_count.clone(),
+        cuts: e.cuts.clone(),
+    }
+}
+
 fn slice_values(tape: &Tape, s: &LocalSlice<Var>) -> LocalSlice<f64> {
     let m = |x: &[Vec<Var>]| -> Vec<Vec<f64>> {
         x.iter().map(|r| r.iter().map(|&v| tape.val(v)).collect()).collect()
@@ -521,7 +540,7 @@ pub fn eval_trajectory_tape(
     parent: &mut Tape,
     causes: &[Cause<Var>],
     times: &[usize],
-    eff: &Eff,
+    eff: &Eff<Var>,
     cfg: &Jv2Config,
     seed: u64,
 ) -> (Var, TrajReport) {
@@ -533,9 +552,10 @@ pub fn eval_trajectory_tape(
     // (C10) fenêtres partagées, tirées une fois sur H(T) en f64.
     let shared: Option<Vec<Window>> = if cfg.shared_windows && k > 1 {
         let last = cause_values(parent, &causes[k - 1]);
+        let eff_f = eff_values(parent, eff);
         let mut c = F64;
         let mut r = Rng64::new(seed);
-        Some(prepare(&mut c, &last, eff, cfg, &mut r).windows)
+        Some(prepare(&mut c, &last, &eff_f, cfg, &mut r).windows)
     } else { None };
 
     let mut cache: Vec<CkCache> = Vec::with_capacity(k);
