@@ -8,6 +8,8 @@ mod seq;
 mod train;
 mod iit;
 mod calc;
+mod veracity;
+mod windows;
 
 use std::env;
 use std::fs;
