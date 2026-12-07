@@ -1,6 +1,6 @@
 //! Chercheur connexionniste asymétrique équivariant F_Theta :
 //! - Couche d'ancrage multi-octets P(t) = (P_start, P_end) par A_eq, A_adj et conjonction (o)
-//! - Déroulement causal continu + sondage actif eta(t) + vague abductive adjointe
+//! - Déroulement causal continu + sondage actif eta(t) + résidu structuré 3-canaux
 //! - Passage de messages asymétrique (W_fwd != W_bwd^T) + fatigue sur les arêtes u(t)
 //! - Sculpture différentiable de K(t), b(t) + budget L1 entrant par nœud cible
 //!
@@ -42,8 +42,6 @@ fn softplus_var(tape: &mut Tape, x: Var) -> Var {
     let v = tape.val(x);
     if v > 20.0 {
         x
-    } else if v < -20.0 {
-        tape.exp(x)
     } else {
         let ex = tape.exp(x);
         let one_ex = tape.add_const(ex, 1.0);
@@ -80,7 +78,7 @@ fn slot_sym_noise(pos: usize, slot: usize) -> f64 {
     x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x ^= x >> 27;
     let u = (x >> 11) as f64 / ((1u64 << 53) as f64);
-    (u - 0.5) * 0.24
+    (u - 0.5) * 0.18
 }
 
 /// Vérifie que toutes les adjacences internes d'un span [start..=end] sont valides.
@@ -225,14 +223,7 @@ fn eval_phi_head_f64(p: &Params, input: &[f64], head: usize) -> f64 {
     out.tanh()
 }
 
-fn matvec_var(
-    tape: &mut Tape,
-    vars: &[Var],
-    off: usize,
-    rows: usize,
-    cols: usize,
-    x: &[Var],
-) -> Vec<Var> {
+fn matvec_var(tape: &mut Tape, vars: &[Var], off: usize, rows: usize, cols: usize, x: &[Var]) -> Vec<Var> {
     let mut out = Vec::with_capacity(rows);
     for r in 0..rows {
         let row_off = off + r * cols;
@@ -394,6 +385,7 @@ fn compute_span_purity_and_cont_var(
         return (zero, zero, r_cont);
     }
 
+    // Profil moyen q_off[c] pour chaque décalage interne du span + pureté Rényi-2
     let mut q_offs: Vec<Vec<Var>> = Vec::with_capacity(len_m);
     let mut pur_prod = tape.constant(1.0);
     for off in 0..len_m {
@@ -415,10 +407,12 @@ fn compute_span_purity_and_cont_var(
         q_offs.push(q);
     }
 
+    // Atténuation continue par masse : filtre les slots vides ou mono-occurrence faible
     let mass_denom = tape.add_const(mass, 0.15);
     let mass_gate = tape.div(mass, mass_denom);
     let eff_purity = tape.mul(pur_prod, mass_gate);
 
+    // Contradiction positionnelle r_cont[e] = 1 - accord moyen sur les len_m octets
     let inv_len = 1.0 / len_m as f64;
     let one = tape.constant(1.0);
     for &e in &valid_ends {
@@ -535,9 +529,8 @@ pub fn seek_differentiable(
     let kappa_sens = softplus_var(tape, p.vars[lay.kappa_sens_raw]);
     let kappa_abd = softplus_var(tape, p.vars[lay.kappa_abd_raw]);
     let init_bi_scale = softplus_var(tape, p.vars[lay.init_bi_scale_raw]);
-    let k_hh_diag = softplus_var(tape, p.vars[lay.k_hh_diag_raw]);
-    let gamma_seed_base = softplus_var(tape, p.vars[lay.gamma_seed_raw]);
-    let gamma_seed_sharp = tape.add_const(gamma_seed_base, 8.0);
+    let gamma_seed = softplus_var(tape, p.vars[lay.gamma_seed_raw]);
+    let gamma_seed_pos = tape.add_const(gamma_seed, 1.0);
 
     // 1. Initialisation de la couche d'ancrage P(0) = (p_start, p_end)
     let mut p_end: Vec<Vec<Var>> = Vec::with_capacity(m_e);
@@ -593,11 +586,12 @@ pub fn seek_differentiable(
     let mut k_hh = vec![vec![zero; m_h]; m_h];
     let mut b_h = vec![zero; m_h];
 
+    // Surface bigramme initiale invariante à l'alphabet sur les classes d'octets de base
     for prev in 0..c_bytes {
         let mut probs = vec![0.0; c_bytes];
         let mut sum = 0.0;
         for next in 0..c_bytes {
-            probs[next] = seq.p_bi[prev][next].max(1e-4);
+            probs[next] = seq.p_bi[prev][next].max(1e-3);
             sum += probs[next];
         }
         for v in &mut probs {
@@ -605,26 +599,22 @@ pub fn seek_differentiable(
         }
         let mean_log: f64 = probs.iter().map(|v| v.ln()).sum::<f64>() / c_bytes as f64;
         for next in 0..c_bytes {
-            let l_val = (probs[next].ln() - mean_log).clamp(-8.0, 8.0);
+            let l_val = (probs[next].ln() - mean_log).clamp(-4.0, 4.0);
             k_ee[next][prev] = tape.scale(init_bi_scale, l_val);
         }
     }
+    // Petite brisure de symétrie sur les latents (indépendante de l'identité des octets)
     for r in 0..m_e {
         for j in 0..m_h {
-            k_eh[r][j] = tape.constant(rng.next_normal() * 0.40);
+            k_eh[r][j] = tape.constant(rng.next_normal() * 0.15);
         }
     }
     for i in 0..m_h {
         for c in 0..m_e {
-            k_he[i][c] = tape.constant(rng.next_normal() * 0.40);
+            k_he[i][c] = tape.constant(rng.next_normal() * 0.15);
         }
         for j in 0..m_h {
-            let base_n = rng.next_normal() * 0.35;
-            if i == j {
-                k_hh[i][j] = tape.add_const(k_hh_diag, base_n * 0.25);
-            } else {
-                k_hh[i][j] = tape.constant(base_n);
-            }
+            k_hh[i][j] = tape.constant(rng.next_normal() * 0.15);
         }
     }
 
@@ -638,11 +628,12 @@ pub fn seek_differentiable(
     // ========================================================================
     for _step in 0..t_steps {
         // --------------------------------------------------------------------
-        // ETAPE A : Cristallisation de spans multi-octets P(t)
+        // ETAPE A : Cristallisation de spans multi-octets P(t) par A_eq, A_adj, conjonction (o)
         // --------------------------------------------------------------------
         for slot in 0..m_span {
             let m = c_bytes + slot;
 
+            // 5 portes positives (alpha_0, alpha_eq, alpha_conj, alpha_miss, alpha_prune)
             let mut gate_in = Vec::with_capacity(d + 3);
             gate_in.extend_from_slice(&z_e[m]);
             gate_in.extend_from_slice(&rho_e[m]);
@@ -667,11 +658,13 @@ pub fn seek_differentiable(
                 let k_n = matvec_var(tape, &p.vars, lay.w_prev_k, d, d, &z_e[n]);
                 let sc = tape.dot(&q_m, &k_n);
                 let sc_scaled = tape.scale(sc, inv_sqrt_d);
+                // Couplage direct avec l'arête K_ee[m][n] déjà sculptée
                 let total = tape.add(sc_scaled, k_ee[m][n]);
                 prev_logits.push(total);
             }
             let prev_attn = tape.softmax(&prev_logits);
 
+            // Longueur composée héritée du prédécesseur dominant (bornée à [2, max_span_len])
             let mut best_prev = 0usize;
             let mut best_att = f64::NEG_INFINITY;
             for n in 0..m {
@@ -683,6 +676,7 @@ pub fn seek_differentiable(
             }
             unit_lens[m] = (unit_lens[best_prev] + 1).clamp(2, cfg.max_span_len);
 
+            // Agrégation P_prev_end = sum_{n < m} prev_attn[n] * p_end[n]
             let mut p_prev_end = vec![zero; l];
             for pos in 0..l {
                 let mut acc = zero;
@@ -694,36 +688,15 @@ pub fn seek_differentiable(
             }
             let shifted_prev = seq.apply_adj(tape, &p_prev_end);
 
-            // Recrutement net sur les pics de résidu (bord courant + bord suivant), auto-atténué quand rempli
-            let (_, mass_gate_cur, r_cont_m) =
-                compute_span_purity_and_cont_var(tape, seq, &p_end[m], unit_lens[m]);
-            let one_m_mg = tape.sub(one, mass_gate_cur);
-
+            // Recrutement sur les pics de résidu manquant r_miss_pos + bruit de symétrie
             let mut seed_logits = Vec::with_capacity(l);
             for pos in 0..l {
-                let r_cur = r_miss_pos[pos];
-                let r_nxt = if pos + 1 < l && seq.adj_valid[pos] {
-                    r_miss_pos[pos + 1]
-                } else {
-                    zero
-                };
-                let r_pair = tape.add(r_cur, r_nxt);
-                let r_avg = tape.scale(r_pair, 0.5);
-                let noisy = tape.add_const(r_avg, slot_sym_noise(pos, slot));
-                seed_logits.push(tape.mul(gamma_seed_sharp, noisy));
+                let noisy = tape.add_const(r_miss_pos[pos], slot_sym_noise(pos, slot));
+                seed_logits.push(tape.mul(gamma_seed_pos, noisy));
             }
-            let seed_soft = tape.softmax(&seed_logits);
-            let mut max_s = tape.constant(1e-12);
-            for &v in &seed_soft {
-                max_s = tape.max2(max_s, v);
-            }
-            let mut seed_dist = Vec::with_capacity(l);
-            for v in seed_soft {
-                let norm_v = tape.div(v, max_s);
-                seed_dist.push(tape.mul(norm_v, one_m_mg));
-            }
+            let seed_dist = tape.softmax(&seed_logits);
 
-            // Base d'équivalence
+            // Base d'équivalence : p_end actuel + recrutement (assure e_m non nul dès t=0)
             let mut base_v = Vec::with_capacity(l);
             let mut base_sum = tape.constant(1e-6);
             for pos in 0..l {
@@ -738,6 +711,9 @@ pub fn seek_differentiable(
                 let ev = tape.div(eq_raw[pos], base_sum);
                 e_eq.push(tape.clamp(ev, 0.0, 1.0));
             }
+
+            // Contradiction positionnelle actuelle pour l'élagage
+            let (_, _, r_cont_m) = compute_span_purity_and_cont_var(tape, seq, &p_end[m], unit_lens[m]);
 
             // Mise à jour par les 5 portes : rétention + égalité + CONJONCTION + recrutement - élagage
             let mut new_p_end = Vec::with_capacity(l);
@@ -763,9 +739,12 @@ pub fn seek_differentiable(
         }
 
         // --------------------------------------------------------------------
-        // ETAPE B : Déroulement causal continu + sondage + vague abductive adjointe
+        // ETAPE B : Déroulement causal continu + sondage actif + résidu 3-canaux
         // --------------------------------------------------------------------
         let mut h_cur = vec![tape.constant(0.5); m_h];
+        let mut h_prev_mem = h_cur.clone();
+        let mut x_in_prev_mem = vec![zero; m_e];
+        let mut has_prev_step = false;
 
         let mut miss_e = vec![zero; m_e];
         let mut cont_e = vec![zero; m_e];
@@ -783,86 +762,19 @@ pub fn seek_differentiable(
 
         let mut next_r_miss_pos = vec![zero; l];
         let mut valid_count = 0usize;
+
+        // Bruit de sondage actif constant sur ce pas (reparamétré)
         let eta_probe_h: Vec<f64> = (0..m_h).map(|_| rng.next_normal() * SIGMA_PROBE).collect();
-
-        // Historique par segment d'adjacence valide pour la vague abductive adjointe
-        struct SegStepVar {
-            x_in: Vec<Var>,
-            h_cur: Vec<Var>,
-            h_next: Vec<Var>,
-            err_e: Vec<Var>,
-        }
-        let mut seg_buf: Vec<SegStepVar> = Vec::new();
-
-        let flush_adjoint_wave = |tape: &mut Tape,
-                                  buf: &mut Vec<SegStepVar>,
-                                  k_eh: &[Vec<Var>],
-                                  k_hh: &[Vec<Var>],
-                                  corr_he: &mut [Vec<Var>],
-                                  corr_hh: &mut [Vec<Var>],
-                                  corr_bh: &mut [Var]| {
-            if buf.is_empty() {
-                return;
-            }
-            let zero_v = tape.constant(0.0);
-            let one_v = tape.constant(1.0);
-            let mut lambda_h = vec![zero_v; m_h];
-
-            for st in buf.iter().rev() {
-                let mut delta_a_h = Vec::with_capacity(m_h);
-                for i in 0..m_h {
-                    let one_m_hn = tape.sub(one_v, st.h_next[i]);
-                    let sig_d = tape.mul(st.h_next[i], one_m_hn);
-                    let dah = tape.mul(lambda_h[i], sig_d);
-                    delta_a_h.push(dah);
-
-                    corr_bh[i] = tape.add(corr_bh[i], dah);
-                    for src in 0..m_e {
-                        let g_he = tape.mul(dah, st.x_in[src]);
-                        corr_he[i][src] = tape.add(corr_he[i][src], g_he);
-                    }
-                    for j in 0..m_h {
-                        let g_hh = tape.mul(dah, st.h_cur[j]);
-                        corr_hh[i][j] = tape.add(corr_hh[i][j], g_hh);
-                    }
-                }
-
-                // Adjoint rétrograde vers h_cur : erreur prédictive courante + futurs latents
-                let mut next_lambda = Vec::with_capacity(m_h);
-                for i in 0..m_h {
-                    let mut back_e = zero_v;
-                    for dst in 0..m_e {
-                        let prod = tape.mul(k_eh[dst][i], st.err_e[dst]);
-                        back_e = tape.add(back_e, prod);
-                    }
-                    let mut back_h = zero_v;
-                    for j in 0..m_h {
-                        let prod = tape.mul(k_hh[j][i], delta_a_h[j]);
-                        back_h = tape.add(back_h, prod);
-                    }
-                    next_lambda.push(tape.add(back_e, back_h));
-                }
-                lambda_h = next_lambda;
-            }
-            buf.clear();
-        };
 
         for pos in 0..l.saturating_sub(1) {
             if !seq.adj_valid[pos] {
-                flush_adjoint_wave(
-                    tape,
-                    &mut seg_buf,
-                    &k_eh,
-                    &k_hh,
-                    &mut corr_he,
-                    &mut corr_hh,
-                    &mut corr_bh,
-                );
                 h_cur = vec![tape.constant(0.5); m_h];
+                has_prev_step = false;
                 continue;
             }
             valid_count += 1;
 
+            // Distribution d'entrée (unités qui se terminent en pos) et cible (qui commencent en pos+1)
             let mut x_in_raw = Vec::with_capacity(m_e);
             let mut x_tgt_raw = Vec::with_capacity(m_e);
             let mut sum_in = tape.constant(1e-8);
@@ -896,6 +808,7 @@ pub fn seek_differentiable(
                 act_h_avg[i] = tape.add(act_h_avg[i], h_cur[i]);
             }
 
+            // Prédiction déductive p_hat_e et prédiction sondée p_hat_probe
             let mut logits_e = Vec::with_capacity(m_e);
             let mut logits_e_probe = Vec::with_capacity(m_e);
             for dst in 0..m_e {
@@ -919,6 +832,7 @@ pub fn seek_differentiable(
             let p_hat = tape.softmax(&logits_e);
             let p_hat_p = tape.softmax(&logits_e_probe);
 
+            // Erreur locale et résidu manquant positionnel pour le recrutement de spans
             let mut err_e = Vec::with_capacity(m_e);
             let mut pos_err = zero;
             for dst in 0..m_e {
@@ -949,6 +863,30 @@ pub fn seek_differentiable(
             }
             next_r_miss_pos[pos + 1] = pos_err;
 
+            // Rappel abductif vers les latents h_cur (pour sculpter K_he et K_hh sur le pas précédent)
+            if has_prev_step {
+                for i in 0..m_h {
+                    let mut back = zero;
+                    for dst in 0..m_e {
+                        let prod = tape.mul(k_eh[dst][i], err_e[dst]);
+                        back = tape.add(back, prod);
+                    }
+                    let one_m_h = tape.sub(one, h_cur[i]);
+                    let sig_d = tape.mul(h_cur[i], one_m_h);
+                    let err_h_i = tape.mul(back, sig_d);
+                    corr_bh[i] = tape.add(corr_bh[i], err_h_i);
+                    for src in 0..m_e {
+                        let g = tape.mul(err_h_i, x_in_prev_mem[src]);
+                        corr_he[i][src] = tape.add(corr_he[i][src], g);
+                    }
+                    for j in 0..m_h {
+                        let g = tape.mul(err_h_i, h_prev_mem[j]);
+                        corr_hh[i][j] = tape.add(corr_hh[i][j], g);
+                    }
+                }
+            }
+
+            // Transition latente h_next + sensibilité sondée
             let mut h_next = Vec::with_capacity(m_h);
             for i in 0..m_h {
                 let mut acc = b_h[i];
@@ -973,23 +911,11 @@ pub fn seek_differentiable(
                 h_next.push(hn);
             }
 
-            seg_buf.push(SegStepVar {
-                x_in,
-                h_cur: h_cur.clone(),
-                h_next: h_next.clone(),
-                err_e,
-            });
+            h_prev_mem = h_cur;
+            x_in_prev_mem = x_in;
             h_cur = h_next;
+            has_prev_step = true;
         }
-        flush_adjoint_wave(
-            tape,
-            &mut seg_buf,
-            &k_eh,
-            &k_hh,
-            &mut corr_he,
-            &mut corr_hh,
-            &mut corr_bh,
-        );
 
         r_miss_pos = next_r_miss_pos;
         let inv_n = 1.0 / valid_count.max(1) as f64;
@@ -1018,7 +944,7 @@ pub fn seek_differentiable(
             }
         }
 
-        // Canal 3 : fourche par suffisance individuelle par paire de parents
+        // Canal 3 : fourche par suffisance individuelle par paire de parents (distingue OU de ET)
         let mut fork_e = vec![zero; m_e];
         for dst in 0..m_e {
             let mut suffs = Vec::with_capacity(m_tot);
@@ -1070,6 +996,7 @@ pub fn seek_differentiable(
             fork_h[i] = best_f;
         }
 
+        // Assemblage du résidu 3-canaux rho_e et rappel abductif sur rho_h via |K_eh^T|
         for m in 0..m_e {
             rho_e[m] = vec![miss_e[m], cont_e[m], fork_e[m]];
         }
@@ -1100,23 +1027,17 @@ pub fn seek_differentiable(
         rho_all.extend(rho_e.iter().cloned());
         rho_all.extend(rho_h.iter().cloned());
 
-        let k_all: Vec<Vec<Var>> = (0..m_tot)
-            .map(|dst| {
-                (0..m_tot)
-                    .map(|src| {
-                        if dst < m_e && src < m_e {
-                            k_ee[dst][src]
-                        } else if dst < m_e {
-                            k_eh[dst][src - m_e]
-                        } else if src < m_e {
-                            k_he[dst - m_e][src]
-                        } else {
-                            k_hh[dst - m_e][src - m_e]
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
+        let k_get = |dst: usize, src: usize| -> Var {
+            if dst < m_e && src < m_e {
+                k_ee[dst][src]
+            } else if dst < m_e {
+                k_eh[dst][src - m_e]
+            } else if src < m_e {
+                k_he[dst - m_e][src]
+            } else {
+                k_hh[dst - m_e][src - m_e]
+            }
+        };
 
         let mut wf_z = Vec::with_capacity(m_tot);
         let mut wb_z = Vec::with_capacity(m_tot);
@@ -1131,6 +1052,7 @@ pub fn seek_differentiable(
             let self_v = matvec_var(tape, &p.vars, lay.w_self, d, d, &z_all[m]);
             let rho_v = matvec_var(tape, &p.vars, lay.w_rho, d, 3, &rho_all[m]);
 
+            // Fatigue moyenne entrante sur le nœud m
             let mut u_bar = zero;
             for n in 0..m_tot {
                 u_bar = tape.add(u_bar, u_edge[m][n]);
@@ -1140,8 +1062,8 @@ pub fn seek_differentiable(
             let mut msg_fwd = vec![zero; d];
             let mut msg_bwd = vec![zero; d];
             for n in 0..m_tot {
-                let k_mn = tape.tanh(k_all[m][n]);
-                let k_nm = tape.tanh(k_all[n][m]);
+                let k_mn = tape.tanh(k_get(m, n));
+                let k_nm = tape.tanh(k_get(n, m));
                 for k in 0..d {
                     let tf = tape.mul(k_mn, wf_z[n][k]);
                     let tb = tape.mul(k_nm, wb_z[n][k]);
@@ -1187,9 +1109,9 @@ pub fn seek_differentiable(
 
         for dst in 0..m_tot {
             let ks = tape.mul(kappa_sens, sens_all[dst]);
-            let fail_dst = tape.add(rho_all[dst][1], ks);
+            let fail_dst = tape.add(rho_all[dst][1], ks); // contradiction + fragilité sondée
             for src in 0..m_tot {
-                let k_cur = k_all[dst][src];
+                let k_cur = k_get(dst, src);
                 let ak = tape.abs(k_cur);
                 let aka = tape.mul(ak, act_all[src]);
                 let omega = tape.mul(aka, fail_dst);
@@ -1200,10 +1122,11 @@ pub fn seek_differentiable(
             }
         }
 
+        // Sculpture des 4 blocs de K via psi_Theta + direction résiduelle locale + répulsion u
         let mut edge_in = vec![zero; lay.in_edge];
         for dst in 0..m_tot {
             for src in 0..m_tot {
-                let k_cur = k_all[dst][src];
+                let k_cur = k_get(dst, src);
                 let (head, corr_pos) = if dst < m_e && src < m_e {
                     (0usize, corr_ee[dst][src])
                 } else if dst < m_e {
@@ -1260,6 +1183,7 @@ pub fn seek_differentiable(
             }
         }
 
+        // Sculpture des biais b_e et b_h via phi_Theta
         let mut bias_in = vec![zero; lay.in_bias];
         for m in 0..m_e {
             for k in 0..d {
@@ -1318,6 +1242,7 @@ pub fn seek_differentiable(
         seq.byte_denom_bits,
     );
 
+    // Porte différentiable g_m reliant la cristallisation de P(T) aux poids finaux de la TPM
     let mut unit_gates = vec![one; m_e];
     for m in c_bytes..m_e {
         let occs = &unit_seq.unit_occ_ends[m];
@@ -1406,8 +1331,7 @@ pub fn seek_fast(
     let kappa_sens = softplus_f64(p.data[lay.kappa_sens_raw]);
     let kappa_abd = softplus_f64(p.data[lay.kappa_abd_raw]);
     let init_bi_scale = softplus_f64(p.data[lay.init_bi_scale_raw]);
-    let k_hh_diag = softplus_f64(p.data[lay.k_hh_diag_raw]);
-    let gamma_seed_sharp = softplus_f64(p.data[lay.gamma_seed_raw]) + 8.0;
+    let gamma_seed_pos = softplus_f64(p.data[lay.gamma_seed_raw]) + 1.0;
 
     let mut p_end = vec![vec![0.0; l]; m_e];
     let mut p_start = vec![vec![0.0; l]; m_e];
@@ -1454,7 +1378,7 @@ pub fn seek_fast(
         let mut probs = vec![0.0; c_bytes];
         let mut sum = 0.0;
         for next in 0..c_bytes {
-            probs[next] = seq.p_bi[prev][next].max(1e-4);
+            probs[next] = seq.p_bi[prev][next].max(1e-3);
             sum += probs[next];
         }
         for v in &mut probs {
@@ -1462,26 +1386,21 @@ pub fn seek_fast(
         }
         let mean_log: f64 = probs.iter().map(|v| v.ln()).sum::<f64>() / c_bytes as f64;
         for next in 0..c_bytes {
-            let l_val = (probs[next].ln() - mean_log).clamp(-8.0, 8.0);
+            let l_val = (probs[next].ln() - mean_log).clamp(-4.0, 4.0);
             k_ee[next][prev] = init_bi_scale * l_val;
         }
     }
     for r in 0..m_e {
         for j in 0..m_h {
-            k_eh[r][j] = rng.next_normal() * 0.40;
+            k_eh[r][j] = rng.next_normal() * 0.15;
         }
     }
     for i in 0..m_h {
         for c in 0..m_e {
-            k_he[i][c] = rng.next_normal() * 0.40;
+            k_he[i][c] = rng.next_normal() * 0.15;
         }
         for j in 0..m_h {
-            let base_n = rng.next_normal() * 0.35;
-            k_hh[i][j] = if i == j {
-                k_hh_diag + base_n * 0.25
-            } else {
-                base_n
-            };
+            k_hh[i][j] = rng.next_normal() * 0.15;
         }
     }
 
@@ -1489,13 +1408,6 @@ pub fn seek_fast(
     let mut rho_e = vec![vec![0.0; 3]; m_e];
     let mut rho_h = vec![vec![0.0; 3]; m_h];
     let mut r_miss_pos = vec![0.5; l];
-
-    struct SegStepF64 {
-        x_in: Vec<f64>,
-        h_cur: Vec<f64>,
-        h_next: Vec<f64>,
-        err_e: Vec<f64>,
-    }
 
     for _step in 0..t_steps {
         // ETAPE A : P(t) multi-octets
@@ -1550,27 +1462,12 @@ pub fn seek_fast(
             }
             let shifted_prev = seq.apply_adj(&p_prev_end);
 
-            let (_, mass_gate_cur, r_cont_m) =
-                compute_span_purity_and_cont_f64(seq, &p_end[m], unit_lens[m]);
-            let one_m_mg = 1.0 - mass_gate_cur;
-
             let mut seed_logits = vec![0.0; l];
             for pos in 0..l {
-                let r_nxt = if pos + 1 < l && seq.adj_valid[pos] {
-                    r_miss_pos[pos + 1]
-                } else {
-                    0.0
-                };
-                let r_avg = 0.5 * (r_miss_pos[pos] + r_nxt);
-                seed_logits[pos] = gamma_seed_sharp * (r_avg + slot_sym_noise(pos, slot));
+                seed_logits[pos] = gamma_seed_pos * (r_miss_pos[pos] + slot_sym_noise(pos, slot));
             }
-            let mut seed_soft = vec![0.0; l];
-            softmax_f64(&seed_logits, &mut seed_soft);
-            let max_s = seed_soft.iter().copied().fold(1e-12f64, f64::max);
             let mut seed_dist = vec![0.0; l];
-            for pos in 0..l {
-                seed_dist[pos] = (seed_soft[pos] / max_s) * one_m_mg;
-            }
+            softmax_f64(&seed_logits, &mut seed_dist);
 
             let mut base_v = vec![0.0; l];
             let mut base_sum = 1e-6;
@@ -1584,6 +1481,8 @@ pub fn seek_fast(
             for pos in 0..l {
                 e_eq[pos] = (eq_raw[pos] / base_sum).clamp(0.0, 1.0);
             }
+
+            let (_, _, r_cont_m) = compute_span_purity_and_cont_f64(seq, &p_end[m], unit_lens[m]);
 
             let mut new_p_end = vec![0.0; l];
             for pos in 0..l {
@@ -1600,8 +1499,11 @@ pub fn seek_fast(
             span_purity[m] = pur_m;
         }
 
-        // ETAPE B : Déroulement causal continu + sondage + vague abductive adjointe
+        // ETAPE B : Déroulement causal continu + sondage + résidu 3-canaux
         let mut h_cur = vec![0.5; m_h];
+        let mut h_prev_mem = h_cur.clone();
+        let mut x_in_prev_mem = vec![0.0; m_e];
+        let mut has_prev_step = false;
 
         let mut miss_e = vec![0.0; m_e];
         let mut cont_e = vec![0.0; m_e];
@@ -1625,65 +1527,18 @@ pub fn seek_fast(
         let mut logits_e_p = vec![0.0; m_e];
         let mut p_hat = vec![0.0; m_e];
         let mut p_hat_p = vec![0.0; m_e];
-        let mut seg_buf: Vec<SegStepF64> = Vec::new();
-
-        let flush_wave_f64 = |buf: &mut Vec<SegStepF64>,
-                              k_eh: &[Vec<f64>],
-                              k_hh: &[Vec<f64>],
-                              corr_he: &mut [Vec<f64>],
-                              corr_hh: &mut [Vec<f64>],
-                              corr_bh: &mut [f64]| {
-            if buf.is_empty() {
-                return;
-            }
-            let mut lambda_h = vec![0.0; m_h];
-            for st in buf.iter().rev() {
-                let mut delta_a_h = vec![0.0; m_h];
-                for i in 0..m_h {
-                    let dah = lambda_h[i] * st.h_next[i] * (1.0 - st.h_next[i]);
-                    delta_a_h[i] = dah;
-                    corr_bh[i] += dah;
-                    for src in 0..m_e {
-                        corr_he[i][src] += dah * st.x_in[src];
-                    }
-                    for j in 0..m_h {
-                        corr_hh[i][j] += dah * st.h_cur[j];
-                    }
-                }
-                let mut next_lambda = vec![0.0; m_h];
-                for i in 0..m_h {
-                    let mut back_e = 0.0;
-                    for dst in 0..m_e {
-                        back_e += k_eh[dst][i] * st.err_e[dst];
-                    }
-                    let mut back_h = 0.0;
-                    for j in 0..m_h {
-                        back_h += k_hh[j][i] * delta_a_h[j];
-                    }
-                    next_lambda[i] = back_e + back_h;
-                }
-                lambda_h = next_lambda;
-            }
-            buf.clear();
-        };
+        let mut x_in = vec![0.0; m_e];
+        let mut x_tgt = vec![0.0; m_e];
+        let mut err_e = vec![0.0; m_e];
 
         for pos in 0..l.saturating_sub(1) {
             if !seq.adj_valid[pos] {
-                flush_wave_f64(
-                    &mut seg_buf,
-                    &k_eh,
-                    &k_hh,
-                    &mut corr_he,
-                    &mut corr_hh,
-                    &mut corr_bh,
-                );
                 h_cur.fill(0.5);
+                has_prev_step = false;
                 continue;
             }
             valid_count += 1;
 
-            let mut x_in = vec![0.0; m_e];
-            let mut x_tgt = vec![0.0; m_e];
             let mut sum_in = 1e-8;
             let mut sum_tgt = 1e-8;
             for m in 0..m_e {
@@ -1728,7 +1583,6 @@ pub fn seek_fast(
             softmax_f64(&logits_e, &mut p_hat);
             softmax_f64(&logits_e_p, &mut p_hat_p);
 
-            let mut err_e = vec![0.0; m_e];
             let mut pos_err = 0.0;
             for dst in 0..m_e {
                 let diff = x_tgt[dst] - p_hat[dst];
@@ -1751,6 +1605,23 @@ pub fn seek_fast(
             }
             next_r_miss_pos[pos + 1] = pos_err;
 
+            if has_prev_step {
+                for i in 0..m_h {
+                    let mut back = 0.0;
+                    for dst in 0..m_e {
+                        back += k_eh[dst][i] * err_e[dst];
+                    }
+                    let err_h_i = back * h_cur[i] * (1.0 - h_cur[i]);
+                    corr_bh[i] += err_h_i;
+                    for src in 0..m_e {
+                        corr_he[i][src] += err_h_i * x_in_prev_mem[src];
+                    }
+                    for j in 0..m_h {
+                        corr_hh[i][j] += err_h_i * h_prev_mem[j];
+                    }
+                }
+            }
+
             let mut h_next = vec![0.0; m_h];
             for i in 0..m_h {
                 let mut acc = b_h[i];
@@ -1769,22 +1640,11 @@ pub fn seek_fast(
                 h_next[i] = hn;
             }
 
-            seg_buf.push(SegStepF64 {
-                x_in,
-                h_cur: h_cur.clone(),
-                h_next: h_next.clone(),
-                err_e,
-            });
+            h_prev_mem.copy_from_slice(&h_cur);
+            x_in_prev_mem.copy_from_slice(&x_in);
             h_cur = h_next;
+            has_prev_step = true;
         }
-        flush_wave_f64(
-            &mut seg_buf,
-            &k_eh,
-            &k_hh,
-            &mut corr_he,
-            &mut corr_hh,
-            &mut corr_bh,
-        );
 
         r_miss_pos = next_r_miss_pos;
         let inv_n = 1.0 / valid_count.max(1) as f64;
@@ -1876,23 +1736,17 @@ pub fn seek_fast(
         rho_all.extend(rho_e.iter().cloned());
         rho_all.extend(rho_h.iter().cloned());
 
-        let k_all: Vec<Vec<f64>> = (0..m_tot)
-            .map(|dst| {
-                (0..m_tot)
-                    .map(|src| {
-                        if dst < m_e && src < m_e {
-                            k_ee[dst][src]
-                        } else if dst < m_e {
-                            k_eh[dst][src - m_e]
-                        } else if src < m_e {
-                            k_he[dst - m_e][src]
-                        } else {
-                            k_hh[dst - m_e][src - m_e]
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
+        let k_get = |dst: usize, src: usize| -> f64 {
+            if dst < m_e && src < m_e {
+                k_ee[dst][src]
+            } else if dst < m_e {
+                k_eh[dst][src - m_e]
+            } else if src < m_e {
+                k_he[dst - m_e][src]
+            } else {
+                k_hh[dst - m_e][src - m_e]
+            }
+        };
 
         let mut wf_z = Vec::with_capacity(m_tot);
         let mut wb_z = Vec::with_capacity(m_tot);
@@ -1911,8 +1765,8 @@ pub fn seek_fast(
             let mut msg_fwd = vec![0.0; d];
             let mut msg_bwd = vec![0.0; d];
             for n in 0..m_tot {
-                let k_mn = k_all[m][n].tanh();
-                let k_nm = k_all[n][m].tanh();
+                let k_mn = k_get(m, n).tanh();
+                let k_nm = k_get(n, m).tanh();
                 for k in 0..d {
                     msg_fwd[k] += k_mn * wf_z[n][k];
                     msg_bwd[k] += k_nm * wb_z[n][k];
@@ -1948,17 +1802,16 @@ pub fn seek_fast(
         for dst in 0..m_tot {
             let fail_dst = rho_all[dst][1] + kappa_sens * sens_all[dst];
             for src in 0..m_tot {
-                let k_cur = k_all[dst][src];
+                let k_cur = k_get(dst, src);
                 let omega = k_cur.abs() * act_all[src] * fail_dst;
-                u_edge[dst][src] =
-                    ((1.0 - gamma_u) * u_edge[dst][src] + gamma_u * omega).clamp(0.0, 2.0);
+                u_edge[dst][src] = ((1.0 - gamma_u) * u_edge[dst][src] + gamma_u * omega).clamp(0.0, 2.0);
             }
         }
 
         let mut edge_in = vec![0.0; lay.in_edge];
         for dst in 0..m_tot {
             for src in 0..m_tot {
-                let k_cur = k_all[dst][src];
+                let k_cur = k_get(dst, src);
                 let (head, corr_pos) = if dst < m_e && src < m_e {
                     (0usize, corr_ee[dst][src])
                 } else if dst < m_e {
