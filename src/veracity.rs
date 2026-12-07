@@ -42,13 +42,17 @@ impl Support {
     }
 }
 
-// ===========================================================================
-// E : graphe d'ancrage figé (égalité + adjacence, rien d'autre)
-// ===========================================================================
-
-pub struct Eff {
+/// E : ancrage. `rows` est la SEULE voie de gradient vers Y (incidence douce).
+/// `y`, `class_pos`, `adj`, `cuts` forment le squelette DISCRET (Danskin, assumé).
+/// `n_soft` = nombre de positions initiales douces (|Y|). Au-delà, les rangées
+/// sont exactement one-hot : on utilise le chemin rapide par classe, ce qui
+/// garde apply_eq en O(L) et non O(L*C).
+#[derive(Clone)]
+pub struct Eff<V> {
     pub l: usize,
     pub c: usize,
+    pub n_soft: usize,
+    pub rows: Vec<Vec<V>>,
     pub y: Vec<usize>,
     pub byte_of: Vec<u8>,
     pub adj: Vec<bool>,
@@ -57,48 +61,34 @@ pub struct Eff {
     pub cuts: Vec<usize>,
 }
 
-impl Eff {
-    pub fn from_bytes(eff: &[u8]) -> Self {
-        assert!(eff.len() >= 2, "perceived.eff doit avoir >= 2 octets");
-        let mut map = vec![usize::MAX; 256];
-        let mut y = Vec::with_capacity(eff.len());
-        let mut byte_of = Vec::new();
-        for &b in eff {
-            if map[b as usize] == usize::MAX {
-                map[b as usize] = byte_of.len();
-                byte_of.push(b);
+impl<V: Copy> Eff<V> {
+    /// q[b] += w * rows[i][b], exactement, avec chemin rapide si rangée dure.
+    #[inline]
+    pub fn add_to_class<C: Calc<V = V>>(&self, ctx: &mut C, q: &mut [V], i: usize, w: V) {
+        if i < self.n_soft {
+            for b in 0..self.c {
+                let t = ctx.mul(self.rows[i][b], w);
+                q[b] = ctx.add(q[b], t);
             }
-            y.push(map[b as usize]);
+        } else {
+            let b = self.y[i];
+            q[b] = ctx.add(q[b], w);
         }
-        let c = byte_of.len();
-        let adj = vec![true; eff.len() - 1];
-        Self::finish(y, c, byte_of, adj)
     }
 
-    /// Y ⊕ E avec coupure d'adjacence entre dernier octet de Y et premier de E.
-    pub fn concat_with_cut(y_head: &[usize], tail: &Eff) -> Self {
-        let mut y = y_head.to_vec();
-        y.extend_from_slice(&tail.y);
-        let mut adj = vec![true; y.len().saturating_sub(1)];
-        if !y_head.is_empty() && tail.l > 0 {
-            adj[y_head.len() - 1] = false;
+    /// Σ_b rows[i][b] * q[b], exactement.
+    #[inline]
+    pub fn row_dot<C: Calc<V = V>>(&self, ctx: &mut C, i: usize, q: &[V]) -> V {
+        if i < self.n_soft {
+            let mut acc = ctx.cst(0.0);
+            for b in 0..self.c {
+                let t = ctx.mul(self.rows[i][b], q[b]);
+                acc = ctx.add(acc, t);
+            }
+            acc
+        } else {
+            q[self.y[i]]
         }
-        for (i, &a) in tail.adj.iter().enumerate() {
-            if !a { adj[y_head.len() + i] = false; }
-        }
-        Self::finish(y, tail.c, tail.byte_of.clone(), adj)
-    }
-
-    fn finish(y: Vec<usize>, c: usize, byte_of: Vec<u8>, adj: Vec<bool>) -> Self {
-        let l = y.len();
-        let mut class_pos = vec![Vec::new(); c];
-        for (i, &cls) in y.iter().enumerate() { class_pos[cls].push(i); }
-        let class_count: Vec<usize> = class_pos.iter().map(|v| v.len()).collect();
-        let mut cuts = vec![0usize; l + 1];
-        for i in 0..l {
-            cuts[i + 1] = cuts[i] + if i < adj.len() && !adj[i] { 1 } else { 0 };
-        }
-        Eff { l, c, y, byte_of, adj, class_pos, class_count, cuts }
     }
 
     #[inline]
@@ -107,19 +97,15 @@ impl Eff {
         self.cuts[b] == self.cuts[a]
     }
 
-    /// A_eq v = B (Bᵀ v), en O(L).
-    pub fn apply_eq<C: Calc>(&self, ctx: &mut C, v: &[C::V]) -> Vec<C::V> {
-        let mut proj = Vec::with_capacity(self.c);
-        for pos in &self.class_pos {
-            let mut acc = ctx.cst(0.0);
-            for &i in pos { acc = ctx.add(acc, v[i]); }
-            proj.push(acc);
-        }
-        (0..self.l).map(|i| proj[self.y[i]]).collect()
+    pub fn apply_eq<C: Calc<V = V>>(&self, ctx: &mut C, v: &[V]) -> Vec<V> {
+        let mut proj = vec![ctx.cst(0.0); self.c];
+        for i in 0..self.l { self.add_to_class(ctx, &mut proj, i, v[i]); }
+        let mut out = Vec::with_capacity(self.l);
+        for i in 0..self.l { out.push(self.row_dot(ctx, i, &proj)); }
+        out
     }
 
-    /// (A_adj v)[i] = v[i-1] si le lien est réel.
-    pub fn apply_adj<C: Calc>(&self, ctx: &mut C, v: &[C::V]) -> Vec<C::V> {
+    pub fn apply_adj<C: Calc<V = V>>(&self, ctx: &mut C, v: &[V]) -> Vec<V> {
         let z = ctx.cst(0.0);
         let mut out = Vec::with_capacity(self.l);
         out.push(z);
@@ -129,16 +115,94 @@ impl Eff {
         out
     }
 
-    pub fn shift_back<C: Calc>(&self, ctx: &mut C, v: &[C::V], g: usize) -> Vec<C::V> {
-        let z = ctx.cst(0.0);
-        (0..self.l)
-            .map(|i| if i + g < self.l && self.chain_ok(i, i + g) { v[i + g] } else { z })
-            .collect()
+    pub fn roll<C: Calc<V = V>>(&self, _ctx: &mut C, v: &[V], d: usize) -> Vec<V> {
+        (0..self.l).map(|i| v[(i + d) % self.l]).collect()
     }
 
-    pub fn roll<C: Calc>(&self, ctx: &mut C, v: &[C::V], d: usize) -> Vec<C::V> {
-        let _ = ctx;
-        (0..self.l).map(|i| v[(i + d) % self.l]).collect()
+    pub fn bytes(&self) -> Vec<u8> { self.y.iter().map(|&c| self.byte_of[c]).collect() }
+}
+
+fn finish_eff<C: Calc>(
+    ctx: &mut C,
+    rows: Vec<Vec<C::V>>,
+    byte_of: Vec<u8>,
+    adj: Vec<bool>,
+    n_soft: usize,
+) -> Eff<C::V> {
+    let l = rows.len();
+    let c = byte_of.len();
+    let mut y = Vec::with_capacity(l);
+    for r in &rows {
+        let mut bi = 0usize;
+        let mut bv = f64::NEG_INFINITY;
+        for b in 0..c {
+            let v = ctx.val(r[b]);
+            if v > bv { bv = v; bi = b; }
+        }
+        y.push(bi);
+    }
+    let mut class_pos = vec![Vec::new(); c];
+    for (i, &cls) in y.iter().enumerate() { class_pos[cls].push(i); }
+    let class_count: Vec<usize> = class_pos.iter().map(|v| v.len()).collect();
+    let mut cuts = vec![0usize; l + 1];
+    for i in 0..l {
+        cuts[i + 1] = cuts[i] + if i < adj.len() && !adj[i] { 1 } else { 0 };
+    }
+    Eff { l, c, n_soft, rows, y, byte_of, adj, class_pos, class_count, cuts }
+}
+
+impl<V: Copy> Eff<V> {
+    /// E seul : incidence dure, n_soft = 0.
+    pub fn hard<C: Calc<V = V>>(ctx: &mut C, eff: &[u8]) -> Self {
+        assert!(eff.len() >= 2, "perceived.eff doit avoir >= 2 octets");
+        let mut map = vec![usize::MAX; 256];
+        let mut byte_of = Vec::new();
+        for &b in eff {
+            if map[b as usize] == usize::MAX { map[b as usize] = byte_of.len(); byte_of.push(b); }
+        }
+        let c = byte_of.len();
+        let zero = ctx.cst(0.0);
+        let one = ctx.cst(1.0);
+        let mut rows = Vec::with_capacity(eff.len());
+        for &b in eff {
+            let mut r = vec![zero; c];
+            r[map[b as usize]] = one;
+            rows.push(r);
+        }
+        let adj = vec![true; eff.len() - 1];
+        finish_eff(ctx, rows, byte_of, adj, 0)
+    }
+
+    /// (C13) Y ⊕ E. L'alphabet est FIXÉ à celui de E : Y n'émet que des classes
+    /// de E, donc aucun réordonnancement d'indices. Les nœuds de H(Y⊕E) et H(E)
+    /// correspondent par IDENTITÉ (classes, slots de span, latents).
+    /// `head` : rangées douces |Y| x c. Coupure d'adjacence à la jointure.
+    pub fn concat_soft<C: Calc<V = V>>(ctx: &mut C, head: &[Vec<V>], tail: &Self) -> Self {
+        let ly = head.len();
+        let mut rows = Vec::with_capacity(ly + tail.l);
+        for r in head { assert_eq!(r.len(), tail.c); rows.push(r.clone()); }
+        for r in &tail.rows { rows.push(r.clone()); }
+        let mut adj = vec![true; rows.len().saturating_sub(1)];
+        if ly > 0 && tail.l > 0 { adj[ly - 1] = false; }
+        for (i, &a) in tail.adj.iter().enumerate() { if !a { adj[ly + i] = false; } }
+        finish_eff(ctx, rows, tail.byte_of.clone(), adj, ly)
+    }
+
+    /// Référence verbatim Y := E, même alphabet, entièrement dure.
+    pub fn concat_hard<C: Calc<V = V>>(ctx: &mut C, head_bytes: &[u8], tail: &Self) -> Self {
+        let mut idx = vec![usize::MAX; 256];
+        for (b, &v) in tail.byte_of.iter().enumerate() { idx[v as usize] = b; }
+        let zero = ctx.cst(0.0);
+        let one = ctx.cst(1.0);
+        let mut head = Vec::with_capacity(head_bytes.len());
+        for &b in head_bytes {
+            let k = idx[b as usize];
+            assert!(k != usize::MAX, "octet hors alphabet de E");
+            let mut r = vec![zero; tail.c];
+            r[k] = one;
+            head.push(r);
+        }
+        Self::concat_soft(ctx, &head, tail)
     }
 }
 
@@ -327,6 +391,27 @@ pub fn envelopes<C: Calc>(
     Envelopes { start, end, all, mass_end, mass_all, hist, len, w_down, w_up }
 }
 
+// --- dans envelopes : le bloc hist ---
+        for b in 0..eff.c {
+            let mut acc = zero;
+            for i in 0..l {
+                let w = ctx.mul(all[a][i], eff.rows[i][b]);
+                acc = ctx.add(acc, w);
+            }
+            let sd = ctx.addc(sa, EPS);
+            hist[a][b] = ctx.div(acc, sd);
+        }
+// (remplace la boucle `for (cls, pos) in eff.class_pos.iter().enumerate()`)
+// NOTE : pour n_soft=0 ceci est O(L*C). Utiliser le chemin rapide :
+//   let mut acc = vec![zero; eff.c];
+//   for i in 0..l { eff.add_to_class(ctx, &mut acc, i, all[a][i]); }
+//   for b in 0..eff.c { let sd = ctx.addc(sa, EPS); hist[a][b] = ctx.div(acc[b], sd); }
+
+// --- relational_residual : derniere ligne de miss_e ---
+        let md = ctx.addc(env.mass_all[e], EPS);
+        let cov = ctx.div(num, md);
+        miss_e[e] = ctx.sub(one, cov);
+
 /// Recouvrement lexical brut entre deux ancres (indépendant de K).
 pub fn hist_overlap<C: Calc>(ctx: &C, env: &Envelopes<C::V>, a: usize, b: usize) -> f64 {
     let _ = ctx;
@@ -489,47 +574,40 @@ pub struct Obs<V> {
     pub a_h: Vec<V>,
 }
 
-/// pureté multi-octets : Π_off Σ_b q_off(b)², plus porte de masse.
 pub fn span_purity<C: Calc>(
-    ctx: &mut C,
-    eff: &Eff,
-    p_end_m: &[C::V],
-    len_m: usize,
+    ctx: &mut C, eff: &Eff<C::V>, p_end_m: &[C::V], len_m: usize,
 ) -> (C::V, C::V) {
     let zero = ctx.cst(0.0);
+    let one = ctx.cst(1.0);
     let lm = len_m.max(1);
     if lm > eff.l { return (zero, zero); }
     let mut ends = Vec::new();
     let mut mass = zero;
     for e in (lm - 1)..eff.l {
         let s = e + 1 - lm;
-        if eff.chain_ok(s, e) {
-            ends.push(e);
-            mass = ctx.add(mass, p_end_m[e]);
-        }
+        if eff.chain_ok(s, e) { ends.push(e); mass = ctx.add(mass, p_end_m[e]); }
     }
     if ends.is_empty() || ctx.val(mass) < 1e-7 { return (zero, zero); }
     let den = ctx.addc(mass, EPS);
-    let mut pur = ctx.cst(1.0);
+    let mut pur = one;
     for off in 0..lm {
         let mut q = vec![zero; eff.c];
         for &e in &ends {
             let w = p_end_m[e];
             if ctx.val(w) < 1e-14 { continue; }
             let bp = e + 1 - lm + off;
-            let cls = eff.y[bp];
-            q[cls] = ctx.add(q[cls], w);
+            eff.add_to_class(ctx, &mut q, bp, w);
         }
         let mut s2 = zero;
         for b in 0..eff.c {
             let qb = ctx.div(q[b], den);
-            let qb2 = ctx.mul(qb, qb);
-            s2 = ctx.add(s2, qb2);
+            let sq = ctx.mul(qb, qb);
+            s2 = ctx.add(s2, sq);
         }
         pur = ctx.mul(pur, s2);
     }
-    let gate_den = ctx.addc(mass, MASS_K);
-    let gate = ctx.div(mass, gate_den);
+    let md = ctx.addc(mass, MASS_K);
+    let gate = ctx.div(mass, md);
     (pur, gate)
 }
 
