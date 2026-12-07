@@ -1,14 +1,3 @@
-//! Fenêtres multi-échelles S ⊂ V (|S| <= 10, |S_E| >= 2), fermeture du fond,
-//! TPM exacte, état latent par argmax, G_E^+, et les 4 transformations abductives.
-//!
-//! EXACT : b̃_i = b_i + Σ_{j∉S} K_ij a_j ; argmax s*_H sur 2^|S_H| ; G_E^+.
-//! ASSUMÉ : s^obs est un seuil dur ; le fond latent est un point fixe de champ
-//!          moyen (C5), pas une marginale exacte.
-//!
-//! `local_params` a été SUPPRIMÉ : remplacé par `jv2::local_slice`, qui sort
-//! aussi bl_dep, a_local et tau. Deux définitions du fond fermeraient deux
-//! occasions de diverger.
-
 use crate::autodiff::Rng64;
 use crate::calc::Calc;
 use crate::iit::{build_p1, BinSys, P1};
@@ -428,7 +417,8 @@ pub fn g_e_plus<C: Calc>(
         lik = ctx.mul(lik, f);
     }
     let gm = ctx.pow_pos(lik, 1.0 / win.n_e() as f64);
-    let excess = ctx.sub(gm, ctx.cst(0.5));
+    let cs = ctx.cst(0.5);
+    let excess = ctx.sub(gm, cs);
     let pos = ctx.relu(excess);
     ctx.scale(pos, 2.0)
 }
