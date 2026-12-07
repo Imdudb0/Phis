@@ -172,6 +172,17 @@ pub struct WindowTrace {
     pub value: f64,
 }
 
+/// LE produit phi#. Une seule definition, generique sur Calc : le forward f64
+/// et le rejeu tape traversent exactement le meme arbre d'operations.
+/// Toute duplication de ce parenthesage desaligne la valeur reportee et la
+/// valeur differenciee (cf. debug_assert dans eval_on_windows).
+#[inline]
+fn combine<C: Calc>(ctx: &mut C, ver: C::V, ge: C::V, ps: C::V, p22: C::V) -> C::V {
+    let lo = ctx.mul(ver, ge);
+    let hi = ctx.mul(ps, p22);
+    ctx.mul(lo, hi)
+}
+
 pub fn search_window(
     win: &Window,
     sl: &LocalSlice<f64>,
@@ -218,7 +229,8 @@ pub fn search_window(
             }
         }
 
-        tt.value = ver * tt.ge * tt.phis.unwrap_or(0.0) * tt.phi22.unwrap_or(0.0);
+        tt.value = combine(&mut ctx, ver, tt.ge,
+                   tt.phis.unwrap_or(0.0), tt.phi22.unwrap_or(0.0));
         if tt.value > 0.0 { tt.killed = Stage::Full; }
 
         if tt.value < best { best = tt.value; winner = i; }
@@ -250,9 +262,8 @@ pub fn replay_window<C: Calc>(
     let ge = g_e_plus(ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
     let (ps, _) = phi_s(ctx, &wt.p1, wt.s_star, tr.sys.as_ref());
     let (p22, _) = phi22(ctx, &wt.p1, wt.s_star, tr.mech.as_deref());
-    let lo = ctx.mul(ver, ge);
-    let hi = ctx.mul(ps, p22);
-    ctx.mul(lo, hi)
+    
+    combine(ctx, ver, ge, ps, p22)
 }
 
 // ===========================================================================
