@@ -1,7 +1,20 @@
+//! Représentation relationnelle strictement invariante à l'alphabet :
+//! seules l'égalité (A_eq = B B^T) et l'adjacence (A_adj) existent.
+//!
+//! Inclut :
+//! - `SeqData` : encodage octet-invariant et dénominateur fixe octet (verrou anti-méga-span),
+//! - `SoftSeq` / `HardSoftSeq` : opérateurs O(L*C) d'égalité et d'adjacence différentiables
+//!   (utilisés identiquement sur E brut et sur B_{Y \oplus E} dans Projection),
+//! - `SpanUnitSeq` : segmentation exacte par DP en O(L * M_span) à partir de P_end(T),
+//!   pureté multi-octets, et profils auto-spécifiés Q_E(m) pour le readout de `ask`.
+
 use std::collections::HashMap;
+
 use crate::autodiff::{Tape, Var};
+
 pub const SPAN_MIN_PURITY: f64 = 0.85;
 pub const SPAN_MIN_ANCHOR: f64 = 0.35;
+
 #[derive(Clone)]
 pub struct SeqData {
     pub y: Vec<usize>,
@@ -9,14 +22,16 @@ pub struct SeqData {
     pub class_to_byte: Vec<u8>,
     pub l0: f64,
     pub l_bi: f64,
-    pub byte_denom_bits: f64, 
+    pub byte_denom_bits: f64, // -l_bi * (L - 1), invariant à la segmentation en spans
     pub p_bi: Vec<Vec<f64>>,
     pub p_bi_2step: Vec<Vec<f64>>,
 }
+
 #[inline]
 pub fn log2_safe_f64(x: f64) -> f64 {
     x.max(1e-300).log2()
 }
+
 pub fn build_seq_data(eff: &[u8]) -> SeqData {
     assert!(
         eff.len() >= 2,
@@ -36,10 +51,12 @@ pub fn build_seq_data(eff: &[u8]) -> SeqData {
     let c = class_to_byte.len();
     build_seq_data_from_classes(y, c, class_to_byte)
 }
+
 pub fn build_seq_data_from_classes(y: Vec<usize>, c: usize, class_to_byte: Vec<u8>) -> SeqData {
     assert!(y.len() >= 2);
     assert!(c >= 1);
     let n_trans = y.len() - 1;
+
     let mut uni_cnt = vec![0usize; c];
     for &yt in &y[1..] {
         uni_cnt[yt] += 1;
@@ -51,6 +68,7 @@ pub fn build_seq_data_from_classes(y: Vec<usize>, c: usize, class_to_byte: Vec<u
             l0 += p * p.log2();
         }
     }
+
     let mut bi_cnt = vec![vec![0usize; c]; c];
     let mut row_cnt = vec![0usize; c];
     for t in 0..n_trans {
@@ -69,12 +87,14 @@ pub fn build_seq_data_from_classes(y: Vec<usize>, c: usize, class_to_byte: Vec<u
             }
         }
     }
+
     let mut l_bi = 0.0;
     for t in 0..n_trans {
         l_bi += log2_safe_f64(p_bi[y[t]][y[t + 1]]);
     }
     l_bi /= n_trans as f64;
     let byte_denom_bits = (-l_bi * n_trans as f64).max(1e-12);
+
     let mut p_bi_2step = vec![vec![0.0; c]; c];
     for i in 0..c {
         for j in 0..c {
@@ -85,6 +105,7 @@ pub fn build_seq_data_from_classes(y: Vec<usize>, c: usize, class_to_byte: Vec<u
             p_bi_2step[i][j] = s;
         }
     }
+
     SeqData {
         y,
         c,
@@ -96,22 +117,29 @@ pub fn build_seq_data_from_classes(y: Vec<usize>, c: usize, class_to_byte: Vec<u
         p_bi_2step,
     }
 }
+
+/// Séquence d'unités segmentée à partir de la couche d'ancrage P(T) = (P_start, P_end).
+/// Les unités 0..c_bytes sont les octets élémentaires (longueur 1) ;
+/// les unités c_bytes..m_e sont les spans multi-octets cristallisés par conjonction.
 #[derive(Clone)]
 pub struct SpanUnitSeq {
-    pub u: Vec<usize>,                     
-    pub adj_valid: Vec<bool>,              
-    pub intervals: Vec<(usize, usize)>,    
-    pub m_e: usize,                        
-    pub c_bytes: usize,                    
-    pub p_bi: Vec<Vec<f64>>,               
-    pub p_bi_2step: Vec<Vec<f64>>,         
-    pub l_bi_units: f64,                   
-    pub byte_denom_bits: f64,              
-    pub unit_lens: Vec<usize>,             
-    pub unit_profiles: Vec<Vec<Vec<f64>>>, 
-    pub unit_occ_ends: Vec<Vec<usize>>,    
-    pub num_multi_byte_used: usize,        
+    pub u: Vec<usize>,                     // Suite d'unités segmentées u_0..u_{L'-1}
+    pub adj_valid: Vec<bool>,              // Validité de l'adjacence u_k -> u_{k+1} (false à la coupure Y|E)
+    pub intervals: Vec<(usize, usize)>,    // Intervalles inclusifs (start, end) en octets
+    pub m_e: usize,                        // Total nœuds ancrés = c_bytes + m_span
+    pub c_bytes: usize,                    // Nombre de classes d'octets de base
+    pub p_bi: Vec<Vec<f64>>,               // Bigramme empirique au niveau unités (plancher de surface)
+    pub p_bi_2step: Vec<Vec<f64>>,         // Bigramme 2 pas au niveau unités (pour T_abs)
+    pub l_bi_units: f64,                   // Log-vraisemblance bigramme par transition d'unité
+    pub byte_denom_bits: f64,              // Dénominateur fixe octet -l_bi_byte * (L-1) (anti-méga-span)
+    pub unit_lens: Vec<usize>,             // Longueur en octets de chaque nœud m in V_E
+    pub unit_profiles: Vec<Vec<Vec<f64>>>, // Q_E[m][offset][c] : profil auto-spécifié sans poids appris
+    pub unit_occ_ends: Vec<Vec<usize>>,    // Positions de fin où m est sélectionné dans `u`
+    pub num_multi_byte_used: usize,        // Nombre d'occurrences multi-octets effectivement utilisées
 }
+
+/// Extrait les profils auto-spécifiés Q_E[m] (longueur `unit_lens[m]`, distribution sur 0..c_bytes)
+/// directement depuis B_E et P_end, sans aucun paramètre appris.
 pub fn extract_unit_profiles(
     byte_rows: &[Vec<f64>],
     adj_valid: &[bool],
@@ -122,11 +150,13 @@ pub fn extract_unit_profiles(
     let l = byte_rows.len();
     let m_e = unit_lens.len();
     let mut profiles = Vec::with_capacity(m_e);
+
     for m in 0..c_bytes {
         let mut v = vec![0.0; c_bytes];
         v[m] = 1.0;
         profiles.push(vec![v]);
     }
+
     for m in c_bytes..m_e {
         let len_m = unit_lens[m].max(1);
         let mut prof = vec![vec![0.0; c_bytes]; len_m];
@@ -179,8 +209,12 @@ pub fn extract_unit_profiles(
         }
         profiles.push(prof);
     }
+
     profiles
 }
+
+/// Segmentation exacte par programmation dynamique O(L * M_span) à partir de P_end(T),
+/// de la pureté multi-octets et du masque d'adjacence (ne franchit jamais une coupure Y|E).
 pub fn segment_from_anchors(
     byte_rows: &[Vec<f64>],
     byte_adj_valid: &[bool],
@@ -195,6 +229,8 @@ pub fn segment_from_anchors(
     assert!(l >= 2);
     assert_eq!(p_end.len(), m_e);
     assert_eq!(span_purity.len(), m_e);
+
+    // Classe d'octet dominante par position (repli garanti de longueur 1)
     let mut base_class = vec![0usize; l];
     for pos in 0..l {
         let mut best_c = 0usize;
@@ -207,36 +243,18 @@ pub fn segment_from_anchors(
         }
         base_class[pos] = best_c;
     }
+
+    // DP arrière : dp[pos] = meilleur score cumulé sur pos..l
     let mut dp = vec![0.0f64; l + 1];
     let mut choice_node = vec![0usize; l];
     let mut choice_len = vec![1usize; l];
+
     for pos in (0..l).rev() {
+        // Option par défaut : octet élémentaire
         let mut best_sc = dp[pos + 1];
         let mut best_m = base_class[pos];
         let mut best_len = 1usize;
-        let mut span_valid_hits = vec![0usize; m_e];
-        for m in c_bytes..m_e {
-            let lm = unit_lens[m];
-            if lm < 2 || lm >= l || span_purity[m] < SPAN_MIN_PURITY {
-                continue;
-            }
-            for pos in 0..=(l - lm) {
-                let end_pos = pos + lm - 1;
-                if p_end[m][end_pos] < SPAN_MIN_ANCHOR {
-                    continue;
-                }
-                let mut ok = true;
-                for p in pos..end_pos {
-                    if !byte_adj_valid[p] {
-                        ok = false;
-                        break;
-                    }
-                }
-                if ok {
-                    span_valid_hits[m] += 1;
-                }
-            }
-        }
+
         for m in c_bytes..m_e {
             let lm = unit_lens[m];
             if lm < 2 || lm >= l || pos + lm > l {
@@ -245,14 +263,12 @@ pub fn segment_from_anchors(
             if span_purity[m] < SPAN_MIN_PURITY {
                 continue;
             }
-            if span_valid_hits[m] < 2 {
-                continue;
-            }
             let end_pos = pos + lm - 1;
             let anchor = p_end[m][end_pos];
             if anchor < SPAN_MIN_ANCHOR {
                 continue;
             }
+            // Vérifie que toutes les adjacences internes au span sont valides
             let mut ok = true;
             for p in pos..end_pos {
                 if !byte_adj_valid[p] {
@@ -271,14 +287,18 @@ pub fn segment_from_anchors(
                 best_len = lm;
             }
         }
+
         dp[pos] = best_sc;
         choice_node[pos] = best_m;
         choice_len[pos] = best_len;
     }
+
+    // Reconstitution de la séquence d'unités
     let mut u = Vec::new();
     let mut intervals = Vec::new();
     let mut unit_occ_ends = vec![Vec::new(); m_e];
     let mut num_multi_byte_used = 0usize;
+
     let mut pos = 0usize;
     while pos < l {
         let m = choice_node[pos];
@@ -292,12 +312,16 @@ pub fn segment_from_anchors(
         }
         pos += lm;
     }
+
+    // Adjacence entre unités consécutives
     let n_u = u.len();
     let mut adj_valid = Vec::with_capacity(n_u.saturating_sub(1));
     for k in 0..n_u.saturating_sub(1) {
         let end_cur = intervals[k].1;
         adj_valid.push(byte_adj_valid[end_cur]);
     }
+
+    // Bigramme empirique exact au niveau des M_E unités (plancher de surface)
     let mut bi_cnt = vec![vec![0usize; m_e]; m_e];
     let mut row_cnt = vec![0usize; m_e];
     let mut valid_trans = 0usize;
@@ -321,6 +345,7 @@ pub fn segment_from_anchors(
             }
         }
     }
+
     let mut l_bi_units = 0.0;
     if valid_trans > 0 {
         for k in 0..adj_valid.len() {
@@ -330,6 +355,7 @@ pub fn segment_from_anchors(
         }
         l_bi_units /= valid_trans as f64;
     }
+
     let mut p_bi_2step = vec![vec![0.0; m_e]; m_e];
     for i in 0..m_e {
         for j in 0..m_e {
@@ -340,7 +366,9 @@ pub fn segment_from_anchors(
             p_bi_2step[i][j] = s;
         }
     }
+
     let unit_profiles = extract_unit_profiles(byte_rows, byte_adj_valid, p_end, unit_lens, c_bytes);
+
     SpanUnitSeq {
         u,
         adj_valid,
@@ -357,6 +385,9 @@ pub fn segment_from_anchors(
         num_multi_byte_used,
     }
 }
+
+/// Séquence d'incidence douce différentiable B in [0, 1]^{L x C},
+/// exposant directement les primitives d'ancrage minimal A_eq et A_adj en O(L * C).
 pub struct SoftSeq {
     pub rows: Vec<Vec<Var>>,
     pub raw_rows: Vec<Vec<f64>>,
@@ -365,6 +396,8 @@ pub struct SoftSeq {
     pub byte_denom_bits: f64,
     pub c: usize,
 }
+
+/// Version f64 rapide (pour inférence `ask` et baselines détachées)
 #[derive(Clone)]
 pub struct HardSoftSeq {
     pub rows: Vec<Vec<f64>>,
@@ -373,7 +406,7 @@ pub struct HardSoftSeq {
     pub byte_denom_bits: f64,
     pub c: usize,
 }
-#[allow(dead_code)]
+
 pub fn compute_soft_bigram(rows: &[Vec<f64>], adj_valid: &[bool], c: usize) -> (Vec<Vec<f64>>, f64) {
     let mut cnt = vec![vec![0.0; c]; c];
     let mut row_sum = vec![0.0; c];
@@ -411,6 +444,7 @@ pub fn compute_soft_bigram(rows: &[Vec<f64>], adj_valid: &[bool], c: usize) -> (
     }
     (p_bi, total_bits.max(1e-12))
 }
+
 impl SoftSeq {
     pub fn from_seq_data(tape: &mut Tape, seq: &SeqData) -> Self {
         let mut rows = Vec::with_capacity(seq.y.len());
@@ -435,6 +469,8 @@ impl SoftSeq {
             c: seq.c,
         }
     }
+
+    /// Construit B_{Y \oplus E} en coupant strictement l'arête d'adjacence entre Y et E.
     pub fn concat_with_cut(tape: &mut Tape, b_y: Vec<Vec<Var>>, seq_e: &SeqData) -> Self {
         let ly = b_y.len();
         let le = seq_e.y.len();
@@ -459,15 +495,18 @@ impl SoftSeq {
             .iter()
             .map(|r| r.iter().map(|&v| tape.val(v)).collect())
             .collect();
+        let (p_bi, _) = compute_soft_bigram(&raw_rows, &adj_valid, c);
         Self {
             rows,
             raw_rows,
             adj_valid,
-            p_bi: seq_e.p_bi.clone(),
+            p_bi,
             byte_denom_bits: seq_e.byte_denom_bits,
             c,
         }
     }
+
+    /// Opérateur d'égalité A_eq v = B (B^T v) en O(L * C) sans matérialiser L x L.
     pub fn apply_eq(&self, tape: &mut Tape, v: &[Var]) -> Vec<Var> {
         let l = self.rows.len();
         assert_eq!(v.len(), l);
@@ -494,6 +533,8 @@ impl SoftSeq {
         }
         out
     }
+
+    /// Opérateur d'adjacence (A_adj v)_i = v_{i-1} si adj_valid[i-1], sinon 0.
     pub fn apply_adj(&self, tape: &mut Tape, v: &[Var]) -> Vec<Var> {
         let l = self.rows.len();
         assert_eq!(v.len(), l);
@@ -510,6 +551,7 @@ impl SoftSeq {
         out
     }
 }
+
 impl HardSoftSeq {
     pub fn from_seq_data(seq: &SeqData) -> Self {
         let mut rows = Vec::with_capacity(seq.y.len());
@@ -527,6 +569,7 @@ impl HardSoftSeq {
             c: seq.c,
         }
     }
+
     pub fn concat_with_cut(b_y: Vec<Vec<f64>>, seq_e: &SeqData) -> Self {
         let ly = b_y.len();
         let le = seq_e.y.len();
@@ -545,14 +588,16 @@ impl HardSoftSeq {
         if ly > 0 && le > 0 {
             adj_valid[ly - 1] = false;
         }
+        let (p_bi, _) = compute_soft_bigram(&rows, &adj_valid, c);
         Self {
             rows,
             adj_valid,
-            p_bi: seq_e.p_bi.clone(),
+            p_bi,
             byte_denom_bits: seq_e.byte_denom_bits,
             c,
         }
     }
+
     pub fn apply_eq(&self, v: &[f64]) -> Vec<f64> {
         let l = self.rows.len();
         let mut proj = vec![0.0; self.c];
@@ -575,6 +620,7 @@ impl HardSoftSeq {
         }
         out
     }
+
     pub fn apply_adj(&self, v: &[f64]) -> Vec<f64> {
         let l = self.rows.len();
         let mut out = vec![0.0; l];
