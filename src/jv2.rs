@@ -582,7 +582,8 @@ pub fn eval_trajectory_tape(
         let phi_c = parent.constant(phi_means[ki]);
         let lr = parent.scale(r_vars[ki], cfg.lambda_rel);
         let lv = parent.scale(r_ver_vars[ki], cfg.lambda_ver);
-        let term = parent.sub(parent.sub(phi_c, lr), lv);   // ((phi - lr) - lv), même ordre que summarize
+        let pr = parent.sub(phi_c, lr);
+        let term = parent.sub(pr, lv);
         let w = parent.scale(term, omega[ki]);
         j = parent.add(j, w);
         j_weighted += omega[ki] * (phi_means[ki] - cfg.lambda_rel * ck[ki].r_rel - cfg.lambda_ver * ck[ki].r_ver);
