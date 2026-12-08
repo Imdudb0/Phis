@@ -1,15 +1,45 @@
-[1m[33mwarning[0m[1m: unused variable: `i`[0m
-   [1m[94m--> [0msrc/seeker.rs:500:9
+[1m[33mwarning[0m[1m: unused import: `infer_mh`[0m
+ [1m[94m--> [0msrc/train.rs:8:21
+  [1m[94m|[0m
+[1m[94m8[0m [1m[94m|[0m use crate::seeker::{infer_mh, seek, SeekConfig, SeekParams, SeekTrace};
+  [1m[94m|[0m                     [1m[33m^^^^^^^^[0m
+  [1m[94m|[0m
+  [1m[94m= [0m[1mnote[0m: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: unused import: `Calc`[0m
+  [1m[94m--> [0msrc/main.rs:20:12
+   [1m[94m|[0m
+[1m[94m20[0m [1m[94m|[0m use calc::{Calc, F64, OnTape};
+   [1m[94m|[0m            [1m[33m^^^^[0m
+
+[1m[33mwarning[0m[1m: unused import: `Calc`[0m
+ [1m[94m--> [0msrc/train.rs:5:19
+  [1m[94m|[0m
+[1m[94m5[0m [1m[94m|[0m use crate::calc::{Calc, F64, OnTape};
+  [1m[94m|[0m                   [1m[33m^^^^[0m
+
+[1m[33mwarning[0m[1m: unused variable: `ctx`[0m
+   [1m[94m--> [0msrc/iit.rs:209:5
     [1m[94m|[0m
-[1m[94m500[0m [1m[94m|[0m     for i in 0..m_h {
-    [1m[94m|[0m         [1m[33m^[0m [1m[33mhelp: if this is intentional, prefix it with an underscore: `_i`[0m
+[1m[94m209[0m [1m[94m|[0m     ctx: &mut C,
+    [1m[94m|[0m     [1m[33m^^^[0m [1m[33mhelp: if this is intentional, prefix it with an underscore: `_ctx`[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
+[1m[33mwarning[0m[1m: variable does not need to be mutable[0m
+   [1m[94m--> [0msrc/main.rs:399:21
+    [1m[94m|[0m
+[1m[94m399[0m [1m[94m|[0m                 let mut num = |i: &mut usize| -> Option<f64> {
+    [1m[94m|[0m                     [1m[94m----[0m[1m[33m^^^[0m
+    [1m[94m|[0m                     [1m[94m|[0m
+    [1m[94m|[0m                     [1m[94mhelp: remove this `mut`[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
 [1m[33mwarning[0m[1m: field `1` is never read[0m
-  [1m[94m--> [0msrc/autodiff.rs:16:21
+  [1m[94m--> [0msrc/autodiff.rs:13:21
    [1m[94m|[0m
-[1m[94m16[0m [1m[94m|[0m     AddConst(usize, f64),
+[1m[94m13[0m [1m[94m|[0m     AddConst(usize, f64),
    [1m[94m|[0m     [1m[94m--------[0m        [1m[33m^^^[0m
    [1m[94m|[0m     [1m[94m|[0m
    [1m[94m|[0m     [1m[94mfield in this variant[0m
@@ -18,200 +48,349 @@
    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 [1m[96mhelp[0m: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
    [1m[94m|[0m
-[1m[94m16[0m [91m- [0m    AddConst(usize, [91mf64[0m),
-[1m[94m16[0m [92m+ [0m    AddConst(usize, [92m()[0m),
+[1m[94m13[0m [91m- [0m    AddConst(usize, [91mf64[0m),
+[1m[94m13[0m [92m+ [0m    AddConst(usize, [92m()[0m),
    [1m[94m|[0m
 
 [1m[33mwarning[0m[1m: variant `SqrtSafe` is never constructed[0m
-  [1m[94m--> [0msrc/autodiff.rs:24:5
+  [1m[94m--> [0msrc/autodiff.rs:21:5
    [1m[94m|[0m
-[1m[94m 8[0m [1m[94m|[0m enum Op {
+[1m[94m 5[0m [1m[94m|[0m enum Op {
    [1m[94m|[0m      [1m[94m--[0m [1m[94mvariant in this enum[0m
 [1m[94m...[0m
-[1m[94m24[0m [1m[94m|[0m     SqrtSafe(usize),
+[1m[94m21[0m [1m[94m|[0m     SqrtSafe(usize),
    [1m[94m|[0m     [1m[33m^^^^^^^^[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `Op` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m[1m: associated items `new`, `len`, `detach`, and `sqrt_safe` are never used[0m
-   [1m[94m--> [0msrc/autodiff.rs:42:12
+[1m[33mwarning[0m[1m: multiple associated items are never used[0m
+   [1m[94m--> [0msrc/autodiff.rs:39:12
     [1m[94m|[0m
-[1m[94m 41[0m [1m[94m|[0m impl Tape {
+[1m[94m 38[0m [1m[94m|[0m impl Tape {
     [1m[94m|[0m [1m[94m---------[0m [1m[94massociated items in this implementation[0m
-[1m[94m 42[0m [1m[94m|[0m     pub fn new() -> Self {
+[1m[94m 39[0m [1m[94m|[0m     pub fn new() -> Self {
     [1m[94m|[0m            [1m[33m^^^[0m
 [1m[94m...[0m
-[1m[94m 55[0m [1m[94m|[0m     pub fn len(&self) -> usize {
+[1m[94m 52[0m [1m[94m|[0m     pub fn len(&self) -> usize {
     [1m[94m|[0m            [1m[33m^^^[0m
 [1m[94m...[0m
-[1m[94m 82[0m [1m[94m|[0m     pub fn detach(&mut self, v: Var) -> Var {
-    [1m[94m|[0m            [1m[33m^^^^^^[0m
-[1m[94m...[0m
-[1m[94m184[0m [1m[94m|[0m     pub fn sqrt_safe(&mut self, a: Var) -> Var {
+[1m[94m181[0m [1m[94m|[0m     pub fn sqrt_safe(&mut self, a: Var) -> Var {
     [1m[94m|[0m            [1m[33m^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: fields `m_span`, `p_start`, `p_end`, and `unit_lens` are never read[0m
-   [1m[94m--> [0msrc/model.rs:440:9
-    [1m[94m|[0m
-[1m[94m438[0m [1m[94m|[0m pub struct SculptedCauseF64 {
-    [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfields in this struct[0m
-[1m[94m439[0m [1m[94m|[0m     pub c_bytes: usize,
-[1m[94m440[0m [1m[94m|[0m     pub m_span: usize,
-    [1m[94m|[0m         [1m[33m^^^^^^[0m
 [1m[94m...[0m
-[1m[94m443[0m [1m[94m|[0m     pub p_start: Vec<Vec<f64>>,
-    [1m[94m|[0m         [1m[33m^^^^^^^[0m
-[1m[94m444[0m [1m[94m|[0m     pub p_end: Vec<Vec<f64>>,
+[1m[94m206[0m [1m[94m|[0m     pub fn sum(&mut self, xs: &[Var]) -> Var {
+    [1m[94m|[0m            [1m[33m^^^[0m
+[1m[94m...[0m
+[1m[94m217[0m [1m[94m|[0m     pub fn dot(&mut self, a: &[Var], b: &[Var]) -> Var {
+    [1m[94m|[0m            [1m[33m^^^[0m
+[1m[94m...[0m
+[1m[94m230[0m [1m[94m|[0m     pub fn softmax(&mut self, logits: &[Var]) -> Vec<Var> {
+    [1m[94m|[0m            [1m[33m^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m252[0m [1m[94m|[0m     pub fn logsumexp(&mut self, logits: &[Var]) -> Var {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m292[0m [1m[94m|[0m     pub fn entropy2(&mut self, p: Var) -> Var {
+    [1m[94m|[0m            [1m[33m^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m304[0m [1m[94m|[0m     pub fn jsd_bernoulli(&mut self, p: Var, q: Var) -> Var {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: methods `neg` and `dot` are never used[0m
+  [1m[94m--> [0msrc/calc.rs:15:8
+   [1m[94m|[0m
+[1m[94m 3[0m [1m[94m|[0m pub trait Calc {
+   [1m[94m|[0m           [1m[94m----[0m [1m[94mmethods in this trait[0m
+[1m[94m...[0m
+[1m[94m15[0m [1m[94m|[0m     fn neg(&mut self, a: Self::V) -> Self::V;
+   [1m[94m|[0m        [1m[33m^^^[0m
+[1m[94m...[0m
+[1m[94m49[0m [1m[94m|[0m     fn dot(&mut self, a: &[Self::V], b: &[Self::V]) -> Self::V {
+   [1m[94m|[0m        [1m[33m^^^[0m
+
+[1m[33mwarning[0m[1m: constant `MAX_N` is never used[0m
+ [1m[94m--> [0msrc/iit.rs:5:11
+  [1m[94m|[0m
+[1m[94m5[0m [1m[94m|[0m pub const MAX_N: usize = 10;
+  [1m[94m|[0m           [1m[33m^^^^^[0m
+
+[1m[33mwarning[0m[1m: field `dead` is never read[0m
+   [1m[94m--> [0msrc/iit.rs:340:9
+    [1m[94m|[0m
+[1m[94m335[0m [1m[94m|[0m pub struct SysTrace {
+    [1m[94m|[0m            [1m[94m--------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m340[0m [1m[94m|[0m     pub dead: bool,
+    [1m[94m|[0m         [1m[33m^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `SysTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: field `use_c` is never read[0m
+   [1m[94m--> [0msrc/iit.rs:498:9
+    [1m[94m|[0m
+[1m[94m496[0m [1m[94m|[0m pub struct MechTrace {
+    [1m[94m|[0m            [1m[94m---------[0m [1m[94mfield in this struct[0m
+[1m[94m497[0m [1m[94m|[0m     pub dead: bool,
+[1m[94m498[0m [1m[94m|[0m     pub use_c: bool,
     [1m[94m|[0m         [1m[33m^^^^^[0m
-[1m[94m445[0m [1m[94m|[0m     pub unit_lens: Vec<usize>,
-    [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
     [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `SculptedCauseF64` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+    [1m[94m= [0m[1mnote[0m: `MechTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m[1m: field `win_c` is never read[0m
-  [1m[94m--> [0msrc/phi_sharp.rs:86:5
+[1m[33mwarning[0m[1m: method `label` is never used[0m
+  [1m[94m--> [0msrc/jv2.rs:37:12
    [1m[94m|[0m
-[1m[94m83[0m [1m[94m|[0m struct WindowSeq {
-   [1m[94m|[0m        [1m[94m---------[0m [1m[94mfield in this struct[0m
+[1m[94m36[0m [1m[94m|[0m impl Stage {
+   [1m[94m|[0m [1m[94m----------[0m [1m[94mmethod in this implementation[0m
+[1m[94m37[0m [1m[94m|[0m     pub fn label(self) -> &'static str {
+   [1m[94m|[0m            [1m[33m^^^^^[0m
+
+[1m[33mwarning[0m[1m: fields `sup` and `fk` are never read[0m
+  [1m[94m--> [0msrc/jv2.rs:45:9
+   [1m[94m|[0m
+[1m[94m44[0m [1m[94m|[0m pub struct Prepared<V> {
+   [1m[94m|[0m            [1m[94m--------[0m [1m[94mfields in this struct[0m
+[1m[94m45[0m [1m[94m|[0m     pub sup: Support,
+   [1m[94m|[0m         [1m[33m^^^[0m
 [1m[94m...[0m
-[1m[94m86[0m [1m[94m|[0m     win_c: usize,
-   [1m[94m|[0m     [1m[33m^^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `WindowSeq` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+[1m[94m51[0m [1m[94m|[0m     pub fk: Vec<V>,
+   [1m[94m|[0m         [1m[33m^^[0m
 
-[1m[33mwarning[0m[1m: field `window_scores` is never read[0m
-    [1m[94m--> [0msrc/phi_sharp.rs:2074:9
-     [1m[94m|[0m
-[1m[94m2070[0m [1m[94m|[0m pub struct PhiSharpReport {
-     [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
+[1m[33mwarning[0m[1m: fields `worst`, `killed`, `cut_a_mask`, `cut_type`, and `per_t` are never read[0m
+   [1m[94m--> [0msrc/jv2.rs:223:9
+    [1m[94m|[0m
+[1m[94m217[0m [1m[94m|[0m pub struct WindowReport {
+    [1m[94m|[0m            [1m[94m------------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m2074[0m [1m[94m|[0m     pub window_scores: Vec<f64>,
-     [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^[0m
-     [1m[94m|[0m
-     [1m[94m= [0m[1mnote[0m: `PhiSharpReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
-
-[1m[33mwarning[0m[1m: field `emitted_classes` is never read[0m
-  [1m[94m--> [0msrc/projection.rs:69:9
-   [1m[94m|[0m
-[1m[94m67[0m [1m[94m|[0m pub struct UnfoldVarResult {
-   [1m[94m|[0m            [1m[94m---------------[0m [1m[94mfield in this struct[0m
-[1m[94m68[0m [1m[94m|[0m     pub b_y: Vec<Vec<Var>>,         
-[1m[94m69[0m [1m[94m|[0m     pub emitted_classes: Vec<usize>,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: field `emitted_classes` is never read[0m
-  [1m[94m--> [0msrc/projection.rs:74:9
-   [1m[94m|[0m
-[1m[94m72[0m [1m[94m|[0m pub struct UnfoldF64Result {
-   [1m[94m|[0m            [1m[94m---------------[0m [1m[94mfield in this struct[0m
-[1m[94m73[0m [1m[94m|[0m     pub b_y: Vec<Vec<f64>>,
-[1m[94m74[0m [1m[94m|[0m     pub emitted_classes: Vec<usize>,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: fields `c_e_given_y`, `c_e_alone`, `c_e_given_e`, `base_ref`, and `re_read_report` are never read[0m
-  [1m[94m--> [0msrc/projection.rs:80:9
-   [1m[94m|[0m
-[1m[94m78[0m [1m[94m|[0m pub struct ProjectionReport {
-   [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfields in this struct[0m
-[1m[94m79[0m [1m[94m|[0m     pub p_proj: f64,
-[1m[94m80[0m [1m[94m|[0m     pub c_e_given_y: f64,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m81[0m [1m[94m|[0m     pub c_e_alone: f64,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
-[1m[94m82[0m [1m[94m|[0m     pub c_e_given_e: f64,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m83[0m [1m[94m|[0m     pub base_ref: f64,
-   [1m[94m|[0m         [1m[33m^^^^^^^^[0m
+[1m[94m223[0m [1m[94m|[0m     pub worst: Transform,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
 [1m[94m...[0m
-[1m[94m86[0m [1m[94m|[0m     pub re_read_report: PhiSharpReport,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
+[1m[94m229[0m [1m[94m|[0m     pub killed: Stage,
+    [1m[94m|[0m         [1m[33m^^^^^^[0m
+[1m[94m230[0m [1m[94m|[0m     pub cut_a_mask: usize,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
+[1m[94m231[0m [1m[94m|[0m     pub cut_type: usize,
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
+[1m[94m232[0m [1m[94m|[0m     pub per_t: Vec<(Transform, f64)>,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `WindowReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: fields `r_adj`, `r_eq`, `n_underflow`, `ver_mean`, `phis_mean`, and `phi22_mean` are never read[0m
+   [1m[94m--> [0msrc/jv2.rs:238:9
+    [1m[94m|[0m
+[1m[94m235[0m [1m[94m|[0m pub struct Jv2Report {
+    [1m[94m|[0m            [1m[94m---------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m238[0m [1m[94m|[0m     pub r_adj: f64,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+[1m[94m239[0m [1m[94m|[0m     pub r_eq: f64,
+    [1m[94m|[0m         [1m[33m^^^^[0m
+[1m[94m...[0m
+[1m[94m243[0m [1m[94m|[0m     pub n_underflow: usize,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m246[0m [1m[94m|[0m     pub ver_mean: f64,
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
+[1m[94m247[0m [1m[94m|[0m     pub ge_mean: f64,
+[1m[94m248[0m [1m[94m|[0m     pub phis_mean: f64,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
+[1m[94m249[0m [1m[94m|[0m     pub phi22_mean: f64,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `Jv2Report` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: fields `times`, `weights`, `phi_records`, `res_records`, `frontier_bonus`, and `j_total` are never read[0m
+   [1m[94m--> [0msrc/jv2.rs:462:9
+    [1m[94m|[0m
+[1m[94m461[0m [1m[94m|[0m pub struct TrajReport {
+    [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
+[1m[94m462[0m [1m[94m|[0m     pub times: Vec<usize>,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+[1m[94m463[0m [1m[94m|[0m     pub weights: Vec<f64>,
+    [1m[94m|[0m         [1m[33m^^^^^^^[0m
+[1m[94m464[0m [1m[94m|[0m     pub ck: Vec<Jv2Report>,
+[1m[94m465[0m [1m[94m|[0m     pub phi_records: Vec<f64>,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+[1m[94m466[0m [1m[94m|[0m     pub res_records: Vec<f64>,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+[1m[94m467[0m [1m[94m|[0m     pub frontier_flags: Vec<bool>,
+[1m[94m468[0m [1m[94m|[0m     pub frontier_bonus: f64,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
+[1m[94m469[0m [1m[94m|[0m     pub j_weighted: f64,
+[1m[94m470[0m [1m[94m|[0m     pub j_total: f64,
+    [1m[94m|[0m         [1m[33m^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `TrajReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: field `classes` is never read[0m
+  [1m[94m--> [0msrc/projection.rs:72:9
    [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `ProjectionReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+[1m[94m70[0m [1m[94m|[0m pub struct Unfold<V> {
+   [1m[94m|[0m            [1m[94m------[0m [1m[94mfield in this struct[0m
+[1m[94m71[0m [1m[94m|[0m     pub rows: Vec<Vec<V>>,   
+[1m[94m72[0m [1m[94m|[0m     pub classes: Vec<usize>,
+   [1m[94m|[0m         [1m[33m^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: fields `c_e_given_y`, `c_e_alone`, `c_e_given_e`, `base`, `n_weak`, and `ck_y` are never read[0m
+   [1m[94m--> [0msrc/projection.rs:254:9
+    [1m[94m|[0m
+[1m[94m252[0m [1m[94m|[0m pub struct ProjReport {
+    [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
+[1m[94m253[0m [1m[94m|[0m     pub p_cat: f64,
+[1m[94m254[0m [1m[94m|[0m     pub c_e_given_y: f64,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+[1m[94m255[0m [1m[94m|[0m     pub c_e_alone: f64,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
+[1m[94m256[0m [1m[94m|[0m     pub c_e_given_e: f64,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+[1m[94m257[0m [1m[94m|[0m     pub base: f64,
+    [1m[94m|[0m         [1m[33m^^^^[0m
+[1m[94m...[0m
+[1m[94m260[0m [1m[94m|[0m     pub n_weak: usize,
+    [1m[94m|[0m         [1m[33m^^^^^^[0m
+[1m[94m261[0m [1m[94m|[0m     pub ck_y: Jv2Report,
+    [1m[94m|[0m         [1m[33m^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `ProjReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: fields `true_latent_bits`, `has_non_injective_fork`, and `has_surface_noise` are never read[0m
- [1m[94m--> [0msrc/ptgrs.rs:6:9
-  [1m[94m|[0m
-[1m[94m4[0m [1m[94m|[0m pub struct HiddenCauseMeta {
-  [1m[94m|[0m            [1m[94m---------------[0m [1m[94mfields in this struct[0m
-[1m[94m5[0m [1m[94m|[0m     pub family: &'static str,
-[1m[94m6[0m [1m[94m|[0m     pub true_latent_bits: usize,
-  [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^[0m
-[1m[94m7[0m [1m[94m|[0m     pub target_mh: usize,
-[1m[94m8[0m [1m[94m|[0m     pub has_non_injective_fork: bool,
-  [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^^^^[0m
-[1m[94m9[0m [1m[94m|[0m     pub has_surface_noise: bool,
-  [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^[0m
-  [1m[94m|[0m
-  [1m[94m= [0m[1mnote[0m: `HiddenCauseMeta` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+  [1m[94m--> [0msrc/ptgrs.rs:10:9
+   [1m[94m|[0m
+[1m[94m 8[0m [1m[94m|[0m pub struct HiddenCauseMeta {
+   [1m[94m|[0m            [1m[94m---------------[0m [1m[94mfields in this struct[0m
+[1m[94m 9[0m [1m[94m|[0m     pub family: &'static str,
+[1m[94m10[0m [1m[94m|[0m     pub true_latent_bits: usize,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^[0m
+[1m[94m11[0m [1m[94m|[0m     pub has_non_injective_fork: bool,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^^^^[0m
+[1m[94m12[0m [1m[94m|[0m     pub has_surface_noise: bool,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `HiddenCauseMeta` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: variant `ShareArg` is never constructed[0m
-  [1m[94m--> [0msrc/ptgrs.rs:31:5
+  [1m[94m--> [0msrc/ptgrs.rs:28:63
    [1m[94m|[0m
-[1m[94m28[0m [1m[94m|[0m enum RhsStep {
-   [1m[94m|[0m      [1m[94m-------[0m [1m[94mvariant in this enum[0m
-[1m[94m...[0m
-[1m[94m31[0m [1m[94m|[0m     ShareArg(usize),               
-   [1m[94m|[0m     [1m[33m^^^^^^^^[0m
+[1m[94m28[0m [1m[94m|[0m enum RhsStep { NewTerm(usize), NewNonTerm(usize, Vec<usize>), ShareArg(usize) }
+   [1m[94m|[0m      [1m[94m-------[0m [1m[94mvariant in this enum[0m                             [1m[33m^^^^^^^^[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `RhsStep` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m[1m: fields `l0` and `p_bi_2step` are never read[0m
-  [1m[94m--> [0msrc/seq.rs:10:9
-   [1m[94m|[0m
-[1m[94m 6[0m [1m[94m|[0m pub struct SeqData {
-   [1m[94m|[0m            [1m[94m-------[0m [1m[94mfields in this struct[0m
-[1m[94m...[0m
-[1m[94m10[0m [1m[94m|[0m     pub l0: f64,
-   [1m[94m|[0m         [1m[33m^^[0m
-[1m[94m...[0m
-[1m[94m14[0m [1m[94m|[0m     pub p_bi_2step: Vec<Vec<f64>>,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `SeqData` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
-
-[1m[33mwarning[0m[1m: fields `m_e`, `c_bytes`, `p_bi_2step`, and `l_bi_units` are never read[0m
-   [1m[94m--> [0msrc/seq.rs:104:9
+[1m[33mwarning[0m[1m: method `to_detached` is never used[0m
+   [1m[94m--> [0msrc/seeker.rs:145:12
     [1m[94m|[0m
-[1m[94m100[0m [1m[94m|[0m pub struct SpanUnitSeq {
-    [1m[94m|[0m            [1m[94m-----------[0m [1m[94mfields in this struct[0m
+[1m[94m 94[0m [1m[94m|[0m impl SeekParams<f64> {
+    [1m[94m|[0m [1m[94m--------------------[0m [1m[94mmethod in this implementation[0m
 [1m[94m...[0m
-[1m[94m104[0m [1m[94m|[0m     pub m_e: usize,                        
+[1m[94m145[0m [1m[94m|[0m     pub fn to_detached(&self, tape: &mut Tape) -> SeekParams<Var> {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: fields `t`, `r_adj`, `r_eq`, `fork_max`, and `u_mean` are never read[0m
+   [1m[94m--> [0msrc/seeker.rs:324:9
+    [1m[94m|[0m
+[1m[94m323[0m [1m[94m|[0m pub struct StepDiag {
+    [1m[94m|[0m            [1m[94m--------[0m [1m[94mfields in this struct[0m
+[1m[94m324[0m [1m[94m|[0m     pub t: usize, pub nnz: usize, pub obs_on: usize,
+    [1m[94m|[0m         [1m[33m^[0m
+[1m[94m325[0m [1m[94m|[0m     pub r_rel: f64, pub r_adj: f64, pub r_eq: f64,
+    [1m[94m|[0m                         [1m[33m^^^^^[0m           [1m[33m^^^^[0m
+[1m[94m326[0m [1m[94m|[0m     pub fork_max: f64, pub u_mean: f64, pub spans_pure: usize,
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m           [1m[33m^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `StepDiag` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: fields `m_e` and `m_h` are never read[0m
+   [1m[94m--> [0msrc/seeker.rs:333:9
+    [1m[94m|[0m
+[1m[94m328[0m [1m[94m|[0m pub struct SeekTrace<V> {
+    [1m[94m|[0m            [1m[94m---------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m333[0m [1m[94m|[0m     pub m_e: usize,
     [1m[94m|[0m         [1m[33m^^^[0m
-[1m[94m105[0m [1m[94m|[0m     pub c_bytes: usize,                    
-    [1m[94m|[0m         [1m[33m^^^^^^^[0m
-[1m[94m106[0m [1m[94m|[0m     pub p_bi: Vec<Vec<f64>>,               
-[1m[94m107[0m [1m[94m|[0m     pub p_bi_2step: Vec<Vec<f64>>,         
-    [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
-[1m[94m108[0m [1m[94m|[0m     pub l_bi_units: f64,                   
-    [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
-    [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `SpanUnitSeq` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+[1m[94m334[0m [1m[94m|[0m     pub m_h: usize,
+    [1m[94m|[0m         [1m[33m^^^[0m
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 14 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[33mwarning[0m[1m: field `len` is never read[0m
+   [1m[94m--> [0msrc/veracity.rs:194:9
+    [1m[94m|[0m
+[1m[94m187[0m [1m[94m|[0m pub struct Envelopes<V> {
+    [1m[94m|[0m            [1m[94m---------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m194[0m [1m[94m|[0m     pub len: Vec<V>,
+    [1m[94m|[0m         [1m[33m^^^[0m
+
+[1m[33mwarning[0m[1m: fields `v_adj` and `v_eq` are never read[0m
+   [1m[94m--> [0msrc/veracity.rs:340:9
+    [1m[94m|[0m
+[1m[94m339[0m [1m[94m|[0m pub struct Truth<V> {
+    [1m[94m|[0m            [1m[94m-----[0m [1m[94mfields in this struct[0m
+[1m[94m340[0m [1m[94m|[0m     pub v_adj: Vec<Vec<V>>,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+[1m[94m341[0m [1m[94m|[0m     pub v_eq: Vec<Vec<V>>,
+    [1m[94m|[0m         [1m[33m^^^^[0m
+
+[1m[33mwarning[0m[1m: field `rel_ok` is never read[0m
+   [1m[94m--> [0msrc/veracity.rs:462:9
+    [1m[94m|[0m
+[1m[94m458[0m [1m[94m|[0m pub struct Obs<V> {
+    [1m[94m|[0m            [1m[94m---[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m462[0m [1m[94m|[0m     pub rel_ok: Vec<V>,
+    [1m[94m|[0m         [1m[33m^^^^^^[0m
+
+[1m[33mwarning[0m[1m: fields `sys` and `s_obs_bits` are never read[0m
+   [1m[94m--> [0msrc/windows.rs:302:9
+    [1m[94m|[0m
+[1m[94m301[0m [1m[94m|[0m pub struct WinTpm<V> {
+    [1m[94m|[0m            [1m[94m------[0m [1m[94mfields in this struct[0m
+[1m[94m302[0m [1m[94m|[0m     pub sys: BinSys<V>,
+    [1m[94m|[0m         [1m[33m^^^[0m
+[1m[94m303[0m [1m[94m|[0m     pub p1: P1<V>,
+[1m[94m304[0m [1m[94m|[0m     pub s_obs_bits: usize,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: unused `Result` that must be used[0m
+   [1m[94m--> [0msrc/main.rs:380:5
+    [1m[94m|[0m
+[1m[94m380[0m [1m[94m|[0m     test_cut_exactness();
+    [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: this `Result` may be an `Err` variant, which should be handled
+    [1m[94m= [0m[1mnote[0m: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
+[1m[96mhelp[0m: use `let _ = ...` to ignore the resulting value
+    [1m[94m|[0m
+[1m[94m380[0m [1m[94m| [0m    [92mlet _ = [0mtest_cut_exactness();
+    [1m[94m|[0m     [92m+++++++[0m
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 29 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 3 suggestions)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp test`
-=========================================================================================
-PHISHARP SELF-TESTS (EXACTITUDE DANSKIN, GRADIENTS FINIS, INVARIANCE ALPHABET, M_H=6)
-=========================================================================================
-  [Test 1] Eval_Bridge      (Mh=2, W=1) : f64=-0.91360232, tape=-0.91360232, |diff|=2.22e-16, |diff_weak|=2.22e-16
-  [Test 1] Eval_TwoMod_Win  (Mh=6, W=3) : f64=-0.51718264, tape=-0.51718264, |diff|=0.00e0, |diff_weak|=0.00e0
-  [PASS] Test 1 : Alignement exact f64/Tape et fenêtrage causal M_H=6 validés.
-  [Test 2a] w_span_gate[2]   : analytique=-2.537433e-5, fd=-2.537437e-5, err_rel=1.61e-6
-  [Test 2a] b_span_gate[2]   : analytique=-1.549855e-3, fd=-1.549855e-3, err_rel=1.65e-7
-  [Test 2a] w_fwd[0]         : analytique=+9.632558e-3, fd=+9.632558e-3, err_rel=1.08e-9
-  [Test 2a] w_bwd[0]         : analytique=+3.473019e-2, fd=+3.473019e-2, err_rel=1.20e-9
-  [Test 2a] psi_w1[0]        : analytique=-1.454724e-1, fd=-1.454724e-1, err_rel=2.07e-9
-  [Test 2a] phi_w1[0]        : analytique=-5.450017e-3, fd=-5.450017e-3, err_rel=7.23e-9
-  [Test 2a] eta_k_raw        : analytique=+3.898244e-1, fd=+3.898244e-1, err_rel=4.80e-10
-  [Test 2a] gamma_u_raw      : analytique=-7.055776e-3, fd=-7.055776e-3, err_rel=3.50e-8
-  [Test 2b] Chaîne complète J=-1.0829 (phi#=-0.9236, P_proj=-0.3186, |Y|=18) | |g_seek|=2.061e0, |g_span|=5.371e-3, |g_out|=4.736e-3
-  [PASS] Test 2 : Gradients analytiques exacts (max_err_rel=1.61e-6) et chaîne complète active.
-  [Test 3] Permutation d'alphabet : |diff phi#|=0.00e0, |Y1|=24, |Y2|=24, perm(Y1)==Y2 : true
-  [PASS] Test 3 : Invariance absolue par permutation d'alphabet validée.
-  [PASS] Test 4 : Sérialisation binaire sharp.phis (1105 paramètres) exacte bit-à-bit.
-  [Test 5] Eval_Bridge      (Mh=2) : G f64=-0.33678662, tape=-0.33678662, |diff|=1.67e-16
-  [Test 5] Eval_TwoMod_Win  (Mh=6) : G f64=-0.22111485, tape=-0.22111485, |diff|=2.78e-17
-  [PASS] Test 5 : générativité différentiable alignée sur g_abd (max |diff|=1.67e-16).
-=========================================================================================
-TOUS LES SELF-TESTS PASSENT (5/5)
-=========================================================================================
+==========================================================================
+PHISHARP v3 — TESTS PERMANENTS
+==========================================================================
+  [T1] f64=-5.51081120158325444e-1  tape=-5.51081120158325444e-1  égalité stricte : true
+  [PASS] T1 : f64 == tape bit à bit (phi=-0.551081, P_cat=0.000000).
+  [PASS] T2 : 67 transformations mortes, valeur et gradient EXACTEMENT nuls (0 sous-versements f64 non court-circuités).
+  [T3] b_span_gate[2]  an=+1.301843e-3 fd=+1.301843e-3 err=4.71e-9
+  [T3] w_to[0]         an=+4.183651e-6 fd=+4.183653e-6 err=5.19e-7
+  [T3] w_bwd[0]        an=-4.770069e-7 fd=-4.770073e-7 err=3.81e-7
+  [T3] psi_w1[0]       an=+8.415890e-6 fd=+8.415879e-6 err=1.30e-6
+  [T3] eta_k_raw       an=+9.905703e-5 fd=+9.905698e-5 err=4.57e-7
+  [T3] gamma_u_raw     an=-1.170073e-6 fd=-1.170064e-6 err=7.30e-6
+  [T3] out_w_z[0]      an=+0.000000e0 fd=+0.000000e0 err=0.00e0
+  [T3] out_tau_e       an=+0.000000e0 fd=+0.000000e0 err=0.00e0
+  [PASS] T3 : chaîne complète seeker->jv2->projection, err_max=7.30e-6.
+  [T4] pavage  phi_bar=0.000e0 R_rel=1.000000 dead=7/7
+  [T4] ff      phi_bar=0.000e0 R_rel=0.654893 dead=7/7
+  [T4] self    phi_bar=0.000e0 R_rel=1.000000 dead=7/7
+  [PASS] T4 : pavage / feedforward / self-loops => phi_bar = 0 exactement.
+  [T9] réciproque E<->H : max Φ²²=6.947e-1  max phi_s=4.738e-2  mécanismes vivants=28
+  [PASS] T9 : non-vacuité (Φ²² et phi_s strictement positifs).
+  [T5] |Δphi|=0.00e0  perm(Y1)==Y2 : true
+  [PASS] T5 : équivariance exacte.
+  [T7] transposition : |Δphi_bar|=0.000e0  |ΔR_rel|=7.186e-2
+  [PASS] T7 : l'ancrage est figé ET entre dans J.
+  [PASS] T6 : 1289 paramètres, bit à bit.
+  [PASS] T8 : 1848 coupures×états, |Δp|=0.00e0 |ΔZ|=3.55e-15 (référence par énumération).
+==========================================================================
+TOUS LES TESTS PASSENT (6/6)
+==========================================================================
