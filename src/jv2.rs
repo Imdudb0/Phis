@@ -8,7 +8,7 @@ use crate::veracity::{
     Cause, Eff, Envelopes, Obs, RelResidual, Support, Truth,
 };
 use crate::windows::{
-    apply_transform, background, build_window_tpm, g_e_plus, redundant_e, sample_windows,
+    apply_transform, background, build_window_tpm, g_e_seq, redundant_e, sample_windows,
     Background, SamplerCfg, Transform, WinKind, Window,
 };
 #[derive(Clone, Debug)]
@@ -81,10 +81,12 @@ pub struct LocalSlice<V> {
     pub a_local: Vec<V>,
     pub tau: Vec<Vec<V>>,
     pub s_obs_bits: usize,
+    pub steps: Vec<(usize, usize)>,   // NOUVEAU — discret, hors flatten_slice
 }
 pub fn local_slice<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
+    eff: &Eff<C::V>,
     win: &Window,
     p: &Prepared<C::V>,
 ) -> LocalSlice<C::V> {
@@ -109,11 +111,22 @@ pub fn local_slice<C: Calc>(
         bl[a] = acc;
         bl_dep[a] = acc_d;
     }
-    let mut s_obs_bits = 0usize;
-    for &a in &win.e_local {
-        if p.obs.s_obs[win.nodes[a]] { s_obs_bits |= 1 << a; }
+    let l_eff = win.e_local.iter()
+        .map(|&a| cause.p_end[win.nodes[a]].len())
+        .min().unwrap_or(0).min(eff.l);
+    let mut steps: Vec<(usize, usize)> = Vec::new();
+    for i in 0..l_eff.saturating_sub(1) {
+        if !eff.adj[i] { continue; }
+        let mut sc = 0usize;
+        let mut sn = 0usize;
+        for &a in &win.e_local {
+            let row = &cause.p_end[win.nodes[a]];
+            if ctx.val(row[i])     > 0.5 { sc |= 1 << a; }
+            if ctx.val(row[i + 1]) > 0.5 { sn |= 1 << a; }
+        }
+        if sc != 0 { steps.push((sc, sn)); }
     }
-    LocalSlice { kl, bl, bl_dep, a_local, tau, s_obs_bits }
+    LocalSlice { kl, bl, bl_dep, a_local, tau, s_obs_bits, steps }
 }
 pub fn transforms_for<C: Calc>(ctx: &mut C, win: &Window, env: &Envelopes<C::V>) -> Vec<Transform> {
     vec![
@@ -130,6 +143,7 @@ pub struct TransformTrace {
     pub value: f64,
     pub ver: f64,
     pub ge: f64,
+    pub ge_h: Vec<usize>,     // NOUVEAU — h* par pas, gelé pour le rejeu
     pub phis: Option<f64>,
     pub phi22: Option<f64>,
     pub live_mech: usize,
@@ -166,14 +180,16 @@ pub fn search_window(
         let (k2, b2) = apply_transform(&mut ctx, win, &sl.kl, &sl.bl, &sl.bl_dep, &sl.a_local, t);
         let ver = veracity_factor(&mut ctx, &sl.tau, &k2);
         let mut tt = TransformTrace {
-            t, value: 0.0, ver, ge: 0.0, phis: None, phi22: None,
+            t, value: 0.0, ver, ge: 0.0, ge_h: Vec::new(), phis: None, phi22: None,
             live_mech: 0, killed: Stage::Ver, dead_factor: false,
             h_star: 0, s_star: 0, sys: None, mech: None,
         };
         let wt = build_window_tpm(&mut ctx, win, sl.s_obs_bits, &k2, &b2, cfg.tau_temp, None);
         tt.h_star = wt.h_star;
         tt.s_star = wt.s_star;
-        tt.ge = g_e_plus(&mut ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
+        let (ge, ge_h) = g_e_seq(&mut ctx, &wt.p1, win, &sl.steps, None);
+        tt.ge = ge;
+        tt.ge_h = ge_h;
         // G_E signé ne tue plus structurellement : phi_s est toujours nécessaire.
         let (ps, st) = phi_s(&mut ctx, &wt.p1, wt.s_star, None);
         tt.phis = Some(ps);
@@ -213,7 +229,7 @@ pub fn replay_window<C: Calc>(
     let (k2, b2) = apply_transform(ctx, win, &sl.kl, &sl.bl, &sl.bl_dep, &sl.a_local, tr.t);
     let ver = veracity_factor(ctx, &sl.tau, &k2);
     let wt = build_window_tpm(ctx, win, sl.s_obs_bits, &k2, &b2, cfg.tau_temp, Some(tr.h_star));
-    let ge = g_e_plus(ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
+    let (ge, _) = g_e_seq(ctx, &wt.p1, win, &sl.steps, Some(&tr.ge_h));
     let (ps, _) = phi_s(ctx, &wt.p1, wt.s_star, tr.sys.as_ref());
     let (p22, _) = phi22(ctx, &wt.p1, wt.s_star, tr.mech.as_deref());
     combine(ctx, ver, ge, ps, p22)
@@ -360,7 +376,7 @@ pub fn eval_cause_f64(
     if let Some(w) = shared { prep.windows = w.to_vec(); }
     let mut reps = Vec::with_capacity(prep.windows.len());
     for win in &prep.windows {
-        let sl = local_slice(&mut ctx, cause, win, &prep);
+        let sl = local_slice(&mut ctx, cause, eff, win, &prep);
         let ts = transforms_for(&mut ctx, win, &prep.env);
         let wt = search_window(win, &sl, &ts, cfg);
         reps.push(window_report(win, &sl, &wt));
@@ -403,10 +419,9 @@ fn slice_values(tape: &Tape, s: &LocalSlice<Var>) -> LocalSlice<f64> {
         x.iter().map(|r| r.iter().map(|&v| tape.val(v)).collect()).collect()
     };
     let v = |x: &[Var]| -> Vec<f64> { x.iter().map(|&t| tape.val(t)).collect() };
-    LocalSlice {
-        kl: m(&s.kl), bl: v(&s.bl), bl_dep: v(&s.bl_dep),
-        a_local: v(&s.a_local), tau: m(&s.tau), s_obs_bits: s.s_obs_bits,
-    }
+    LocalSlice { kl: m(&s.kl), bl: v(&s.bl), bl_dep: v(&s.bl_dep),
+             a_local: v(&s.a_local), tau: m(&s.tau),
+             s_obs_bits: s.s_obs_bits, steps: s.steps.clone() }
 }
 #[inline]
 fn n_leaves(n: usize) -> usize { 2 * n * n + 3 * n }
@@ -429,7 +444,7 @@ fn child_slice(tape: &mut Tape, vals: &[f64], n: usize) -> (LocalSlice<Var>, Vec
     let bl_dep: Vec<Var> = (&mut it).take(n).collect();
     let a_local: Vec<Var> = (&mut it).take(n).collect();
     let tau: Vec<Vec<Var>> = (0..n).map(|_| (&mut it).take(n).collect()).collect();
-    (LocalSlice { kl, bl, bl_dep, a_local, tau, s_obs_bits: 0 }, leaves)
+    (LocalSlice { kl, bl, bl_dep, a_local, tau, s_obs_bits: 0, steps: Vec::new() }, leaves)
 }
 fn window_checkpointed(
     parent: &Tape,
@@ -450,6 +465,7 @@ fn window_checkpointed(
     let mut child = Tape::with_capacity(1 << 20);
     let (mut csl, c_leaves) = child_slice(&mut child, &vals, n);
     csl.s_obs_bits = sl.s_obs_bits;
+    csl.steps = sl.steps.clone();
     let root = {
         let mut ctx = OnTape::new(&mut child);
         replay_window(&mut ctx, win, &csl, tt, cfg)
@@ -518,7 +534,7 @@ pub fn eval_trajectory_tape(
         for win in &wins {
             let sl = {
                 let mut ctx = OnTape::new(parent);
-                local_slice(&mut ctx, cause, win, &prep)
+                local_slice(&mut ctx, cause, eff, win, &prep)
             };
             let sv = slice_values(parent, &sl);
             let ts = {
@@ -638,7 +654,7 @@ pub fn test_shortcircuit_exact(
         let prep = prepare(&mut c, cand, eff, cfg, &mut rng);
         for win in &prep.windows {
             let n = win.n();
-            let sl = local_slice(&mut c, cand, win, &prep);
+            let sl = local_slice(&mut c, cand, eff, win, &prep);
             let ts = transforms_for(&mut c, win, &prep.env);
             let wt = search_window(win, &sl, &ts, &full);
             for tt in &wt.per_t {
@@ -648,6 +664,7 @@ pub fn test_shortcircuit_exact(
                 let mut tape = Tape::with_capacity(1 << 20);
                 let (mut csl, leaves) = child_slice(&mut tape, &vals, n);
                 csl.s_obs_bits = sl.s_obs_bits;
+                csl.steps = sl.steps.clone();
                 let root = {
                     let mut ctx = OnTape::new(&mut tape);
                     replay_window(&mut ctx, win, &csl, tt, &full)
@@ -682,10 +699,9 @@ fn slice_read<C: Calc>(ctx: &C, s: &LocalSlice<C::V>) -> LocalSlice<f64> {
         x.iter().map(|r| r.iter().map(|&v| ctx.val(v)).collect()).collect()
     };
     let v = |x: &[C::V]| -> Vec<f64> { x.iter().map(|&t| ctx.val(t)).collect() };
-    LocalSlice {
-        kl: m(&s.kl), bl: v(&s.bl), bl_dep: v(&s.bl_dep),
-        a_local: v(&s.a_local), tau: m(&s.tau), s_obs_bits: s.s_obs_bits,
-    }
+    LocalSlice { kl: m(&s.kl), bl: v(&s.bl), bl_dep: v(&s.bl_dep),
+             a_local: v(&s.a_local), tau: m(&s.tau),
+             s_obs_bits: s.s_obs_bits, steps: s.steps.clone() }
 }
 pub fn eval_on_windows<C: Calc>(
     ctx: &mut C,
@@ -701,7 +717,7 @@ pub fn eval_on_windows<C: Calc>(
     let mut reps = Vec::with_capacity(prep.windows.len());
     let mut acc = ctx.cst(0.0);
     for win in &prep.windows {
-        let sl = local_slice(ctx, cause, win, &prep);
+        let sl = local_slice(ctx, cause, eff, win, &prep);
         let sv = slice_read(ctx, &sl);
         let ts = transforms_for(ctx, win, &prep.env);
         let wt = search_window(win, &sv, &ts, cfg);
@@ -726,7 +742,7 @@ pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, see
     println!("  [D1] fenêtres={}  R_rel={:.4}  (5 transformations évaluées partout)",
              prep.windows.len(), prep.rel.r_rel);
     for win in &prep.windows {
-        let sl = local_slice(&mut c, cause, win, &prep);
+        let sl = local_slice(&mut c, cause, eff, win, &prep);
         let n = win.n();
         let n_on = win.e_local.iter().filter(|&&a| (sl.s_obs_bits >> a) & 1 == 1).count();
         let mut dom = 0.0;
@@ -739,7 +755,7 @@ pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, see
             let bg = sl.bl[a].abs();
             dom += bg / (bg + internal + 1e-12);
         }
-        
+
         let n_src = (0..n).filter(|&a| {
             !(0..n).any(|b| b != a && sl.kl[a][b] != 0.0)
         }).count();
@@ -748,7 +764,7 @@ pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, see
         }).count();
         println!("       obs_on={}/{}  dom_fond={:.2}  sources={} puits={}",
                  n_on, win.n_e(), dom / n as f64, n_src, n_sink);
-        
+
         let mut dom = 0.0;
         let mut bmax = 0.0f64;
         for a in 0..n {
@@ -768,10 +784,16 @@ pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, see
             let p = wt.p1.p[wt.s_star][a];
             p > 0.99 || p < 0.01
         }).count();
-        println!("       fond: dom={:.2} |b~|max={:.2} saturés={}/{}",
-                 dom / n as f64, bmax, n_sat, n);
+        println!("       fond: dom={:.2} |b~|max={:.2} saturés={}/{} pas={}",
+         dom / n as f64, bmax, n_sat, n, sl.steps.len());
+let det = crate::windows::g_e_steps_f64(&wt.p1, win, &sl.steps);
+let pv: Vec<String> = det.iter().take(4)
+    .map(|&(sc, sn, h, g)| format!("{:b}->{:b}/h{:b}:{:.3}", sc, sn, h, g))
+    .collect();
+println!("       G_seq Id : pas={} [{}]", det.len(), pv.join(" "));
         let ts = transforms_for(&mut c, win, &prep.env);
         let wt = search_window(win, &sl, &ts, &full);
+        
         for tt in &wt.per_t {
             let (pc, pe, na, nb) = tt.sys.as_ref()
                 .map(|s| (s.phi_c, s.phi_e, s.na, s.nb))
