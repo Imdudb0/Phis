@@ -258,7 +258,7 @@ fn tests() -> Result<(), String> {
         }
         println!("  [PASS] T4 : pavage / feedforward / self-loops => phi_bar = 0 exactement.");
     }
-    
+
     {
     // T9 : une cause intégrée doit donner Φ²² > 0 et φ_s > 0.
     // Sans ce test, un facteur identiquement nul passe T4 par vacuité.
@@ -290,6 +290,15 @@ fn tests() -> Result<(), String> {
     }
     println!("  [PASS] T9 : non-vacuité (Φ²² et phi_s strictement positifs).");
 }
+
+    {
+        let mut c = F64;
+        let eff = Eff::hard(&mut c, bytes);
+        let pf = SeekParams::lift(&mut c, &params);
+        let mut r = Rng64::new(sd);
+        let tr = seek(&mut c, &pf, &eff, &mut r);
+        jv2::diagnose_windows(&tr.causes[tr.causes.len() - 1], &eff, &jc, es);
+    }
 
     // ---- T5 : équivariance par permutation d'alphabet ---------------------
     {
