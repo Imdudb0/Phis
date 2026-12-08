@@ -1006,7 +1006,6 @@ fn eval_phi_sharp_excl(model: &DynModel, seq: &SeqData) -> ExclReport {
     let ev_dep = eval_score_on_mode(&full_tpm, seq, &complexes, EnsKind::Dep, None);
     let ev_abs = eval_score_on_mode(&full_tpm, seq, &complexes, EnsKind::Abs, None);
     let mut s_ref = f64::INFINITY;
-    for &sgn in &[1.0, -1.0] {
     // Spec : T_ref = atténuation seule OU atténuation + décalage de b → pire des trois.
     for &sgn in &[0.0, 1.0, -1.0] {
         let m_ref = model.perturbed_ref(sgn);
