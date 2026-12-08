@@ -4,26 +4,15 @@ use crate::jv2::{eval_on_windows, Jv2Config, Jv2Report};
 use crate::seeker::{seek, SeekParams, softplus};
 use crate::veracity::{Cause, Eff};
 use crate::windows::Window;
-
 const LATENT_ROUTING_STEPS: usize = 2;
-
 #[derive(Clone, Copy, Debug)]
 pub struct ProjConfig {
     pub max_out_bytes: usize,
-    /// nombre de fenetres les plus faibles de E seul retenues pour la fermeture.
     pub n_weak: usize,
 }
-
 impl Default for ProjConfig {
     fn default() -> Self { ProjConfig { max_out_bytes: 32, n_weak: 3 } }
 }
-
-// ===========================================================================
-// profils d'octets par noeud (Q_E), sans aucun poids appris
-// ===========================================================================
-
-/// prof[m][off][b] : distribution sur l'alphabet a l'offset `off` du span m.
-/// Differentiable a la fois par p_end et par eff.rows (donc par Y).
 pub fn unit_profiles<C: Calc>(
     ctx: &mut C,
     eff: &Eff<C::V>,
@@ -78,17 +67,11 @@ pub fn unit_profiles<C: Calc>(
     }
     out
 }
-
-// ===========================================================================
-// depliement a double onde sur K(T) — zero decodeur autoregressif
-// ===========================================================================
-
 pub struct Unfold<V> {
-    pub rows: Vec<Vec<V>>,   // |Y| x c, DURES (straight-through)
+    pub rows: Vec<Vec<V>>,   
     pub classes: Vec<usize>,
     pub bytes: Vec<u8>,
 }
-
 pub fn unfold<C: Calc>(
     ctx: &mut C,
     p: &SeekParams<C::V>,
@@ -216,7 +199,6 @@ pub fn unfold<C: Calc>(
             let oh = ctx.st_onehot(&q);
             let mut best = 0usize;
             for b in 0..c { if ctx.val(oh[b]) > 0.5 { best = b; break; } }
-            // F4 : trace douce = alpha_alive * onehot (spec B_Y), gradient vers out_arret.
             let gated: Vec<C::V> = oh.iter().map(|&x| ctx.mul(alpha_alive, x)).collect();
             rows.push(gated);
             classes.push(best);
@@ -233,8 +215,6 @@ pub fn unfold<C: Calc>(
     }
     Unfold { rows, classes, bytes }
 }
-
-/// Version correcte : m_e est fourni explicitement (connu de SeekTrace).
 pub fn weakest_windows_with_me(rep: &Jv2Report, n: usize, m_e: usize) -> Vec<Window> {
     let mut idx: Vec<usize> = (0..rep.windows.len()).collect();
     idx.sort_by(|&a, &b| {
@@ -250,9 +230,6 @@ pub fn weakest_windows_with_me(rep: &Jv2Report, n: usize, m_e: usize) -> Vec<Win
         Window { nodes, is_e, e_local, h_local, kind: w.kind }
     }).collect()
 }
-
-/// Restreint la cause re-lue a la moitie E : decalage des ancres de ly.
-/// Differentiable (simple selection de Vars), et strictement sur E.
 fn restrict_to_e<C: Calc>(
     ctx: &mut C,
     cause: &Cause<C::V>,
@@ -271,11 +248,6 @@ fn restrict_to_e<C: Calc>(
         k: cause.k.clone(), b_h: cause.b_h.clone(), z: cause.z.clone(),
     }
 }
-
-// ===========================================================================
-// P_cat
-// ===========================================================================
-
 #[derive(Clone, Debug)]
 pub struct ProjReport {
     pub p_cat: f64,
@@ -288,7 +260,6 @@ pub struct ProjReport {
     pub n_weak: usize,
     pub ck_y: Jv2Report,
 }
-
 pub fn eval_projection<C: Calc>(
     ctx: &mut C,
     p_train: &SeekParams<C::V>,
@@ -305,8 +276,6 @@ pub fn eval_projection<C: Calc>(
     let prof = unit_profiles(ctx, eff_e, cause_e);
     let unf = unfold(ctx, p_train, cause_e, rho_e, eff_e, &prof, pcfg.max_out_bytes);
     let ly = unf.rows.len();
-
-    // fenetres gelées : les plus faibles de E seul (la boucle laissée ouverte)
     let weak = weakest_windows_with_me(rep_e, pcfg.n_weak, m_e);
     let c_e_alone: f64 = if weak.is_empty() { 0.0 } else {
         let ids: Vec<Vec<usize>> = weak.iter().map(|w| w.nodes.clone()).collect();
@@ -314,8 +283,6 @@ pub fn eval_projection<C: Calc>(
             .filter(|w| ids.contains(&w.nodes)).map(|w| w.value).collect();
         sel.iter().sum::<f64>() / sel.len().max(1) as f64
     };
-
-    // ---- re-lecture GELEE a horizon T complet sur Y ⊕ E ----
     let eff_ye = Eff::concat_soft(ctx, &unf.rows, eff_e);
     let p_frozen = SeekParams {
         cfg: p_raw.cfg, lay: p_raw.lay,
@@ -328,8 +295,6 @@ pub fn eval_projection<C: Calc>(
     let (c_ye_var, ck_y) =
         eval_on_windows(ctx, &cause_ye, eff_e, jcfg, seed ^ 0x517C_C1B7, Some(&weak));
     let c_e_given_y = ctx.val(c_ye_var);
-
-    // ---- référence verbatim Y := E, entièrement en f64 (détachée) ----
     let c_e_given_e = {
         let mut c = crate::calc::F64;
         let eff_e_f = Eff::hard(&mut c, &eff_e.bytes());
@@ -343,11 +308,9 @@ pub fn eval_projection<C: Calc>(
                                      seed ^ 0x517C_C1B7, Some(&weak));
         v
     };
-
     let base = c_e_alone.max(c_e_given_e);
     let base_c = ctx.cst(base);
     let p_cat = ctx.sub(c_ye_var, base_c);
-
     (p_cat, ProjReport {
         p_cat: c_e_given_y - base,
         c_e_given_y, c_e_alone, c_e_given_e, base,
