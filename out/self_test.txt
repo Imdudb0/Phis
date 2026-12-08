@@ -27,9 +27,9 @@
     [1m[94m= [0m[1mnote[0m: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 [1m[33mwarning[0m[1m: unused variable: `cases`[0m
-   [1m[94m--> [0msrc/fixtures.rs:245:5
+   [1m[94m--> [0msrc/fixtures.rs:243:5
     [1m[94m|[0m
-[1m[94m245[0m [1m[94m|[0m let cases: Vec<(String, Cause<f64>)> = vec![
+[1m[94m243[0m [1m[94m|[0m let cases: Vec<(String, Cause<f64>)> = vec![
     [1m[94m|[0m     [1m[33m^^^^^[0m [1m[33mhelp: if this is intentional, prefix it with an underscore: `_cases`[0m
 
 [1m[33mwarning[0m[1m: variable does not need to be mutable[0m
@@ -163,63 +163,63 @@
    [1m[94m|[0m         [1m[33m^^[0m
 
 [1m[33mwarning[0m[1m: fields `worst`, `killed`, `cut_a_mask`, `cut_type`, and `per_t` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:228:9
+   [1m[94m--> [0msrc/jv2.rs:248:9
     [1m[94m|[0m
-[1m[94m222[0m [1m[94m|[0m pub struct WindowReport {
+[1m[94m242[0m [1m[94m|[0m pub struct WindowReport {
     [1m[94m|[0m            [1m[94m------------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m228[0m [1m[94m|[0m     pub worst: Transform,
+[1m[94m248[0m [1m[94m|[0m     pub worst: Transform,
     [1m[94m|[0m         [1m[33m^^^^^[0m
 [1m[94m...[0m
-[1m[94m234[0m [1m[94m|[0m     pub killed: Stage,
+[1m[94m254[0m [1m[94m|[0m     pub killed: Stage,
     [1m[94m|[0m         [1m[33m^^^^^^[0m
-[1m[94m235[0m [1m[94m|[0m     pub cut_a_mask: usize,
+[1m[94m255[0m [1m[94m|[0m     pub cut_a_mask: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
-[1m[94m236[0m [1m[94m|[0m     pub cut_type: usize,
+[1m[94m256[0m [1m[94m|[0m     pub cut_type: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^[0m
-[1m[94m237[0m [1m[94m|[0m     pub per_t: Vec<(Transform, f64)>,
+[1m[94m257[0m [1m[94m|[0m     pub per_t: Vec<(Transform, f64)>,
     [1m[94m|[0m         [1m[33m^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `WindowReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: fields `r_adj`, `r_eq`, `n_underflow`, and `phis_mean` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:243:9
+   [1m[94m--> [0msrc/jv2.rs:263:9
     [1m[94m|[0m
-[1m[94m240[0m [1m[94m|[0m pub struct Jv2Report {
+[1m[94m260[0m [1m[94m|[0m pub struct Jv2Report {
     [1m[94m|[0m            [1m[94m---------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m243[0m [1m[94m|[0m     pub r_adj: f64,
+[1m[94m263[0m [1m[94m|[0m     pub r_adj: f64,
     [1m[94m|[0m         [1m[33m^^^^^[0m
-[1m[94m244[0m [1m[94m|[0m     pub r_eq: f64,
+[1m[94m264[0m [1m[94m|[0m     pub r_eq: f64,
     [1m[94m|[0m         [1m[33m^^^^[0m
 [1m[94m...[0m
-[1m[94m248[0m [1m[94m|[0m     pub n_underflow: usize,
+[1m[94m268[0m [1m[94m|[0m     pub n_underflow: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m253[0m [1m[94m|[0m     pub phis_mean: f64,
+[1m[94m273[0m [1m[94m|[0m     pub phis_mean: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `Jv2Report` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: fields `times`, `weights`, `phi_records`, `res_records`, `frontier_bonus`, and `j_total` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:468:9
+   [1m[94m--> [0msrc/jv2.rs:488:9
     [1m[94m|[0m
-[1m[94m467[0m [1m[94m|[0m pub struct TrajReport {
+[1m[94m487[0m [1m[94m|[0m pub struct TrajReport {
     [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
-[1m[94m468[0m [1m[94m|[0m     pub times: Vec<usize>,
+[1m[94m488[0m [1m[94m|[0m     pub times: Vec<usize>,
     [1m[94m|[0m         [1m[33m^^^^^[0m
-[1m[94m469[0m [1m[94m|[0m     pub weights: Vec<f64>,
+[1m[94m489[0m [1m[94m|[0m     pub weights: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^[0m
-[1m[94m470[0m [1m[94m|[0m     pub ck: Vec<Jv2Report>,
-[1m[94m471[0m [1m[94m|[0m     pub phi_records: Vec<f64>,
+[1m[94m490[0m [1m[94m|[0m     pub ck: Vec<Jv2Report>,
+[1m[94m491[0m [1m[94m|[0m     pub phi_records: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m472[0m [1m[94m|[0m     pub res_records: Vec<f64>,
+[1m[94m492[0m [1m[94m|[0m     pub res_records: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m473[0m [1m[94m|[0m     pub frontier_flags: Vec<bool>,
-[1m[94m474[0m [1m[94m|[0m     pub frontier_bonus: f64,
+[1m[94m493[0m [1m[94m|[0m     pub frontier_flags: Vec<bool>,
+[1m[94m494[0m [1m[94m|[0m     pub frontier_bonus: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
-[1m[94m475[0m [1m[94m|[0m     pub j_weighted: f64,
-[1m[94m476[0m [1m[94m|[0m     pub j_total: f64,
+[1m[94m495[0m [1m[94m|[0m     pub j_weighted: f64,
+[1m[94m496[0m [1m[94m|[0m     pub j_total: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `TrajReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
@@ -351,6 +351,12 @@
 [1m[94m304[0m [1m[94m|[0m     pub s_obs_bits: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
 
+[1m[33mwarning[0m[1m: function `g_e_plus` is never used[0m
+   [1m[94m--> [0msrc/windows.rs:348:8
+    [1m[94m|[0m
+[1m[94m348[0m [1m[94m|[0m pub fn g_e_plus<C: Calc>(
+    [1m[94m|[0m        [1m[33m^^^^^^^^[0m
+
 [1m[33mwarning[0m[1m: unused `Result` that must be used[0m
    [1m[94m--> [0msrc/main.rs:339:5
     [1m[94m|[0m
@@ -364,7 +370,7 @@
 [1m[94m339[0m [1m[94m| [0m    [92mlet _ = [0mtest_cut_exactness();
     [1m[94m|[0m     [92m+++++++[0m
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 30 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 4 suggestions)
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 31 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 4 suggestions)
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp test`
 ==========================================================================
@@ -390,52 +396,58 @@ PHISHARP — TESTS PERMANENTS
   [PASS] T9 : non-vacuité (Φ²² et phi_s strictement positifs).
   [D1] fenêtres=6  R_rel=0.5511  (5 transformations évaluées partout)
        obs_on=1/3  dom_fond=0.84  sources=0 puits=0
-       fond: dom=0.84 |b~|max=2.93 saturés=0/4
-       Micro [2, 8, 9, 14] | Id V=3.760e-1 G=+6.180e-1 ps=0.000e0 p22=1.260e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
-       Micro [2, 8, 9, 14] | Ref { sign: 1.0 } V=4.802e-1 G=+5.975e-1 ps=0.000e0 p22=9.505e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
-       Micro [2, 8, 9, 14] | Ref { sign: -1.0 } V=4.802e-1 G=+5.975e-1 ps=0.000e0 p22=9.505e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
-       Micro [2, 8, 9, 14] | Dep V=3.760e-1 G=+6.183e-1 ps=0.000e0 p22=1.259e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
-       Micro [2, 8, 9, 14] | Abs { local: 0 } V=4.479e-1 G=+5.352e-1 ps=0.000e0 p22=1.231e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
+       fond: dom=0.84 |b~|max=2.93 saturés=0/4 pas=6
+       G_seq Id : pas=6 [1->0/h0:0.000 1->0/h0:0.000 1->0/h0:0.000 1->0/h0:0.000]
+       Micro [2, 8, 9, 14] | Id V=3.760e-1 G=+0.000e0 ps=0.000e0 p22=1.260e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
+       Micro [2, 8, 9, 14] | Ref { sign: 1.0 } V=4.802e-1 G=+0.000e0 ps=0.000e0 p22=9.505e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
+       Micro [2, 8, 9, 14] | Ref { sign: -1.0 } V=4.802e-1 G=+0.000e0 ps=0.000e0 p22=9.505e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
+       Micro [2, 8, 9, 14] | Dep V=3.760e-1 G=+0.000e0 ps=0.000e0 p22=1.259e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
+       Micro [2, 8, 9, 14] | Abs { local: 0 } V=4.479e-1 G=+0.000e0 ps=0.000e0 p22=1.231e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
        -> min_T = +0.000e0  gagnant Id
        obs_on=2/3  dom_fond=0.70  sources=0 puits=0
-       fond: dom=0.70 |b~|max=2.50 saturés=1/4
-       Micro [2, 5, 7, 14] | Id V=2.939e-1 G=+6.607e-1 ps=0.000e0 p22=4.913e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.94e-3
-       Micro [2, 5, 7, 14] | Ref { sign: 1.0 } V=3.992e-1 G=+6.516e-1 ps=0.000e0 p22=3.924e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.12e-3
-       Micro [2, 5, 7, 14] | Ref { sign: -1.0 } V=3.992e-1 G=+6.516e-1 ps=0.000e0 p22=3.928e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.39e-3
-       Micro [2, 5, 7, 14] | Dep V=2.939e-1 G=+6.608e-1 ps=0.000e0 p22=4.915e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.94e-3
-       Micro [2, 5, 7, 14] | Abs { local: 2 } V=3.961e-1 G=+6.629e-1 ps=0.000e0 p22=3.373e-2 val=+0.000e0 phi_s | MIP na=2 nb=2 pc=0.00e0 pe=4.28e-2
+       fond: dom=0.70 |b~|max=2.50 saturés=1/4 pas=8
+       G_seq Id : pas=8 [1->0/h0:0.000 1->10/h0:0.000 10->0/h0:0.000 1->0/h0:0.000]
+       Micro [2, 5, 7, 14] | Id V=2.939e-1 G=+0.000e0 ps=0.000e0 p22=4.913e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.94e-3
+       Micro [2, 5, 7, 14] | Ref { sign: 1.0 } V=3.992e-1 G=+0.000e0 ps=0.000e0 p22=3.924e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.12e-3
+       Micro [2, 5, 7, 14] | Ref { sign: -1.0 } V=3.992e-1 G=+0.000e0 ps=0.000e0 p22=3.928e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.39e-3
+       Micro [2, 5, 7, 14] | Dep V=2.939e-1 G=+0.000e0 ps=0.000e0 p22=4.915e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.94e-3
+       Micro [2, 5, 7, 14] | Abs { local: 2 } V=3.961e-1 G=+0.000e0 ps=0.000e0 p22=3.373e-2 val=+0.000e0 phi_s | MIP na=2 nb=2 pc=0.00e0 pe=4.28e-2
        -> min_T = +0.000e0  gagnant Id
        obs_on=2/3  dom_fond=0.73  sources=0 puits=0
-       fond: dom=0.73 |b~|max=2.52 saturés=1/4
-       Micro [2, 5, 9, 14] | Id V=2.940e-1 G=+7.700e-1 ps=0.000e0 p22=5.259e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=4.69e-3
-       Micro [2, 5, 9, 14] | Ref { sign: 1.0 } V=3.993e-1 G=+7.554e-1 ps=0.000e0 p22=4.205e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.70e-3
-       Micro [2, 5, 9, 14] | Ref { sign: -1.0 } V=3.993e-1 G=+7.554e-1 ps=0.000e0 p22=4.209e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=4.00e-3
-       Micro [2, 5, 9, 14] | Dep V=2.940e-1 G=+7.702e-1 ps=0.000e0 p22=5.260e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=4.70e-3
-       Micro [2, 5, 9, 14] | Abs { local: 2 } V=3.955e-1 G=+7.727e-1 ps=0.000e0 p22=3.378e-2 val=+0.000e0 phi_s | MIP na=2 nb=2 pc=0.00e0 pe=5.83e-2
+       fond: dom=0.73 |b~|max=2.52 saturés=1/4 pas=8
+       G_seq Id : pas=8 [1->0/h0:0.000 1->10/h0:0.000 10->0/h0:0.000 1->0/h0:0.000]
+       Micro [2, 5, 9, 14] | Id V=2.940e-1 G=+0.000e0 ps=0.000e0 p22=5.259e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=4.69e-3
+       Micro [2, 5, 9, 14] | Ref { sign: 1.0 } V=3.993e-1 G=+0.000e0 ps=0.000e0 p22=4.205e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=3.70e-3
+       Micro [2, 5, 9, 14] | Ref { sign: -1.0 } V=3.993e-1 G=+0.000e0 ps=0.000e0 p22=4.209e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=4.00e-3
+       Micro [2, 5, 9, 14] | Dep V=2.940e-1 G=+0.000e0 ps=0.000e0 p22=5.260e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=4.70e-3
+       Micro [2, 5, 9, 14] | Abs { local: 2 } V=3.955e-1 G=+0.000e0 ps=0.000e0 p22=3.378e-2 val=+0.000e0 phi_s | MIP na=2 nb=2 pc=0.00e0 pe=5.83e-2
        -> min_T = +0.000e0  gagnant Id
        obs_on=2/3  dom_fond=0.78  sources=0 puits=0
-       fond: dom=0.78 |b~|max=2.65 saturés=0/4
-       Micro [4, 5, 9, 14] | Id V=2.998e-1 G=+7.696e-1 ps=0.000e0 p22=5.562e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.70e-4
-       Micro [4, 5, 9, 14] | Ref { sign: 1.0 } V=4.052e-1 G=+7.538e-1 ps=0.000e0 p22=4.334e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
-       Micro [4, 5, 9, 14] | Ref { sign: -1.0 } V=4.052e-1 G=+7.538e-1 ps=0.000e0 p22=3.994e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
-       Micro [4, 5, 9, 14] | Dep V=2.998e-1 G=+7.698e-1 ps=0.000e0 p22=5.561e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.70e-4
-       Micro [4, 5, 9, 14] | Abs { local: 2 } V=4.591e-1 G=+7.735e-1 ps=0.000e0 p22=2.263e-2 val=+0.000e0 phi_s | MIP na=2 nb=2 pc=0.00e0 pe=6.11e-2
+       fond: dom=0.78 |b~|max=2.65 saturés=0/4 pas=5
+       G_seq Id : pas=5 [1->0/h0:0.000 10->0/h0:0.000 1->0/h0:0.000 10->0/h0:0.000]
+       Micro [4, 5, 9, 14] | Id V=2.998e-1 G=+0.000e0 ps=0.000e0 p22=5.562e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.70e-4
+       Micro [4, 5, 9, 14] | Ref { sign: 1.0 } V=4.052e-1 G=+0.000e0 ps=0.000e0 p22=4.334e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
+       Micro [4, 5, 9, 14] | Ref { sign: -1.0 } V=4.052e-1 G=+0.000e0 ps=0.000e0 p22=3.994e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
+       Micro [4, 5, 9, 14] | Dep V=2.998e-1 G=+0.000e0 ps=0.000e0 p22=5.561e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.70e-4
+       Micro [4, 5, 9, 14] | Abs { local: 2 } V=4.591e-1 G=+0.000e0 ps=0.000e0 p22=2.263e-2 val=+0.000e0 phi_s | MIP na=2 nb=2 pc=0.00e0 pe=6.11e-2
        -> min_T = +0.000e0  gagnant Id
        obs_on=2/2  dom_fond=0.63  sources=0 puits=0
-       fond: dom=0.63 |b~|max=2.31 saturés=2/4
-       Macro [0, 2, 10, 11] | Id V=1.927e-1 G=+9.855e-1 ps=0.000e0 p22=8.317e-2 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=9.56e-3 pe=0.00e0
-       Macro [0, 2, 10, 11] | Ref { sign: 1.0 } V=2.909e-1 G=+9.768e-1 ps=0.000e0 p22=7.058e-2 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=5.32e-3 pe=0.00e0
-       Macro [0, 2, 10, 11] | Ref { sign: -1.0 } V=2.909e-1 G=+9.768e-1 ps=0.000e0 p22=6.752e-2 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=7.88e-3 pe=0.00e0
-       Macro [0, 2, 10, 11] | Dep V=1.927e-1 G=+9.854e-1 ps=0.000e0 p22=8.326e-2 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=9.56e-3 pe=0.00e0
-       Macro [0, 2, 10, 11] | Abs { local: 0 } V=3.039e-1 G=+9.753e-1 ps=0.000e0 p22=7.337e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
+       fond: dom=0.63 |b~|max=2.31 saturés=2/4 pas=9
+       G_seq Id : pas=9 [1->0/h0:0.000 10->0/h0:0.000 10->0/h0:0.000 1->0/h0:0.000]
+       Macro [0, 2, 10, 11] | Id V=1.927e-1 G=+0.000e0 ps=0.000e0 p22=8.317e-2 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=9.56e-3 pe=0.00e0
+       Macro [0, 2, 10, 11] | Ref { sign: 1.0 } V=2.909e-1 G=+0.000e0 ps=0.000e0 p22=7.058e-2 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=5.32e-3 pe=0.00e0
+       Macro [0, 2, 10, 11] | Ref { sign: -1.0 } V=2.909e-1 G=+0.000e0 ps=0.000e0 p22=6.752e-2 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=7.88e-3 pe=0.00e0
+       Macro [0, 2, 10, 11] | Dep V=1.927e-1 G=+0.000e0 ps=0.000e0 p22=8.326e-2 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=9.56e-3 pe=0.00e0
+       Macro [0, 2, 10, 11] | Abs { local: 0 } V=3.039e-1 G=+0.000e0 ps=0.000e0 p22=7.337e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
        -> min_T = +0.000e0  gagnant Id
        obs_on=2/2  dom_fond=0.61  sources=0 puits=0
-       fond: dom=0.61 |b~|max=2.31 saturés=2/4
-       Macro [0, 2, 11, 14] | Id V=1.809e-1 G=+9.855e-1 ps=0.000e0 p22=9.481e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.38e-2
-       Macro [0, 2, 11, 14] | Ref { sign: 1.0 } V=2.774e-1 G=+9.768e-1 ps=0.000e0 p22=7.768e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.01e-2
-       Macro [0, 2, 11, 14] | Ref { sign: -1.0 } V=2.774e-1 G=+9.768e-1 ps=0.000e0 p22=7.362e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.57e-2
-       Macro [0, 2, 11, 14] | Dep V=1.809e-1 G=+9.854e-1 ps=0.000e0 p22=9.488e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.38e-2
-       Macro [0, 2, 11, 14] | Abs { local: 0 } V=2.876e-1 G=+9.753e-1 ps=0.000e0 p22=8.706e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
+       fond: dom=0.61 |b~|max=2.31 saturés=2/4 pas=9
+       G_seq Id : pas=9 [1->0/h0:0.000 10->0/h0:0.000 10->0/h0:0.000 1->0/h0:0.000]
+       Macro [0, 2, 11, 14] | Id V=1.809e-1 G=+0.000e0 ps=0.000e0 p22=9.481e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.38e-2
+       Macro [0, 2, 11, 14] | Ref { sign: 1.0 } V=2.774e-1 G=+0.000e0 ps=0.000e0 p22=7.768e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.01e-2
+       Macro [0, 2, 11, 14] | Ref { sign: -1.0 } V=2.774e-1 G=+0.000e0 ps=0.000e0 p22=7.362e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.57e-2
+       Macro [0, 2, 11, 14] | Dep V=1.809e-1 G=+0.000e0 ps=0.000e0 p22=9.488e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=1.38e-2
+       Macro [0, 2, 11, 14] | Abs { local: 0 } V=2.876e-1 G=+0.000e0 ps=0.000e0 p22=8.706e-2 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=0.00e0 pe=0.00e0
        -> min_T = +0.000e0  gagnant Id
   [T5] |Δphi|=0.00e0  perm(Y1)==Y2 : true
   [PASS] T5 : équivariance exacte.
@@ -445,18 +457,18 @@ PHISHARP — TESTS PERMANENTS
   [PASS] T8 : 1848 coupures×états, |Δp|=0.00e0 |ΔZ|=3.55e-15 (référence par énumération).
   [P0] non-vacuité du score sur causes construites à la main
        fixture                      m  win   obs%        V     G_E+     ps_Id    ps_win    Phi22   phi_bar        J
-       native_balanced              4    2   80.0  8.14e-2 +5.00e-1    0.00e0    0.00e0  4.67e-1   +0.00e0   -0.766
+       native_balanced              4    2   80.0  8.14e-2 +1.45e-1    0.00e0    0.00e0  4.67e-1   +0.00e0   -0.766
        native_bloc                  4    2   60.0  5.21e-2  +0.00e0    0.00e0    0.00e0  5.12e-1   +0.00e0   -0.848
-       native_ff                    4    2   60.0  2.71e-1 +1.27e-1    0.00e0    0.00e0  2.77e-1   +0.00e0   -0.873
+       native_ff                    4    2   60.0  2.71e-1 +1.44e-1    0.00e0    0.00e0  2.77e-1   +0.00e0   -0.873
        native_pavage                4    2    0.0   1.00e0 +1.11e-16    0.00e0    0.00e0   0.00e0   +0.00e0   -1.000
-       bench_E4 (port)              4    2  100.0  4.29e-5  +0.00e0   1.21e-1   1.21e-1   2.03e0   +0.00e0   -1.078
-       native_embed (seeker)       11    5   28.6  6.33e-1 +3.04e-1    0.00e0    0.00e0  2.08e-1   +0.00e0   -0.679
-       bench_E1 (port)              3    1    0.0  3.80e-4  +0.00e0    0.00e0    0.00e0   1.15e0   +0.00e0   -1.429
-       bench_E2 (port)              7    2  100.0  2.67e-3  +0.00e0    0.00e0    0.00e0   1.57e0   +0.00e0   -0.860
-  [PASS] P0 : phi_s vivant (E4 ps_Id=1.210e-1, ps_win=1.210e-1), phi_bar >= 0 partout.
+       bench_E4 (port)              4    2  100.0  3.73e-4 +3.83e-1   1.21e-1   6.37e-2   1.81e0   +0.00e0   -1.078
+       native_embed (seeker)       11    5   28.6  6.33e-1 +3.01e-2    0.00e0    0.00e0  2.08e-1   +0.00e0   -0.679
+       bench_E1 (port)              3    1    0.0  3.80e-4 +4.67e-1    0.00e0    0.00e0   1.15e0   +0.00e0   -1.429
+       bench_E2 (port)              7    2  100.0  2.67e-3 +6.49e-2    0.00e0    0.00e0   1.57e0   +0.00e0   -0.860
+  [PASS] P0 : phi_s vivant (E4 ps_Id=1.210e-1, ps_win=6.370e-2), phi_bar >= 0 partout.
        ordre phi_bar : vraie=0.000e0  bloc=0.000e0  pavage=0.000e0
-  [!] P0 : phi_bar == 0 sur TOUTES les fixtures, y compris E4 où ps_Id=1.21e-1 et Φ²²=2.03e0.
-           E4 : V=4.29e-5  G=+0.00e0  →  V·G·ps·Φ²² = 0.00e0
+  [!] P0 : phi_bar == 0 sur TOUTES les fixtures, y compris E4 où ps_Id=1.21e-1 et Φ²²=1.81e0.
+           E4 : V=3.73e-4  G=+3.83e-1  →  V·G·ps·Φ²² = 3.13e-5
            Tueurs : V (hop=0, vérités≈0.5) et G (présence globale vs exclusivité). Ce n'est PAS la MIP.
            Enchaîner : P1' (E présent-non-vérifié → fond), P2 (référence = fond seul), P3 (η calibré).
 ==========================================================================
