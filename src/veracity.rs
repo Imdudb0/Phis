@@ -738,6 +738,7 @@ pub fn veracity_residual<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, tr: &Truth<C
             num = ctx.add(num, p);
         }
     }
-    let d = ctx.max2(den, ctx.cst(EPS));
+    let cs = ctx.cst(EPS);
+    let d = ctx.max2(den, cs);
     ctx.div(num, d)
 }
