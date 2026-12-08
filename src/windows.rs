@@ -365,3 +365,44 @@ pub fn g_e_plus<C: Calc>(
     let excess = ctx.relu(sb);
     ctx.scale(excess, 2.0)    
 }
+pub fn g_e_seq<C: Calc>(ctx: &mut C, p1: &P1<C::V>, win: &Window,
+                        steps: &[(usize, usize)]) -> C::V {
+    let one = ctx.cst(1.0);
+    let half = ctx.cst(0.5);
+    let inv_ne = 1.0 / win.n_e().max(1) as f64;
+    let mut acc = ctx.cst(0.0);
+    let mut n = 0usize;
+    for &(s_cur, s_nxt) in steps {
+        if s_cur == 0 { continue; }                 // pas d'ancre -> pas informatif
+        let mut best = f64::NEG_INFINITY;
+        let mut hb = 0usize;
+        for sh in 0..(1usize << win.n_h()) {        // abduction d'un pas sur h
+            let mut s = s_cur;
+            for (j, &a) in win.h_local.iter().enumerate() {
+                if (sh >> j) & 1 == 1 { s |= 1 << a; }
+            }
+            let mut lk = 1.0f64;
+            for &a in &win.e_local {
+                let p = ctx.val(p1.p[s][a]);
+                lk *= if (s_nxt >> a) & 1 == 1 { p } else { 1.0 - p };
+            }
+            if lk > best { best = lk; hb = sh; }
+        }
+        let mut s_star = s_cur;
+        for (j, &a) in win.h_local.iter().enumerate() {
+            if (hb >> j) & 1 == 1 { s_star |= 1 << a; }
+        }
+        let mut lik = one;
+        for &a in &win.e_local {
+            let p = p1.p[s_star][a];
+            let f = if (s_nxt >> a) & 1 == 1 { p } else { ctx.sub(one, p) };
+            lik = ctx.mul(lik, f);
+        }
+        let gm = ctx.pow_pos(lik, inv_ne);
+        let g = ctx.scale(ctx.relu(ctx.sub(gm, half)), 2.0);
+        acc = ctx.add(acc, g);
+        n += 1;
+    }
+    if n == 0 { return ctx.cst(0.0); }
+    ctx.scale(acc, 1.0 / n as f64)
+}
