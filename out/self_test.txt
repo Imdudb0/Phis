@@ -125,12 +125,12 @@
     [1m[94m= [0m[1mnote[0m: `SysTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: field `use_c` is never read[0m
-   [1m[94m--> [0msrc/iit.rs:498:9
+   [1m[94m--> [0msrc/iit.rs:509:9
     [1m[94m|[0m
-[1m[94m496[0m [1m[94m|[0m pub struct MechTrace {
+[1m[94m507[0m [1m[94m|[0m pub struct MechTrace {
     [1m[94m|[0m            [1m[94m---------[0m [1m[94mfield in this struct[0m
-[1m[94m497[0m [1m[94m|[0m     pub dead: bool,
-[1m[94m498[0m [1m[94m|[0m     pub use_c: bool,
+[1m[94m508[0m [1m[94m|[0m     pub dead: bool,
+[1m[94m509[0m [1m[94m|[0m     pub use_c: bool,
     [1m[94m|[0m         [1m[33m^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `MechTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
@@ -364,7 +364,7 @@
     [1m[94m|[0m     [92m+++++++[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 29 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 3 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp test`
 ==========================================================================
 PHISHARP v3 — TESTS PERMANENTS
@@ -388,61 +388,61 @@ PHISHARP v3 — TESTS PERMANENTS
   [T9] réciproque E<->H : max Φ²²=6.947e-1  max phi_s=4.738e-2  mécanismes vivants=28
   [PASS] T9 : non-vacuité (Φ²² et phi_s strictement positifs).
   [D1] fenêtres=7  R_rel=0.5944  (5 transformations évaluées partout)
-       obs_on=2/4  dom_fond=0.61
+       obs_on=2/4  dom_fond=0.61  sources=0 puits=0
        fond: dom=0.61 |b~|max=2.03 saturés=0/6
-       Micro [2, 5, 8, 9, 11, 14] | Id V=1.494e-1 G=+6.021e-1 ps=0.000e0 p22=2.639e-1 val=+0.000e0 phi_s
-       Micro [2, 5, 8, 9, 11, 14] | Ref { sign: 1.0 } V=2.403e-1 G=+5.719e-1 ps=0.000e0 p22=2.103e-1 val=+0.000e0 phi_s
-       Micro [2, 5, 8, 9, 11, 14] | Ref { sign: -1.0 } V=2.403e-1 G=+5.719e-1 ps=0.000e0 p22=1.947e-1 val=+0.000e0 phi_s
-       Micro [2, 5, 8, 9, 11, 14] | Dep V=1.494e-1 G=+6.023e-1 ps=0.000e0 p22=2.639e-1 val=+0.000e0 phi_s
-       Micro [2, 5, 8, 9, 11, 14] | Abs { local: 3 } V=1.967e-1 G=+5.874e-1 ps=0.000e0 p22=1.682e-1 val=+0.000e0 phi_s
+       Micro [2, 5, 8, 9, 11, 14] | Id V=1.494e-1 G=+6.021e-1 ps=0.000e0 p22=2.639e-1 val=+0.000e0 phi_s | MIP na=5 nb=1 pc=2.09e-3 pe=0.00e0
+       Micro [2, 5, 8, 9, 11, 14] | Ref { sign: 1.0 } V=2.403e-1 G=+5.719e-1 ps=0.000e0 p22=2.103e-1 val=+0.000e0 phi_s | MIP na=4 nb=2 pc=4.04e-3 pe=0.00e0
+       Micro [2, 5, 8, 9, 11, 14] | Ref { sign: -1.0 } V=2.403e-1 G=+5.719e-1 ps=0.000e0 p22=1.947e-1 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=6.72e-3
+       Micro [2, 5, 8, 9, 11, 14] | Dep V=1.494e-1 G=+6.023e-1 ps=0.000e0 p22=2.639e-1 val=+0.000e0 phi_s | MIP na=5 nb=1 pc=2.09e-3 pe=0.00e0
+       Micro [2, 5, 8, 9, 11, 14] | Abs { local: 3 } V=1.967e-1 G=+5.874e-1 ps=0.000e0 p22=1.682e-1 val=+0.000e0 phi_s | MIP na=4 nb=2 pc=0.00e0 pe=1.47e-2
        -> min_T = +0.000e0  gagnant Id
-       obs_on=2/5  dom_fond=0.64
+       obs_on=2/5  dom_fond=0.64  sources=0 puits=0
        fond: dom=0.64 |b~|max=2.03 saturés=0/6
-       Micro [2, 5, 6, 7, 9, 11] | Id V=2.201e-1 G=+5.554e-1 ps=0.000e0 p22=3.313e-1 val=+0.000e0 phi_s
-       Micro [2, 5, 6, 7, 9, 11] | Ref { sign: 1.0 } V=3.214e-1 G=+5.230e-1 ps=0.000e0 p22=2.443e-1 val=+0.000e0 phi_s
-       Micro [2, 5, 6, 7, 9, 11] | Ref { sign: -1.0 } V=3.214e-1 G=+5.230e-1 ps=0.000e0 p22=2.546e-1 val=+0.000e0 phi_s
-       Micro [2, 5, 6, 7, 9, 11] | Dep V=2.201e-1 G=+5.557e-1 ps=0.000e0 p22=3.313e-1 val=+0.000e0 phi_s
-       Micro [2, 5, 6, 7, 9, 11] | Abs { local: 4 } V=2.515e-1 G=+5.337e-1 ps=0.000e0 p22=1.973e-1 val=+0.000e0 phi_s
+       Micro [2, 5, 6, 7, 9, 11] | Id V=2.201e-1 G=+5.554e-1 ps=0.000e0 p22=3.313e-1 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=5.26e-17
+       Micro [2, 5, 6, 7, 9, 11] | Ref { sign: 1.0 } V=3.214e-1 G=+5.230e-1 ps=0.000e0 p22=2.443e-1 val=+0.000e0 phi_s | MIP na=1 nb=5 pc=1.87e-4 pe=0.00e0
+       Micro [2, 5, 6, 7, 9, 11] | Ref { sign: -1.0 } V=3.214e-1 G=+5.230e-1 ps=0.000e0 p22=2.546e-1 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=0.00e0
+       Micro [2, 5, 6, 7, 9, 11] | Dep V=2.201e-1 G=+5.557e-1 ps=0.000e0 p22=3.313e-1 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=1.05e-16
+       Micro [2, 5, 6, 7, 9, 11] | Abs { local: 4 } V=2.515e-1 G=+5.337e-1 ps=0.000e0 p22=1.973e-1 val=+0.000e0 phi_s | MIP na=5 nb=1 pc=0.00e0 pe=0.00e0
        -> min_T = +0.000e0  gagnant Id
-       obs_on=2/4  dom_fond=0.59
+       obs_on=2/4  dom_fond=0.59  sources=1 puits=1
        fond: dom=0.59 |b~|max=2.02 saturés=0/6
-       Micro [4, 5, 7, 9, 11, 13] | Id V=1.654e-1 G=+6.748e-1 ps=0.000e0 p22=1.498e-1 val=+0.000e0 phi_s
-       Micro [4, 5, 7, 9, 11, 13] | Ref { sign: 1.0 } V=2.594e-1 G=+6.067e-1 ps=0.000e0 p22=1.124e-1 val=+0.000e0 phi_s
-       Micro [4, 5, 7, 9, 11, 13] | Ref { sign: -1.0 } V=2.594e-1 G=+6.067e-1 ps=0.000e0 p22=1.204e-1 val=+0.000e0 phi_s
-       Micro [4, 5, 7, 9, 11, 13] | Dep V=1.654e-1 G=+6.750e-1 ps=0.000e0 p22=1.498e-1 val=+0.000e0 phi_s
-       Micro [4, 5, 7, 9, 11, 13] | Abs { local: 2 } V=1.842e-1 G=+6.574e-1 ps=0.000e0 p22=7.466e-2 val=+0.000e0 phi_s
+       Micro [4, 5, 7, 9, 11, 13] | Id V=1.654e-1 G=+6.748e-1 ps=0.000e0 p22=1.498e-1 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=1.33e-2
+       Micro [4, 5, 7, 9, 11, 13] | Ref { sign: 1.0 } V=2.594e-1 G=+6.067e-1 ps=0.000e0 p22=1.124e-1 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=0.00e0
+       Micro [4, 5, 7, 9, 11, 13] | Ref { sign: -1.0 } V=2.594e-1 G=+6.067e-1 ps=0.000e0 p22=1.204e-1 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=1.07e-2
+       Micro [4, 5, 7, 9, 11, 13] | Dep V=1.654e-1 G=+6.750e-1 ps=0.000e0 p22=1.498e-1 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=1.33e-2
+       Micro [4, 5, 7, 9, 11, 13] | Abs { local: 2 } V=1.842e-1 G=+6.574e-1 ps=0.000e0 p22=7.466e-2 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=0.00e0
        -> min_T = +0.000e0  gagnant Id
-       obs_on=2/5  dom_fond=0.56
+       obs_on=2/5  dom_fond=0.56  sources=0 puits=1
        fond: dom=0.56 |b~|max=3.02 saturés=0/6
-       Micro [1, 5, 6, 8, 9, 13] | Id V=2.833e-1 G=+5.441e-1 ps=0.000e0 p22=3.075e-1 val=+0.000e0 phi_s
-       Micro [1, 5, 6, 8, 9, 13] | Ref { sign: 1.0 } V=3.883e-1 G=+5.100e-1 ps=0.000e0 p22=2.268e-1 val=+0.000e0 phi_s
-       Micro [1, 5, 6, 8, 9, 13] | Ref { sign: -1.0 } V=3.883e-1 G=+5.100e-1 ps=0.000e0 p22=2.359e-1 val=+0.000e0 phi_s
-       Micro [1, 5, 6, 8, 9, 13] | Dep V=2.833e-1 G=+5.443e-1 ps=0.000e0 p22=3.075e-1 val=+0.000e0 phi_s
-       Micro [1, 5, 6, 8, 9, 13] | Abs { local: 0 } V=2.962e-1 G=+5.441e-1 ps=0.000e0 p22=3.006e-1 val=+0.000e0 phi_s
+       Micro [1, 5, 6, 8, 9, 13] | Id V=2.833e-1 G=+5.441e-1 ps=0.000e0 p22=3.075e-1 val=+0.000e0 phi_s | MIP na=1 nb=5 pc=0.00e0 pe=0.00e0
+       Micro [1, 5, 6, 8, 9, 13] | Ref { sign: 1.0 } V=3.883e-1 G=+5.100e-1 ps=0.000e0 p22=2.268e-1 val=+0.000e0 phi_s | MIP na=1 nb=5 pc=0.00e0 pe=0.00e0
+       Micro [1, 5, 6, 8, 9, 13] | Ref { sign: -1.0 } V=3.883e-1 G=+5.100e-1 ps=0.000e0 p22=2.359e-1 val=+0.000e0 phi_s | MIP na=1 nb=5 pc=1.11e-3 pe=0.00e0
+       Micro [1, 5, 6, 8, 9, 13] | Dep V=2.833e-1 G=+5.443e-1 ps=0.000e0 p22=3.075e-1 val=+0.000e0 phi_s | MIP na=1 nb=5 pc=0.00e0 pe=0.00e0
+       Micro [1, 5, 6, 8, 9, 13] | Abs { local: 0 } V=2.962e-1 G=+5.441e-1 ps=0.000e0 p22=3.006e-1 val=+0.000e0 phi_s | MIP na=1 nb=5 pc=0.00e0 pe=0.00e0
        -> min_T = +0.000e0  gagnant Id
-       obs_on=1/2  dom_fond=0.41
+       obs_on=1/2  dom_fond=0.41  sources=0 puits=0
        fond: dom=0.41 |b~|max=2.00 saturés=0/6
-       Macro [0, 2, 10, 11, 12, 14] | Id V=7.437e-2 G=-5.061e-1 ps=0.000e0 p22=4.305e-1 val=-0.000e0 phi_s
-       Macro [0, 2, 10, 11, 12, 14] | Ref { sign: 1.0 } V=1.424e-1 G=-4.586e-1 ps=0.000e0 p22=3.580e-1 val=-0.000e0 phi_s
-       Macro [0, 2, 10, 11, 12, 14] | Ref { sign: -1.0 } V=1.424e-1 G=-4.586e-1 ps=0.000e0 p22=2.997e-1 val=-0.000e0 phi_s
-       Macro [0, 2, 10, 11, 12, 14] | Dep V=7.437e-2 G=-5.060e-1 ps=0.000e0 p22=4.306e-1 val=-0.000e0 phi_s
-       Macro [0, 2, 10, 11, 12, 14] | Abs { local: 0 } V=2.006e-1 G=-5.110e-1 ps=0.000e0 p22=2.889e-1 val=-0.000e0 phi_s
+       Macro [0, 2, 10, 11, 12, 14] | Id V=7.437e-2 G=-5.061e-1 ps=0.000e0 p22=4.305e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=1.63e-2 pe=0.00e0
+       Macro [0, 2, 10, 11, 12, 14] | Ref { sign: 1.0 } V=1.424e-1 G=-4.586e-1 ps=0.000e0 p22=3.580e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=1.37e-2 pe=0.00e0
+       Macro [0, 2, 10, 11, 12, 14] | Ref { sign: -1.0 } V=1.424e-1 G=-4.586e-1 ps=0.000e0 p22=2.997e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=8.08e-3 pe=0.00e0
+       Macro [0, 2, 10, 11, 12, 14] | Dep V=7.437e-2 G=-5.060e-1 ps=0.000e0 p22=4.306e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=1.64e-2 pe=0.00e0
+       Macro [0, 2, 10, 11, 12, 14] | Abs { local: 0 } V=2.006e-1 G=-5.110e-1 ps=0.000e0 p22=2.889e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=0.00e0 pe=0.00e0
        -> min_T = -0.000e0  gagnant Id
-       obs_on=3/4  dom_fond=0.26
+       obs_on=3/4  dom_fond=0.26  sources=0 puits=0
        fond: dom=0.26 |b~|max=1.12 saturés=0/6
-       Proj [0, 2, 3, 5, 11, 14] | Id V=1.737e-2 G=-4.994e-2 ps=0.000e0 p22=3.984e-1 val=-0.000e0 phi_s
-       Proj [0, 2, 3, 5, 11, 14] | Ref { sign: 1.0 } V=4.786e-2 G=+1.583e-2 ps=0.000e0 p22=3.475e-1 val=+0.000e0 phi_s
-       Proj [0, 2, 3, 5, 11, 14] | Ref { sign: -1.0 } V=4.786e-2 G=+1.583e-2 ps=0.000e0 p22=3.157e-1 val=+0.000e0 phi_s
-       Proj [0, 2, 3, 5, 11, 14] | Dep V=1.737e-2 G=-4.983e-2 ps=0.000e0 p22=3.985e-1 val=-0.000e0 phi_s
-       Proj [0, 2, 3, 5, 11, 14] | Abs { local: 0 } V=4.775e-2 G=-6.555e-2 ps=0.000e0 p22=3.667e-1 val=-0.000e0 phi_s
+       Proj [0, 2, 3, 5, 11, 14] | Id V=1.737e-2 G=-4.994e-2 ps=0.000e0 p22=3.984e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=1.67e-2 pe=0.00e0
+       Proj [0, 2, 3, 5, 11, 14] | Ref { sign: 1.0 } V=4.786e-2 G=+1.583e-2 ps=0.000e0 p22=3.475e-1 val=+0.000e0 phi_s | MIP na=3 nb=3 pc=0.00e0 pe=1.49e-2
+       Proj [0, 2, 3, 5, 11, 14] | Ref { sign: -1.0 } V=4.786e-2 G=+1.583e-2 ps=0.000e0 p22=3.157e-1 val=+0.000e0 phi_s | MIP na=1 nb=5 pc=9.50e-3 pe=0.00e0
+       Proj [0, 2, 3, 5, 11, 14] | Dep V=1.737e-2 G=-4.983e-2 ps=0.000e0 p22=3.985e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=1.67e-2 pe=0.00e0
+       Proj [0, 2, 3, 5, 11, 14] | Abs { local: 0 } V=4.775e-2 G=-6.555e-2 ps=0.000e0 p22=3.667e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=1.90e-17 pe=0.00e0
        -> min_T = -0.000e0  gagnant Id
-       obs_on=2/4  dom_fond=0.35
+       obs_on=2/4  dom_fond=0.35  sources=0 puits=0
        fond: dom=0.35 |b~|max=1.54 saturés=0/6
-       Proj [0, 1, 4, 9, 11, 13] | Id V=7.895e-2 G=-9.703e-2 ps=0.000e0 p22=2.319e-1 val=-0.000e0 phi_s
-       Proj [0, 1, 4, 9, 11, 13] | Ref { sign: 1.0 } V=1.489e-1 G=-6.777e-2 ps=0.000e0 p22=2.139e-1 val=-0.000e0 phi_s
-       Proj [0, 1, 4, 9, 11, 13] | Ref { sign: -1.0 } V=1.489e-1 G=-6.777e-2 ps=0.000e0 p22=1.824e-1 val=-0.000e0 phi_s
-       Proj [0, 1, 4, 9, 11, 13] | Dep V=7.895e-2 G=-9.686e-2 ps=0.000e0 p22=2.319e-1 val=-0.000e0 phi_s
-       Proj [0, 1, 4, 9, 11, 13] | Abs { local: 3 } V=1.531e-1 G=-1.466e-1 ps=0.000e0 p22=1.759e-1 val=-0.000e0 phi_s
+       Proj [0, 1, 4, 9, 11, 13] | Id V=7.895e-2 G=-9.703e-2 ps=0.000e0 p22=2.319e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=7.97e-2 pe=0.00e0
+       Proj [0, 1, 4, 9, 11, 13] | Ref { sign: 1.0 } V=1.489e-1 G=-6.777e-2 ps=0.000e0 p22=2.139e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=4.78e-2 pe=0.00e0
+       Proj [0, 1, 4, 9, 11, 13] | Ref { sign: -1.0 } V=1.489e-1 G=-6.777e-2 ps=0.000e0 p22=1.824e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=4.60e-2 pe=0.00e0
+       Proj [0, 1, 4, 9, 11, 13] | Dep V=7.895e-2 G=-9.686e-2 ps=0.000e0 p22=2.319e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=7.97e-2 pe=0.00e0
+       Proj [0, 1, 4, 9, 11, 13] | Abs { local: 3 } V=1.531e-1 G=-1.466e-1 ps=0.000e0 p22=1.759e-1 val=-0.000e0 phi_s | MIP na=1 nb=5 pc=4.77e-2 pe=0.00e0
        -> min_T = -0.000e0  gagnant Id
   [T5] |Δphi|=0.00e0  perm(Y1)==Y2 : true
   [PASS] T5 : équivariance exacte.
