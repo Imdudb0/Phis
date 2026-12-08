@@ -27,9 +27,9 @@
     [1m[94m= [0m[1mnote[0m: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 [1m[33mwarning[0m[1m: variable does not need to be mutable[0m
-   [1m[94m--> [0msrc/main.rs:399:21
+   [1m[94m--> [0msrc/main.rs:408:21
     [1m[94m|[0m
-[1m[94m399[0m [1m[94m|[0m                 let mut num = |i: &mut usize| -> Option<f64> {
+[1m[94m408[0m [1m[94m|[0m                 let mut num = |i: &mut usize| -> Option<f64> {
     [1m[94m|[0m                     [1m[94m----[0m[1m[33m^^^[0m
     [1m[94m|[0m                     [1m[94m|[0m
     [1m[94m|[0m                     [1m[94mhelp: remove this `mut`[0m
@@ -135,88 +135,90 @@
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `MechTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m[1m: method `label` is never used[0m
-  [1m[94m--> [0msrc/jv2.rs:37:12
+[1m[33mwarning[0m[1m: variant `Ge` is never constructed[0m
+  [1m[94m--> [0msrc/jv2.rs:38:23
    [1m[94m|[0m
-[1m[94m36[0m [1m[94m|[0m impl Stage {
-   [1m[94m|[0m [1m[94m----------[0m [1m[94mmethod in this implementation[0m
-[1m[94m37[0m [1m[94m|[0m     pub fn label(self) -> &'static str {
-   [1m[94m|[0m            [1m[33m^^^^^[0m
+[1m[94m38[0m [1m[94m|[0m pub enum Stage { Ver, Ge, PhiS, Phi22, Full }
+   [1m[94m|[0m          [1m[94m-----[0m        [1m[33m^^[0m
+   [1m[94m|[0m          [1m[94m|[0m
+   [1m[94m|[0m          [1m[94mvariant in this enum[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `Stage` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: fields `sup` and `fk` are never read[0m
-  [1m[94m--> [0msrc/jv2.rs:45:9
+  [1m[94m--> [0msrc/jv2.rs:48:9
    [1m[94m|[0m
-[1m[94m44[0m [1m[94m|[0m pub struct Prepared<V> {
+[1m[94m47[0m [1m[94m|[0m pub struct Prepared<V> {
    [1m[94m|[0m            [1m[94m--------[0m [1m[94mfields in this struct[0m
-[1m[94m45[0m [1m[94m|[0m     pub sup: Support,
+[1m[94m48[0m [1m[94m|[0m     pub sup: Support,
    [1m[94m|[0m         [1m[33m^^^[0m
 [1m[94m...[0m
-[1m[94m51[0m [1m[94m|[0m     pub fk: Vec<V>,
+[1m[94m54[0m [1m[94m|[0m     pub fk: Vec<V>,
    [1m[94m|[0m         [1m[33m^^[0m
 
 [1m[33mwarning[0m[1m: fields `worst`, `killed`, `cut_a_mask`, `cut_type`, and `per_t` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:223:9
+   [1m[94m--> [0msrc/jv2.rs:228:9
     [1m[94m|[0m
-[1m[94m217[0m [1m[94m|[0m pub struct WindowReport {
+[1m[94m222[0m [1m[94m|[0m pub struct WindowReport {
     [1m[94m|[0m            [1m[94m------------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m223[0m [1m[94m|[0m     pub worst: Transform,
+[1m[94m228[0m [1m[94m|[0m     pub worst: Transform,
     [1m[94m|[0m         [1m[33m^^^^^[0m
 [1m[94m...[0m
-[1m[94m229[0m [1m[94m|[0m     pub killed: Stage,
+[1m[94m234[0m [1m[94m|[0m     pub killed: Stage,
     [1m[94m|[0m         [1m[33m^^^^^^[0m
-[1m[94m230[0m [1m[94m|[0m     pub cut_a_mask: usize,
+[1m[94m235[0m [1m[94m|[0m     pub cut_a_mask: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
-[1m[94m231[0m [1m[94m|[0m     pub cut_type: usize,
+[1m[94m236[0m [1m[94m|[0m     pub cut_type: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^[0m
-[1m[94m232[0m [1m[94m|[0m     pub per_t: Vec<(Transform, f64)>,
+[1m[94m237[0m [1m[94m|[0m     pub per_t: Vec<(Transform, f64)>,
     [1m[94m|[0m         [1m[33m^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `WindowReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: fields `r_adj`, `r_eq`, `n_underflow`, `ver_mean`, `phis_mean`, and `phi22_mean` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:238:9
+   [1m[94m--> [0msrc/jv2.rs:243:9
     [1m[94m|[0m
-[1m[94m235[0m [1m[94m|[0m pub struct Jv2Report {
+[1m[94m240[0m [1m[94m|[0m pub struct Jv2Report {
     [1m[94m|[0m            [1m[94m---------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m238[0m [1m[94m|[0m     pub r_adj: f64,
+[1m[94m243[0m [1m[94m|[0m     pub r_adj: f64,
     [1m[94m|[0m         [1m[33m^^^^^[0m
-[1m[94m239[0m [1m[94m|[0m     pub r_eq: f64,
+[1m[94m244[0m [1m[94m|[0m     pub r_eq: f64,
     [1m[94m|[0m         [1m[33m^^^^[0m
 [1m[94m...[0m
-[1m[94m243[0m [1m[94m|[0m     pub n_underflow: usize,
+[1m[94m248[0m [1m[94m|[0m     pub n_underflow: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m246[0m [1m[94m|[0m     pub ver_mean: f64,
+[1m[94m251[0m [1m[94m|[0m     pub ver_mean: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^[0m
-[1m[94m247[0m [1m[94m|[0m     pub ge_mean: f64,
-[1m[94m248[0m [1m[94m|[0m     pub phis_mean: f64,
+[1m[94m252[0m [1m[94m|[0m     pub ge_mean: f64,
+[1m[94m253[0m [1m[94m|[0m     pub phis_mean: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
-[1m[94m249[0m [1m[94m|[0m     pub phi22_mean: f64,
+[1m[94m254[0m [1m[94m|[0m     pub phi22_mean: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `Jv2Report` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: fields `times`, `weights`, `phi_records`, `res_records`, `frontier_bonus`, and `j_total` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:462:9
+   [1m[94m--> [0msrc/jv2.rs:468:9
     [1m[94m|[0m
-[1m[94m461[0m [1m[94m|[0m pub struct TrajReport {
+[1m[94m467[0m [1m[94m|[0m pub struct TrajReport {
     [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
-[1m[94m462[0m [1m[94m|[0m     pub times: Vec<usize>,
+[1m[94m468[0m [1m[94m|[0m     pub times: Vec<usize>,
     [1m[94m|[0m         [1m[33m^^^^^[0m
-[1m[94m463[0m [1m[94m|[0m     pub weights: Vec<f64>,
+[1m[94m469[0m [1m[94m|[0m     pub weights: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^[0m
-[1m[94m464[0m [1m[94m|[0m     pub ck: Vec<Jv2Report>,
-[1m[94m465[0m [1m[94m|[0m     pub phi_records: Vec<f64>,
+[1m[94m470[0m [1m[94m|[0m     pub ck: Vec<Jv2Report>,
+[1m[94m471[0m [1m[94m|[0m     pub phi_records: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m466[0m [1m[94m|[0m     pub res_records: Vec<f64>,
+[1m[94m472[0m [1m[94m|[0m     pub res_records: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m467[0m [1m[94m|[0m     pub frontier_flags: Vec<bool>,
-[1m[94m468[0m [1m[94m|[0m     pub frontier_bonus: f64,
+[1m[94m473[0m [1m[94m|[0m     pub frontier_flags: Vec<bool>,
+[1m[94m474[0m [1m[94m|[0m     pub frontier_bonus: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
-[1m[94m469[0m [1m[94m|[0m     pub j_weighted: f64,
-[1m[94m470[0m [1m[94m|[0m     pub j_total: f64,
+[1m[94m475[0m [1m[94m|[0m     pub j_weighted: f64,
+[1m[94m476[0m [1m[94m|[0m     pub j_total: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `TrajReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
@@ -349,20 +351,20 @@
     [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: unused `Result` that must be used[0m
-   [1m[94m--> [0msrc/main.rs:380:5
+   [1m[94m--> [0msrc/main.rs:389:5
     [1m[94m|[0m
-[1m[94m380[0m [1m[94m|[0m     test_cut_exactness();
+[1m[94m389[0m [1m[94m|[0m     test_cut_exactness();
     [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: this `Result` may be an `Err` variant, which should be handled
     [1m[94m= [0m[1mnote[0m: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
 [1m[96mhelp[0m: use `let _ = ...` to ignore the resulting value
     [1m[94m|[0m
-[1m[94m380[0m [1m[94m| [0m    [92mlet _ = [0mtest_cut_exactness();
+[1m[94m389[0m [1m[94m| [0m    [92mlet _ = [0mtest_cut_exactness();
     [1m[94m|[0m     [92m+++++++[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 29 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 3 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.07s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.17s
 [1m[92m     Running[0m `target/release/phisharp train --steps 600 --batch 2 --eval-every 150 --out out/sharp.phis`
 ===========================================================================================================
 PHISHARP v3 | params=1289 | steps=600 batch=2 lr=0.003 | lambda_cat 0 -> 0.5 sur 60 pas
@@ -379,181 +381,182 @@ seek: d_z=8 T=6 ckpt=[2, 4, 6] top_k=6 w_max=12 tau=0.7 | jv2: lambda_rel=1 fron
   Eval_Noisy       |   4   8   4 |   0.0000  0.978 |  60.71   7/7    0.0 |  +0.0000  11 | "aaaaaaaaaaa"
   Eval_TwoMod      |  12  16   6 |   0.0000  1.000 |  82.14   7/7    0.0 |  +0.0000  31 | "QQQQQQQQQQQQQQQQQQQQQQQQ..."
   -------------------------------------------------------------------------------------------------------
-  => J post-hoc moyen = -0.9666  (lambda_cat = 0.000)
+  => J post-hoc moyen = -1.5117  (lambda_cat = 0.000)
   [save] modèle initial -> out/sharp.phis
-step    1/600  | DelayedBridge     | J=-0.9626 phi=-0.9626 R=0.991 Pcat=+0.0000 | obs=0.67 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=240 pur=0 |Y|=16 | |g|=0.030 | 604ms
-step    5/600  | NonInjectiveFork  | J=-0.7589 phi=-0.7589 R=0.787 Pcat=+0.0000 | obs=0.57 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=13 | |g|=0.038 | 359ms
-step   10/600  | DelayedBridge     | J=-0.8606 phi=-0.8606 R=0.946 Pcat=+0.0000 | obs=0.46 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=240 pur=0 |Y|=12 | |g|=0.010 | 350ms
-step   15/600  | SharedHomonymic   | J=-0.7714 phi=-0.7714 R=0.766 Pcat=+0.0000 | obs=0.66 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=7 | |g|=0.005 | 1223ms
-step   20/600  | NonInjectiveFork  | J=-0.6777 phi=-0.6777 R=0.673 Pcat=+0.0000 | obs=0.61 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=6 | |g|=0.014 | 401ms
-step   25/600  | DelayedBridge     | J=-0.5839 phi=-0.5839 R=0.540 Pcat=+0.0000 | obs=0.35 dead=12/12 mech=0.0 kill=[0, 1, 11, 0] front=0 | nnz=240 pur=0 |Y|=5 | |g|=0.259 | 272ms
-step   30/600  | SharedHomonymic   | J=-0.7157 phi=-0.7157 R=0.685 Pcat=+0.0000 | obs=0.54 dead=14/14 mech=0.0 kill=[0, 2, 12, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=0.023 | 604ms
-step   35/600  | NonInjectiveFork  | J=-0.5628 phi=-0.5628 R=0.550 Pcat=+0.0000 | obs=0.34 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=6 | |g|=0.084 | 324ms
-step   40/600  | DelayedBridge     | J=-0.6526 phi=-0.6526 R=0.605 Pcat=+0.0000 | obs=0.19 dead=13/13 mech=0.0 kill=[0, 4, 9, 0] front=0 | nnz=182 pur=0 |Y|=6 | |g|=0.205 | 240ms
-step   45/600  | SharedHomonymic   | J=-0.6949 phi=-0.6949 R=0.662 Pcat=+0.0000 | obs=0.46 dead=13/13 mech=0.0 kill=[0, 6, 7, 0] front=0 | nnz=182 pur=0 |Y|=6 | |g|=0.052 | 439ms
-step   50/600  | NonInjectiveFork  | J=-0.5271 phi=-0.5271 R=0.488 Pcat=+0.0000 | obs=0.38 dead=12/12 mech=0.0 kill=[0, 5, 7, 0] front=0 | nnz=210 pur=0 |Y|=8 | |g|=0.042 | 286ms
-step   55/600  | DelayedBridge     | J=-0.5852 phi=-0.5852 R=0.510 Pcat=+0.0000 | obs=0.41 dead=14/14 mech=0.0 kill=[0, 7, 7, 0] front=0 | nnz=240 pur=0 |Y|=9 | |g|=0.297 | 180ms
-step   60/600  | SharedHomonymic   | J=-0.6737 phi=-0.6737 R=0.625 Pcat=+0.0000 | obs=0.34 dead=14/14 mech=0.0 kill=[0, 11, 3, 0] front=0 | nnz=182 pur=0 |Y|=9 | |g|=0.061 | 337ms
-step   65/600  | NonInjectiveFork  | J=-0.5742 phi=-0.5742 R=0.533 Pcat=+0.0000 | obs=0.55 dead=13/13 mech=0.0 kill=[0, 1, 12, 0] front=0 | nnz=210 pur=0 |Y|=12 | |g|=0.129 | 380ms
-step   70/600  | DelayedBridge     | J=-0.4638 phi=-0.4638 R=0.382 Pcat=+0.0000 | obs=0.29 dead=13/13 mech=0.0 kill=[0, 6, 7, 0] front=0 | nnz=182 pur=0 |Y|=13 | |g|=0.221 | 173ms
-step   75/600  | SharedHomonymic   | J=-0.6311 phi=-0.6311 R=0.573 Pcat=+0.0000 | obs=0.43 dead=14/14 mech=0.0 kill=[0, 13, 1, 0] front=0 | nnz=210 pur=0 |Y|=19 | |g|=0.050 | 498ms
-step   80/600  | NonInjectiveFork  | J=-0.4840 phi=-0.4840 R=0.460 Pcat=+0.0000 | obs=0.36 dead=12/12 mech=0.0 kill=[0, 11, 1, 0] front=0 | nnz=210 pur=0 |Y|=22 | |g|=0.045 | 176ms
-step   85/600  | DelayedBridge     | J=-0.4073 phi=-0.4073 R=0.371 Pcat=+0.0000 | obs=0.36 dead=14/14 mech=0.0 kill=[0, 14, 0, 0] front=0 | nnz=210 pur=0 |Y|=27 | |g|=0.049 | 155ms
-step   90/600  | SharedHomonymic   | J=-0.5996 phi=-0.5996 R=0.510 Pcat=+0.0000 | obs=0.60 dead=12/12 mech=0.0 kill=[0, 9, 3, 0] front=0 | nnz=182 pur=0 |Y|=24 | |g|=0.086 | 400ms
-step   95/600  | NonInjectiveFork  | J=-0.4823 phi=-0.4823 R=0.442 Pcat=+0.0000 | obs=0.39 dead=14/14 mech=0.0 kill=[0, 13, 1, 0] front=0 | nnz=210 pur=0 |Y|=23 | |g|=0.066 | 191ms
-step  100/600  | DelayedBridge     | J=-0.4162 phi=-0.4162 R=0.372 Pcat=+0.0000 | obs=0.25 dead=13/13 mech=0.0 kill=[0, 13, 0, 0] front=0 | nnz=182 pur=0 |Y|=19 | |g|=0.036 | 145ms
-step  105/600  | SharedHomonymic   | J=-0.5972 phi=-0.5972 R=0.510 Pcat=+0.0000 | obs=0.53 dead=13/13 mech=0.0 kill=[0, 9, 4, 0] front=0 | nnz=182 pur=0 |Y|=19 | |g|=0.074 | 505ms
-step  110/600  | NonInjectiveFork  | J=-0.4552 phi=-0.4552 R=0.419 Pcat=+0.0000 | obs=0.38 dead=12/12 mech=0.0 kill=[0, 10, 2, 0] front=0 | nnz=210 pur=0 |Y|=20 | |g|=0.033 | 183ms
-step  115/600  | DelayedBridge     | J=-0.3809 phi=-0.3809 R=0.368 Pcat=+0.0000 | obs=0.26 dead=12/12 mech=0.0 kill=[0, 12, 0, 0] front=0 | nnz=182 pur=0 |Y|=18 | |g|=0.029 | 125ms
-step  120/600  | SharedHomonymic   | J=-0.5422 phi=-0.5422 R=0.497 Pcat=+0.0000 | obs=0.55 dead=13/13 mech=0.0 kill=[0, 10, 3, 0] front=0 | nnz=132 pur=0 |Y|=16 | |g|=0.035 | 482ms
-step  125/600  | NonInjectiveFork  | J=-0.4664 phi=-0.4664 R=0.429 Pcat=+0.0000 | obs=0.40 dead=12/12 mech=0.0 kill=[0, 10, 2, 0] front=0 | nnz=210 pur=0 |Y|=20 | |g|=0.030 | 236ms
-step  130/600  | DelayedBridge     | J=-0.4478 phi=-0.4478 R=0.408 Pcat=+0.0000 | obs=0.27 dead=10/10 mech=0.0 kill=[0, 10, 0, 0] front=0 | nnz=210 pur=0 |Y|=24 | |g|=0.026 | 167ms
-step  135/600  | SharedHomonymic   | J=-0.5572 phi=-0.5572 R=0.497 Pcat=+0.0000 | obs=0.53 dead=13/13 mech=0.0 kill=[0, 11, 2, 0] front=0 | nnz=182 pur=0 |Y|=22 | |g|=0.037 | 602ms
-step  140/600  | NonInjectiveFork  | J=-0.4911 phi=-0.4911 R=0.460 Pcat=+0.0000 | obs=0.38 dead=12/12 mech=0.0 kill=[0, 8, 4, 0] front=0 | nnz=210 pur=0 |Y|=24 | |g|=0.026 | 355ms
-step  145/600  | DelayedBridge     | J=-0.4161 phi=-0.4161 R=0.387 Pcat=+0.0000 | obs=0.34 dead=14/14 mech=0.0 kill=[0, 13, 1, 0] front=0 | nnz=240 pur=0 |Y|=25 | |g|=0.038 | 201ms
-step  150/600  | SharedHomonymic   | J=-0.5764 phi=-0.5764 R=0.514 Pcat=+0.0000 | obs=0.52 dead=14/14 mech=0.0 kill=[0, 12, 2, 0] front=0 | nnz=210 pur=0 |Y|=23 | |g|=0.042 | 552ms
+step    1/600  | DelayedBridge     | J=-1.5034 phi=-1.5034 R=0.991 Pcat=+0.0000 | obs=0.68 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=240 pur=0 |Y|=16 | |g|=1.753 | 254ms
+step    5/600  | NonInjectiveFork  | J=-1.4335 phi=-1.4335 R=0.986 Pcat=+0.0000 | obs=0.59 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=13 | |g|=0.515 | 216ms
+step   10/600  | DelayedBridge     | J=-1.3668 phi=-1.3668 R=0.991 Pcat=+0.0000 | obs=0.53 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=240 pur=0 |Y|=12 | |g|=0.287 | 182ms
+step   15/600  | SharedHomonymic   | J=-1.3238 phi=-1.3238 R=0.997 Pcat=+0.0000 | obs=0.66 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=6 | |g|=0.359 | 342ms
+step   20/600  | NonInjectiveFork  | J=-1.3464 phi=-1.3464 R=0.990 Pcat=+0.0000 | obs=0.64 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=8 | |g|=0.462 | 168ms
+step   25/600  | DelayedBridge     | J=-1.3687 phi=-1.3687 R=0.968 Pcat=+0.0000 | obs=0.45 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=240 pur=0 |Y|=9 | |g|=0.812 | 149ms
+step   30/600  | SharedHomonymic   | J=-1.3172 phi=-1.3172 R=0.998 Pcat=+0.0000 | obs=0.65 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=7 | |g|=1.272 | 347ms
+step   35/600  | NonInjectiveFork  | J=-1.3312 phi=-1.3312 R=0.989 Pcat=+0.0000 | obs=0.46 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=7 | |g|=0.708 | 165ms
+step   40/600  | DelayedBridge     | J=-1.3712 phi=-1.3712 R=0.997 Pcat=+0.0000 | obs=0.52 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=3 | |g|=1.691 | 128ms
+step   45/600  | SharedHomonymic   | J=-1.2524 phi=-1.2524 R=0.997 Pcat=+0.0000 | obs=0.68 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.891 | 360ms
+step   50/600  | NonInjectiveFork  | J=-1.3053 phi=-1.3053 R=0.991 Pcat=+0.0000 | obs=0.54 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=7 | |g|=1.210 | 164ms
+step   55/600  | DelayedBridge     | J=-1.2981 phi=-1.2981 R=0.993 Pcat=+0.0000 | obs=0.64 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=240 pur=0 |Y|=7 | |g|=1.382 | 168ms
+step   60/600  | SharedHomonymic   | J=-1.2571 phi=-1.2571 R=0.998 Pcat=+0.0000 | obs=0.69 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=2.734 | 236ms
+step   65/600  | NonInjectiveFork  | J=-1.2734 phi=-1.2734 R=0.994 Pcat=+0.0000 | obs=0.64 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=6 | |g|=1.640 | 190ms
+step   70/600  | DelayedBridge     | J=-1.3057 phi=-1.3057 R=0.989 Pcat=+0.0000 | obs=0.48 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=0.253 | 132ms
+step   75/600  | SharedHomonymic   | J=-1.2067 phi=-1.2067 R=0.998 Pcat=+0.0000 | obs=0.72 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=0.803 | 348ms
+step   80/600  | NonInjectiveFork  | J=-1.2756 phi=-1.2756 R=0.959 Pcat=+0.0000 | obs=0.50 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.852 | 148ms
+step   85/600  | DelayedBridge     | J=-1.3356 phi=-1.3356 R=0.964 Pcat=+0.0000 | obs=0.53 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=10 | |g|=0.813 | 140ms
+step   90/600  | SharedHomonymic   | J=-1.2104 phi=-1.2104 R=0.997 Pcat=+0.0000 | obs=0.68 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=8 | |g|=0.735 | 263ms
+step   95/600  | NonInjectiveFork  | J=-1.2464 phi=-1.2464 R=0.989 Pcat=+0.0000 | obs=0.54 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.109 | 166ms
+step  100/600  | DelayedBridge     | J=-1.2855 phi=-1.2855 R=0.984 Pcat=+0.0000 | obs=0.52 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=0.289 | 137ms
+step  105/600  | SharedHomonymic   | J=-1.1949 phi=-1.1949 R=0.998 Pcat=+0.0000 | obs=0.72 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=182 pur=0 |Y|=8 | |g|=2.678 | 298ms
+step  110/600  | NonInjectiveFork  | J=-1.2572 phi=-1.2572 R=0.946 Pcat=+0.0000 | obs=0.66 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=3.065 | 153ms
+step  115/600  | DelayedBridge     | J=-1.3625 phi=-1.3625 R=0.977 Pcat=+0.0000 | obs=0.53 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.171 | 111ms
+step  120/600  | SharedHomonymic   | J=-1.2124 phi=-1.2124 R=0.992 Pcat=+0.0000 | obs=0.68 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=132 pur=0 |Y|=3 | |g|=0.366 | 287ms
+step  125/600  | NonInjectiveFork  | J=-1.2280 phi=-1.2280 R=0.992 Pcat=+0.0000 | obs=0.57 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=0.662 | 161ms
+step  130/600  | DelayedBridge     | J=-1.2555 phi=-1.2555 R=0.990 Pcat=+0.0000 | obs=0.43 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=10 | |g|=0.652 | 153ms
+step  135/600  | SharedHomonymic   | J=-1.0910 phi=-1.0910 R=0.884 Pcat=+0.0000 | obs=0.62 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=4.632 | 446ms
+step  140/600  | NonInjectiveFork  | J=-1.2114 phi=-1.2114 R=0.998 Pcat=+0.0000 | obs=0.62 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=8 | |g|=1.731 | 186ms
+step  145/600  | DelayedBridge     | J=-1.1173 phi=-1.1173 R=0.844 Pcat=+0.0000 | obs=0.59 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=240 pur=0 |Y|=9 | |g|=1.438 | 170ms
+step  150/600  | SharedHomonymic   | J=-1.0827 phi=-1.0827 R=0.915 Pcat=+0.0000 | obs=0.72 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.617 | 325ms
 
-[Évaluation post-hoc — étape 150 | 51.9s]
+[Évaluation post-hoc — étape 150 | 31.9s]
   -------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Me  Mh |  phi_bar  R_rel |   obs%   dead  mech |    P_cat |Y| | Y
   -------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   6   3 |   0.0000  0.287 |  26.09   6/6    0.0 |  +0.0000  15 | "010101010111111"
-  Eval_Bridge      |   6  10   5 |   0.0000  0.456 |  50.00   6/6    0.0 |  +0.0000  23 | "MMMMMMMMMMMMMMMMMMMMMMM"
-  Eval_Balanced    |   3   7   4 |   0.0000  0.362 |  25.00   6/6    0.0 |  +0.0000  16 | "MMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   8   4 |   0.0000  0.371 |  21.74   6/6    0.0 |  +0.0000  18 | "MMMMMMMMMMMMMMMMMM"
-  Eval_TwoMod      |  12  16   6 |   0.0000  0.570 |  64.29   7/7    0.0 |  +0.0000  32 | "011111111111111111111111..."
+  Eval_Pair        |   2   6   3 |   0.0000  0.934 |  33.33   6/6    0.0 |  +0.0000   2 | "11"
+  Eval_Bridge      |   6  10   5 |   0.0000  0.673 |  57.69   7/7    0.0 |  +0.0000   5 | "ddddd"
+  Eval_Balanced    |   3   7   4 |   0.0000  0.908 |  50.00   7/7    0.0 |  +0.0000   2 | "MM"
+  Eval_Noisy       |   4   8   4 |   0.0000  0.935 |  57.14   7/7    0.0 |  +0.0000   3 | "MMM"
+  Eval_TwoMod      |  12  16   6 |   0.0000  0.865 |  71.43   7/7    0.0 |  +0.0000  11 | "QQQQQQQQQQQ"
   -------------------------------------------------------------------------------------------------------
-  => J post-hoc moyen = -0.4093  (lambda_cat = 0.500)
-  [save] meilleur J=-0.4093 -> out/sharp.phis
+  => J post-hoc moyen = -1.1546  (lambda_cat = 0.500)
+  [save] meilleur J=-1.1546 -> out/sharp.phis
   [grad] groupes à gradient nul : ["out_ondes", "out_arret", "out_mix"]  (out_arret attendu : convention C14)
-step  155/600  | NonInjectiveFork  | J=-0.4420 phi=-0.4420 R=0.418 Pcat=+0.0000 | obs=0.53 dead=13/13 mech=0.0 kill=[0, 11, 2, 0] front=0 | nnz=210 pur=0 |Y|=24 | |g|=0.040 | 234ms
-step  160/600  | DelayedBridge     | J=-0.3566 phi=-0.3566 R=0.348 Pcat=+0.0000 | obs=0.41 dead=14/14 mech=0.0 kill=[0, 12, 2, 0] front=0 | nnz=240 pur=0 |Y|=28 | |g|=0.004 | 244ms
-step  165/600  | SharedHomonymic   | J=-0.5647 phi=-0.5647 R=0.513 Pcat=+0.0000 | obs=0.64 dead=14/14 mech=0.0 kill=[0, 7, 7, 0] front=0 | nnz=182 pur=0 |Y|=23 | |g|=0.025 | 849ms
-step  170/600  | NonInjectiveFork  | J=-0.4346 phi=-0.4346 R=0.413 Pcat=+0.0000 | obs=0.35 dead=13/13 mech=0.0 kill=[0, 9, 4, 0] front=0 | nnz=210 pur=0 |Y|=27 | |g|=0.032 | 233ms
-step  175/600  | DelayedBridge     | J=-0.4249 phi=-0.4249 R=0.405 Pcat=+0.0000 | obs=0.47 dead=13/13 mech=0.0 kill=[0, 6, 7, 0] front=0 | nnz=240 pur=0 |Y|=31 | |g|=0.035 | 328ms
-step  180/600  | SharedHomonymic   | J=-0.5563 phi=-0.5563 R=0.513 Pcat=+0.0000 | obs=0.54 dead=13/13 mech=0.0 kill=[0, 8, 5, 0] front=0 | nnz=210 pur=0 |Y|=28 | |g|=0.029 | 591ms
-step  185/600  | NonInjectiveFork  | J=-0.4315 phi=-0.4315 R=0.412 Pcat=+0.0000 | obs=0.48 dead=12/12 mech=0.0 kill=[0, 1, 11, 0] front=0 | nnz=210 pur=0 |Y|=29 | |g|=0.017 | 324ms
-step  190/600  | DelayedBridge     | J=-0.4265 phi=-0.4265 R=0.409 Pcat=+0.0000 | obs=0.38 dead=12/12 mech=0.0 kill=[0, 10, 2, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.041 | 201ms
-step  195/600  | SharedHomonymic   | J=-0.5828 phi=-0.5828 R=0.541 Pcat=+0.0000 | obs=0.59 dead=14/14 mech=0.0 kill=[0, 3, 11, 0] front=0 | nnz=210 pur=0 |Y|=30 | |g|=0.011 | 707ms
-step  200/600  | NonInjectiveFork  | J=-0.4533 phi=-0.4533 R=0.433 Pcat=+0.0000 | obs=0.39 dead=13/13 mech=0.0 kill=[0, 3, 10, 0] front=0 | nnz=210 pur=0 |Y|=31 | |g|=0.020 | 318ms
-step  205/600  | DelayedBridge     | J=-0.3777 phi=-0.3777 R=0.367 Pcat=+0.0000 | obs=0.41 dead=11/11 mech=0.0 kill=[0, 4, 7, 0] front=0 | nnz=182 pur=0 |Y|=27 | |g|=0.014 | 227ms
-step  210/600  | SharedHomonymic   | J=-0.5698 phi=-0.5698 R=0.546 Pcat=+0.0000 | obs=0.68 dead=14/14 mech=0.0 kill=[0, 3, 11, 0] front=0 | nnz=182 pur=0 |Y|=27 | |g|=0.012 | 1092ms
-step  215/600  | NonInjectiveFork  | J=-0.4462 phi=-0.4462 R=0.428 Pcat=+0.0000 | obs=0.50 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=210 pur=0 |Y|=31 | |g|=0.012 | 391ms
-step  220/600  | DelayedBridge     | J=-0.3836 phi=-0.3836 R=0.374 Pcat=+0.0000 | obs=0.37 dead=12/12 mech=0.0 kill=[0, 8, 4, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.007 | 181ms
-step  225/600  | SharedHomonymic   | J=-0.5080 phi=-0.5080 R=0.476 Pcat=+0.0000 | obs=0.45 dead=12/12 mech=0.0 kill=[0, 3, 9, 0] front=0 | nnz=110 pur=0 |Y|=24 | |g|=0.016 | 745ms
-step  230/600  | NonInjectiveFork  | J=-0.4910 phi=-0.4910 R=0.464 Pcat=+0.0000 | obs=0.50 dead=14/14 mech=0.0 kill=[0, 4, 10, 0] front=0 | nnz=210 pur=0 |Y|=31 | |g|=0.021 | 442ms
-step  235/600  | DelayedBridge     | J=-0.4287 phi=-0.4287 R=0.418 Pcat=+0.0000 | obs=0.40 dead=12/12 mech=0.0 kill=[0, 2, 10, 0] front=0 | nnz=210 pur=0 |Y|=31 | |g|=0.013 | 358ms
-step  240/600  | SharedHomonymic   | J=-0.5481 phi=-0.5481 R=0.513 Pcat=+0.0000 | obs=0.50 dead=13/13 mech=0.0 kill=[0, 8, 5, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.017 | 510ms
-step  245/600  | NonInjectiveFork  | J=-0.4361 phi=-0.4361 R=0.424 Pcat=+0.0000 | obs=0.44 dead=12/12 mech=0.0 kill=[0, 3, 9, 0] front=0 | nnz=210 pur=0 |Y|=31 | |g|=0.011 | 345ms
-step  250/600  | DelayedBridge     | J=-0.3809 phi=-0.3809 R=0.372 Pcat=+0.0000 | obs=0.42 dead=11/11 mech=0.0 kill=[0, 4, 7, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.005 | 347ms
-step  255/600  | SharedHomonymic   | J=-0.5349 phi=-0.5349 R=0.494 Pcat=+0.0000 | obs=0.60 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=132 pur=0 |Y|=27 | |g|=0.007 | 910ms
-step  260/600  | NonInjectiveFork  | J=-0.4341 phi=-0.4341 R=0.413 Pcat=+0.0000 | obs=0.46 dead=12/12 mech=0.0 kill=[0, 3, 9, 0] front=0 | nnz=210 pur=0 |Y|=31 | |g|=0.010 | 377ms
-step  265/600  | DelayedBridge     | J=-0.3706 phi=-0.3706 R=0.361 Pcat=+0.0000 | obs=0.45 dead=11/11 mech=0.0 kill=[0, 4, 7, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.008 | 284ms
-step  270/600  | SharedHomonymic   | J=-0.5245 phi=-0.5245 R=0.481 Pcat=+0.0000 | obs=0.52 dead=14/14 mech=0.0 kill=[0, 3, 11, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.020 | 1032ms
-step  275/600  | NonInjectiveFork  | J=-0.4738 phi=-0.4738 R=0.444 Pcat=+0.0000 | obs=0.54 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.012 | 358ms
-step  280/600  | DelayedBridge     | J=-0.3748 phi=-0.3748 R=0.369 Pcat=+0.0000 | obs=0.33 dead=11/11 mech=0.0 kill=[0, 8, 3, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.010 | 159ms
-step  285/600  | SharedHomonymic   | J=-0.5589 phi=-0.5589 R=0.523 Pcat=+0.0000 | obs=0.71 dead=12/12 mech=0.0 kill=[0, 1, 11, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.005 | 2369ms
-step  290/600  | NonInjectiveFork  | J=-0.4290 phi=-0.4290 R=0.410 Pcat=+0.0000 | obs=0.53 dead=12/12 mech=0.0 kill=[0, 2, 10, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.007 | 342ms
-step  295/600  | DelayedBridge     | J=-0.3742 phi=-0.3742 R=0.362 Pcat=+0.0000 | obs=0.43 dead=13/13 mech=0.0 kill=[0, 2, 11, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.009 | 319ms
-step  300/600  | SharedHomonymic   | J=-0.5404 phi=-0.5404 R=0.506 Pcat=+0.0000 | obs=0.46 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.020 | 683ms
+step  155/600  | NonInjectiveFork  | J=-1.1517 phi=-1.1517 R=0.907 Pcat=+0.0000 | obs=0.62 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.106 | 168ms
+step  160/600  | DelayedBridge     | J=-1.1196 phi=-1.1196 R=0.768 Pcat=+0.0000 | obs=0.43 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=240 pur=0 |Y|=5 | |g|=0.756 | 153ms
+step  165/600  | SharedHomonymic   | J=-1.0457 phi=-1.0457 R=0.848 Pcat=+0.0000 | obs=0.70 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.908 | 346ms
+step  170/600  | NonInjectiveFork  | J=-1.1935 phi=-1.1935 R=0.907 Pcat=+0.0000 | obs=0.56 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.982 | 150ms
+step  175/600  | DelayedBridge     | J=-1.1092 phi=-1.1092 R=0.837 Pcat=+0.0000 | obs=0.50 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=240 pur=0 |Y|=5 | |g|=1.192 | 173ms
+step  180/600  | SharedHomonymic   | J=-1.0467 phi=-1.0467 R=0.813 Pcat=+0.0000 | obs=0.74 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=4.340 | 405ms
+step  185/600  | NonInjectiveFork  | J=-1.1622 phi=-1.1622 R=0.849 Pcat=+0.0000 | obs=0.51 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=8.271 | 152ms
+step  190/600  | DelayedBridge     | J=-1.1003 phi=-1.1003 R=0.838 Pcat=+0.0000 | obs=0.59 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=240 pur=0 |Y|=6 | |g|=0.506 | 170ms
+step  195/600  | SharedHomonymic   | J=-0.9907 phi=-0.9907 R=0.831 Pcat=+0.0000 | obs=0.71 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=0.360 | 325ms
+step  200/600  | NonInjectiveFork  | J=-1.0201 phi=-1.0201 R=0.737 Pcat=+0.0000 | obs=0.54 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.972 | 164ms
+step  205/600  | DelayedBridge     | J=-1.2447 phi=-1.2447 R=0.874 Pcat=+0.0000 | obs=0.47 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=0.331 | 115ms
+step  210/600  | SharedHomonymic   | J=-1.0252 phi=-1.0252 R=0.835 Pcat=+0.0000 | obs=0.73 dead=16/16 mech=0.0 kill=[0, 0, 16, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.855 | 323ms
+step  215/600  | NonInjectiveFork  | J=-0.9819 phi=-0.9819 R=0.717 Pcat=+0.0000 | obs=0.55 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.946 | 167ms
+step  220/600  | DelayedBridge     | J=-1.1305 phi=-1.1305 R=0.795 Pcat=+0.0000 | obs=0.57 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=240 pur=0 |Y|=6 | |g|=0.461 | 146ms
+step  225/600  | SharedHomonymic   | J=-1.0164 phi=-1.0164 R=0.747 Pcat=+0.0000 | obs=0.55 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=110 pur=0 |Y|=2 | |g|=0.855 | 274ms
+step  230/600  | NonInjectiveFork  | J=-0.9699 phi=-0.9699 R=0.760 Pcat=+0.0000 | obs=0.64 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.083 | 193ms
+step  235/600  | DelayedBridge     | J=-1.1264 phi=-1.1264 R=0.862 Pcat=+0.0000 | obs=0.48 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=0.984 | 165ms
+step  240/600  | SharedHomonymic   | J=-1.0314 phi=-1.0314 R=0.850 Pcat=+0.0000 | obs=0.68 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.211 | 261ms
+step  245/600  | NonInjectiveFork  | J=-0.8880 phi=-0.8880 R=0.648 Pcat=-0.0000 | obs=0.53 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=0.680 | 170ms
+step  250/600  | DelayedBridge     | J=-1.1052 phi=-1.1052 R=0.784 Pcat=+0.0000 | obs=0.50 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=240 pur=0 |Y|=6 | |g|=0.787 | 164ms
+step  255/600  | SharedHomonymic   | J=-0.9638 phi=-0.9638 R=0.750 Pcat=+0.0000 | obs=0.66 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=132 pur=0 |Y|=3 | |g|=1.004 | 316ms
+step  260/600  | NonInjectiveFork  | J=-0.9413 phi=-0.9413 R=0.704 Pcat=+0.0000 | obs=0.59 dead=12/13 mech=9.0 kill=[0, 1, 12, 0] front=0 | nnz=210 pur=0 |Y|=4 | |g|=1.046 | 155ms
+step  265/600  | DelayedBridge     | J=-1.1981 phi=-1.1981 R=0.842 Pcat=+0.0000 | obs=0.48 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=0.624 | 119ms
+step  270/600  | SharedHomonymic   | J=-0.9114 phi=-0.9114 R=0.726 Pcat=+0.0000 | obs=0.64 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.924 | 303ms
+step  275/600  | NonInjectiveFork  | J=-1.0045 phi=-1.0045 R=0.787 Pcat=+0.0000 | obs=0.62 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.876 | 158ms
+step  280/600  | DelayedBridge     | J=-1.1818 phi=-1.1818 R=0.823 Pcat=+0.0000 | obs=0.50 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=0.395 | 127ms
+step  285/600  | SharedHomonymic   | J=-0.8079 phi=-0.8079 R=0.686 Pcat=+0.0000 | obs=0.74 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=240 pur=0 |Y|=6 | |g|=1.801 | 425ms
+step  290/600  | NonInjectiveFork  | J=-0.9614 phi=-0.9614 R=0.702 Pcat=+0.0000 | obs=0.51 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.115 | 154ms
+step  295/600  | DelayedBridge     | J=-1.2064 phi=-1.2064 R=0.842 Pcat=-0.0000 | obs=0.52 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=3 | |g|=0.225 | 123ms
+step  300/600  | SharedHomonymic   | J=-0.9695 phi=-0.9695 R=0.789 Pcat=+0.0000 | obs=0.60 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.450 | 253ms
 
-[Évaluation post-hoc — étape 300 | 129.1s]
+[Évaluation post-hoc — étape 300 | 63.5s]
   -------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Me  Mh |  phi_bar  R_rel |   obs%   dead  mech |    P_cat |Y| | Y
   -------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   6   3 |   0.0000  0.287 |  21.05   5/5    0.0 |  +0.0000  28 | "010100000000000000000000..."
-  Eval_Bridge      |   6  10   5 |   0.0000  0.455 |  58.33   6/6    0.0 |  +0.0000  32 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
-  Eval_Balanced    |   3   7   4 |   0.0000  0.362 |  29.17   6/6    0.0 |  +0.0000  24 | "MMMMMMMMMMMMMMMMMMMMMMMM"
-  Eval_Noisy       |   4   8   4 |   0.0000  0.371 |  30.43   6/6    0.0 |  +0.0000  28 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
-  Eval_TwoMod      |  12  16   6 |   0.0000  0.577 |  64.29   7/7    0.0 |  +0.0000  32 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
+  Eval_Pair        |   2   6   3 |   0.0000  0.927 |  33.33   6/6    0.0 |  +0.0000   2 | "00"
+  Eval_Bridge      |   6  10   5 |   0.0000  0.579 |  53.85   7/7    0.0 |  +0.0000   5 | "MMMMM"
+  Eval_Balanced    |   3   7   4 |   0.0000  0.713 |  39.13   6/6    0.0 |  +0.0000   2 | "MM"
+  Eval_Noisy       |   4   8   4 |   0.0000  0.846 |  54.17   6/6    0.0 |  +0.0000   3 | "MMM"
+  Eval_TwoMod      |  12  16   6 |   0.0000  0.723 |  73.33   8/8    0.0 |  +0.0000  10 | "MMMMMMMMMM"
   -------------------------------------------------------------------------------------------------------
-  => J post-hoc moyen = -0.4103  (lambda_cat = 0.500)
+  => J post-hoc moyen = -1.0371  (lambda_cat = 0.500)
+  [save] meilleur J=-1.0371 -> out/sharp.phis
   [grad] groupes à gradient nul : ["out_ondes", "out_arret", "out_mix"]  (out_arret attendu : convention C14)
-step  305/600  | NonInjectiveFork  | J=-0.4591 phi=-0.4591 R=0.438 Pcat=+0.0000 | obs=0.45 dead=13/13 mech=0.0 kill=[0, 4, 9, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.008 | 334ms
-step  310/600  | DelayedBridge     | J=-0.4219 phi=-0.4219 R=0.412 Pcat=+0.0000 | obs=0.46 dead=12/12 mech=0.0 kill=[0, 6, 6, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.008 | 224ms
-step  315/600  | SharedHomonymic   | J=-0.5530 phi=-0.5530 R=0.518 Pcat=+0.0000 | obs=0.57 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.013 | 912ms
-step  320/600  | NonInjectiveFork  | J=-0.4709 phi=-0.4709 R=0.444 Pcat=+0.0000 | obs=0.62 dead=12/12 mech=0.0 kill=[0, 1, 11, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.008 | 527ms
-step  325/600  | DelayedBridge     | J=-0.3735 phi=-0.3735 R=0.368 Pcat=+0.0000 | obs=0.38 dead=12/12 mech=0.0 kill=[0, 7, 5, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.005 | 167ms
-step  330/600  | SharedHomonymic   | J=-0.5409 phi=-0.5409 R=0.505 Pcat=+0.0000 | obs=0.46 dead=14/14 mech=0.0 kill=[0, 4, 10, 0] front=0 | nnz=210 pur=0 |Y|=31 | |g|=0.010 | 864ms
-step  335/600  | NonInjectiveFork  | J=-0.4463 phi=-0.4463 R=0.427 Pcat=+0.0000 | obs=0.42 dead=12/12 mech=0.0 kill=[0, 5, 7, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.009 | 261ms
-step  340/600  | DelayedBridge     | J=-0.3810 phi=-0.3810 R=0.371 Pcat=+0.0000 | obs=0.41 dead=12/12 mech=0.0 kill=[0, 3, 9, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.006 | 248ms
-step  345/600  | SharedHomonymic   | J=-0.5380 phi=-0.5380 R=0.504 Pcat=+0.0000 | obs=0.52 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.007 | 858ms
-step  350/600  | NonInjectiveFork  | J=-0.4450 phi=-0.4450 R=0.425 Pcat=+0.0000 | obs=0.59 dead=12/12 mech=0.0 kill=[0, 1, 11, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.006 | 395ms
-step  355/600  | DelayedBridge     | J=-0.4348 phi=-0.4348 R=0.424 Pcat=+0.0000 | obs=0.51 dead=13/13 mech=0.0 kill=[0, 6, 7, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.006 | 269ms
-step  360/600  | SharedHomonymic   | J=-0.5239 phi=-0.5239 R=0.502 Pcat=+0.0000 | obs=0.53 dead=13/13 mech=0.0 kill=[0, 4, 9, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.008 | 875ms
-step  365/600  | NonInjectiveFork  | J=-0.4205 phi=-0.4205 R=0.408 Pcat=+0.0000 | obs=0.43 dead=14/14 mech=0.0 kill=[0, 3, 11, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.003 | 370ms
-step  370/600  | DelayedBridge     | J=-0.3881 phi=-0.3881 R=0.383 Pcat=+0.0000 | obs=0.36 dead=13/13 mech=0.0 kill=[0, 3, 10, 0] front=0 | nnz=182 pur=0 |Y|=28 | |g|=0.001 | 328ms
-step  375/600  | SharedHomonymic   | J=-0.5791 phi=-0.5791 R=0.531 Pcat=+0.0000 | obs=0.66 dead=13/13 mech=0.0 kill=[0, 3, 10, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.005 | 938ms
-step  380/600  | NonInjectiveFork  | J=-0.4281 phi=-0.4281 R=0.410 Pcat=+0.0000 | obs=0.44 dead=11/11 mech=0.0 kill=[0, 1, 10, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.004 | 364ms
-step  385/600  | DelayedBridge     | J=-0.3821 phi=-0.3821 R=0.373 Pcat=+0.0000 | obs=0.36 dead=12/12 mech=0.0 kill=[0, 6, 6, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.002 | 175ms
-step  390/600  | SharedHomonymic   | J=-0.5260 phi=-0.5260 R=0.481 Pcat=+0.0000 | obs=0.48 dead=13/13 mech=0.0 kill=[0, 7, 6, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.010 | 723ms
-step  395/600  | NonInjectiveFork  | J=-0.4278 phi=-0.4278 R=0.409 Pcat=+0.0000 | obs=0.43 dead=14/14 mech=0.0 kill=[0, 3, 11, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.004 | 348ms
-step  400/600  | DelayedBridge     | J=-0.4232 phi=-0.4232 R=0.415 Pcat=+0.0000 | obs=0.43 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.002 | 440ms
-step  405/600  | SharedHomonymic   | J=-0.5697 phi=-0.5697 R=0.537 Pcat=+0.0000 | obs=0.55 dead=14/14 mech=0.0 kill=[0, 10, 4, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.007 | 683ms
-step  410/600  | NonInjectiveFork  | J=-0.4275 phi=-0.4275 R=0.408 Pcat=+0.0000 | obs=0.41 dead=14/14 mech=0.0 kill=[0, 3, 11, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.004 | 364ms
-step  415/600  | DelayedBridge     | J=-0.4333 phi=-0.4333 R=0.420 Pcat=+0.0000 | obs=0.43 dead=14/14 mech=0.0 kill=[0, 8, 6, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.004 | 307ms
-step  420/600  | SharedHomonymic   | J=-0.5184 phi=-0.5184 R=0.484 Pcat=+0.0000 | obs=0.53 dead=13/13 mech=0.0 kill=[0, 6, 7, 0] front=0 | nnz=132 pur=0 |Y|=28 | |g|=0.008 | 616ms
-step  425/600  | NonInjectiveFork  | J=-0.4156 phi=-0.4156 R=0.403 Pcat=+0.0000 | obs=0.49 dead=11/11 mech=0.0 kill=[0, 4, 7, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.002 | 334ms
-step  430/600  | DelayedBridge     | J=-0.3720 phi=-0.3720 R=0.366 Pcat=+0.0000 | obs=0.40 dead=13/13 mech=0.0 kill=[0, 6, 7, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.003 | 253ms
-step  435/600  | SharedHomonymic   | J=-0.5643 phi=-0.5643 R=0.515 Pcat=+0.0000 | obs=0.50 dead=14/14 mech=0.0 kill=[0, 7, 7, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.011 | 860ms
-step  440/600  | NonInjectiveFork  | J=-0.4689 phi=-0.4689 R=0.439 Pcat=+0.0000 | obs=0.47 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.007 | 364ms
-step  445/600  | DelayedBridge     | J=-0.3597 phi=-0.3597 R=0.353 Pcat=+0.0000 | obs=0.51 dead=11/11 mech=0.0 kill=[0, 4, 7, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.001 | 326ms
-step  450/600  | SharedHomonymic   | J=-0.5148 phi=-0.5148 R=0.477 Pcat=+0.0000 | obs=0.48 dead=14/14 mech=0.0 kill=[0, 6, 8, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.006 | 561ms
+step  305/600  | NonInjectiveFork  | J=-0.9802 phi=-0.9802 R=0.763 Pcat=+0.0000 | obs=0.58 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=4 | |g|=0.912 | 151ms
+step  310/600  | DelayedBridge     | J=-1.0599 phi=-1.0599 R=0.813 Pcat=+0.0000 | obs=0.54 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=0.924 | 146ms
+step  315/600  | SharedHomonymic   | J=-0.8479 phi=-0.8479 R=0.707 Pcat=+0.0000 | obs=0.66 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=2.684 | 371ms
+step  320/600  | NonInjectiveFork  | J=-0.8572 phi=-0.8572 R=0.675 Pcat=-0.0000 | obs=0.73 dead=13/14 mech=8.0 kill=[0, 1, 13, 0] front=0 | nnz=210 pur=0 |Y|=4 | |g|=0.811 | 192ms
+step  325/600  | DelayedBridge     | J=-1.1672 phi=-1.1672 R=0.802 Pcat=+0.0000 | obs=0.49 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=182 pur=0 |Y|=3 | |g|=0.627 | 105ms
+step  330/600  | SharedHomonymic   | J=-0.8834 phi=-0.8834 R=0.740 Pcat=+0.0000 | obs=0.62 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.990 | 268ms
+step  335/600  | NonInjectiveFork  | J=-0.8664 phi=-0.8664 R=0.643 Pcat=+0.0000 | obs=0.59 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=210 pur=0 |Y|=4 | |g|=0.821 | 146ms
+step  340/600  | DelayedBridge     | J=-1.1834 phi=-1.1834 R=0.824 Pcat=-0.0000 | obs=0.44 dead=10/11 mech=9.0 kill=[0, 1, 10, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=0.232 | 127ms
+step  345/600  | SharedHomonymic   | J=-0.8713 phi=-0.8713 R=0.702 Pcat=+0.0000 | obs=0.61 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.845 | 267ms
+step  350/600  | NonInjectiveFork  | J=-0.8479 phi=-0.8479 R=0.648 Pcat=+0.0000 | obs=0.58 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=1.103 | 167ms
+step  355/600  | DelayedBridge     | J=-1.0119 phi=-1.0119 R=0.772 Pcat=+0.0000 | obs=0.61 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=0.914 | 143ms
+step  360/600  | SharedHomonymic   | J=-0.8413 phi=-0.8413 R=0.699 Pcat=+0.0000 | obs=0.68 dead=15/16 mech=10.5 kill=[0, 1, 15, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.263 | 237ms
+step  365/600  | NonInjectiveFork  | J=-0.8995 phi=-0.8995 R=0.682 Pcat=+0.0000 | obs=0.57 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=2.549 | 157ms
+step  370/600  | DelayedBridge     | J=-1.0019 phi=-1.0019 R=0.752 Pcat=-0.0000 | obs=0.55 dead=12/14 mech=9.2 kill=[0, 2, 12, 0] front=0 | nnz=182 pur=0 |Y|=4 | |g|=1.657 | 155ms
+step  375/600  | SharedHomonymic   | J=-0.9088 phi=-0.9088 R=0.764 Pcat=+0.0000 | obs=0.72 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=182 pur=0 |Y|=10 | |g|=1.952 | 331ms
+step  380/600  | NonInjectiveFork  | J=-0.8526 phi=-0.8526 R=0.632 Pcat=+0.0000 | obs=0.64 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=3.280 | 148ms
+step  385/600  | DelayedBridge     | J=-1.0959 phi=-1.0959 R=0.787 Pcat=+0.0000 | obs=0.56 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=5 | |g|=0.666 | 131ms
+step  390/600  | SharedHomonymic   | J=-0.8192 phi=-0.8192 R=0.712 Pcat=+0.0000 | obs=0.53 dead=16/16 mech=0.0 kill=[0, 0, 16, 0] front=0 | nnz=210 pur=0 |Y|=6 | |g|=1.065 | 281ms
+step  395/600  | NonInjectiveFork  | J=-0.8623 phi=-0.8623 R=0.655 Pcat=+0.0000 | obs=0.60 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=18 | |g|=3.485 | 148ms
+step  400/600  | DelayedBridge     | J=-0.9742 phi=-0.9742 R=0.782 Pcat=-0.0000 | obs=0.58 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=240 pur=0 |Y|=6 | |g|=2.120 | 173ms
+step  405/600  | SharedHomonymic   | J=-0.8442 phi=-0.8442 R=0.718 Pcat=+0.0000 | obs=0.70 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=12 | |g|=2.095 | 428ms
+step  410/600  | NonInjectiveFork  | J=-0.8551 phi=-0.8551 R=0.654 Pcat=+0.0000 | obs=0.58 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=24 | |g|=2.693 | 142ms
+step  415/600  | DelayedBridge     | J=-0.9795 phi=-0.9795 R=0.768 Pcat=+0.0000 | obs=0.69 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=240 pur=0 |Y|=14 | |g|=2.815 | 167ms
+step  420/600  | SharedHomonymic   | J=-0.8770 phi=-0.8770 R=0.726 Pcat=+0.0000 | obs=0.67 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=132 pur=0 |Y|=6 | |g|=2.577 | 237ms
+step  425/600  | NonInjectiveFork  | J=-0.8483 phi=-0.8483 R=0.652 Pcat=+0.0000 | obs=0.60 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=210 pur=0 |Y|=21 | |g|=2.378 | 141ms
+step  430/600  | DelayedBridge     | J=-1.0016 phi=-1.0016 R=0.690 Pcat=-0.0000 | obs=0.57 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=6 | |g|=1.312 | 154ms
+step  435/600  | SharedHomonymic   | J=-0.9023 phi=-0.9023 R=0.769 Pcat=+0.0000 | obs=0.72 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=10 | |g|=2.884 | 297ms
+step  440/600  | NonInjectiveFork  | J=-0.9032 phi=-0.9032 R=0.727 Pcat=+0.0000 | obs=0.57 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=24 | |g|=2.856 | 178ms
+step  445/600  | DelayedBridge     | J=-0.9386 phi=-0.9386 R=0.638 Pcat=+0.0000 | obs=0.55 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=240 pur=0 |Y|=6 | |g|=1.161 | 134ms
+step  450/600  | SharedHomonymic   | J=-0.7962 phi=-0.7962 R=0.704 Pcat=+0.0000 | obs=0.62 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=12 | |g|=1.149 | 257ms
 
-[Évaluation post-hoc — étape 450 | 208.5s]
+[Évaluation post-hoc — étape 450 | 94.9s]
   -------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Me  Mh |  phi_bar  R_rel |   obs%   dead  mech |    P_cat |Y| | Y
   -------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   6   3 |   0.0000  0.287 |  21.05   5/5    0.0 |  +0.0000  30 | "010000000000000000000000..."
-  Eval_Bridge      |   6  10   5 |   0.0000  0.452 |  58.33   6/6    0.0 |  +0.0000  32 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
-  Eval_Balanced    |   3   7   4 |   0.0000  0.362 |  29.17   6/6    0.0 |  +0.0000  25 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
-  Eval_Noisy       |   4   8   4 |   0.0000  0.373 |  26.09   6/6    0.0 |  +0.0000  29 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
-  Eval_TwoMod      |  12  16   6 |   0.0000  0.557 |  57.14   7/7    0.0 |  +0.0000  32 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
+  Eval_Pair        |   2   6   3 |   0.0000  0.587 |  25.00   6/6    0.0 |  +0.0000  12 | "011011011011"
+  Eval_Bridge      |   6  10   5 |   0.0000  0.597 |  50.00   7/7    0.0 |  +0.0000  12 | "MNMNMNMNMNMN"
+  Eval_Balanced    |   3   7   4 |   0.0000  0.577 |  47.83   6/6    0.0 |  +0.0000   5 | "MMMMM"
+  Eval_Noisy       |   4   8   4 |   0.0000  0.653 |  60.71   7/7    0.0 |  +0.0000   5 | "MMMMM"
+  Eval_TwoMod      |  12  16   6 |   0.0000  0.710 |  75.00   7/7    0.0 |  +0.0000  20 | "01010101010101010101"
   -------------------------------------------------------------------------------------------------------
-  => J post-hoc moyen = -0.4064  (lambda_cat = 0.500)
-  [save] meilleur J=-0.4064 -> out/sharp.phis
+  => J post-hoc moyen = -0.8088  (lambda_cat = 0.500)
+  [save] meilleur J=-0.8088 -> out/sharp.phis
   [grad] groupes à gradient nul : ["out_ondes", "out_arret", "out_mix"]  (out_arret attendu : convention C14)
-step  455/600  | NonInjectiveFork  | J=-0.4243 phi=-0.4243 R=0.406 Pcat=+0.0000 | obs=0.43 dead=13/13 mech=0.0 kill=[0, 2, 11, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.004 | 355ms
-step  460/600  | DelayedBridge     | J=-0.4201 phi=-0.4201 R=0.410 Pcat=+0.0000 | obs=0.43 dead=14/14 mech=0.0 kill=[0, 4, 10, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.006 | 341ms
-step  465/600  | SharedHomonymic   | J=-0.5709 phi=-0.5709 R=0.531 Pcat=+0.0000 | obs=0.67 dead=12/12 mech=0.0 kill=[0, 5, 7, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.006 | 1130ms
-step  470/600  | NonInjectiveFork  | J=-0.4437 phi=-0.4437 R=0.421 Pcat=+0.0000 | obs=0.54 dead=12/12 mech=0.0 kill=[0, 4, 8, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.004 | 359ms
-step  475/600  | DelayedBridge     | J=-0.3898 phi=-0.3898 R=0.380 Pcat=+0.0000 | obs=0.29 dead=13/13 mech=0.0 kill=[0, 7, 6, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.002 | 205ms
-step  480/600  | SharedHomonymic   | J=-0.5809 phi=-0.5809 R=0.527 Pcat=+0.0000 | obs=0.49 dead=13/13 mech=0.0 kill=[0, 6, 7, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.007 | 611ms
-step  485/600  | NonInjectiveFork  | J=-0.4419 phi=-0.4419 R=0.423 Pcat=+0.0000 | obs=0.43 dead=13/13 mech=0.0 kill=[0, 2, 11, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.004 | 403ms
-step  490/600  | DelayedBridge     | J=-0.4123 phi=-0.4123 R=0.402 Pcat=+0.0000 | obs=0.44 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.003 | 363ms
-step  495/600  | SharedHomonymic   | J=-0.5713 phi=-0.5713 R=0.528 Pcat=+0.0000 | obs=0.68 dead=14/14 mech=0.0 kill=[0, 7, 7, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.008 | 1037ms
-step  500/600  | NonInjectiveFork  | J=-0.4442 phi=-0.4442 R=0.424 Pcat=+0.0000 | obs=0.42 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.003 | 397ms
-step  505/600  | DelayedBridge     | J=-0.3808 phi=-0.3808 R=0.371 Pcat=+0.0000 | obs=0.40 dead=12/12 mech=0.0 kill=[0, 4, 8, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.002 | 243ms
-step  510/600  | SharedHomonymic   | J=-0.5170 phi=-0.5170 R=0.475 Pcat=+0.0000 | obs=0.56 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.005 | 633ms
-step  515/600  | NonInjectiveFork  | J=-0.4255 phi=-0.4255 R=0.410 Pcat=+0.0000 | obs=0.35 dead=13/13 mech=0.0 kill=[0, 3, 10, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.002 | 274ms
-step  520/600  | DelayedBridge     | J=-0.4290 phi=-0.4290 R=0.419 Pcat=+0.0000 | obs=0.30 dead=14/14 mech=0.0 kill=[0, 6, 8, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.001 | 357ms
-step  525/600  | SharedHomonymic   | J=-0.5996 phi=-0.5996 R=0.560 Pcat=+0.0000 | obs=0.37 dead=13/13 mech=0.0 kill=[0, 8, 5, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.003 | 758ms
-step  530/600  | NonInjectiveFork  | J=-0.4305 phi=-0.4305 R=0.409 Pcat=+0.0000 | obs=0.43 dead=14/14 mech=0.0 kill=[0, 1, 13, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.003 | 369ms
-step  535/600  | DelayedBridge     | J=-0.3857 phi=-0.3857 R=0.378 Pcat=+0.0000 | obs=0.43 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.003 | 371ms
-step  540/600  | SharedHomonymic   | J=-0.5826 phi=-0.5826 R=0.545 Pcat=+0.0000 | obs=0.48 dead=12/12 mech=0.0 kill=[0, 6, 6, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.007 | 673ms
-step  545/600  | NonInjectiveFork  | J=-0.4396 phi=-0.4396 R=0.424 Pcat=+0.0000 | obs=0.55 dead=14/14 mech=0.0 kill=[0, 4, 10, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.002 | 433ms
-step  550/600  | DelayedBridge     | J=-0.3416 phi=-0.3416 R=0.337 Pcat=+0.0000 | obs=0.34 dead=11/11 mech=0.0 kill=[0, 3, 8, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.000 | 229ms
-step  555/600  | SharedHomonymic   | J=-0.5656 phi=-0.5656 R=0.523 Pcat=+0.0000 | obs=0.61 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.004 | 664ms
-step  560/600  | NonInjectiveFork  | J=-0.4435 phi=-0.4435 R=0.424 Pcat=+0.0000 | obs=0.43 dead=12/12 mech=0.0 kill=[0, 3, 9, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.003 | 307ms
-step  565/600  | DelayedBridge     | J=-0.4323 phi=-0.4323 R=0.423 Pcat=+0.0000 | obs=0.36 dead=13/13 mech=0.0 kill=[0, 10, 3, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.002 | 178ms
-step  570/600  | SharedHomonymic   | J=-0.5347 phi=-0.5347 R=0.481 Pcat=+0.0000 | obs=0.55 dead=13/13 mech=0.0 kill=[0, 8, 5, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.004 | 585ms
-step  575/600  | NonInjectiveFork  | J=-0.4860 phi=-0.4860 R=0.452 Pcat=+0.0000 | obs=0.41 dead=14/14 mech=0.0 kill=[0, 8, 6, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.006 | 299ms
-step  580/600  | DelayedBridge     | J=-0.4061 phi=-0.4061 R=0.398 Pcat=+0.0000 | obs=0.44 dead=12/12 mech=0.0 kill=[0, 4, 8, 0] front=0 | nnz=240 pur=0 |Y|=32 | |g|=0.001 | 359ms
-step  585/600  | SharedHomonymic   | J=-0.5464 phi=-0.5464 R=0.504 Pcat=+0.0000 | obs=0.67 dead=13/13 mech=0.0 kill=[0, 5, 8, 0] front=0 | nnz=182 pur=0 |Y|=29 | |g|=0.003 | 701ms
-step  590/600  | NonInjectiveFork  | J=-0.4577 phi=-0.4577 R=0.430 Pcat=+0.0000 | obs=0.41 dead=14/14 mech=0.0 kill=[0, 4, 10, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.002 | 349ms
-step  595/600  | DelayedBridge     | J=-0.3825 phi=-0.3825 R=0.372 Pcat=+0.0000 | obs=0.39 dead=13/13 mech=0.0 kill=[0, 9, 4, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.001 | 186ms
-step  600/600  | SharedHomonymic   | J=-0.5668 phi=-0.5668 R=0.531 Pcat=+0.0000 | obs=0.44 dead=12/12 mech=0.0 kill=[0, 12, 0, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=0.003 | 582ms
+step  455/600  | NonInjectiveFork  | J=-0.8078 phi=-0.8078 R=0.624 Pcat=+0.0000 | obs=0.54 dead=13/14 mech=9.5 kill=[0, 1, 13, 0] front=0 | nnz=210 pur=0 |Y|=18 | |g|=1.895 | 161ms
+step  460/600  | DelayedBridge     | J=-1.0068 phi=-1.0068 R=0.762 Pcat=+0.0000 | obs=0.58 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=182 pur=0 |Y|=6 | |g|=2.371 | 132ms
+step  465/600  | SharedHomonymic   | J=-0.8874 phi=-0.8874 R=0.767 Pcat=+0.0000 | obs=0.80 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=10 | |g|=2.827 | 312ms
+step  470/600  | NonInjectiveFork  | J=-0.7510 phi=-0.7510 R=0.586 Pcat=+0.0000 | obs=0.71 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=18 | |g|=1.984 | 152ms
+step  475/600  | DelayedBridge     | J=-0.6596 phi=-0.6596 R=0.464 Pcat=+0.0000 | obs=0.42 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=1 | nnz=240 pur=0 |Y|=12 | |g|=0.803 | 158ms
+step  480/600  | SharedHomonymic   | J=-0.8534 phi=-0.8534 R=0.747 Pcat=+0.0000 | obs=0.68 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=17 | |g|=1.017 | 308ms
+step  485/600  | NonInjectiveFork  | J=-0.7389 phi=-0.7389 R=0.621 Pcat=+0.0000 | obs=0.57 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=18 | |g|=1.948 | 159ms
+step  490/600  | DelayedBridge     | J=-0.8339 phi=-0.8339 R=0.539 Pcat=+0.0000 | obs=0.54 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=182 pur=0 |Y|=6 | |g|=3.274 | 136ms
+step  495/600  | SharedHomonymic   | J=-0.7605 phi=-0.7605 R=0.664 Pcat=+0.0000 | obs=0.84 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=12 | |g|=1.305 | 325ms
+step  500/600  | NonInjectiveFork  | J=-0.6676 phi=-0.6676 R=0.514 Pcat=+0.0000 | obs=0.53 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=18 | |g|=1.581 | 158ms
+step  505/600  | DelayedBridge     | J=-0.5759 phi=-0.5759 R=0.399 Pcat=+0.0000 | obs=0.40 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=24 | |g|=1.099 | 134ms
+step  510/600  | SharedHomonymic   | J=-0.7182 phi=-0.7182 R=0.548 Pcat=+0.0000 | obs=0.61 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=18 | |g|=1.885 | 314ms
+step  515/600  | NonInjectiveFork  | J=-0.6331 phi=-0.6331 R=0.458 Pcat=+0.0000 | obs=0.43 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=23 | |g|=2.167 | 159ms
+step  520/600  | DelayedBridge     | J=-0.5844 phi=-0.5844 R=0.438 Pcat=+0.0000 | obs=0.48 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=1 | nnz=240 pur=0 |Y|=21 | |g|=0.831 | 177ms
+step  525/600  | SharedHomonymic   | J=-0.7676 phi=-0.7676 R=0.607 Pcat=+0.0000 | obs=0.68 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=18 | |g|=0.919 | 433ms
+step  530/600  | NonInjectiveFork  | J=-0.5939 phi=-0.5939 R=0.449 Pcat=+0.0000 | obs=0.47 dead=12/13 mech=10.5 kill=[0, 1, 12, 0] front=0 | nnz=210 pur=0 |Y|=21 | |g|=0.464 | 153ms
+step  535/600  | DelayedBridge     | J=-0.5269 phi=-0.5269 R=0.383 Pcat=+0.0000 | obs=0.46 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=28 | |g|=0.833 | 139ms
+step  540/600  | SharedHomonymic   | J=-0.6675 phi=-0.6675 R=0.540 Pcat=+0.0000 | obs=0.58 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=21 | |g|=0.848 | 354ms
+step  545/600  | NonInjectiveFork  | J=-0.5342 phi=-0.5342 R=0.425 Pcat=+0.0000 | obs=0.64 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=21 | |g|=0.752 | 197ms
+step  550/600  | DelayedBridge     | J=-0.4835 phi=-0.4835 R=0.355 Pcat=+0.0000 | obs=0.45 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=182 pur=0 |Y|=14 | |g|=0.435 | 120ms
+step  555/600  | SharedHomonymic   | J=-0.6364 phi=-0.6364 R=0.519 Pcat=+0.0000 | obs=0.66 dead=14/15 mech=9.5 kill=[0, 1, 14, 0] front=0 | nnz=210 pur=0 |Y|=21 | |g|=0.910 | 340ms
+step  560/600  | NonInjectiveFork  | J=-0.5394 phi=-0.5394 R=0.427 Pcat=+0.0000 | obs=0.54 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=210 pur=0 |Y|=21 | |g|=0.873 | 165ms
+step  565/600  | DelayedBridge     | J=-0.5287 phi=-0.5287 R=0.414 Pcat=+0.0000 | obs=0.58 dead=12/12 mech=0.0 kill=[0, 0, 12, 0] front=0 | nnz=182 pur=0 |Y|=15 | |g|=1.237 | 133ms
+step  570/600  | SharedHomonymic   | J=-0.6113 phi=-0.6113 R=0.468 Pcat=+0.0000 | obs=0.61 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=182 pur=0 |Y|=21 | |g|=2.222 | 384ms
+step  575/600  | NonInjectiveFork  | J=-0.6029 phi=-0.6029 R=0.460 Pcat=+0.0000 | obs=0.55 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=210 pur=0 |Y|=21 | |g|=2.086 | 197ms
+step  580/600  | DelayedBridge     | J=-0.4873 phi=-0.4873 R=0.394 Pcat=+0.0000 | obs=0.45 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=1 | nnz=240 pur=0 |Y|=24 | |g|=1.956 | 171ms
+step  585/600  | SharedHomonymic   | J=-0.6098 phi=-0.6098 R=0.482 Pcat=+0.0000 | obs=0.73 dead=15/15 mech=0.0 kill=[0, 0, 15, 0] front=0 | nnz=182 pur=0 |Y|=14 | |g|=1.153 | 358ms
+step  590/600  | NonInjectiveFork  | J=-0.5709 phi=-0.5709 R=0.424 Pcat=+0.0000 | obs=0.46 dead=13/13 mech=0.0 kill=[0, 0, 13, 0] front=0 | nnz=210 pur=0 |Y|=21 | |g|=2.463 | 172ms
+step  595/600  | DelayedBridge     | J=-0.5392 phi=-0.5392 R=0.375 Pcat=+0.0000 | obs=0.45 dead=14/14 mech=0.0 kill=[0, 0, 14, 0] front=0 | nnz=210 pur=0 |Y|=32 | |g|=1.432 | 155ms
+step  600/600  | SharedHomonymic   | J=-0.6675 phi=-0.6675 R=0.534 Pcat=+0.0000 | obs=0.73 dead=16/16 mech=0.0 kill=[0, 0, 16, 0] front=0 | nnz=210 pur=0 |Y|=21 | |g|=2.680 | 384ms
 
-[Évaluation post-hoc — étape 600 | 277.9s]
+[Évaluation post-hoc — étape 600 | 127.7s]
   -------------------------------------------------------------------------------------------------------
   Eval (post-hoc)  |   C  Me  Mh |  phi_bar  R_rel |   obs%   dead  mech |    P_cat |Y| | Y
   -------------------------------------------------------------------------------------------------------
-  Eval_Pair        |   2   6   3 |   0.0000  0.287 |  30.43   6/6    0.0 |  +0.0000  31 | "010000000000000000000000..."
-  Eval_Bridge      |   6  10   5 |   0.0000  0.451 |  58.33   6/6    0.0 |  +0.0000  32 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
-  Eval_Balanced    |   3   7   4 |   0.0000  0.362 |  33.33   6/6    0.0 |  +0.0000  26 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
-  Eval_Noisy       |   4   8   4 |   0.0000  0.373 |  30.43   6/6    0.0 |  +0.0000  29 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
-  Eval_TwoMod      |  12  16   6 |   0.0000  0.549 |  57.14   7/7    0.0 |  +0.0000  32 | "MMMMMMMMMMMMMMMMMMMMMMMM..."
+  Eval_Pair        |   2   6   3 |   0.0000  0.323 |  26.09   6/6    0.0 |  +0.0000  10 | "0101010101"
+  Eval_Bridge      |   6  10   5 |   0.0000  0.470 |  50.00   7/7    0.0 |  +0.0000  21 | "MMNMMNMMNMMNMMNMMNMMN"
+  Eval_Balanced    |   3   7   4 |   0.0000  0.369 |  28.57   7/7    0.0 |  +0.0000  12 | "MMMMMMMMMMMM"
+  Eval_Noisy       |   4   8   4 |   0.0000  0.376 |  47.83   6/6    0.0 |  +0.0000  12 | "MMMMMMMMMMMM"
+  Eval_TwoMod      |  12  16   6 |   0.0000  0.521 |  82.14   7/7    0.0 |  +0.0000  30 | "011011011011011011011011..."
   -------------------------------------------------------------------------------------------------------
-  => J post-hoc moyen = -0.4045  (lambda_cat = 0.500)
-  [save] meilleur J=-0.4045 -> out/sharp.phis
+  => J post-hoc moyen = -0.5430  (lambda_cat = 0.500)
+  [save] meilleur J=-0.5430 -> out/sharp.phis
   [grad] groupes à gradient nul : ["out_ondes", "out_arret", "out_mix"]  (out_arret attendu : convention C14)
