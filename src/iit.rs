@@ -338,6 +338,10 @@ pub struct SysTrace {
     pub a_mask: usize,
     pub cut_type: usize,
     pub dead: bool,
+    pub phi_c: f64,
+    pub phi_e: f64,
+    pub na: usize,
+    pub nb: usize,
 }
 
 /// phi~_s(s; S) = min_theta min(phi_c, phi_e)/N(theta).
@@ -354,7 +358,8 @@ pub fn phi_s<C: Calc>(
     let zero = ctx.cst(0.0);
 
     if n < 2 {
-        return (zero, SysTrace { se_star: s, sc_star: s, a_mask: 0, cut_type: 0, dead: true });
+        return (zero, SysTrace { se_star: s, sc_star: s, a_mask: 0, cut_type: 0, dead: true,
+                         phi_c: 0.0, phi_e: 0.0, na: 0, nb: 0 });
     }
 
     // --- états maximaux (argmax libres, IIT 4.0 pur) ---
@@ -418,6 +423,7 @@ pub fn phi_s<C: Calc>(
     };
 
     let mut best_ratio = f64::INFINITY;
+    let (mut best_pc, mut best_pe, mut best_na, mut best_nb) = (0.0f64, 0.0f64, 0usize, 0usize);
     let mut best_val = zero;
     let mut best_a = a_list[0];
     let mut best_ct = ct_list[0];
@@ -463,11 +469,16 @@ pub fn phi_s<C: Calc>(
                 best_val = ratio_v;
                 best_a = a_mask;
                 best_ct = ct;
+                best_pc = ctx.val(phi_c);
+                best_pe = ctx.val(phi_e);
+                best_na = na;
+                best_nb = nb;
             }
         }
     }
 
-    (best_val, SysTrace { se_star, sc_star, a_mask: best_a, cut_type: best_ct, dead: false })
+    (best_val, SysTrace { se_star, sc_star, a_mask: best_a, cut_type: best_ct, dead: false,
+                      phi_c: best_pc, phi_e: best_pe, na: best_na, nb: best_nb })
 }
 
 // ---------------------------------------------------------------------------
