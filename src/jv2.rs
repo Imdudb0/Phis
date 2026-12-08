@@ -727,6 +727,28 @@ pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, see
              prep.windows.len(), prep.rel.r_rel);
     for win in &prep.windows {
         let sl = local_slice(&mut c, cause, win, &prep);
+        let n = win.n();
+        let mut dom = 0.0;
+        let mut bmax = 0.0f64;
+        for a in 0..n {
+            let mut internal = 0.0;
+            for b in 0..n {
+                if b == a { continue; }
+                internal += (sl.kl[a][b] * sl.a_local[b]).abs();
+            }
+            let bg = sl.bl[a].abs();
+            dom += bg / (bg + internal + 1e-12);
+            bmax = bmax.max(bg);
+        }
+        let (k2, b2) = apply_transform(&mut c, win, &sl.kl, &sl.bl, &sl.bl_dep,
+                                      &sl.a_local, Transform::Id);
+        let wt = build_window_tpm(&mut c, win, sl.s_obs_bits, &k2, &b2, full.tau_temp, None);
+        let n_sat = (0..n).filter(|&a| {
+            let p = wt.p1.p[wt.s_star][a];
+            p > 0.99 || p < 0.01
+        }).count();
+        println!("       fond: dom={:.2} |b~|max={:.2} saturés={}/{}",
+                 dom / n as f64, bmax, n_sat, n);
         let ts = transforms_for(&mut c, win, &prep.env);
         let wt = search_window(win, &sl, &ts, &full);
         for tt in &wt.per_t {
