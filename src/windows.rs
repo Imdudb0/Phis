@@ -31,7 +31,7 @@ pub struct SamplerCfg {
 }
 impl Default for SamplerCfg {
     fn default() -> Self {
-        SamplerCfg { n_micro: 4, n_macro: 2, n_proj: 2, n_target: MAX_N }
+        SamplerCfg { n_micro: 4, n_macro: 2, n_proj: 2, n_target: 6 }
     }
 }
 fn roulette(rng: &mut Rng64, w: &[f64], banned: &[bool]) -> Option<usize> {
