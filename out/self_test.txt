@@ -27,9 +27,9 @@
     [1m[94m= [0m[1mnote[0m: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
 [1m[33mwarning[0m[1m: variable does not need to be mutable[0m
-   [1m[94m--> [0msrc/main.rs:399:21
+   [1m[94m--> [0msrc/main.rs:408:21
     [1m[94m|[0m
-[1m[94m399[0m [1m[94m|[0m                 let mut num = |i: &mut usize| -> Option<f64> {
+[1m[94m408[0m [1m[94m|[0m                 let mut num = |i: &mut usize| -> Option<f64> {
     [1m[94m|[0m                     [1m[94m----[0m[1m[33m^^^[0m
     [1m[94m|[0m                     [1m[94m|[0m
     [1m[94m|[0m                     [1m[94mhelp: remove this `mut`[0m
@@ -136,97 +136,89 @@
     [1m[94m= [0m[1mnote[0m: `MechTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: variant `Ge` is never constructed[0m
-  [1m[94m--> [0msrc/jv2.rs:35:23
+  [1m[94m--> [0msrc/jv2.rs:38:23
    [1m[94m|[0m
-[1m[94m35[0m [1m[94m|[0m pub enum Stage { Ver, Ge, PhiS, Phi22, Full }
+[1m[94m38[0m [1m[94m|[0m pub enum Stage { Ver, Ge, PhiS, Phi22, Full }
    [1m[94m|[0m          [1m[94m-----[0m        [1m[33m^^[0m
    [1m[94m|[0m          [1m[94m|[0m
    [1m[94m|[0m          [1m[94mvariant in this enum[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `Stage` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m[1m: method `label` is never used[0m
-  [1m[94m--> [0msrc/jv2.rs:37:12
-   [1m[94m|[0m
-[1m[94m36[0m [1m[94m|[0m impl Stage {
-   [1m[94m|[0m [1m[94m----------[0m [1m[94mmethod in this implementation[0m
-[1m[94m37[0m [1m[94m|[0m     pub fn label(self) -> &'static str {
-   [1m[94m|[0m            [1m[33m^^^^^[0m
-
 [1m[33mwarning[0m[1m: fields `sup` and `fk` are never read[0m
-  [1m[94m--> [0msrc/jv2.rs:45:9
+  [1m[94m--> [0msrc/jv2.rs:48:9
    [1m[94m|[0m
-[1m[94m44[0m [1m[94m|[0m pub struct Prepared<V> {
+[1m[94m47[0m [1m[94m|[0m pub struct Prepared<V> {
    [1m[94m|[0m            [1m[94m--------[0m [1m[94mfields in this struct[0m
-[1m[94m45[0m [1m[94m|[0m     pub sup: Support,
+[1m[94m48[0m [1m[94m|[0m     pub sup: Support,
    [1m[94m|[0m         [1m[33m^^^[0m
 [1m[94m...[0m
-[1m[94m51[0m [1m[94m|[0m     pub fk: Vec<V>,
+[1m[94m54[0m [1m[94m|[0m     pub fk: Vec<V>,
    [1m[94m|[0m         [1m[33m^^[0m
 
 [1m[33mwarning[0m[1m: fields `worst`, `killed`, `cut_a_mask`, `cut_type`, and `per_t` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:223:9
+   [1m[94m--> [0msrc/jv2.rs:228:9
     [1m[94m|[0m
-[1m[94m217[0m [1m[94m|[0m pub struct WindowReport {
+[1m[94m222[0m [1m[94m|[0m pub struct WindowReport {
     [1m[94m|[0m            [1m[94m------------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m223[0m [1m[94m|[0m     pub worst: Transform,
+[1m[94m228[0m [1m[94m|[0m     pub worst: Transform,
     [1m[94m|[0m         [1m[33m^^^^^[0m
 [1m[94m...[0m
-[1m[94m229[0m [1m[94m|[0m     pub killed: Stage,
+[1m[94m234[0m [1m[94m|[0m     pub killed: Stage,
     [1m[94m|[0m         [1m[33m^^^^^^[0m
-[1m[94m230[0m [1m[94m|[0m     pub cut_a_mask: usize,
+[1m[94m235[0m [1m[94m|[0m     pub cut_a_mask: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
-[1m[94m231[0m [1m[94m|[0m     pub cut_type: usize,
+[1m[94m236[0m [1m[94m|[0m     pub cut_type: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^[0m
-[1m[94m232[0m [1m[94m|[0m     pub per_t: Vec<(Transform, f64)>,
+[1m[94m237[0m [1m[94m|[0m     pub per_t: Vec<(Transform, f64)>,
     [1m[94m|[0m         [1m[33m^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `WindowReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: fields `r_adj`, `r_eq`, `n_underflow`, `ver_mean`, `phis_mean`, and `phi22_mean` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:238:9
+   [1m[94m--> [0msrc/jv2.rs:243:9
     [1m[94m|[0m
-[1m[94m235[0m [1m[94m|[0m pub struct Jv2Report {
+[1m[94m240[0m [1m[94m|[0m pub struct Jv2Report {
     [1m[94m|[0m            [1m[94m---------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m238[0m [1m[94m|[0m     pub r_adj: f64,
+[1m[94m243[0m [1m[94m|[0m     pub r_adj: f64,
     [1m[94m|[0m         [1m[33m^^^^^[0m
-[1m[94m239[0m [1m[94m|[0m     pub r_eq: f64,
+[1m[94m244[0m [1m[94m|[0m     pub r_eq: f64,
     [1m[94m|[0m         [1m[33m^^^^[0m
 [1m[94m...[0m
-[1m[94m243[0m [1m[94m|[0m     pub n_underflow: usize,
+[1m[94m248[0m [1m[94m|[0m     pub n_underflow: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m246[0m [1m[94m|[0m     pub ver_mean: f64,
+[1m[94m251[0m [1m[94m|[0m     pub ver_mean: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^[0m
-[1m[94m247[0m [1m[94m|[0m     pub ge_mean: f64,
-[1m[94m248[0m [1m[94m|[0m     pub phis_mean: f64,
+[1m[94m252[0m [1m[94m|[0m     pub ge_mean: f64,
+[1m[94m253[0m [1m[94m|[0m     pub phis_mean: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
-[1m[94m249[0m [1m[94m|[0m     pub phi22_mean: f64,
+[1m[94m254[0m [1m[94m|[0m     pub phi22_mean: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `Jv2Report` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: fields `times`, `weights`, `phi_records`, `res_records`, `frontier_bonus`, and `j_total` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:459:9
+   [1m[94m--> [0msrc/jv2.rs:468:9
     [1m[94m|[0m
-[1m[94m458[0m [1m[94m|[0m pub struct TrajReport {
+[1m[94m467[0m [1m[94m|[0m pub struct TrajReport {
     [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
-[1m[94m459[0m [1m[94m|[0m     pub times: Vec<usize>,
+[1m[94m468[0m [1m[94m|[0m     pub times: Vec<usize>,
     [1m[94m|[0m         [1m[33m^^^^^[0m
-[1m[94m460[0m [1m[94m|[0m     pub weights: Vec<f64>,
+[1m[94m469[0m [1m[94m|[0m     pub weights: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^[0m
-[1m[94m461[0m [1m[94m|[0m     pub ck: Vec<Jv2Report>,
-[1m[94m462[0m [1m[94m|[0m     pub phi_records: Vec<f64>,
+[1m[94m470[0m [1m[94m|[0m     pub ck: Vec<Jv2Report>,
+[1m[94m471[0m [1m[94m|[0m     pub phi_records: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m463[0m [1m[94m|[0m     pub res_records: Vec<f64>,
+[1m[94m472[0m [1m[94m|[0m     pub res_records: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m464[0m [1m[94m|[0m     pub frontier_flags: Vec<bool>,
-[1m[94m465[0m [1m[94m|[0m     pub frontier_bonus: f64,
+[1m[94m473[0m [1m[94m|[0m     pub frontier_flags: Vec<bool>,
+[1m[94m474[0m [1m[94m|[0m     pub frontier_bonus: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
-[1m[94m466[0m [1m[94m|[0m     pub j_weighted: f64,
-[1m[94m467[0m [1m[94m|[0m     pub j_total: f64,
+[1m[94m475[0m [1m[94m|[0m     pub j_weighted: f64,
+[1m[94m476[0m [1m[94m|[0m     pub j_total: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `TrajReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
@@ -359,42 +351,85 @@
     [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: unused `Result` that must be used[0m
-   [1m[94m--> [0msrc/main.rs:380:5
+   [1m[94m--> [0msrc/main.rs:389:5
     [1m[94m|[0m
-[1m[94m380[0m [1m[94m|[0m     test_cut_exactness();
+[1m[94m389[0m [1m[94m|[0m     test_cut_exactness();
     [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: this `Result` may be an `Err` variant, which should be handled
     [1m[94m= [0m[1mnote[0m: `#[warn(unused_must_use)]` (part of `#[warn(unused)]`) on by default
 [1m[96mhelp[0m: use `let _ = ...` to ignore the resulting value
     [1m[94m|[0m
-[1m[94m380[0m [1m[94m| [0m    [92mlet _ = [0mtest_cut_exactness();
+[1m[94m389[0m [1m[94m| [0m    [92mlet _ = [0mtest_cut_exactness();
     [1m[94m|[0m     [92m+++++++[0m
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 30 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 3 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 29 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 3 suggestions)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp test`
 ==========================================================================
 PHISHARP v3 — TESTS PERMANENTS
 ==========================================================================
-  [T1] f64=-5.51081120158325444e-1  tape=-5.51081120158325444e-1  égalité stricte : true
-  [PASS] T1 : f64 == tape bit à bit (phi=-0.551081, P_cat=0.000000).
-  [PASS] T2 : 67 transformations mortes, valeur et gradient EXACTEMENT nuls (0 sous-versements f64 non court-circuités).
-  [T3] b_span_gate[2]  an=+1.301843e-3 fd=+1.301843e-3 err=4.71e-9
-  [T3] w_to[0]         an=+4.183651e-6 fd=+4.183653e-6 err=5.19e-7
-  [T3] w_bwd[0]        an=-4.770069e-7 fd=-4.770073e-7 err=3.81e-7
-  [T3] psi_w1[0]       an=+8.415890e-6 fd=+8.415879e-6 err=1.30e-6
-  [T3] eta_k_raw       an=+9.905703e-5 fd=+9.905698e-5 err=4.57e-7
-  [T3] gamma_u_raw     an=-1.170073e-6 fd=-1.170064e-6 err=7.30e-6
+  [T1] f64=-1.29605529599675950e0  tape=-1.29605529599675950e0  égalité stricte : true
+  [PASS] T1 : f64 == tape bit à bit (phi=-1.296055, P_cat=0.000000).
+  [PASS] T2 : 69 transformations mortes, valeur et gradient EXACTEMENT nuls (0 sous-versements f64 non court-circuités).
+  [T3] b_span_gate[2]  an=+1.604870e-3 fd=+1.604870e-3 err=2.22e-8
+  [T3] w_to[0]         an=+2.610295e-4 fd=+2.610293e-4 err=7.68e-7
+  [T3] w_bwd[0]        an=+1.069327e-5 fd=+1.069300e-5 err=2.53e-5
+  [T3] psi_w1[0]       an=-7.705486e-5 fd=-7.705481e-5 err=6.30e-7
+  [T3] eta_k_raw       an=-5.518359e-3 fd=-5.518359e-3 err=1.57e-8
+  [T3] gamma_u_raw     an=-8.791471e-4 fd=-8.791470e-4 err=1.46e-7
   [T3] out_w_z[0]      an=+0.000000e0 fd=+0.000000e0 err=0.00e0
   [T3] out_tau_e       an=+0.000000e0 fd=+0.000000e0 err=0.00e0
-  [PASS] T3 : chaîne complète seeker->jv2->projection, err_max=7.30e-6.
+  [PASS] T3 : chaîne complète seeker->jv2->projection, err_max=2.53e-5.
   [T4] pavage  phi_bar=0.000e0 R_rel=1.000000 dead=7/7
   [T4] ff      phi_bar=0.000e0 R_rel=0.654893 dead=7/7
   [T4] self    phi_bar=0.000e0 R_rel=1.000000 dead=7/7
   [PASS] T4 : pavage / feedforward / self-loops => phi_bar = 0 exactement.
   [T9] réciproque E<->H : max Φ²²=6.947e-1  max phi_s=4.738e-2  mécanismes vivants=28
   [PASS] T9 : non-vacuité (Φ²² et phi_s strictement positifs).
+  [D1] fenêtres=7  R_rel=0.5511  (5 transformations évaluées partout)
+       Micro [2, 3, 8, 9, 10, 14] | Id V=6.260e-2 G=+7.270e-1 ps=0.000e0 p22=2.214e-1 val=+0.000e0 phi_s
+       Micro [2, 3, 8, 9, 10, 14] | Ref { sign: 1.0 } V=1.252e-1 G=+6.920e-1 ps=0.000e0 p22=1.768e-1 val=+0.000e0 phi_s
+       Micro [2, 3, 8, 9, 10, 14] | Ref { sign: -1.0 } V=1.252e-1 G=+6.920e-1 ps=0.000e0 p22=1.769e-1 val=+0.000e0 phi_s
+       Micro [2, 3, 8, 9, 10, 14] | Dep V=6.260e-2 G=+7.273e-1 ps=0.000e0 p22=2.214e-1 val=+0.000e0 phi_s
+       Micro [2, 3, 8, 9, 10, 14] | Abs { local: 3 } V=1.026e-1 G=+7.160e-1 ps=0.000e0 p22=1.165e-1 val=+0.000e0 phi_s
+       -> min_T = +0.000e0  gagnant Id
+       Micro [2, 5, 6, 7, 9, 14] | Id V=7.332e-2 G=+5.177e-1 ps=0.000e0 p22=3.744e-1 val=+0.000e0 phi_s
+       Micro [2, 5, 6, 7, 9, 14] | Ref { sign: 1.0 } V=1.409e-1 G=+5.076e-1 ps=0.000e0 p22=2.845e-1 val=+0.000e0 phi_s
+       Micro [2, 5, 6, 7, 9, 14] | Ref { sign: -1.0 } V=1.409e-1 G=+5.076e-1 ps=0.000e0 p22=2.788e-1 val=+0.000e0 phi_s
+       Micro [2, 5, 6, 7, 9, 14] | Dep V=7.332e-2 G=+5.180e-1 ps=0.000e0 p22=3.743e-1 val=+0.000e0 phi_s
+       Micro [2, 5, 6, 7, 9, 14] | Abs { local: 3 } V=1.136e-1 G=+4.958e-1 ps=0.000e0 p22=2.042e-1 val=+0.000e0 phi_s
+       -> min_T = +0.000e0  gagnant Id
+       Micro [4, 5, 7, 9, 10, 14] | Id V=7.150e-2 G=+6.304e-1 ps=0.000e0 p22=2.088e-1 val=+0.000e0 phi_s
+       Micro [4, 5, 7, 9, 10, 14] | Ref { sign: 1.0 } V=1.383e-1 G=+6.094e-1 ps=0.000e0 p22=1.648e-1 val=+0.000e0 phi_s
+       Micro [4, 5, 7, 9, 10, 14] | Ref { sign: -1.0 } V=1.383e-1 G=+6.094e-1 ps=0.000e0 p22=1.602e-1 val=+0.000e0 phi_s
+       Micro [4, 5, 7, 9, 10, 14] | Dep V=7.150e-2 G=+6.306e-1 ps=0.000e0 p22=2.088e-1 val=+0.000e0 phi_s
+       Micro [4, 5, 7, 9, 10, 14] | Abs { local: 3 } V=1.392e-1 G=+5.955e-1 ps=0.000e0 p22=1.086e-1 val=+0.000e0 phi_s
+       -> min_T = +0.000e0  gagnant Id
+       Micro [1, 2, 5, 8, 9, 14] | Id V=5.085e-2 G=+7.503e-1 ps=0.000e0 p22=1.505e-1 val=+0.000e0 phi_s
+       Micro [1, 2, 5, 8, 9, 14] | Ref { sign: 1.0 } V=1.071e-1 G=+7.425e-1 ps=0.000e0 p22=1.195e-1 val=+0.000e0 phi_s
+       Micro [1, 2, 5, 8, 9, 14] | Ref { sign: -1.0 } V=1.071e-1 G=+7.425e-1 ps=0.000e0 p22=1.196e-1 val=+0.000e0 phi_s
+       Micro [1, 2, 5, 8, 9, 14] | Dep V=5.085e-2 G=+7.505e-1 ps=0.000e0 p22=1.505e-1 val=+0.000e0 phi_s
+       Micro [1, 2, 5, 8, 9, 14] | Abs { local: 4 } V=9.055e-2 G=+7.419e-1 ps=0.000e0 p22=7.987e-2 val=+0.000e0 phi_s
+       -> min_T = +0.000e0  gagnant Id
+       Macro [0, 2, 10, 11, 12, 14] | Id V=5.399e-2 G=+9.930e-1 ps=0.000e0 p22=3.010e-1 val=+0.000e0 phi_s
+       Macro [0, 2, 10, 11, 12, 14] | Ref { sign: 1.0 } V=1.120e-1 G=+9.863e-1 ps=0.000e0 p22=2.343e-1 val=+0.000e0 phi_s
+       Macro [0, 2, 10, 11, 12, 14] | Ref { sign: -1.0 } V=1.120e-1 G=+9.863e-1 ps=5.642e-5 p22=2.271e-1 val=+1.416e-6 vivant
+       Macro [0, 2, 10, 11, 12, 14] | Dep V=5.399e-2 G=+9.930e-1 ps=0.000e0 p22=3.010e-1 val=+0.000e0 phi_s
+       Macro [0, 2, 10, 11, 12, 14] | Abs { local: 0 } V=1.129e-1 G=+9.878e-1 ps=0.000e0 p22=2.930e-1 val=+0.000e0 phi_s
+       -> min_T = +0.000e0  gagnant Id
+       Proj [0, 2, 3, 5, 10, 14] | Id V=1.072e-2 G=+9.812e-1 ps=0.000e0 p22=2.180e-1 val=+0.000e0 phi_s
+       Proj [0, 2, 3, 5, 10, 14] | Ref { sign: 1.0 } V=3.333e-2 G=+9.617e-1 ps=0.000e0 p22=2.104e-1 val=+0.000e0 phi_s
+       Proj [0, 2, 3, 5, 10, 14] | Ref { sign: -1.0 } V=3.333e-2 G=+9.617e-1 ps=0.000e0 p22=2.106e-1 val=+0.000e0 phi_s
+       Proj [0, 2, 3, 5, 10, 14] | Dep V=1.072e-2 G=+9.811e-1 ps=0.000e0 p22=2.183e-1 val=+0.000e0 phi_s
+       Proj [0, 2, 3, 5, 10, 14] | Abs { local: 0 } V=2.923e-2 G=+9.598e-1 ps=0.000e0 p22=2.648e-1 val=+0.000e0 phi_s
+       -> min_T = +0.000e0  gagnant Id
+       Proj [0, 1, 3, 9, 10, 13] | Id V=3.061e-2 G=+8.630e-1 ps=0.000e0 p22=1.743e-1 val=+0.000e0 phi_s
+       Proj [0, 1, 3, 9, 10, 13] | Ref { sign: 1.0 } V=7.318e-2 G=+8.336e-1 ps=0.000e0 p22=1.586e-1 val=+0.000e0 phi_s
+       Proj [0, 1, 3, 9, 10, 13] | Ref { sign: -1.0 } V=7.318e-2 G=+8.336e-1 ps=0.000e0 p22=1.522e-1 val=+0.000e0 phi_s
+       Proj [0, 1, 3, 9, 10, 13] | Dep V=3.061e-2 G=+8.631e-1 ps=0.000e0 p22=1.745e-1 val=+0.000e0 phi_s
+       Proj [0, 1, 3, 9, 10, 13] | Abs { local: 3 } V=6.033e-2 G=+8.654e-1 ps=0.000e0 p22=1.202e-1 val=+0.000e0 phi_s
+       -> min_T = +0.000e0  gagnant Id
   [T5] |Δphi|=0.00e0  perm(Y1)==Y2 : true
   [PASS] T5 : équivariance exacte.
   [T7] transposition : |Δphi_bar|=0.000e0  |ΔR_rel|=7.186e-2
