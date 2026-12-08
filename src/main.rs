@@ -9,7 +9,7 @@ mod store;
 mod train;
 mod veracity;
 mod windows;
-mod fixture;
+mod fixtures;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
