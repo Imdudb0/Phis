@@ -728,6 +728,18 @@ pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, see
     for win in &prep.windows {
         let sl = local_slice(&mut c, cause, win, &prep);
         let n = win.n();
+        let n_on = win.e_local.iter().filter(|&&a| (sl.s_obs_bits >> a) & 1 == 1).count();
+        let mut dom = 0.0;
+        for a in 0..n {
+            let mut internal = 0.0;
+            for b in 0..n {
+                if b == a { continue; }
+                internal += (sl.kl[a][b] * sl.a_local[b]).abs();
+            }
+            let bg = sl.bl[a].abs();
+            dom += bg / (bg + internal + 1e-12);
+        }
+        println!("       obs_on={}/{}  dom_fond={:.2}", n_on, win.n_e(), dom / n as f64);
         let mut dom = 0.0;
         let mut bmax = 0.0f64;
         for a in 0..n {
