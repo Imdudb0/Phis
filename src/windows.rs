@@ -362,6 +362,5 @@ pub fn g_e_plus<C: Calc>(
     let gm = ctx.pow_pos(lik, 1.0 / win.n_e() as f64);
     let cs = ctx.cst(0.5);
     let excess = ctx.sub(gm, cs);
-    let pos = ctx.relu(excess);
-    ctx.scale(pos, 2.0)
+    ctx.scale(excess, 2.0)    
 }
