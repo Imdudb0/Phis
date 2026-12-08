@@ -418,7 +418,8 @@ pub fn g_e_seq<C: Calc>(
             lik = ctx.mul(lik, f);
         }
         let gm = ctx.pow_pos(lik, inv_ne);
-        let excess = ctx.relu(ctx.sub(gm, half));
+        let sb = ctx.sub(gm, half);
+        let excess = ctx.relu(sb);
         let g = ctx.scale(excess, 2.0);
         acc = ctx.add(acc, g);
     }
