@@ -704,3 +704,24 @@ pub fn eval_on_windows<C: Calc>(
         "forward et rejeu ne calculent pas la meme fonction flottante");
     (mean, rep)
 }
+pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, seed: u64) {
+    let mut full = cfg.clone();
+    full.force_full_eval = true;
+    let mut c = F64;
+    let mut rng = Rng64::new(seed);
+    let prep = prepare(&mut c, cause, eff, &full, &mut rng);
+    println!("  [D1] fenêtres={}  R_rel={:.4}  (5 transformations évaluées partout)",
+             prep.windows.len(), prep.rel.r_rel);
+    for win in &prep.windows {
+        let sl = local_slice(&mut c, cause, win, &prep);
+        let ts = transforms_for(&mut c, win, &prep.env);
+        let wt = search_window(win, &sl, &ts, &full);
+        for tt in &wt.per_t {
+            println!("       {:?} {:?} | {:?} V={:.3e} G={:+.3e} ps={:.3e} p22={:.3e} val={:+.3e} {}",
+                win.kind, win.nodes, tt.t, tt.ver, tt.ge,
+                tt.phis.unwrap_or(f64::NAN), tt.phi22.unwrap_or(f64::NAN),
+                tt.value, if tt.dead_factor { tt.killed.label() } else { "vivant" });
+        }
+        println!("       -> min_T = {:+.3e}  gagnant {:?}", wt.value, wt.per_t[wt.winner].t);
+    }
+}
