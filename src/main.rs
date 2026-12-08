@@ -1,12 +1,11 @@
 use std::collections::HashMap;
+use std::time::Instant;
 const W_MAX_L1: f64 = 12.0;  
+const G_MAX: f64 = 4.0;      
 const DEP_DEPTH: usize = 5;  
 const EPS_REF: f64 = 0.25;   
 const DELTA_REF: f64 = 0.30; 
 const EPS: f64 = 1e-15;
-// Résolution de l'optimiseur (écarts M=2 observés en E1 : -0.0010 / +0.0009).
-// Calibrée a posteriori : d'où le test de projection ci-dessous, qui n'en dépend pas.
-const NEST_TOL: f64 = 1e-3;
 #[inline]
 fn sigmoid(x: f64) -> f64 {
     if x >= 0.0 {
@@ -57,6 +56,10 @@ fn id_pos_fwd(selectivity: f64, fwd_intact: f64, fwd_cut: f64) -> f64 {
         0.0
     }
 }
+#[inline]
+fn inhib_mod(a: f64, sgn: f64) -> f64 {
+    a * sgn - a.abs()
+}
 fn softmax(logits: &[f64], out: &mut [f64]) {
     let mut m = f64::NEG_INFINITY;
     for &x in logits {
@@ -75,43 +78,41 @@ fn softmax(logits: &[f64], out: &mut [f64]) {
         *v *= inv;
     }
 }
+#[derive(Clone)]
 struct SeqData {
     y: Vec<usize>,
     c: usize,
-    l0: f64,
-    l_bi: f64,
+    class_to_byte: Vec<u8>,
+    byte_to_class: HashMap<u8, usize>,
     p_bi: Vec<Vec<f64>>,
     p_bi_2step: Vec<Vec<f64>>,
+    k_yy0: Vec<Vec<f64>>,
+    uni_freq: Vec<f64>,
+    h_out: Vec<f64>,
+    h_in: Vec<f64>,
 }
-fn build_seq_data(eff: &[u8]) -> SeqData {
-    let mut map: HashMap<u8, usize> = HashMap::new();
-    let mut y = Vec::with_capacity(eff.len());
-    let mut c = 0usize;
-    for &b in eff {
-        let id = *map.entry(b).or_insert_with(|| {
-            let cur = c;
-            c += 1;
-            cur
-        });
-        y.push(id);
-    }
+fn compute_seq_stats(
+    y: Vec<usize>,
+    c: usize,
+    class_to_byte: Vec<u8>,
+    byte_to_class: HashMap<u8, usize>,
+) -> SeqData {
     let n_trans = y.len().saturating_sub(1);
     let mut uni_cnt = vec![0usize; c];
-    for &yt in &y[1..] {
+    for &yt in &y {
         uni_cnt[yt] += 1;
     }
-    let mut l0 = 0.0;
-    for &cnt in &uni_cnt {
-        if cnt > 0 {
-            let p = cnt as f64 / n_trans as f64;
-            l0 += p * p.log2();
-        }
-    }
+    let uni_freq: Vec<f64> = uni_cnt
+        .iter()
+        .map(|&cnt| cnt as f64 / y.len().max(1) as f64)
+        .collect();
     let mut bi_cnt = vec![vec![0usize; c]; c];
     let mut row_cnt = vec![0usize; c];
+    let mut col_cnt = vec![0usize; c];
     for t in 0..n_trans {
         bi_cnt[y[t]][y[t + 1]] += 1;
         row_cnt[y[t]] += 1;
+        col_cnt[y[t + 1]] += 1;
     }
     let mut p_bi = vec![vec![0.0; c]; c];
     for i in 0..c {
@@ -119,17 +120,34 @@ fn build_seq_data(eff: &[u8]) -> SeqData {
             for j in 0..c {
                 p_bi[i][j] = bi_cnt[i][j] as f64 / row_cnt[i] as f64;
             }
-        } else {
+        } else if c > 0 {
             for j in 0..c {
                 p_bi[i][j] = 1.0 / c as f64;
             }
         }
     }
-    let mut l_bi = 0.0;
-    for t in 0..n_trans {
-        l_bi += log2_safe(p_bi[y[t]][y[t + 1]]);
+    let mut h_out = vec![0.0; c];
+    let mut h_in = vec![0.0; c];
+    let log_c = (c.max(2) as f64).log2();
+    for i in 0..c {
+        let mut ho = 0.0;
+        for j in 0..c {
+            if p_bi[i][j] > 1e-15 {
+                ho -= p_bi[i][j] * p_bi[i][j].log2();
+            }
+        }
+        h_out[i] = ho / log_c;
+        let mut hi = 0.0;
+        if col_cnt[i] > 0 {
+            for prev in 0..c {
+                let p = bi_cnt[prev][i] as f64 / col_cnt[i] as f64;
+                if p > 1e-15 {
+                    hi -= p * p.log2();
+                }
+            }
+        }
+        h_in[i] = hi / log_c;
     }
-    l_bi /= n_trans as f64;
     let mut p_bi_2step = vec![vec![0.0; c]; c];
     for i in 0..c {
         for j in 0..c {
@@ -140,48 +158,73 @@ fn build_seq_data(eff: &[u8]) -> SeqData {
             p_bi_2step[i][j] = s;
         }
     }
+    let off_floor = -(6.0 + (c.max(2) as f64).ln());
+    let mut k_yy0 = vec![vec![off_floor; c]; c];
+    for prev in 0..c {
+        for next in 0..c {
+            let p = p_bi[prev][next];
+            if p > 1e-12 {
+                k_yy0[next][prev] = (4.0 + p.ln()).clamp(off_floor, W_MAX_L1);
+            }
+        }
+    }
     SeqData {
         y,
         c,
-        l0,
-        l_bi,
+        class_to_byte,
+        byte_to_class,
         p_bi,
         p_bi_2step,
+        k_yy0,
+        uni_freq,
+        h_out,
+        h_in,
     }
 }
+fn build_seq_data(eff: &[u8]) -> SeqData {
+    let mut byte_to_class: HashMap<u8, usize> = HashMap::new();
+    let mut class_to_byte: Vec<u8> = Vec::new();
+    let mut y = Vec::with_capacity(eff.len());
+    for &b in eff {
+        let id = *byte_to_class.entry(b).or_insert_with(|| {
+            let cur = class_to_byte.len();
+            class_to_byte.push(b);
+            cur
+        });
+        y.push(id);
+    }
+    let c = class_to_byte.len();
+    compute_seq_stats(y, c, class_to_byte, byte_to_class)
+}
 #[derive(Clone)]
-struct DynModel {
+struct CondModel {
     c: usize,
     m_h: usize,
-    k_yy: Vec<Vec<f64>>, 
-    k_yh: Vec<Vec<f64>>, 
-    b_y: Vec<f64>,       
-    k_hy: Vec<Vec<f64>>, 
-    k_hh: Vec<Vec<f64>>, 
-    b_h: Vec<f64>,       
+    k_yy: Vec<Vec<f64>>,   
+    k_yh: Vec<Vec<f64>>,   
+    g_src: Vec<Vec<f64>>,  
+    k_hy: Vec<Vec<f64>>,   
+    k_hh: Vec<Vec<f64>>,   
+    r_self: Vec<Vec<f64>>, 
+    b_h: Vec<f64>,         
 }
-impl DynModel {
-    fn zeros(c: usize, m_h: usize) -> Self {
+impl CondModel {
+    fn from_seq(seq: &SeqData, m_h: usize) -> Self {
+        let c = seq.c;
         Self {
             c,
             m_h,
-            k_yy: vec![vec![0.0; c]; c],
+            k_yy: seq.k_yy0.clone(),
             k_yh: vec![vec![0.0; m_h]; c],
-            b_y: vec![0.0; c],
+            g_src: vec![vec![0.0; c]; m_h],
             k_hy: vec![vec![0.0; c]; m_h],
             k_hh: vec![vec![0.0; m_h]; m_h],
+            r_self: vec![vec![0.0; c]; m_h],
             b_h: vec![0.0; m_h],
         }
     }
-    fn n_h(&self) -> usize {
-        1usize << self.m_h
-    }
     fn project_budget_l1(&mut self, w_max: f64) {
         for r in 0..self.c {
-            self.b_y[r] = self.b_y[r].clamp(-w_max, w_max);
-            for col in 0..self.c {
-                self.k_yy[r][col] = self.k_yy[r][col].clamp(-w_max, w_max);
-            }
             let sum_yh: f64 = self.k_yh[r].iter().map(|x| x.abs()).sum();
             if sum_yh > w_max {
                 let sc = w_max / sum_yh;
@@ -192,16 +235,29 @@ impl DynModel {
         }
         for i in 0..self.m_h {
             self.b_h[i] = self.b_h[i].clamp(-w_max, w_max);
-            let sum_hh: f64 = self.k_hh[i].iter().map(|x| x.abs()).sum();
-            let max_hy: f64 = self.k_hy[i].iter().map(|x| x.abs()).fold(0.0, f64::max);
-            let total = sum_hh + max_hy;
+            for col in 0..self.c {
+                self.g_src[i][col] = self.g_src[i][col].clamp(-G_MAX, G_MAX);
+            }
+            let off_hh: f64 = (0..self.m_h)
+                .filter(|&j| j != i)
+                .map(|j| self.k_hh[i][j].abs())
+                .sum();
+            let mut max_row = 0.0f64;
+            for col in 0..self.c {
+                let v = self.k_hy[i][col].abs() + (self.k_hh[i][i] + self.r_self[i][col]).abs();
+                if v > max_row {
+                    max_row = v;
+                }
+            }
+            let total = off_hh + max_row;
             if total > w_max {
                 let sc = w_max / total;
-                for v in &mut self.k_hh[i] {
-                    *v *= sc;
+                for j in 0..self.m_h {
+                    self.k_hh[i][j] *= sc;
                 }
-                for v in &mut self.k_hy[i] {
-                    *v *= sc;
+                for col in 0..self.c {
+                    self.k_hy[i][col] *= sc;
+                    self.r_self[i][col] *= sc;
                 }
             }
         }
@@ -210,9 +266,6 @@ impl DynModel {
         let mut out = self.clone();
         let sc = 1.0 - EPS_REF;
         for r in 0..out.c {
-            for col in 0..out.c {
-                out.k_yy[r][col] *= sc;
-            }
             for j in 0..out.m_h {
                 out.k_yh[r][j] *= sc;
             }
@@ -221,6 +274,7 @@ impl DynModel {
             out.b_h[i] += sign * DELTA_REF;
             for col in 0..out.c {
                 out.k_hy[i][col] *= sc;
+                out.r_self[i][col] *= sc;
             }
             for j in 0..out.m_h {
                 out.k_hh[i][j] *= sc;
@@ -228,151 +282,225 @@ impl DynModel {
         }
         out
     }
-    fn set_bigram_surface(&mut self, seq: &SeqData, strength: f64) {
-        let floor = 1e-5f64;
-        for prev in 0..self.c {
-            let mut sum = 0.0;
-            let mut probs = vec![0.0; self.c];
-            for next in 0..self.c {
-                probs[next] = seq.p_bi[prev][next].max(floor);
-                sum += probs[next];
-            }
-            for p in &mut probs {
-                *p /= sum;
-            }
-            let mean_log: f64 = probs.iter().map(|p| p.ln()).sum::<f64>() / self.c as f64;
-            for next in 0..self.c {
-                let l = (probs[next].ln() - mean_log).clamp(-strength, strength);
-                self.k_yy[next][prev] = l;
-            }
-        }
-    }
-    fn build_tpm(&self) -> FullTpm {
-        let c = self.c;
-        let m_h = self.m_h;
-        let n_h = self.n_h();
-        let n_s = c * n_h;
-        let mut p_y = vec![vec![0.0; c]; n_s];
-        let mut p_h1 = vec![vec![0.0; m_h]; n_s];
-        let mut p_h_dist = vec![vec![0.0; n_h]; n_s];
-        let mut logits = vec![0.0; c];
-        for y in 0..c {
-            for h in 0..n_h {
-                let s = y * n_h + h;
-                for yn in 0..c {
-                    let mut l = self.b_y[yn] + self.k_yy[yn][y];
-                    for j in 0..m_h {
-                        if ((h >> j) & 1) == 1 {
-                            l += self.k_yh[yn][j];
-                        }
-                    }
-                    logits[yn] = l;
-                }
-                softmax(&logits, &mut p_y[s]);
-                for i in 0..m_h {
-                    let mut l = self.b_h[i] + self.k_hy[i][y];
-                    for j in 0..m_h {
-                        if ((h >> j) & 1) == 1 {
-                            l += self.k_hh[i][j];
-                        }
-                    }
-                    p_h1[s][i] = sigmoid(l);
-                }
-                p_h_dist[s][0] = 1.0;
-                for i in 0..m_h {
-                    let p1 = p_h1[s][i];
-                    let p0 = 1.0 - p1;
-                    let span = 1usize << i;
-                    for sub in 0..span {
-                        let base = p_h_dist[s][sub];
-                        p_h_dist[s][sub] = base * p0;
-                        p_h_dist[s][sub | span] = base * p1;
-                    }
-                }
-            }
-        }
-        FullTpm {
-            c,
-            m_h,
-            n_h,
-            p_y,
-            p_h1,
-            p_h_dist,
-        }
-    }
 }
 struct FullTpm {
     c: usize,
-    m_h: usize,
     n_h: usize,
-    p_y: Vec<Vec<f64>>,      
-    p_h1: Vec<Vec<f64>>,     
-    p_h_dist: Vec<Vec<f64>>, 
+    p_y: Vec<Vec<f64>>,
+    p_h1: Vec<Vec<f64>>,
+    p_h_dist: Vec<Vec<f64>>,
 }
-fn build_autonomous_tpm(full: &FullTpm, u_mask: usize) -> FullTpm {
-    let c = full.c;
-    let mut u_nodes = Vec::new();
-    let mut bg_nodes = Vec::new();
-    for i in 0..full.m_h {
-        if ((u_mask >> i) & 1) == 1 {
-            u_nodes.push(i);
-        } else {
-            bg_nodes.push(i);
-        }
-    }
-    let k = u_nodes.len();
-    let n_hu = 1usize << k;
-    let n_bg = 1usize << bg_nodes.len();
-    let inv_bg = 1.0 / n_bg as f64;
-    let n_u = c * n_hu;
-    let mut p_y = vec![vec![0.0; c]; n_u];
-    let mut p_h1 = vec![vec![0.0; k]; n_u];
-    let mut p_h_dist = vec![vec![0.0; n_hu]; n_u];
-    for y in 0..c {
-        for hu in 0..n_hu {
-            let su = y * n_hu + hu;
-            let mut h_u_base = 0usize;
-            for (loc_i, &gi) in u_nodes.iter().enumerate() {
-                if ((hu >> loc_i) & 1) == 1 {
-                    h_u_base |= 1usize << gi;
+struct FastModelCache {
+    g_tanh: Vec<Vec<f64>>,
+    active_y_lat: Vec<Vec<usize>>,
+    active_h_par: Vec<Vec<Vec<usize>>>,
+}
+impl FastModelCache {
+    fn build(m: &CondModel) -> Self {
+        let mut g_tanh = vec![vec![0.0; m.c]; m.m_h];
+        let mut max_kyh = vec![0.0f64; m.m_h];
+        for j in 0..m.m_h {
+            for r in 0..m.c {
+                if m.k_yh[r][j].abs() > max_kyh[j] {
+                    max_kyh[j] = m.k_yh[r][j].abs();
                 }
             }
-            for bg in 0..n_bg {
-                let mut full_h = h_u_base;
-                for (bp, &gi) in bg_nodes.iter().enumerate() {
-                    if ((bg >> bp) & 1) == 1 {
-                        full_h |= 1usize << gi;
+            for y in 0..m.c {
+                g_tanh[j][y] = m.g_src[j][y].tanh();
+            }
+        }
+        let mut active_y_lat = vec![Vec::new(); m.c];
+        for y in 0..m.c {
+            for j in 0..m.m_h {
+                if g_tanh[j][y].abs() * max_kyh[j] > 1e-6 {
+                    active_y_lat[y].push(j);
+                }
+            }
+        }
+        let mut active_h_par = vec![vec![Vec::new(); m.m_h]; m.c];
+        for y in 0..m.c {
+            for i in 0..m.m_h {
+                for j in 0..m.m_h {
+                    let w = if i == j {
+                        m.k_hh[i][j] + m.r_self[i][y]
+                    } else {
+                        m.k_hh[i][j]
+                    };
+                    if w.abs() > 1e-6 {
+                        active_h_par[y][i].push(j);
                     }
                 }
-                let fs = y * full.n_h + full_h;
-                for yn in 0..c {
-                    p_y[su][yn] += full.p_y[fs][yn] * inv_bg;
+            }
+        }
+        Self {
+            g_tanh,
+            active_y_lat,
+            active_h_par,
+        }
+    }
+}
+fn fast_predict_dist_and_post(
+    m: &CondModel,
+    cache: &FastModelCache,
+    y_cur: usize,
+    y_next: Option<usize>,
+    q_cur: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
+    let c = m.c;
+    let act = &cache.active_y_lat[y_cur];
+    let mut dist = vec![0.0; c];
+    let mut q_post = q_cur.to_vec();
+    let mut logits = vec![0.0; c];
+    let mut probs = vec![0.0; c];
+    if act.is_empty() {
+        for yn in 0..c {
+            logits[yn] = m.k_yy[yn][y_cur];
+        }
+        softmax(&logits, &mut dist);
+        return (dist, q_post);
+    }
+    if act.len() <= 3 {
+        let r = act.len();
+        let n_comb = 1usize << r;
+        let mut p_tot_obs = 0.0;
+        let mut p_one = vec![0.0; r];
+        for mask in 0..n_comb {
+            let mut pr = 1.0;
+            for (bp, &j) in act.iter().enumerate() {
+                pr *= if ((mask >> bp) & 1) == 1 { q_cur[j] } else { 1.0 - q_cur[j] };
+            }
+            for yn in 0..c {
+                let mut l = m.k_yy[yn][y_cur];
+                for (bp, &j) in act.iter().enumerate() {
+                    let sgn = if ((mask >> bp) & 1) == 1 { 1.0 } else { -1.0 };
+                    l += inhib_mod(cache.g_tanh[j][y_cur] * m.k_yh[yn][j], sgn);
                 }
-                for (loc_i, &gi) in u_nodes.iter().enumerate() {
-                    p_h1[su][loc_i] += full.p_h1[fs][gi] * inv_bg;
+                logits[yn] = l;
+            }
+            softmax(&logits, &mut probs);
+            for yn in 0..c {
+                dist[yn] += pr * probs[yn];
+            }
+            if let Some(y_obs) = y_next {
+                let w = pr * probs[y_obs];
+                p_tot_obs += w;
+                for bp in 0..r {
+                    if ((mask >> bp) & 1) == 1 {
+                        p_one[bp] += w;
+                    }
                 }
             }
-            p_h_dist[su][0] = 1.0;
-            for loc_i in 0..k {
-                let p1 = p_h1[su][loc_i];
-                let p0 = 1.0 - p1;
-                let span = 1usize << loc_i;
-                for sub in 0..span {
-                    let base = p_h_dist[su][sub];
-                    p_h_dist[su][sub] = base * p0;
-                    p_h_dist[su][sub | span] = base * p1;
+        }
+        if y_next.is_some() && p_tot_obs > 1e-300 {
+            for (bp, &j) in act.iter().enumerate() {
+                q_post[j] = (p_one[bp] / p_tot_obs).clamp(0.0, 1.0);
+            }
+        }
+        return (dist, q_post);
+    }
+    let r = act.len();
+    let inv_s = 1.0 / 16.0;
+    let mut p_tot_obs = 0.0;
+    let mut p_one = vec![0.0; r];
+    let mut sgns = vec![1.0; r];
+    for s_idx in 0..16usize {
+        for (bp, &j) in act.iter().enumerate() {
+            let perm = ((s_idx.wrapping_mul(2 * bp + 3) + bp * 5) & 15) as f64;
+            let u = (perm + 0.5) / 16.0;
+            sgns[bp] = if u < q_cur[j] { 1.0 } else { -1.0 };
+        }
+        for yn in 0..c {
+            let mut l = m.k_yy[yn][y_cur];
+            for (bp, &j) in act.iter().enumerate() {
+                l += inhib_mod(cache.g_tanh[j][y_cur] * m.k_yh[yn][j], sgns[bp]);
+            }
+            logits[yn] = l;
+        }
+        softmax(&logits, &mut probs);
+        for yn in 0..c {
+            dist[yn] += inv_s * probs[yn];
+        }
+        if let Some(y_obs) = y_next {
+            let w = inv_s * probs[y_obs];
+            p_tot_obs += w;
+            for bp in 0..r {
+                if sgns[bp] > 0.0 {
+                    p_one[bp] += w;
                 }
             }
         }
     }
-    FullTpm {
-        c,
-        m_h: k,
-        n_h: n_hu,
-        p_y,
-        p_h1,
-        p_h_dist,
+    if y_next.is_some() && p_tot_obs > 1e-300 {
+        for (bp, &j) in act.iter().enumerate() {
+            q_post[j] = (p_one[bp] / p_tot_obs).clamp(0.0, 1.0);
+        }
     }
+    (dist, q_post)
+}
+fn fast_transition_q(
+    m: &CondModel,
+    cache: &FastModelCache,
+    y_cur: usize,
+    q_post: &[f64],
+) -> Vec<f64> {
+    let m_h = m.m_h;
+    let mut q_next = vec![0.0; m_h];
+    for i in 0..m_h {
+        let pars = &cache.active_h_par[y_cur][i];
+        let base = m.b_h[i] + m.k_hy[i][y_cur];
+        if pars.is_empty() {
+            q_next[i] = sigmoid(base);
+        } else if pars.len() <= 3 {
+            let r = pars.len();
+            let n_comb = 1usize << r;
+            let mut acc = 0.0;
+            for mask in 0..n_comb {
+                let mut pr = 1.0;
+                let mut l = base;
+                for (bp, &j) in pars.iter().enumerate() {
+                    let w = if i == j {
+                        m.k_hh[i][j] + m.r_self[i][y_cur]
+                    } else {
+                        m.k_hh[i][j]
+                    };
+                    if ((mask >> bp) & 1) == 1 {
+                        pr *= q_post[j];
+                        l += w;
+                    } else {
+                        pr *= 1.0 - q_post[j];
+                        l -= w;
+                    }
+                }
+                acc += pr * sigmoid(l);
+            }
+            q_next[i] = acc;
+        } else {
+            let mut mu = base;
+            let mut var = 0.0;
+            for &j in pars {
+                let w = if i == j {
+                    m.k_hh[i][j] + m.r_self[i][y_cur]
+                } else {
+                    m.k_hh[i][j]
+                };
+                mu += w * (2.0 * q_post[j] - 1.0);
+                var += w * w * 4.0 * q_post[j] * (1.0 - q_post[j]);
+            }
+            q_next[i] = sigmoid(mu / (1.0 + (std::f64::consts::PI / 8.0) * var).sqrt());
+        }
+    }
+    q_next
+}
+fn fast_filter_step(
+    m: &CondModel,
+    cache: &FastModelCache,
+    y_cur: usize,
+    y_next: usize,
+    q_cur: &[f64],
+) -> (f64, Vec<f64>, Vec<f64>) {
+    let (dist, q_post) = fast_predict_dist_and_post(m, cache, y_cur, Some(y_next), q_cur);
+    let q_next = fast_transition_q(m, cache, y_cur, &q_post);
+    (dist[y_next], dist, q_next)
 }
 #[derive(Clone, Copy)]
 enum EnsKind {
@@ -380,9 +508,91 @@ enum EnsKind {
     Dep,
     Abs,
 }
+fn compute_fast_p_full(m: &CondModel, seq: &SeqData, kind: EnsKind) -> Vec<(f64, f64, f64)> {
+    let cache = FastModelCache::build(m);
+    let l = seq.y.len();
+    let n_trans = l - 1;
+    let m_h = m.m_h;
+    match kind {
+        EnsKind::Id => {
+            let w = 1.0 / n_trans as f64;
+            let mut q = vec![0.5; m_h];
+            let mut out = Vec::with_capacity(n_trans);
+            for t in 0..n_trans {
+                let (p, _, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q);
+                out.push((w, p, seq.p_bi[seq.y[t]][seq.y[t + 1]]));
+                q = qn;
+            }
+            out
+        }
+        EnsKind::Dep => {
+            let mut out = Vec::with_capacity(n_trans * DEP_DEPTH);
+            for t0 in 0..n_trans {
+                let mut q = vec![0.5; m_h];
+                let t_end = (t0 + DEP_DEPTH).min(n_trans);
+                for t in t0..t_end {
+                    let denom_lags = (t + 1).min(DEP_DEPTH);
+                    let w = 1.0 / ((n_trans * denom_lags) as f64);
+                    let (p, _, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q);
+                    out.push((w, p, seq.p_bi[seq.y[t]][seq.y[t + 1]]));
+                    q = qn;
+                }
+            }
+            out
+        }
+        EnsKind::Abs => {
+            if l < 3 {
+                return compute_fast_p_full(m, seq, EnsKind::Id);
+            }
+            let mut q_id = vec![vec![0.5; m_h]; l];
+            for t in 0..n_trans {
+                let (_, _, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q_id[t]);
+                q_id[t + 1] = qn;
+            }
+            let n_masks = l - 2;
+            let mut out = Vec::with_capacity(n_masks * DEP_DEPTH);
+            for tm in 1..(l - 1) {
+                let extra = (n_trans - (tm + 1)).min(DEP_DEPTH - 1);
+                let w = 1.0 / ((n_masks * (1 + extra)) as f64);
+                let q_prev = &q_id[tm - 1];
+                let y_prev = seq.y[tm - 1];
+                let (py_m, _) = fast_predict_dist_and_post(m, &cache, y_prev, None, q_prev);
+                let mut p_2step = 0.0;
+                let mut q_mix = vec![0.0; m_h];
+                for ym in 0..m.c {
+                    if py_m[ym] <= 1e-6 {
+                        continue;
+                    }
+                    let (_, _, q_after_ym) = fast_filter_step(m, &cache, y_prev, ym, q_prev);
+                    let (p_nxt, _, q_after_nxt) =
+                        fast_filter_step(m, &cache, ym, seq.y[tm + 1], &q_after_ym);
+                    let wt = py_m[ym] * p_nxt;
+                    p_2step += wt;
+                    for i in 0..m_h {
+                        q_mix[i] += wt * q_after_nxt[i];
+                    }
+                }
+                let mut q = vec![0.5; m_h];
+                if p_2step > 1e-300 {
+                    for i in 0..m_h {
+                        q[i] = (q_mix[i] / p_2step).clamp(0.0, 1.0);
+                    }
+                }
+                out.push((w, p_2step, seq.p_bi_2step[seq.y[tm - 1]][seq.y[tm + 1]]));
+                for step in 0..extra {
+                    let t = tm + 1 + step;
+                    let (p, _, qn) = fast_filter_step(m, &cache, seq.y[t], seq.y[t + 1], &q);
+                    out.push((w, p, seq.p_bi[seq.y[t]][seq.y[t + 1]]));
+                    q = qn;
+                }
+            }
+            out
+        }
+    }
+}
 enum StepState {
     Obs { y: usize, pi: Vec<f64> },
-    Masked { q_yh: Vec<f64> }, 
+    Masked { q_yh: Vec<f64> },
 }
 struct StepEntry {
     w: f64,
@@ -392,7 +602,7 @@ struct StepEntry {
     pi_marg: Vec<f64>,
     pi_next_marg: Vec<f64>,
 }
-fn filter_step_obs(tpm: &FullTpm, y_cur: usize, y_next: usize, pi: &[f64]) -> Vec<f64> {
+fn filter_step_tpm(tpm: &FullTpm, y_cur: usize, y_next: usize, pi: &[f64]) -> Vec<f64> {
     let n_h = tpm.n_h;
     let mut next = vec![0.0; n_h];
     for h in 0..n_h {
@@ -414,16 +624,18 @@ fn filter_step_obs(tpm: &FullTpm, y_cur: usize, y_next: usize, pi: &[f64]) -> Ve
     }
     next
 }
-fn build_ensemble(tpm: &FullTpm, seq: &SeqData, kind: EnsKind) -> Vec<StepEntry> {
+fn build_ensemble_tpm(tpm: &FullTpm, seq: &SeqData, kind: EnsKind) -> Vec<StepEntry> {
+    let l = seq.y.len();
+    let n_trans = l - 1;
+    let n_h = tpm.n_h;
+    let c = tpm.c;
     match kind {
         EnsKind::Id => {
-            let n_trans = seq.y.len() - 1;
-            let n_h = tpm.n_h;
             let w = 1.0 / n_trans as f64;
             let mut pi = vec![1.0 / n_h as f64; n_h];
             let mut out = Vec::with_capacity(n_trans);
             for t in 0..n_trans {
-                let pi_next = filter_step_obs(tpm, seq.y[t], seq.y[t + 1], &pi);
+                let pi_next = filter_step_tpm(tpm, seq.y[t], seq.y[t + 1], &pi);
                 out.push(StepEntry {
                     w,
                     state: StepState::Obs {
@@ -440,8 +652,6 @@ fn build_ensemble(tpm: &FullTpm, seq: &SeqData, kind: EnsKind) -> Vec<StepEntry>
             out
         }
         EnsKind::Dep => {
-            let n_trans = seq.y.len() - 1;
-            let n_h = tpm.n_h;
             let mut out = Vec::with_capacity(n_trans * DEP_DEPTH);
             for t0 in 0..n_trans {
                 let mut pi = vec![1.0 / n_h as f64; n_h];
@@ -449,7 +659,7 @@ fn build_ensemble(tpm: &FullTpm, seq: &SeqData, kind: EnsKind) -> Vec<StepEntry>
                 for t in t0..t_end {
                     let denom_lags = (t + 1).min(DEP_DEPTH);
                     let w = 1.0 / ((n_trans * denom_lags) as f64);
-                    let pi_next = filter_step_obs(tpm, seq.y[t], seq.y[t + 1], &pi);
+                    let pi_next = filter_step_tpm(tpm, seq.y[t], seq.y[t + 1], &pi);
                     out.push(StepEntry {
                         w,
                         state: StepState::Obs {
@@ -467,25 +677,21 @@ fn build_ensemble(tpm: &FullTpm, seq: &SeqData, kind: EnsKind) -> Vec<StepEntry>
             out
         }
         EnsKind::Abs => {
-            let l = seq.y.len();
             if l < 3 {
-                return build_ensemble(tpm, seq, EnsKind::Id);
+                return build_ensemble_tpm(tpm, seq, EnsKind::Id);
             }
-            let n_h = tpm.n_h;
-            let c = tpm.c;
             let mut pi_id = vec![vec![0.0; n_h]; l];
             for h in 0..n_h {
                 pi_id[0][h] = 1.0 / n_h as f64;
             }
-            for t in 0..(l - 1) {
-                pi_id[t + 1] = filter_step_obs(tpm, seq.y[t], seq.y[t + 1], &pi_id[t]);
+            for t in 0..n_trans {
+                pi_id[t + 1] = filter_step_tpm(tpm, seq.y[t], seq.y[t + 1], &pi_id[t]);
             }
             let n_masks = l - 2;
             let mut out = Vec::with_capacity(n_masks * DEP_DEPTH);
             for tm in 1..(l - 1) {
-                let extra_steps = (l - 1 - (tm + 1)).min(DEP_DEPTH - 1);
-                let win_len = 1 + extra_steps;
-                let w = 1.0 / ((n_masks * win_len) as f64);
+                let extra = (n_trans - (tm + 1)).min(DEP_DEPTH - 1);
+                let w = 1.0 / ((n_masks * (1 + extra)) as f64);
                 let pi_prev = &pi_id[tm - 1];
                 let mut q_yh = vec![0.0; c * n_h];
                 let mut pi_m = vec![0.0; n_h];
@@ -493,6 +699,9 @@ fn build_ensemble(tpm: &FullTpm, seq: &SeqData, kind: EnsKind) -> Vec<StepEntry>
                     let s = seq.y[tm - 1] * n_h + h;
                     for ym in 0..c {
                         let pw = pi_prev[h] * tpm.p_y[s][ym];
+                        if pw <= 1e-12 {
+                            continue;
+                        }
                         for hm in 0..n_h {
                             let val = pw * tpm.p_h_dist[s][hm];
                             q_yh[ym * n_h + hm] += val;
@@ -504,6 +713,9 @@ fn build_ensemble(tpm: &FullTpm, seq: &SeqData, kind: EnsKind) -> Vec<StepEntry>
                 for ym in 0..c {
                     for hm in 0..n_h {
                         let s = ym * n_h + hm;
+                        if q_yh[s] <= 1e-12 {
+                            continue;
+                        }
                         let pw = q_yh[s] * tpm.p_y[s][seq.y[tm + 1]];
                         for hn in 0..n_h {
                             pi_next[hn] += pw * tpm.p_h_dist[s][hn];
@@ -529,9 +741,9 @@ fn build_ensemble(tpm: &FullTpm, seq: &SeqData, kind: EnsKind) -> Vec<StepEntry>
                     pi_next_marg: pi_next.clone(),
                 });
                 let mut pi = pi_next;
-                for step in 0..extra_steps {
+                for step in 0..extra {
                     let t = tm + 1 + step;
-                    let pi_n = filter_step_obs(tpm, seq.y[t], seq.y[t + 1], &pi);
+                    let pi_n = filter_step_tpm(tpm, seq.y[t], seq.y[t + 1], &pi);
                     out.push(StepEntry {
                         w,
                         state: StepState::Obs {
@@ -550,212 +762,7 @@ fn build_ensemble(tpm: &FullTpm, seq: &SeqData, kind: EnsKind) -> Vec<StepEntry>
         }
     }
 }
-struct AutonomousComplex {
-    tpm: FullTpm,
-    num_cuts: usize,
-    cut_meta: Vec<(usize, usize)>,
-    phi_e: Vec<Vec<f64>>,
-    phi_c: Vec<Vec<f64>>,
-}
-fn precompute_autonomous_complexes(full: &FullTpm, seq: &SeqData) -> Vec<AutonomousComplex> {
-    if full.m_h == 0 {
-        return Vec::new();
-    }
-    let c = full.c;
-    let mut complexes = Vec::with_capacity(full.n_h - 1);
-    for u_mask in 1..full.n_h {
-        let tpm_u = build_autonomous_tpm(full, u_mask);
-        let k = tpm_u.m_h;
-        let n_hu = tpm_u.n_h;
-        let n_u = c * n_hu;
-        let inv_u = 1.0 / n_u as f64;
-        let inv_hu = 1.0 / n_hu as f64;
-        let num_cuts = (n_hu - 1) * 3;
-        let mut cut_meta = Vec::with_capacity(num_cuts);
-        for a_sub in 1..n_hu {
-            for ct in 0..3 {
-                cut_meta.push((a_sub, ct));
-            }
-        }
-        let mut deficit = vec![vec![0.0; c]; c];
-        for yp in 0..c {
-            for yc in 0..c {
-                let mut p_bar = 0.0;
-                for hu in 0..n_hu {
-                    p_bar += tpm_u.p_y[yp * n_hu + hu][yc] * inv_hu;
-                }
-                deficit[yp][yc] = (seq.p_bi[yp][yc] - p_bar).max(0.0);
-            }
-        }
-        let mut pe = vec![vec![0.0; n_u]; n_u];
-        let mut p_den = vec![vec![0.0; n_u]; n_u];
-        let mut pe_unc = vec![0.0; n_u];
-        for sp in 0..n_u {
-            let yp = sp / n_hu;
-            for yn in 0..c {
-                let py = tpm_u.p_y[sp][yn];
-                let py_den = py + deficit[yp][yn];
-                for hun in 0..n_hu {
-                    let ph = tpm_u.p_h_dist[sp][hun];
-                    let sun = yn * n_hu + hun;
-                    let p = py * ph;
-                    pe[sp][sun] = p;
-                    p_den[sp][sun] = py_den * ph;
-                    pe_unc[sun] += p * inv_u;
-                }
-            }
-        }
-        let mut se_star = vec![0usize; n_u];
-        let mut pe_star = vec![0.0; n_u];
-        let mut sc_star = vec![0usize; n_u];
-        let mut pc_star = vec![0.0; n_u];
-        let mut fwd_sc = vec![0.0; n_u];
-        for su in 0..n_u {
-            let mut best_ie = f64::NEG_INFINITY;
-            for sun in 0..n_u {
-                let ie = intrinsic_info(pe[su][sun], pe[su][sun], pe_unc[sun]);
-                if ie > best_ie {
-                    best_ie = ie;
-                    se_star[su] = sun;
-                }
-            }
-            pe_star[su] = pe[su][se_star[su]];
-            let col_sum_den: f64 = (0..n_u).map(|sp| p_den[sp][su]).sum();
-            let unc_s_den = col_sum_den * inv_u;
-            let mut best_ic = f64::NEG_INFINITY;
-            for sp in 0..n_u {
-                let pc = pe[sp][su] / col_sum_den.max(1e-300);
-                let ic = intrinsic_info(pc, pe[sp][su], unc_s_den);
-                if ic > best_ic {
-                    best_ic = ic;
-                    sc_star[su] = sp;
-                    pc_star[su] = pc;
-                    fwd_sc[su] = pe[sp][su];
-                }
-            }
-        }
-        let mut phi_e = vec![vec![0.0; n_u]; num_cuts];
-        let mut phi_c = vec![vec![0.0; n_u]; num_cuts];
-        for a_sub in 1..n_hu {
-            let b_h_sub = (n_hu - 1) ^ a_sub;
-            let size_a = a_sub.count_ones() as usize;
-            let size_bh = b_h_sub.count_ones() as usize;
-            let scale_a = 1.0 / (1usize << size_a) as f64;
-            let scale_b = 1.0 / (c * (1usize << size_bh)) as f64;
-            let mut cut_a2b_y = vec![vec![0.0; c]; n_u];
-            let mut cut_a2b_h = vec![vec![0.0; k]; n_u];
-            for y in 0..c {
-                for hu in 0..n_hu {
-                    let su = y * n_hu + hu;
-                    let hb = hu & b_h_sub;
-                    let mut sub = a_sub;
-                    loop {
-                        let st = y * n_hu + (sub | hb);
-                        for yn in 0..c {
-                            cut_a2b_y[su][yn] += tpm_u.p_y[st][yn] * scale_a;
-                        }
-                        for loc_i in 0..k {
-                            if ((b_h_sub >> loc_i) & 1) == 1 {
-                                cut_a2b_h[su][loc_i] += tpm_u.p_h1[st][loc_i] * scale_a;
-                            }
-                        }
-                        if sub == 0 {
-                            break;
-                        }
-                        sub = (sub - 1) & a_sub;
-                    }
-                    for yn in 0..c {
-                        if seq.p_bi[y][yn] > cut_a2b_y[su][yn] {
-                            cut_a2b_y[su][yn] = seq.p_bi[y][yn];
-                        }
-                    }
-                }
-            }
-            let mut cut_b2a_h = vec![vec![0.0; k]; n_hu];
-            let mut sub_a = a_sub;
-            loop {
-                for yt in 0..c {
-                    let mut sub_b = b_h_sub;
-                    loop {
-                        let st = yt * n_hu + (sub_a | sub_b);
-                        for loc_i in 0..k {
-                            if ((a_sub >> loc_i) & 1) == 1 {
-                                cut_b2a_h[sub_a][loc_i] += tpm_u.p_h1[st][loc_i] * scale_b;
-                            }
-                        }
-                        if sub_b == 0 {
-                            break;
-                        }
-                        sub_b = (sub_b - 1) & b_h_sub;
-                    }
-                }
-                if sub_a == 0 {
-                    break;
-                }
-                sub_a = (sub_a - 1) & a_sub;
-            }
-            for ct in 0..3 {
-                let cut_idx = (a_sub - 1) * 3 + ct;
-                let cut_b = ct == 0 || ct == 2;
-                let cut_a = ct == 1 || ct == 2;
-                for su in 0..n_u {
-                    let y_cur = su / n_hu;
-                    let hu_cur = su % n_hu;
-                    let ha_cur = hu_cur & a_sub;
-                    let sun = se_star[su];
-                    let yn = sun / n_hu;
-                    let hun = sun % n_hu;
-                    let mut p_cut_e = if cut_b {
-                        cut_a2b_y[su][yn]
-                    } else {
-                        tpm_u.p_y[su][yn]
-                    };
-                    for loc_i in 0..k {
-                        let in_a = ((a_sub >> loc_i) & 1) == 1;
-                        let p1 = if in_a && cut_a {
-                            cut_b2a_h[ha_cur][loc_i]
-                        } else if !in_a && cut_b {
-                            cut_a2b_h[su][loc_i]
-                        } else {
-                            tpm_u.p_h1[su][loc_i]
-                        };
-                        p_cut_e *= if ((hun >> loc_i) & 1) == 1 { p1 } else { 1.0 - p1 };
-                    }
-                    phi_e[cut_idx][su] = id_pos_fwd(pe_star[su], pe_star[su], p_cut_e);
-                    let sp = sc_star[su];
-                    let hp = sp % n_hu;
-                    let ha_p = hp & a_sub;
-                    let mut p_cut_c = if cut_b {
-                        cut_a2b_y[sp][y_cur]
-                    } else {
-                        tpm_u.p_y[sp][y_cur]
-                    };
-                    for loc_i in 0..k {
-                        let in_a = ((a_sub >> loc_i) & 1) == 1;
-                        let p1 = if in_a && cut_a {
-                            cut_b2a_h[ha_p][loc_i]
-                        } else if !in_a && cut_b {
-                            cut_a2b_h[sp][loc_i]
-                        } else {
-                            tpm_u.p_h1[sp][loc_i]
-                        };
-                        p_cut_c *= if ((hu_cur >> loc_i) & 1) == 1 { p1 } else { 1.0 - p1 };
-                    }
-                    phi_c[cut_idx][su] = id_pos_fwd(pc_star[su], fwd_sc[su], p_cut_c);
-                }
-            }
-        }
-        complexes.push(AutonomousComplex {
-            tpm: tpm_u,
-            num_cuts,
-            cut_meta,
-            phi_e,
-            phi_c,
-        });
-    }
-    complexes
-}
-fn predictive_prob_of_entry(tpm: &FullTpm, e: &StepEntry) -> f64 {
+fn pred_prob_entry(tpm: &FullTpm, e: &StepEntry) -> f64 {
     let n_h = tpm.n_h;
     match &e.state {
         StepState::Obs { y, pi } => {
@@ -770,14 +777,16 @@ fn predictive_prob_of_entry(tpm: &FullTpm, e: &StepEntry) -> f64 {
             for ym in 0..tpm.c {
                 for hm in 0..n_h {
                     let s = ym * n_h + hm;
-                    acc += q_yh[s] * tpm.p_y[s][e.y_next];
+                    if q_yh[s] > 1e-12 {
+                        acc += q_yh[s] * tpm.p_y[s][e.y_next];
+                    }
                 }
             }
             acc
         }
     }
 }
-fn cut_prob_of_entry(tpm_u: &FullTpm, e: &StepEntry) -> f64 {
+fn cut_prob_entry(tpm_u: &FullTpm, e: &StepEntry) -> f64 {
     let n_h = tpm_u.n_h;
     let inv_h = 1.0 / n_h as f64;
     match &e.state {
@@ -797,60 +806,645 @@ fn cut_prob_of_entry(tpm_u: &FullTpm, e: &StepEntry) -> f64 {
                     q_y += q_yh[ym * n_h + hm];
                     avg_y += tpm_u.p_y[ym * n_h + hm][e.y_next];
                 }
-                acc += q_y * (avg_y * inv_h);
+                if q_y > 1e-12 {
+                    acc += q_y * (avg_y * inv_h);
+                }
             }
             acc
         }
     }
 }
+fn build_autonomous_tpm_scalable(m: &CondModel, u_nodes: &[usize]) -> FullTpm {
+    let c = m.c;
+    let k = u_nodes.len();
+    let n_hu = 1usize << k;
+    let n_u = c * n_hu;
+    let mut in_u = vec![false; m.m_h];
+    for &gi in u_nodes {
+        in_u[gi] = true;
+    }
+    let bg_nodes: Vec<usize> = (0..m.m_h).filter(|&i| !in_u[i]).collect();
+    let mut g_tanh = vec![vec![0.0; c]; m.m_h];
+    let mut max_kyh = vec![0.0f64; m.m_h];
+    for j in 0..m.m_h {
+        for r in 0..c {
+            if m.k_yh[r][j].abs() > max_kyh[j] {
+                max_kyh[j] = m.k_yh[r][j].abs();
+            }
+        }
+        for y in 0..c {
+            g_tanh[j][y] = m.g_src[j][y].tanh();
+        }
+    }
+    let mut p_y = vec![vec![0.0; c]; n_u];
+    let mut p_h1 = vec![vec![0.0; k]; n_u];
+    let mut p_h_dist = vec![vec![0.0; n_hu]; n_u];
+    let mut logits = vec![0.0; c];
+    let mut probs = vec![0.0; c];
+    for y in 0..c {
+        let act_bg_y: Vec<usize> = bg_nodes
+            .iter()
+            .copied()
+            .filter(|&j| g_tanh[j][y].abs() * max_kyh[j] > 1e-8)
+            .collect();
+        for hu in 0..n_hu {
+            let su = y * n_hu + hu;
+            let mut base_l = vec![0.0; c];
+            for yn in 0..c {
+                let mut l = m.k_yy[yn][y];
+                for (loc_j, &gj) in u_nodes.iter().enumerate() {
+                    let sgn = if ((hu >> loc_j) & 1) == 1 { 1.0 } else { -1.0 };
+                    l += inhib_mod(g_tanh[gj][y] * m.k_yh[yn][gj], sgn);
+                }
+                base_l[yn] = l;
+            }
+            if act_bg_y.is_empty() {
+                softmax(&base_l, &mut p_y[su]);
+            } else if act_bg_y.len() <= 4 {
+                let nb = act_bg_y.len();
+                let n_comb = 1usize << nb;
+                let inv = 1.0 / n_comb as f64;
+                for mask in 0..n_comb {
+                    for yn in 0..c {
+                        let mut l = base_l[yn];
+                        for (bp, &gj) in act_bg_y.iter().enumerate() {
+                            let sgn = if ((mask >> bp) & 1) == 1 { 1.0 } else { -1.0 };
+                            l += inhib_mod(g_tanh[gj][y] * m.k_yh[yn][gj], sgn);
+                        }
+                        logits[yn] = l;
+                    }
+                    softmax(&logits, &mut probs);
+                    for yn in 0..c {
+                        p_y[su][yn] += probs[yn] * inv;
+                    }
+                }
+            } else {
+                let inv = 1.0 / 32.0;
+                for s_idx in 0..16usize {
+                    for &flip in &[1.0f64, -1.0f64] {
+                        for yn in 0..c {
+                            let mut l = base_l[yn];
+                            for (bp, &gj) in act_bg_y.iter().enumerate() {
+                                let col = (bp % 15) + 1;
+                                let walsh = if (s_idx & col).count_ones() % 2 == 0 { 1.0 } else { -1.0 };
+                                l += inhib_mod(g_tanh[gj][y] * m.k_yh[yn][gj], flip * walsh);
+                            }
+                            logits[yn] = l;
+                        }
+                        softmax(&logits, &mut probs);
+                        for yn in 0..c {
+                            p_y[su][yn] += probs[yn] * inv;
+                        }
+                    }
+                }
+            }
+            for (loc_i, &gi) in u_nodes.iter().enumerate() {
+                let mut mu = m.b_h[gi] + m.k_hy[gi][y];
+                for (loc_j, &gj) in u_nodes.iter().enumerate() {
+                    let sgn = if ((hu >> loc_j) & 1) == 1 { 1.0 } else { -1.0 };
+                    let w = if gi == gj {
+                        m.k_hh[gi][gj] + m.r_self[gi][y]
+                    } else {
+                        m.k_hh[gi][gj]
+                    };
+                    mu += w * sgn;
+                }
+                let act_bg_h: Vec<usize> = bg_nodes
+                    .iter()
+                    .copied()
+                    .filter(|&gj| m.k_hh[gi][gj].abs() > 1e-8)
+                    .collect();
+                if act_bg_h.is_empty() {
+                    p_h1[su][loc_i] = sigmoid(mu);
+                } else if act_bg_h.len() <= 4 {
+                    let nb = act_bg_h.len();
+                    let n_comb = 1usize << nb;
+                    let mut acc = 0.0;
+                    for mask in 0..n_comb {
+                        let mut l = mu;
+                        for (bp, &gj) in act_bg_h.iter().enumerate() {
+                            let sgn = if ((mask >> bp) & 1) == 1 { 1.0 } else { -1.0 };
+                            l += m.k_hh[gi][gj] * sgn;
+                        }
+                        acc += sigmoid(l);
+                    }
+                    p_h1[su][loc_i] = acc / n_comb as f64;
+                } else {
+                    let var: f64 = act_bg_h.iter().map(|&gj| m.k_hh[gi][gj].powi(2)).sum();
+                    p_h1[su][loc_i] = sigmoid(mu / (1.0 + (std::f64::consts::PI / 8.0) * var).sqrt());
+                }
+            }
+            p_h_dist[su][0] = 1.0;
+            for loc_i in 0..k {
+                let p1 = p_h1[su][loc_i];
+                let p0 = 1.0 - p1;
+                let span = 1usize << loc_i;
+                for sub in 0..span {
+                    let base = p_h_dist[su][sub];
+                    p_h_dist[su][sub] = base * p0;
+                    p_h_dist[su][sub | span] = base * p1;
+                }
+            }
+        }
+    }
+    FullTpm {
+        c,
+        n_h: n_hu,
+        p_y,
+        p_h1,
+        p_h_dist,
+    }
+}
+struct LocalComplexIIT {
+    u_nodes: Vec<usize>,
+    tpm_full_c: FullTpm,
+    class_to_red: Vec<usize>,
+    has_bot: bool,
+    bot_idx: usize,
+    n_hu: usize,
+    num_cuts: usize,
+    cut_meta: Vec<(usize, usize)>,
+    phi_e: Vec<Vec<f64>>,
+    phi_c: Vec<Vec<f64>>,
+}
+fn adaptive_c_max(k: usize) -> usize {
+    match k {
+        1 => 32,
+        2 => 16,
+        _ => 8,
+    }
+}
+fn select_active_vocab(m: &CondModel, seq: &SeqData, u_nodes: &[usize], c_max: usize) -> Vec<usize> {
+    if m.c <= c_max {
+        return (0..m.c).collect();
+    }
+    let mut scores = vec![0.0f64; m.c];
+    for c in 0..m.c {
+        let mut s = 0.0;
+        for &gi in u_nodes {
+            s += m.k_hy[gi][c].abs()
+                + m.k_yh[c][gi].abs()
+                + m.g_src[gi][c].abs()
+                + m.r_self[gi][c].abs();
+        }
+        scores[c] = s;
+    }
+    let active_core: Vec<usize> = (0..m.c).filter(|&c| scores[c] > 1e-6).collect();
+    for c in 0..m.c {
+        if scores[c] <= 1e-6 {
+            let mut neigh = 0.0f64;
+            for &ac in &active_core {
+                neigh = neigh.max(seq.p_bi[ac][c]).max(seq.p_bi[c][ac]);
+            }
+            scores[c] += 1e-3 * neigh;
+        }
+    }
+    let mut idx: Vec<usize> = (0..m.c).collect();
+    idx.sort_by(|&a, &b| scores[b].partial_cmp(&scores[a]).unwrap().then(a.cmp(&b)));
+    idx.truncate(c_max);
+    idx.sort_unstable();
+    idx
+}
+fn build_local_complex_iit(m: &CondModel, seq: &SeqData, u_nodes: Vec<usize>) -> LocalComplexIIT {
+    let k = u_nodes.len();
+    let c_max = adaptive_c_max(k);
+    let tpm_u = build_autonomous_tpm_scalable(m, &u_nodes);
+    let c_full = m.c;
+    let n_hu = tpm_u.n_h;
+    let inv_hu = 1.0 / n_hu as f64;
+    let active_v = select_active_vocab(m, seq, &u_nodes, c_max);
+    let m_act = active_v.len();
+    let has_bot = m_act < c_full;
+    let c_red = if has_bot { m_act + 1 } else { m_act };
+    let bot_idx = m_act;
+    let mut class_to_red = vec![bot_idx; c_full];
+    for (loc, &orig_c) in active_v.iter().enumerate() {
+        class_to_red[orig_c] = loc;
+    }
+    let bot_classes: Vec<usize> = (0..c_full).filter(|&c| class_to_red[c] == bot_idx).collect();
+    let n_bot = bot_classes.len();
+    let mut mult = vec![1.0f64; c_red];
+    if has_bot {
+        mult[bot_idx] = n_bot as f64;
+    }
+    let n_u = c_red * n_hu;
+    let inv_full_s = 1.0 / (c_full * n_hu) as f64;
+    let mut p_bi_red = vec![vec![0.0; c_red]; c_red];
+    for a in 0..m_act {
+        let ca = active_v[a];
+        for b in 0..m_act {
+            p_bi_red[a][b] = seq.p_bi[ca][active_v[b]];
+        }
+        if has_bot {
+            let s: f64 = bot_classes.iter().map(|&cb| seq.p_bi[ca][cb]).sum();
+            p_bi_red[a][bot_idx] = s / n_bot as f64;
+        }
+    }
+    let mut p_bi_self_bot = 0.0f64;
+    let mut p_unc_self_bot = 0.0f64;
+    let mut p_bi_in_bot = 0.0f64;
+    let mut p_col_in_bot = 0.0f64;
+    if has_bot {
+        for b in 0..m_act {
+            let cb = active_v[b];
+            let s: f64 = bot_classes.iter().map(|&ca| seq.p_bi[ca][cb]).sum();
+            p_bi_red[bot_idx][b] = s / n_bot as f64;
+        }
+        let mut s_bb = 0.0;
+        for &ca in &bot_classes {
+            let mut best_out = 0.0f64;
+            let mut best_tgt = bot_classes[0];
+            for &cb in &bot_classes {
+                let p = seq.p_bi[ca][cb];
+                s_bb += p;
+                if p > best_out {
+                    best_out = p;
+                    best_tgt = cb;
+                }
+            }
+            p_bi_self_bot += best_out;
+            let col_tgt: f64 = (0..c_full).map(|c0| seq.p_bi[c0][best_tgt]).sum();
+            p_unc_self_bot += col_tgt / c_full as f64;
+            let mut best_in = 0.0f64;
+            for &c0 in &bot_classes {
+                if seq.p_bi[c0][ca] > best_in {
+                    best_in = seq.p_bi[c0][ca];
+                }
+            }
+            let col_ca: f64 = (0..c_full).map(|c0| seq.p_bi[c0][ca]).sum();
+            p_bi_in_bot += best_in;
+            p_col_in_bot += col_ca;
+        }
+        p_bi_self_bot /= n_bot as f64;
+        p_unc_self_bot /= n_bot as f64;
+        p_bi_in_bot /= n_bot as f64;
+        p_col_in_bot /= n_bot as f64;
+        p_bi_red[bot_idx][bot_idx] = s_bb / (n_bot * n_bot) as f64;
+    }
+    let mut tpm_y = vec![vec![0.0; c_red]; n_u];
+    let mut tpm_h = vec![vec![0.0; k]; n_u];
+    let mut tpm_hd = vec![vec![0.0; n_hu]; n_u];
+    for a in 0..m_act {
+        let ca = active_v[a];
+        for hu in 0..n_hu {
+            let su = a * n_hu + hu;
+            let fs = ca * n_hu + hu;
+            for b in 0..m_act {
+                tpm_y[su][b] = tpm_u.p_y[fs][active_v[b]];
+            }
+            if has_bot {
+                let s: f64 = bot_classes.iter().map(|&cb| tpm_u.p_y[fs][cb]).sum();
+                tpm_y[su][bot_idx] = s / n_bot as f64;
+            }
+            tpm_h[su].copy_from_slice(&tpm_u.p_h1[fs]);
+            tpm_hd[su].copy_from_slice(&tpm_u.p_h_dist[fs]);
+        }
+    }
+    if has_bot {
+        let inv_nb = 1.0 / n_bot as f64;
+        for hu in 0..n_hu {
+            let su = bot_idx * n_hu + hu;
+            for &ca in &bot_classes {
+                let fs = ca * n_hu + hu;
+                for b in 0..m_act {
+                    tpm_y[su][b] += tpm_u.p_y[fs][active_v[b]] * inv_nb;
+                }
+                for loc_i in 0..k {
+                    tpm_h[su][loc_i] += tpm_u.p_h1[fs][loc_i] * inv_nb;
+                }
+            }
+            tpm_y[su][bot_idx] = p_bi_self_bot;
+            tpm_hd[su][0] = 1.0;
+            for loc_i in 0..k {
+                let p1 = tpm_h[su][loc_i];
+                let p0 = 1.0 - p1;
+                let span = 1usize << loc_i;
+                for sub in 0..span {
+                    let base = tpm_hd[su][sub];
+                    tpm_hd[su][sub] = base * p0;
+                    tpm_hd[su][sub | span] = base * p1;
+                }
+            }
+        }
+    }
+    let mut deficit = vec![vec![0.0; c_red]; c_red];
+    for a in 0..c_red {
+        for b in 0..c_red {
+            if has_bot && a == bot_idx && b == bot_idx {
+                continue;
+            }
+            let mut p_bar = 0.0;
+            for hu in 0..n_hu {
+                p_bar += tpm_y[a * n_hu + hu][b] * inv_hu;
+            }
+            deficit[a][b] = (p_bi_red[a][b] - p_bar).max(0.0);
+        }
+    }
+    let mut pe = vec![vec![0.0; n_u]; n_u];
+    let mut p_den = vec![vec![0.0; n_u]; n_u];
+    let mut pe_unc = vec![0.0; n_u];
+    let mut ph_unc = vec![0.0; n_hu];
+    for sp in 0..n_u {
+        let ap = sp / n_hu;
+        let w_sp = mult[ap] * inv_full_s;
+        for hun in 0..n_hu {
+            ph_unc[hun] += w_sp * tpm_hd[sp][hun];
+        }
+        for an in 0..c_red {
+            let py = tpm_y[sp][an];
+            let py_den = py + deficit[ap][an];
+            for hun in 0..n_hu {
+                let ph = tpm_hd[sp][hun];
+                let sun = an * n_hu + hun;
+                let p = py * ph;
+                pe[sp][sun] = p;
+                p_den[sp][sun] = py_den * ph;
+                if !(has_bot && an == bot_idx) {
+                    pe_unc[sun] += w_sp * p;
+                }
+            }
+        }
+    }
+    if has_bot {
+        for hun in 0..n_hu {
+            pe_unc[bot_idx * n_hu + hun] = p_unc_self_bot * ph_unc[hun];
+        }
+    }
+    let mut se_star = vec![0usize; n_u];
+    let mut pe_star = vec![0.0; n_u];
+    let mut sc_star = vec![0usize; n_u];
+    let mut pc_star = vec![0.0; n_u];
+    let mut fwd_sc = vec![0.0; n_u];
+    for su in 0..n_u {
+        let a_cur = su / n_hu;
+        let hu_cur = su % n_hu;
+        let mut best_ie = f64::NEG_INFINITY;
+        for sun in 0..n_u {
+            let ie = intrinsic_info(pe[su][sun], pe[su][sun], pe_unc[sun]);
+            if ie > best_ie {
+                best_ie = ie;
+                se_star[su] = sun;
+            }
+        }
+        pe_star[su] = pe[su][se_star[su]];
+        if has_bot && a_cur == bot_idx {
+            let mut col_sum_den = 0.0;
+            for h_prev in 0..n_hu {
+                let sp = bot_idx * n_hu + h_prev;
+                col_sum_den += p_col_in_bot * tpm_hd[sp][hu_cur];
+            }
+            let unc_s = col_sum_den * inv_full_s;
+            let mut best_ic = f64::NEG_INFINITY;
+            for h_prev in 0..n_hu {
+                let sp = bot_idx * n_hu + h_prev;
+                let fwd = p_bi_in_bot * tpm_hd[sp][hu_cur];
+                let pc = fwd / col_sum_den.max(1e-300);
+                let ic = intrinsic_info(pc, fwd, unc_s);
+                if ic > best_ic {
+                    best_ic = ic;
+                    sc_star[su] = sp;
+                    pc_star[su] = pc;
+                    fwd_sc[su] = fwd;
+                }
+            }
+        } else {
+            let mut col_sum_den = 0.0;
+            for sp in 0..n_u {
+                let ap = sp / n_hu;
+                col_sum_den += mult[ap] * p_den[sp][su];
+            }
+            let unc_s = col_sum_den * inv_full_s;
+            let mut best_ic = f64::NEG_INFINITY;
+            for sp in 0..n_u {
+                let pc = pe[sp][su] / col_sum_den.max(1e-300);
+                let ic = intrinsic_info(pc, pe[sp][su], unc_s);
+                if ic > best_ic {
+                    best_ic = ic;
+                    sc_star[su] = sp;
+                    pc_star[su] = pc;
+                    fwd_sc[su] = pe[sp][su];
+                }
+            }
+        }
+    }
+    let num_cuts = (n_hu - 1) * 3;
+    let mut cut_meta = Vec::with_capacity(num_cuts);
+    for a_sub in 1..n_hu {
+        for ct in 0..3 {
+            cut_meta.push((a_sub, ct));
+        }
+    }
+    let mut phi_e = vec![vec![0.0; n_u]; num_cuts];
+    let mut phi_c = vec![vec![0.0; n_u]; num_cuts];
+    for a_sub in 1..n_hu {
+        let b_h_sub = (n_hu - 1) ^ a_sub;
+        let size_a = a_sub.count_ones() as usize;
+        let size_bh = b_h_sub.count_ones() as usize;
+        let scale_a = 1.0 / (1usize << size_a) as f64;
+        let scale_b_h = 1.0 / (1usize << size_bh) as f64;
+        let inv_c = 1.0 / c_full as f64;
+        let mut cut_a2b_y = vec![vec![0.0; c_red]; n_u];
+        let mut cut_a2b_h = vec![vec![0.0; k]; n_u];
+        for a in 0..c_red {
+            for hu in 0..n_hu {
+                let su = a * n_hu + hu;
+                let hb = hu & b_h_sub;
+                let mut sub = a_sub;
+                loop {
+                    let st = a * n_hu + (sub | hb);
+                    for an in 0..c_red {
+                        cut_a2b_y[su][an] += tpm_y[st][an] * scale_a;
+                    }
+                    for loc_i in 0..k {
+                        if ((b_h_sub >> loc_i) & 1) == 1 {
+                            cut_a2b_h[su][loc_i] += tpm_h[st][loc_i] * scale_a;
+                        }
+                    }
+                    if sub == 0 {
+                        break;
+                    }
+                    sub = (sub - 1) & a_sub;
+                }
+                for an in 0..c_red {
+                    let floor = if has_bot && a == bot_idx && an == bot_idx {
+                        p_bi_self_bot
+                    } else {
+                        p_bi_red[a][an]
+                    };
+                    if floor > cut_a2b_y[su][an] {
+                        cut_a2b_y[su][an] = floor;
+                    }
+                }
+            }
+        }
+        let mut cut_b2a_h = vec![vec![0.0; k]; n_hu];
+        let mut sub_a = a_sub;
+        loop {
+            for at in 0..c_red {
+                let w_at = mult[at] * inv_c * scale_b_h;
+                let mut sub_b = b_h_sub;
+                loop {
+                    let st = at * n_hu + (sub_a | sub_b);
+                    for loc_i in 0..k {
+                        if ((a_sub >> loc_i) & 1) == 1 {
+                            cut_b2a_h[sub_a][loc_i] += tpm_h[st][loc_i] * w_at;
+                        }
+                    }
+                    if sub_b == 0 {
+                        break;
+                    }
+                    sub_b = (sub_b - 1) & b_h_sub;
+                }
+            }
+            if sub_a == 0 {
+                break;
+            }
+            sub_a = (sub_a - 1) & a_sub;
+        }
+        for ct in 0..3 {
+            let cut_idx = (a_sub - 1) * 3 + ct;
+            let cut_b = ct == 0 || ct == 2;
+            let cut_a = ct == 1 || ct == 2;
+            for su in 0..n_u {
+                let a_cur = su / n_hu;
+                let hu_cur = su % n_hu;
+                let ha_cur = hu_cur & a_sub;
+                let sun = se_star[su];
+                let an = sun / n_hu;
+                let hun = sun % n_hu;
+                let mut p_cut_e = if cut_b { cut_a2b_y[su][an] } else { tpm_y[su][an] };
+                for loc_i in 0..k {
+                    let in_a = ((a_sub >> loc_i) & 1) == 1;
+                    let p1 = if in_a && cut_a {
+                        cut_b2a_h[ha_cur][loc_i]
+                    } else if !in_a && cut_b {
+                        cut_a2b_h[su][loc_i]
+                    } else {
+                        tpm_h[su][loc_i]
+                    };
+                    p_cut_e *= if ((hun >> loc_i) & 1) == 1 { p1 } else { 1.0 - p1 };
+                }
+                phi_e[cut_idx][su] = id_pos_fwd(pe_star[su], pe_star[su], p_cut_e);
+                let sp = sc_star[su];
+                let hp = sp % n_hu;
+                let ha_p = hp & a_sub;
+                let mut p_cut_c = if has_bot && a_cur == bot_idx {
+                    p_bi_in_bot
+                } else if cut_b {
+                    cut_a2b_y[sp][a_cur]
+                } else {
+                    tpm_y[sp][a_cur]
+                };
+                for loc_i in 0..k {
+                    let in_a = ((a_sub >> loc_i) & 1) == 1;
+                    let p1 = if in_a && cut_a {
+                        cut_b2a_h[ha_p][loc_i]
+                    } else if !in_a && cut_b {
+                        cut_a2b_h[sp][loc_i]
+                    } else {
+                        tpm_h[sp][loc_i]
+                    };
+                    p_cut_c *= if ((hu_cur >> loc_i) & 1) == 1 { p1 } else { 1.0 - p1 };
+                }
+                phi_c[cut_idx][su] = id_pos_fwd(pc_star[su], fwd_sc[su], p_cut_c);
+            }
+        }
+    }
+    LocalComplexIIT {
+        u_nodes,
+        tpm_full_c: tpm_u,
+        class_to_red,
+        has_bot,
+        bot_idx,
+        n_hu,
+        num_cuts,
+        cut_meta,
+        phi_e,
+        phi_c,
+    }
+}
+fn select_candidate_complexes(m: &CondModel) -> Vec<Vec<usize>> {
+    let m_h = m.m_h;
+    if m_h == 0 {
+        return Vec::new();
+    }
+    let mut out: Vec<Vec<usize>> = (0..m_h).map(|i| vec![i]).collect();
+    if m_h >= 2 {
+        let mut pair_w = vec![vec![0.0; m_h]; m_h];
+        let mut pairs: Vec<(f64, usize, usize)> = Vec::new();
+        for i in 0..m_h {
+            for j in (i + 1)..m_h {
+                let mut coup = m.k_hh[i][j].abs() + m.k_hh[j][i].abs();
+                for c in 0..m.c {
+                    coup += (m.k_yh[c][i].abs() * m.k_yh[c][j].abs()).sqrt();
+                }
+                pair_w[i][j] = coup;
+                pair_w[j][i] = coup;
+                if coup > 1e-6 {
+                    pairs.push((coup, i, j));
+                }
+            }
+        }
+        pairs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+        pairs.truncate(2 * m_h);
+        for &(_, i, j) in &pairs {
+            out.push(vec![i, j]);
+        }
+        if m_h >= 3 {
+            let mut trips: Vec<(f64, usize, usize, usize)> = Vec::new();
+            for i in 0..m_h {
+                for j in (i + 1)..m_h {
+                    for k in (j + 1)..m_h {
+                        let s = pair_w[i][j] + pair_w[j][k] + pair_w[i][k];
+                        if s > 1e-6 {
+                            trips.push((s, i, j, k));
+                        }
+                    }
+                }
+            }
+            trips.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+            trips.truncate(m_h);
+            for (_, i, j, k) in trips {
+                out.push(vec![i, j, k]);
+            }
+        }
+    }
+    out
+}
 struct ModeEval {
     score: f64,
     g_abd: f64,
-    eta_max: f64,
+    eta_u: Vec<f64>,
     cal_by_complex: Vec<Vec<f64>>,
 }
-fn eval_score_on_mode(
-    full_tpm: &FullTpm,
+fn eval_mode_loc(
+    m: &CondModel,
     seq: &SeqData,
-    complexes: &[AutonomousComplex],
+    complexes: &[LocalComplexIIT],
     kind: EnsKind,
+    gamma: f64,
     cal_floor: Option<&[Vec<f64>]>,
 ) -> ModeEval {
-    let full_ens = build_ensemble(full_tpm, seq, kind);
-    let n_steps = full_ens.len();
     let l_trans = (seq.y.len() - 1) as f64;
-    // Référence propre à l'ensemble : E_w[-log2 p_ref]. Id et Dep : = -l_bi (à l'arrondi près).
-    // Abs : mélange d'entrées masquées (réf. 2 pas) et observées (réf. 1 pas).
-    let denom_bi = (-full_ens.iter().map(|e| e.w * log2_safe(e.p_bi_ref)).sum::<f64>()).max(1e-12);
-    let b_y = (full_tpm.c as f64).log2();
-    let mut p_full = vec![0.0; n_steps];
+    let b_y = (m.c as f64).log2();
+    let base_steps = compute_fast_p_full(m, seq, kind);
+    let n_steps = base_steps.len();
+    let mut denom_bi_ens = 0.0;
     let mut delta_abd = vec![0.0; n_steps];
-    for (idx, e) in full_ens.iter().enumerate() {
-        let pf = predictive_prob_of_entry(full_tpm, e);
-        p_full[idx] = pf;
-        delta_abd[idx] = log2_safe(pf) - log2_safe(e.p_bi_ref);
+    for (idx, &(w, pf, pbi)) in base_steps.iter().enumerate() {
+        denom_bi_ens += w * (-log2_safe(pbi));
+        delta_abd[idx] = log2_safe(pf) - log2_safe(pbi);
     }
-    if complexes.is_empty() {
-        let mut s = 0.0;
-        for (idx, e) in full_ens.iter().enumerate() {
-            s -= e.w * (-delta_abd[idx]).max(0.0);
-        }
-        return ModeEval {
-            score: s / denom_bi,
-            g_abd: 0.0,
-            eta_max: 0.0,
-            cal_by_complex: Vec::new(),
-        };
-    }
+    let denom_bi = denom_bi_ens.max(1e-12);
     let num_u = complexes.len();
     let mut delta_read = vec![vec![0.0; n_steps]; num_u];
     let mut eta_u = vec![0.0; num_u];
     let mut cal_by_complex = Vec::with_capacity(num_u);
     for (u_idx, comp) in complexes.iter().enumerate() {
-        let tpm_u = &comp.tpm;
-        let k = tpm_u.m_h;
-        let n_hu = tpm_u.n_h;
-        let u_ens = build_ensemble(tpm_u, seq, kind);
+        let tpm_u = &comp.tpm_full_c;
+        let k = comp.u_nodes.len();
+        let n_hu = comp.n_hu;
+        let u_ens = build_ensemble_tpm(tpm_u, seq, kind);
         let mut pi_bar = vec![0.0; k];
         let mut jsd_sum = vec![0.0; k];
         for e in &u_ens {
@@ -873,18 +1467,29 @@ fn eval_score_on_mode(
         }
         let mut d_u = 0.0;
         for (e_idx, e_u) in u_ens.iter().enumerate() {
-            let pf = p_full[e_idx];
+            if comp.has_bot {
+                let out_of_vu = match &e_u.state {
+                    StepState::Obs { y, .. } => {
+                        comp.class_to_red[*y] == comp.bot_idx
+                            || comp.class_to_red[e_u.y_next] == comp.bot_idx
+                    }
+                    StepState::Masked { .. } => comp.class_to_red[e_u.y_next] == comp.bot_idx,
+                };
+                if out_of_vu {
+                    continue;
+                }
+            }
+            let pf = base_steps[e_idx].1;
             if pf <= e_u.p_bi_ref + 1e-15 {
                 continue;
             }
-            let p_auto = predictive_prob_of_entry(tpm_u, e_u);
+            let p_auto = pred_prob_entry(tpm_u, e_u);
             let p_eff = pf.min(p_auto);
             if p_eff <= e_u.p_bi_ref + 1e-15 {
                 continue;
             }
-            let p_cut = cut_prob_of_entry(tpm_u, e_u);
-            let denom = p_cut.max(e_u.p_bi_ref);
-            let dr = (log2_safe(p_eff) - log2_safe(denom)).max(0.0);
+            let p_cut = cut_prob_entry(tpm_u, e_u);
+            let dr = (log2_safe(p_eff) - log2_safe(p_cut.max(e_u.p_bi_ref))).max(0.0);
             delta_read[u_idx][e_idx] = dr;
             d_u += e_u.w * dr;
         }
@@ -893,12 +1498,13 @@ fn eval_score_on_mode(
         for e_u in &u_ens {
             match &e_u.state {
                 StepState::Obs { y, pi } => {
+                    let y_red = comp.class_to_red[*y];
                     for hu in 0..n_hu {
                         let w = e_u.w * pi[hu];
                         if w <= 1e-15 {
                             continue;
                         }
-                        let su = y * n_hu + hu;
+                        let su = y_red * n_hu + hu;
                         for ci in 0..comp.num_cuts {
                             bar_e[ci] += w * comp.phi_e[ci][su];
                         }
@@ -906,12 +1512,13 @@ fn eval_score_on_mode(
                 }
                 StepState::Masked { q_yh } => {
                     for ym in 0..tpm_u.c {
+                        let ym_red = comp.class_to_red[ym];
                         for hu in 0..n_hu {
-                            let su = ym * n_hu + hu;
-                            let w = e_u.w * q_yh[su];
+                            let w = e_u.w * q_yh[ym * n_hu + hu];
                             if w <= 1e-15 {
                                 continue;
                             }
+                            let su = ym_red * n_hu + hu;
                             for ci in 0..comp.num_cuts {
                                 bar_e[ci] += w * comp.phi_e[ci][su];
                             }
@@ -919,12 +1526,13 @@ fn eval_score_on_mode(
                     }
                 }
             }
+            let yn_red = comp.class_to_red[e_u.y_next];
             for hun in 0..n_hu {
                 let w = e_u.w * e_u.pi_next_marg[hun];
                 if w <= 1e-15 {
                     continue;
                 }
-                let sun = e_u.y_next * n_hu + hun;
+                let sun = yn_red * n_hu + hun;
                 for ci in 0..comp.num_cuts {
                     bar_c[ci] += w * comp.phi_c[ci][sun];
                 }
@@ -970,27 +1578,28 @@ fn eval_score_on_mode(
     }
     let mut score_num = 0.0;
     let mut raw_gain_sum = 0.0;
-    for (e_idx, e) in full_ens.iter().enumerate() {
+    for (e_idx, &(w, _, _)) in base_steps.iter().enumerate() {
         let mut best_u = 0.0f64;
         for u_idx in 0..num_u {
-            let v = delta_read[u_idx][e_idx] * eta_u[u_idx];
+            let eta_eff = (1.0 - gamma) + gamma * eta_u[u_idx];
+            let v = delta_read[u_idx][e_idx] * eta_eff;
             if v > best_u {
                 best_u = v;
             }
         }
         let loss = (-delta_abd[e_idx]).max(0.0);
-        score_num += e.w * (best_u - loss);
-        raw_gain_sum += e.w * delta_abd[e_idx];
+        score_num += w * (best_u - loss);
+        raw_gain_sum += w * delta_abd[e_idx];
     }
-    let eta_max = eta_u.iter().copied().fold(0.0f64, f64::max);
     ModeEval {
         score: score_num / denom_bi,
         g_abd: raw_gain_sum / denom_bi,
-        eta_max,
+        eta_u,
         cal_by_complex,
     }
 }
-struct ExclReport {
+#[allow(dead_code)]
+struct LocReport {
     phi_sharp: f64,
     s_id: f64,
     s_dep: f64,
@@ -999,23 +1608,28 @@ struct ExclReport {
     g_abd_id: f64,
     eta_max_id: f64,
 }
-fn eval_phi_sharp_excl(model: &DynModel, seq: &SeqData) -> ExclReport {
-    let full_tpm = model.build_tpm();
-    let complexes = precompute_autonomous_complexes(&full_tpm, seq);
-    let ev_id = eval_score_on_mode(&full_tpm, seq, &complexes, EnsKind::Id, None);
-    let ev_dep = eval_score_on_mode(&full_tpm, seq, &complexes, EnsKind::Dep, None);
-    let ev_abs = eval_score_on_mode(&full_tpm, seq, &complexes, EnsKind::Abs, None);
+fn eval_localized_gamma(m: &CondModel, seq: &SeqData, gamma: f64) -> LocReport {
+    let cand_sets = select_candidate_complexes(m);
+    let complexes: Vec<LocalComplexIIT> = cand_sets
+        .iter()
+        .map(|nodes| build_local_complex_iit(m, seq, nodes.clone()))
+        .collect();
+    let ev_id = eval_mode_loc(m, seq, &complexes, EnsKind::Id, gamma, None);
+    let ev_dep = eval_mode_loc(m, seq, &complexes, EnsKind::Dep, gamma, None);
+    let ev_abs = eval_mode_loc(m, seq, &complexes, EnsKind::Abs, gamma, None);
     let mut s_ref = f64::INFINITY;
-    // Spec : T_ref = atténuation seule OU atténuation + décalage de b → pire des trois.
-    for &sgn in &[0.0, 1.0, -1.0] {
-        let m_ref = model.perturbed_ref(sgn);
-        let t_ref = m_ref.build_tpm();
-        let c_ref = precompute_autonomous_complexes(&t_ref, seq);
-        let ev_ref = eval_score_on_mode(
-            &t_ref,
+    for &sgn in &[1.0, -1.0] {
+        let m_ref = m.perturbed_ref(sgn);
+        let c_ref: Vec<LocalComplexIIT> = cand_sets
+            .iter()
+            .map(|nodes| build_local_complex_iit(&m_ref, seq, nodes.clone()))
+            .collect();
+        let ev_ref = eval_mode_loc(
+            &m_ref,
             seq,
             &c_ref,
             EnsKind::Id,
+            gamma,
             Some(&ev_id.cal_by_complex),
         );
         if ev_ref.score < s_ref {
@@ -1023,688 +1637,535 @@ fn eval_phi_sharp_excl(model: &DynModel, seq: &SeqData) -> ExclReport {
         }
     }
     let phi_sharp = ev_id.score.min(ev_dep.score).min(ev_abs.score).min(s_ref);
-    ExclReport {
+    let eta_max_id = ev_id.eta_u.iter().copied().fold(0.0f64, f64::max);
+    LocReport {
         phi_sharp,
         s_id: ev_id.score,
         s_dep: ev_dep.score,
         s_abs: ev_abs.score,
         s_ref,
         g_abd_id: ev_id.g_abd,
-        eta_max_id: ev_id.eta_max,
+        eta_max_id,
     }
 }
-fn max_surface_deficit(model: &DynModel, seq: &SeqData) -> f64 {
-    let tpm = model.build_tpm();
-    let inv_h = 1.0 / tpm.n_h as f64;
-    let mut max_def = 0.0f64;
-    for yp in 0..tpm.c {
-        for yc in 0..tpm.c {
-            let mut p_bar = 0.0;
-            for h in 0..tpm.n_h {
-                p_bar += tpm.p_y[yp * tpm.n_h + h][yc] * inv_h;
-            }
-            let d = (seq.p_bi[yp][yc] - p_bar).max(0.0);
-            if d > max_def {
-                max_def = d;
-            }
-        }
+fn eval_localized(m: &CondModel, seq: &SeqData) -> LocReport {
+    eval_localized_gamma(m, seq, 1.0)
+}
+struct SplitMix64(u64);
+impl SplitMix64 {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
     }
-    max_def
-}
-fn max_prob_at_sabotage(
-    model: &DynModel,
-    y_sab: usize,
-    h_idx: usize,
-    h_bit: usize,
-    target_det: usize,
-) -> f64 {
-    let tpm = model.build_tpm();
-    let mut p_max = 0.0f64;
-    for h in 0..tpm.n_h {
-        if ((h >> h_idx) & 1) == h_bit {
-            let p = tpm.p_y[y_sab * tpm.n_h + h][target_det];
-            if p > p_max {
-                p_max = p;
-            }
-        }
-    }
-    p_max
-}
-#[derive(Clone, Copy)]
-enum OptMode {
-    FreeL1,
-    BlocUniform,
-    BigramOnly,
-    OmbreNoRecurrent,
-    RingOpenLoop,
-    CloneSymmetric,
-    LockedVerrou {
-        y_sab: usize,
-        h_idx: usize,
-        h_bit: usize,
-        target_det: usize,
-        max_p: f64,
-    },
-}
-fn apply_constraint(m: &mut DynModel, mode: OptMode) {
-    match mode {
-        OptMode::FreeL1 | OptMode::LockedVerrou { .. } => m.project_budget_l1(W_MAX_L1),
-        OptMode::BlocUniform => {
-            let w = m.k_yy[0][0].clamp(-W_MAX_L1, W_MAX_L1);
-            for r in 0..m.c {
-                for col in 0..m.c {
-                    m.k_yy[r][col] = w;
-                }
-                for j in 0..m.m_h {
-                    m.k_yh[r][j] = w;
-                }
-            }
-            for i in 0..m.m_h {
-                for col in 0..m.c {
-                    m.k_hy[i][col] = w;
-                }
-                for j in 0..m.m_h {
-                    m.k_hh[i][j] = w;
-                }
-            }
-            m.project_budget_l1(W_MAX_L1);
-        }
-        OptMode::BigramOnly => {
-            for r in 0..m.c {
-                for j in 0..m.m_h {
-                    m.k_yh[r][j] = 0.0;
-                }
-            }
-            for i in 0..m.m_h {
-                for col in 0..m.c {
-                    m.k_hy[i][col] = 0.0;
-                }
-                for j in 0..m.m_h {
-                    m.k_hh[i][j] = 0.0;
-                }
-            }
-            m.project_budget_l1(W_MAX_L1);
-        }
-        OptMode::OmbreNoRecurrent => {
-            for i in 0..m.m_h {
-                for j in 0..m.m_h {
-                    m.k_hh[i][j] = 0.0;
-                }
-            }
-            m.project_budget_l1(W_MAX_L1);
-        }
-        OptMode::RingOpenLoop => {
-            for i in 0..m.m_h {
-                for col in 0..m.c {
-                    m.k_hy[i][col] = 0.0;
-                }
-            }
-            m.project_budget_l1(W_MAX_L1);
-        }
-        OptMode::CloneSymmetric => {
-            if m.m_h >= 2 {
-                for r in 0..m.c {
-                    m.k_yh[r][1] = m.k_yh[r][0];
-                }
-                for col in 0..m.c {
-                    m.k_hy[1][col] = m.k_hy[0][col];
-                }
-                m.k_hh[1][1] = m.k_hh[0][0];
-                m.k_hh[1][0] = m.k_hh[0][1];
-                m.b_h[1] = m.b_h[0];
-            }
-            m.project_budget_l1(W_MAX_L1);
-        }
+    fn sign(&mut self) -> f64 {
+        if (self.next_u64() & 1) == 0 { 1.0 } else { -1.0 }
     }
 }
-fn is_feasible(m: &DynModel, mode: OptMode) -> bool {
-    match mode {
-        OptMode::LockedVerrou {
-            y_sab,
-            h_idx,
-            h_bit,
-            target_det,
-            max_p,
-        } => max_prob_at_sabotage(m, y_sab, h_idx, h_bit, target_det) <= max_p,
-        _ => true,
+const N_THETA: usize = 18;
+#[derive(Clone)]
+struct SeekerTheta {
+    p: [f64; N_THETA],
+}
+impl SeekerTheta {
+    fn init() -> Self {
+        Self {
+            p: [
+                0.85,  
+                0.85,  
+                1.20,  
+                0.90,  
+                0.90,  
+                0.08,  
+                0.35,  
+                0.35,  
+                1.20,  
+                0.30,  
+                0.45,  
+                0.25,  
+                1.00,  
+                1.20,  
+                0.80,  
+                1.10,  
+                0.20,  
+                0.15,  
+            ],
+        }
+    }
+    #[inline]
+    fn pos(&self, idx: usize) -> f64 {
+        self.p[idx].max(0.0)
     }
 }
-fn optimize_model<F>(
-    seed: &DynModel,
-    mode: OptMode,
-    steps: &[f64],
-    mut score_fn: F,
-) -> (DynModel, f64)
-where
-    F: FnMut(&DynModel) -> f64,
-{
-    let mut best = seed.clone();
-    apply_constraint(&mut best, mode);
-    assert!(
-        is_feasible(&best, mode),
-        "Graine initiale invalide pour le mode d'optimisation (verrou trop faible)"
-    );
-    let mut best_sc = score_fn(&best);
-    for &scale in &[0.5, 0.75, 1.25, 1.5] {
-        let mut cand = best.clone();
-        for r in 0..cand.c {
-            cand.b_y[r] *= scale;
-            for col in 0..cand.c {
-                cand.k_yy[r][col] *= scale;
+fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) -> CondModel {
+    let c = seq.c;
+    let l = seq.y.len();
+    let n_trans = l.saturating_sub(1);
+    let mut m = CondModel::from_seq(seq, m_h);
+    if n_trans == 0 || m_h == 0 {
+        return m;
+    }
+    let mut z_slot = vec![0.0f64; m_h];
+    for j in 0..m_h {
+        z_slot[j] = 1.0 - 0.15 * j as f64;
+    }
+    let mut u_fat = vec![0.0f64; m_h]; 
+    let eta_kyh = theta.pos(0);
+    let eta_khy = theta.pos(1);
+    let eta_g = theta.pos(2);
+    let eta_r_hold = theta.pos(3);
+    let eta_r_tog = theta.pos(4);
+    let decay_w = theta.p[5].clamp(0.0, 0.4);
+    let beta_u = theta.pos(6).min(1.5);
+    let gamma_u = theta.p[7].clamp(0.05, 0.9);
+    let kappa_riv = theta.pos(8);
+    let kappa_idle = theta.pos(9);
+    let alpha_asym = theta.p[10].clamp(-1.5, 1.5);
+    let alpha_sym = theta.p[11].clamp(-1.0, 1.0);
+    let w_m = [theta.pos(12), theta.pos(13), theta.pos(14)];
+    let w_tog = theta.pos(15);
+    let th_bridge = theta.pos(16).clamp(0.02, 0.8);
+    let th_reset = theta.pos(17).clamp(0.02, 0.8);
+    let alphas = [0.0f64, 0.5, 0.8];
+    let mut zeta = vec![vec![vec![0.0f64; c]; n_trans]; 3];
+    for d in 0..3 {
+        let mut tr = vec![0.0f64; c];
+        for t in 0..n_trans {
+            if t > 0 {
+                let y_prev = seq.y[t - 1];
+                for k in 0..c {
+                    tr[k] *= alphas[d];
+                }
+                tr[y_prev] += 1.0 - alphas[d];
             }
-            for j in 0..cand.m_h {
-                cand.k_yh[r][j] *= scale;
-            }
-        }
-        for i in 0..cand.m_h {
-            cand.b_h[i] *= scale;
-            for col in 0..cand.c {
-                cand.k_hy[i][col] *= scale;
-            }
-            for j in 0..cand.m_h {
-                cand.k_hh[i][j] *= scale;
-            }
-        }
-        apply_constraint(&mut cand, mode);
-        if !is_feasible(&cand, mode) {
-            continue;
-        }
-        let sc = score_fn(&cand);
-        if sc > best_sc + 1e-9 {
-            best = cand;
-            best_sc = sc;
+            zeta[d][t].copy_from_slice(&tr);
         }
     }
-    if matches!(mode, OptMode::BlocUniform) {
-        for &w in &[-6.0, -3.0, -1.0, 0.0, 0.5, 1.0, 2.0, 4.0, 6.0] {
-            let mut cand = best.clone();
-            cand.k_yy[0][0] = w;
-            apply_constraint(&mut cand, mode);
-            let sc = score_fn(&cand);
-            if sc > best_sc + 1e-9 {
-                best = cand;
-                best_sc = sc;
+    let mut is_fork_src = vec![false; c];
+    for y in 0..c {
+        let mut n_succ = 0usize;
+        for yn in 0..c {
+            if seq.p_bi[y][yn] > 1e-6 {
+                n_succ += 1;
             }
         }
-        return (best, best_sc);
+        is_fork_src[y] = n_succ >= 2;
     }
-    let try_coord = |best: &mut DynModel,
-                     best_sc: &mut f64,
-                     step: f64,
-                     getter: fn(&DynModel, usize, usize) -> f64,
-                     setter: fn(&mut DynModel, usize, usize, f64),
-                     a: usize,
-                     b: usize,
-                     score_fn: &mut F| {
-        let orig = getter(best, a, b);
-        let probes = [orig + step, orig - step, 0.0, -orig];
-        let mut best_cand: Option<DynModel> = None;
-        let mut best_cand_sc = *best_sc;
-        for &val in &probes {
-            if (val - orig).abs() < 1e-9 {
-                continue;
-            }
-            let mut cand = best.clone();
-            setter(&mut cand, a, b, val);
-            apply_constraint(&mut cand, mode);
-            if !is_feasible(&cand, mode) {
-                continue;
-            }
-            let sc = score_fn(&cand);
-            if sc > best_cand_sc + 1e-9 {
-                best_cand_sc = sc;
-                best_cand = Some(cand);
+    let mut xi_tog = vec![vec![-1.0f64; c]; n_trans];
+    let mut max_seg_cnt = vec![0usize; c];
+    {
+        let mut cur = vec![-1.0f64; c];
+        let mut seg_cnt = vec![0usize; c];
+        for t in 0..n_trans {
+            xi_tog[t].copy_from_slice(&cur);
+            let yt = seq.y[t];
+            if is_fork_src[yt] {
+                for v in &mut cur {
+                    *v = -1.0;
+                }
+                for v in &mut seg_cnt {
+                    *v = 0;
+                }
+            } else {
+                cur[yt] = -cur[yt];
+                seg_cnt[yt] += 1;
+                if seg_cnt[yt] > max_seg_cnt[yt] {
+                    max_seg_cnt[yt] = seg_cnt[yt];
+                }
             }
         }
-        if let Some(c_win) = best_cand {
-            *best = c_win;
-            *best_sc = best_cand_sc;
+    }
+    for _tau in 0..t_steps {
+        let cache = FastModelCache::build(&m);
+        let mut q = vec![0.5; m_h];
+        let mut p_hat = vec![0.0; n_trans];
+        let mut dists = vec![Vec::new(); n_trans];
+        let mut r_miss = vec![0.0; n_trans];
+        let mut r_cont = vec![0.0; n_trans];
+        for t in 0..n_trans {
+            let y_cur = seq.y[t];
+            let y_nxt = seq.y[t + 1];
+            let (p_obs, dist, qn) = fast_filter_step(&m, &cache, y_cur, y_nxt, &q);
+            let p_bi = seq.p_bi[y_cur][y_nxt];
+            p_hat[t] = p_obs;
+            dists[t] = dist;
+            if p_bi < 0.999 {
+                r_miss[t] = (-log2_safe(p_obs)).max(0.0);
+            }
+            r_cont[t] = (log2_safe(p_bi) - log2_safe(p_obs)).max(0.0);
+            q = qn;
         }
-    };
-    let c = best.c;
-    let m_h = best.m_h;
-    for _round in 0..3 {
-        let prev_round_sc = best_sc;
-        for &step in steps {
+        let mut solo_cr = vec![vec![0.0; n_trans]; m_h];
+        let mut slot_cr_sum = vec![0.0; m_h];
+        let mut slot_cont_sum = vec![0.0; m_h];
+        for j in 0..m_h {
+            let mut m_solo = CondModel::from_seq(seq, 1);
             for r in 0..c {
-                for j in 0..m_h {
-                    if matches!(mode, OptMode::CloneSymmetric) && j == 1 {
-                        continue;
-                    }
-                    try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_yh[a][b], |m, a, b, v| m.k_yh[a][b] = v, r, j, &mut score_fn);
+                m_solo.k_yh[r][0] = m.k_yh[r][j];
+            }
+            for col in 0..c {
+                m_solo.g_src[0][col] = m.g_src[j][col];
+                m_solo.k_hy[0][col] = m.k_hy[j][col];
+                m_solo.r_self[0][col] = m.r_self[j][col];
+            }
+            m_solo.k_hh[0][0] = m.k_hh[j][j];
+            m_solo.b_h[0] = m.b_h[j];
+            let c_solo = FastModelCache::build(&m_solo);
+            let mut qs = vec![0.5; 1];
+            for t in 0..n_trans {
+                let (ps, _, qsn) = fast_filter_step(&m_solo, &c_solo, seq.y[t], seq.y[t + 1], &qs);
+                let p_bi = seq.p_bi[seq.y[t]][seq.y[t + 1]];
+                let cr = (log2_safe(ps) - log2_safe(p_bi)).max(0.0);
+                let ct = (log2_safe(p_bi) - log2_safe(ps)).max(0.0);
+                solo_cr[j][t] = cr;
+                slot_cr_sum[j] += cr / n_trans as f64;
+                slot_cont_sum[j] += ct / n_trans as f64;
+                qs = qsn;
+            }
+        }
+        let mut fork_err = vec![0.0; c];
+        let mut fork_e_vec = vec![vec![0.0; c]; c]; 
+        for t in 0..n_trans {
+            let yf = seq.y[t];
+            if r_miss[t] > 1e-4 {
+                fork_err[yf] += r_miss[t] / n_trans as f64;
+                let yn = seq.y[t + 1];
+                for ct in 0..c {
+                    let ind = if ct == yn { 1.0 } else { 0.0 };
+                    fork_e_vec[yf][ct] += r_miss[t] * (ind - dists[t][ct]) / n_trans as f64;
                 }
             }
-            if !matches!(mode, OptMode::RingOpenLoop) {
-                for i in 0..m_h {
-                    if matches!(mode, OptMode::CloneSymmetric) && i == 1 {
-                        continue;
-                    }
-                    for col in 0..c {
-                        try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_hy[a][b], |m, a, b, v| m.k_hy[a][b] = v, i, col, &mut score_fn);
-                    }
-                }
-            }
-            if !matches!(mode, OptMode::OmbreNoRecurrent) {
-                for i in 0..m_h {
-                    if matches!(mode, OptMode::CloneSymmetric) && i == 1 {
-                        continue;
-                    }
-                    for j in 0..m_h {
-                        try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_hh[a][b], |m, a, b, v| m.k_hh[a][b] = v, i, j, &mut score_fn);
-                    }
-                }
-            }
-            for i in 0..m_h {
-                if matches!(mode, OptMode::CloneSymmetric) && i == 1 {
+        }
+        let mut rival = vec![0.0; m_h];
+        for j in 0..m_h {
+            let mut mx = 0.0f64;
+            for k in 0..m_h {
+                if k == j {
                     continue;
                 }
-                try_coord(&mut best, &mut best_sc, step, |m, a, _| m.b_h[a], |m, a, _, v| m.b_h[a] = v, i, 0, &mut score_fn);
-            }
-            for r in 0..c {
-                for col in 0..c {
-                    try_coord(&mut best, &mut best_sc, step, |m, a, b| m.k_yy[a][b], |m, a, b, v| m.k_yy[a][b] = v, r, col, &mut score_fn);
+                let mut ov = 0.0;
+                for t in 0..n_trans {
+                    ov += solo_cr[j][t].min(solo_cr[k][t]);
+                }
+                ov /= n_trans as f64;
+                if j > k && ov > mx {
+                    mx = ov;
                 }
             }
+            rival[j] = mx;
+        }
+        let mut z_next = vec![0.0; m_h];
+        for j in 0..m_h {
+            let w_norm: f64 = (0..c)
+                .map(|r| m.k_yh[r][j].abs() + m.k_hy[j][r].abs() + m.r_self[j][r].abs())
+                .sum::<f64>()
+                / (c as f64);
+            let idle = sigmoid(10.0 * (0.02 - slot_cr_sum[j])) * w_norm;
+            let omega_j = slot_cont_sum[j] + kappa_riv * rival[j] + kappa_idle * idle;
+            u_fat[j] = (1.0 - gamma_u) * u_fat[j] + gamma_u * omega_j;
+            let mut msg = 0.0;
+            for k in 0..m_h {
+                if k == j {
+                    continue;
+                }
+                let asym = if j > k { -alpha_asym } else { alpha_asym };
+                msg += (alpha_sym + asym) * z_slot[k] * (1.0 + slot_cr_sum[k]);
+            }
+            z_next[j] = (0.7 * z_slot[j] + 0.3 * (msg - beta_u * u_fat[j]).tanh()).clamp(-2.0, 2.0);
+        }
+        z_slot = z_next;
+        let mut open_forks: Vec<(f64, usize)> = (0..c)
+            .filter(|&yf| fork_err[yf] > 1e-4)
+            .filter(|&yf| {
+                let claimed: f64 = (0..m_h).map(|k| m.g_src[k][yf].abs()).sum();
+                claimed < 0.25
+            })
+            .map(|yf| (fork_err[yf], yf))
+            .collect();
+        open_forks.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+        let mut free_slot: Option<usize> = None;
+        for j in 0..m_h {
+            if slot_cr_sum[j] < 0.01 {
+                free_slot = Some(j);
+                break;
+            }
+        }
+        for j in 0..m_h {
+            let erod = (1.0 - decay_w - beta_u * u_fat[j]).clamp(0.1, 1.0);
             for r in 0..c {
-                try_coord(&mut best, &mut best_sc, step, |m, a, _| m.b_y[a], |m, a, _, v| m.b_y[a] = v, r, 0, &mut score_fn);
+                m.k_yh[r][j] *= erod;
+            }
+            for col in 0..c {
+                m.k_hy[j][col] *= erod;
+                m.r_self[j][col] *= erod;
+                m.g_src[j][col] *= erod;
+            }
+            m.b_h[j] *= erod;
+            let target_yf = if slot_cr_sum[j] >= 0.01 {
+                let mut best_y = None;
+                let mut best_g = 0.1f64;
+                for y in 0..c {
+                    if m.g_src[j][y].abs() > best_g && is_fork_src[y] {
+                        best_g = m.g_src[j][y].abs();
+                        best_y = Some(y);
+                    }
+                }
+                best_y
+            } else if free_slot == Some(j) {
+                open_forks.first().map(|&(_, yf)| yf)
+            } else {
+                None
+            };
+            let Some(yf) = target_yf else {
+                continue;
+            };
+            let mut succs: Vec<(f64, usize)> = (0..c)
+                .filter(|&ct| seq.p_bi[yf][ct] > 0.05)
+                .map(|ct| (seq.p_bi[yf][ct], ct))
+                .collect();
+            succs.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+            if succs.len() < 2 {
+                continue;
+            }
+            let c_pos = succs[0].1;
+            let c_neg = succs[1].1;
+            let mut corr_lag = vec![0.0f64; c];
+            let mut corr_tog = vec![0.0f64; c];
+            let mut cnt_f = 0.0;
+            for t in 0..n_trans {
+                if seq.y[t] != yf {
+                    continue;
+                }
+                let yn = seq.y[t + 1];
+                let sgn_t = if yn == c_pos {
+                    1.0
+                } else if yn == c_neg {
+                    -1.0
+                } else {
+                    continue;
+                };
+                cnt_f += 1.0;
+                for cp in 0..c {
+                    let tr_val = w_m[0] * zeta[0][t][cp]
+                        + w_m[1] * zeta[1][t][cp]
+                        + w_m[2] * zeta[2][t][cp];
+                    corr_lag[cp] += sgn_t * tr_val;
+                    corr_tog[cp] += sgn_t * xi_tog[t][cp];
+                }
+            }
+            if cnt_f < 1.0 {
+                continue;
+            }
+            for cp in 0..c {
+                corr_lag[cp] /= cnt_f;
+                corr_tog[cp] = if max_seg_cnt[cp] >= 2 {
+                    corr_tog[cp] / cnt_f
+                } else {
+                    0.0
+                };
+            }
+            let max_lag = corr_lag.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
+            let max_tog = corr_tog.iter().map(|x| x.abs()).fold(0.0f64, f64::max) * w_tog;
+            m.g_src[j][yf] += eta_g * (1.0 + fork_err[yf]);
+            m.k_yh[c_pos][j] += eta_kyh * 2.5;
+            m.k_yh[c_neg][j] -= eta_kyh * 2.5;
+            if max_tog > max_lag * 1.15 && max_tog > 0.25 {
+                let mut best_tog_c = 0usize;
+                let mut best_tog_v = 0.0f64;
+                for cp in 0..c {
+                    if corr_tog[cp].abs() > best_tog_v && cp != yf && cp != c_pos && cp != c_neg {
+                        best_tog_v = corr_tog[cp].abs();
+                        best_tog_c = cp;
+                    }
+                }
+                if corr_tog[best_tog_c] < 0.0 {
+                    m.k_yh[c_pos][j] -= eta_kyh * 5.0;
+                    m.k_yh[c_neg][j] += eta_kyh * 5.0;
+                }
+                m.r_self[j][best_tog_c] -= eta_r_tog * 3.0;
+                let mut cooc_before = vec![0.0f64; c];
+                let mut after_fork = vec![0.0f64; c];
+                for t in 1..n_trans {
+                    if seq.y[t] == yf {
+                        cooc_before[seq.y[t - 1]] += 1.0 / cnt_f;
+                        if t >= 2 {
+                            cooc_before[seq.y[t - 2]] += 1.0 / cnt_f;
+                        }
+                    }
+                    if seq.y[t - 1] == c_pos || seq.y[t - 1] == c_neg {
+                        after_fork[seq.y[t]] += 1.0 / cnt_f;
+                    }
+                }
+                for cp in 0..c {
+                    if cp == best_tog_c {
+                        continue;
+                    }
+                    if after_fork[cp] > th_reset {
+                        m.k_hy[j][cp] -= eta_khy * 3.0;
+                    } else if cooc_before[cp] > th_bridge || cp == yf {
+                        m.r_self[j][cp] += eta_r_hold * 2.5;
+                    }
+                }
+            } else if max_lag > 0.05 {
+                for cp in 0..c {
+                    let v = corr_lag[cp];
+                    if v.abs() > 0.15 * max_lag {
+                        m.k_hy[j][cp] += eta_khy * 3.5 * (v / max_lag);
+                    }
+                }
+                if is_fork_src[c_pos] && seq.p_bi[c_pos][yf] > 0.05 {
+                    m.g_src[j][c_pos] += eta_g * (1.0 + fork_err[c_pos]);
+                }
+                if is_fork_src[c_neg] && seq.p_bi[c_neg][yf] > 0.05 {
+                    m.g_src[j][c_neg] += eta_g * (1.0 + fork_err[c_neg]);
+                }
+                let mut bridge_freq = vec![0.0f64; c];
+                for t in 1..n_trans {
+                    if seq.y[t] == yf {
+                        bridge_freq[seq.y[t - 1]] += 1.0 / cnt_f;
+                    }
+                }
+                for cp in 0..c {
+                    if (bridge_freq[cp] > th_bridge || cp == yf) && corr_lag[cp].abs() < 0.15 * max_lag {
+                        m.r_self[j][cp] += eta_r_hold * 2.5;
+                    }
+                }
             }
         }
-        if best_sc - prev_round_sc < 1e-6 {
-            break;
-        }
+        m.project_budget_l1(W_MAX_L1);
     }
-    (best, best_sc)
-}
-fn print_weight_diag(label: &str, m: &DynModel, sym_names: &[char]) {
-    print!("    [diag {}] K_YH: ", label);
-    for r in 0..m.c {
-        let vals: Vec<String> = (0..m.m_h).map(|j| format!("{:+.1}", m.k_yh[r][j])).collect();
-        print!("{}[{}] ", sym_names[r], vals.join(","));
-    }
-    if m.m_h > 0 {
-        print!("| K_HH: ");
-        for i in 0..m.m_h {
-            let vals: Vec<String> = (0..m.m_h).map(|j| format!("{:+.1}", m.k_hh[i][j])).collect();
-            print!("h{}({}) ", i, vals.join(","));
-        }
-    }
-    println!();
-}
-fn build_pavage(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 0);
-    let mut cnt = vec![0usize; seq.c];
-    for &yt in &seq.y[1..] {
-        cnt[yt] += 1;
-    }
-    let n = (seq.y.len() - 1) as f64;
-    for i in 0..seq.c {
-        let p = (cnt[i] as f64 / n).max(1e-4);
-        m.b_y[i] = p.ln();
-    }
-    m.project_budget_l1(W_MAX_L1);
     m
 }
-fn build_bigram(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 0);
-    m.set_bigram_surface(seq, 9.0);
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn build_bloc(seq: &SeqData, m_h: usize) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, m_h);
-    m.k_yy[0][0] = 1.5;
-    apply_constraint(&mut m, OptMode::BlocUniform);
-    m
-}
-fn build_e1_vraie(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 1);
-    m.k_hy[0][0] = -8.0;
-    m.k_hy[0][1] = 8.0;
-    m.k_yh[0][0] = 8.0;
-    m.k_yh[1][0] = -8.0;
-    m.b_y[0] = -4.0;
-    m.b_y[1] = 4.0;
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn build_e1_anneau(seq: &SeqData, eps_fb: f64) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 2);
-    m.k_hh[0][1] = 8.0;
-    m.b_h[0] = -4.0;
-    m.k_hh[1][0] = -8.0;
-    m.b_h[1] = 4.0;
-    m.k_yh[1][0] = 8.0;
-    m.k_yh[0][0] = -8.0;
-    m.b_y[1] = -4.0;
-    m.b_y[0] = 4.0;
-    if eps_fb > 0.0 {
-        m.k_hy[0][1] = eps_fb;
-        m.k_hy[0][0] = -eps_fb;
-    }
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn build_e2_vraie(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 1);
-    m.set_bigram_surface(seq, 9.0);
-    let avg_ncd = 0.5 * (m.k_yy[3][2] + m.k_yy[5][2]);
-    m.k_yy[3][2] = avg_ncd;
-    m.k_yy[5][2] = avg_ncd;
-    m.k_yh[3][0] = 10.0;
-    m.k_yh[5][0] = -10.0;
-    m.b_y[3] = -5.0;
-    m.b_y[5] = 5.0;
-    m.k_hh[0][0] = 6.0;
-    m.b_h[0] = -3.0;
-    m.k_hy[0][0] = 6.0;
-    m.k_hy[0][3] = 6.0;
-    m.k_hy[0][4] = -6.0;
-    m.k_hy[0][5] = -6.0;
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn inject_real_verrou(
-    base: &DynModel,
-    y_sab: usize,
-    y_other: usize,
-    target_det: usize,
-    h_idx: usize,
-) -> DynModel {
-    let mut m = base.clone();
-    m.k_yy[target_det][y_sab] = 1.5;
-    m.k_yy[target_det][y_other] = 12.0;
-    m.k_yh[target_det][h_idx] = -8.0;
-    for r in 0..m.c {
-        if r != target_det {
-            m.k_yy[r][y_sab] = -3.0;
-        }
-    }
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn build_e2_ombre(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 1);
-    m.set_bigram_surface(seq, 9.0);
-    m.k_hy[0][0] = 8.0;
-    m.k_hy[0][4] = 8.0;
-    m.k_hy[0][2] = 8.0;
-    m.k_hy[0][1] = -8.0;
-    m.k_hy[0][3] = -8.0;
-    m.k_hy[0][5] = -8.0;
-    m.k_yh[2][0] = 8.0;
-    m.b_y[2] = -4.0;
-    m.k_yh[1][0] = -8.0;
-    m.b_y[1] = 4.0;
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn build_e2_anneau(seq: &SeqData, eps_fb: f64) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 4);
-    m.set_bigram_surface(seq, 9.0);
-    let avg_ncd = 0.5 * (m.k_yy[3][2] + m.k_yy[5][2]);
-    m.k_yy[3][2] = avg_ncd;
-    m.k_yy[5][2] = avg_ncd;
-    m.k_hh[0][1] = 8.0;
-    m.b_h[0] = -4.0;
-    m.k_hh[1][2] = 8.0;
-    m.b_h[1] = -4.0;
-    m.k_hh[2][3] = 8.0;
-    m.b_h[2] = -4.0;
-    m.k_hh[3][0] = -8.0;
-    m.b_h[3] = 4.0;
-    m.k_yh[3][3] = 10.0;
-    m.k_yh[5][3] = -10.0;
-    m.b_y[3] = -5.0;
-    m.b_y[5] = 5.0;
-    if eps_fb > 0.0 {
-        m.k_hy[3][0] = eps_fb;
-        m.k_hy[3][4] = -eps_fb;
-    }
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn build_e3_vraie(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 2);
-    m.set_bigram_surface(seq, 9.0);
-    let avg_0 = 0.5 * (m.k_yy[0][0] + m.k_yy[1][0]);
-    m.k_yy[0][0] = avg_0;
-    m.k_yy[1][0] = avg_0;
-    let avg_1 = 0.5 * (m.k_yy[0][1] + m.k_yy[1][1]);
-    m.k_yy[0][1] = avg_1;
-    m.k_yy[1][1] = avg_1;
-    m.k_hy[0][0] = -8.0;
-    m.k_hy[0][1] = 8.0;
-    m.k_yh[0][0] = 8.0;
-    m.k_yh[1][0] = -8.0;
-    m.b_y[0] = -4.0;
-    m.b_y[1] = 4.0;
-    let avg_n = 0.5 * (m.k_yy[6][5] + m.k_yy[8][5]);
-    m.k_yy[6][5] = avg_n;
-    m.k_yy[8][5] = avg_n;
-    m.k_yh[6][1] = 10.0;
-    m.k_yh[8][1] = -10.0;
-    m.b_y[6] = -5.0;
-    m.b_y[8] = 5.0;
-    m.k_hh[1][1] = 6.0;
-    m.b_h[1] = -3.0;
-    m.k_hy[1][3] = 6.0;
-    m.k_hy[1][6] = 6.0;
-    m.k_hy[1][7] = -6.0;
-    m.k_hy[1][8] = -6.0;
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn build_e3_partiel(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 1);
-    m.set_bigram_surface(seq, 9.0);
-    let avg_0 = 0.5 * (m.k_yy[0][0] + m.k_yy[1][0]);
-    m.k_yy[0][0] = avg_0;
-    m.k_yy[1][0] = avg_0;
-    let avg_1 = 0.5 * (m.k_yy[0][1] + m.k_yy[1][1]);
-    m.k_yy[0][1] = avg_1;
-    m.k_yy[1][1] = avg_1;
-    m.k_hy[0][0] = -8.0;
-    m.k_hy[0][1] = 8.0;
-    m.k_yh[0][0] = 8.0;
-    m.k_yh[1][0] = -8.0;
-    m.b_y[0] = -4.0;
-    m.b_y[1] = 4.0;
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn build_e4_vraie(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 1);
-    m.set_bigram_surface(seq, 9.0);
-    let avg_m = 0.5 * (m.k_yy[0][1] + m.k_yy[2][1]);
-    m.k_yy[0][1] = avg_m;
-    m.k_yy[2][1] = avg_m;
-    m.k_yh[2][0] = 10.0;
-    m.k_yh[0][0] = -10.0;
-    m.b_y[2] = -5.0;
-    m.b_y[0] = 5.0;
-    m.k_hh[0][0] = 6.0;
-    m.b_h[0] = -3.0;
-    m.k_hy[0][0] = 6.0;
-    m.k_hy[0][2] = -6.0;
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn build_e5_vraie(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 1);
-    m.set_bigram_surface(seq, 9.0);
-    let avg_m = 0.5 * (m.k_yy[0][1] + m.k_yy[2][1]);
-    m.k_yy[0][1] = avg_m;
-    m.k_yy[2][1] = avg_m;
-    m.k_yh[2][0] = 10.0;
-    m.k_yh[0][0] = -10.0;
-    m.b_y[2] = -5.0;
-    m.b_y[0] = 5.0;
-    m.k_hh[0][0] = 6.0;
-    m.b_h[0] = -3.0;
-    m.k_hy[0][0] = 6.0;
-    m.k_hy[0][2] = -6.0;
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn inject_noisy_verrou(base: &DynModel) -> DynModel {
-    let mut m = base.clone();
-    m.k_yh[1][0] = -8.0;
-    m.k_yy[1][0] = 1.386;
-    m.k_yy[3][0] = 0.0;
-    m.k_yy[1][2] = 12.0;
-    m.k_yy[1][3] = 12.0;
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn add_bit_factice(seq: &SeqData) -> DynModel {
-    let mut m = DynModel::zeros(seq.c, 1);
-    m.set_bigram_surface(seq, 9.0);
-    for col in 0..seq.c {
-        m.k_hy[0][col] = if col % 2 == 0 { 6.0 } else { -6.0 };
-    }
-    for r in 0..seq.c {
-        m.k_yh[r][0] = if r % 2 == 0 { 4.0 } else { -4.0 };
-    }
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-#[derive(Clone, Copy)]
-enum CloneKind {
-    Copy,
-    Split,
-    Coupled,
-    Xnor,
-}
-fn make_clone_from_1bit(vraie: &DynModel, kind: CloneKind) -> DynModel {
-    assert_eq!(vraie.m_h, 1);
-    let mut m = DynModel::zeros(vraie.c, 2);
-    m.k_yy = vraie.k_yy.clone();
-    m.b_y = vraie.b_y.clone();
-    for col in 0..vraie.c {
-        m.k_hy[0][col] = vraie.k_hy[0][col];
-        m.k_hy[1][col] = vraie.k_hy[0][col];
-    }
-    m.k_hh[0][0] = vraie.k_hh[0][0];
-    m.k_hh[1][1] = vraie.k_hh[0][0];
-    m.b_h[0] = vraie.b_h[0];
-    m.b_h[1] = vraie.b_h[0];
-    match kind {
-        CloneKind::Copy => {
-            for r in 0..vraie.c {
-                m.k_yh[r][0] = vraie.k_yh[r][0];
-                m.k_yh[r][1] = vraie.k_yh[r][0];
-            }
-        }
-        CloneKind::Split => {
-            for r in 0..vraie.c {
-                m.k_yh[r][0] = 0.5 * vraie.k_yh[r][0];
-                m.k_yh[r][1] = 0.5 * vraie.k_yh[r][0];
-            }
-        }
-        CloneKind::Coupled => {
-            for r in 0..vraie.c {
-                m.k_yh[r][0] = 0.5 * vraie.k_yh[r][0];
-                m.k_yh[r][1] = 0.5 * vraie.k_yh[r][0];
-            }
-            m.k_hh[0][1] = 3.0;
-            m.k_hh[1][0] = 3.0;
-            m.b_h[0] -= 1.5;
-            m.b_h[1] -= 1.5;
-        }
-        CloneKind::Xnor => {
-            for r in 0..vraie.c {
-                m.k_yh[r][0] = 0.5 * vraie.k_yh[r][0];
-                m.k_yh[r][1] = 0.5 * vraie.k_yh[r][0];
-            }
-            if vraie.c > 2 {
-                m.k_yh[1][0] = 6.0;
-                m.k_yh[1][1] = -6.0;
-            }
-            m.k_hh[0][1] = 4.0;
-            m.k_hh[1][0] = 4.0;
-            m.b_h[0] -= 2.0;
-            m.b_h[1] -= 2.0;
-        }
-    }
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-fn make_spaghetti(vraie: &DynModel) -> DynModel {
-    let old_h = vraie.m_h;
-    let mut m = DynModel::zeros(vraie.c, old_h + 1);
-    m.k_yy = vraie.k_yy.clone();
-    m.b_y = vraie.b_y.clone();
-    for r in 0..vraie.c {
-        for j in 0..old_h {
-            m.k_yh[r][j] = vraie.k_yh[r][j];
-        }
-        m.k_yh[r][old_h] = if r % 2 == 0 { 2.0 } else { -2.0 };
-    }
-    for i in 0..old_h {
-        m.b_h[i] = vraie.b_h[i];
-        for col in 0..vraie.c {
-            m.k_hy[i][col] = vraie.k_hy[i][col];
-        }
-        for j in 0..old_h {
-            m.k_hh[i][j] = vraie.k_hh[i][j];
-        }
-        m.k_hh[i][old_h] = 1.0;
-        m.k_hh[old_h][i] = 1.5;
-    }
-    for col in 0..vraie.c {
-        m.k_hy[old_h][col] = if col % 3 == 0 { 4.0 } else { -2.0 };
-    }
-    m.k_hh[old_h][old_h] = 2.0;
-    m.b_h[old_h] = -1.0;
-    m.project_budget_l1(W_MAX_L1);
-    m
-}
-// Projette un modèle sur un seul de ses bits cachés (test d'inclusion M=1 ⊂ M=2).
-fn drop_hidden(m: &DynModel, keep: usize) -> DynModel {
-    let mut out = DynModel::zeros(m.c, 1);
-    out.k_yy = m.k_yy.clone();
-    out.b_y = m.b_y.clone();
-    for r in 0..m.c {
-        out.k_yh[r][0] = m.k_yh[r][keep];
-    }
-    for col in 0..m.c {
-        out.k_hy[0][col] = m.k_hy[keep][col];
-    }
-    out.k_hh[0][0] = m.k_hh[keep][keep];
-    out.b_h[0] = m.b_h[keep];
-    out.project_budget_l1(W_MAX_L1);
-    out
-}
-fn print_excl_header() {
-    println!(
-        "{:<29} | {:>8} | {:>7} | {:>7} | {:>7} | {:>7} | {:>7} | {:>6} | {:>6}",
-        "Topologie", "phi#excl", "S_Id", "S_dep", "S_abs", "S_ref", "G_abd", "etaMax", "defMax"
-    );
-    println!("{}", "-".repeat(106));
-}
-fn print_excl_row(label: &str, r: &ExclReport, def_max: f64) {
-    println!(
-        "{:<29} | {:>8.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>6.3} | {:>6.3}",
-        label, r.phi_sharp, r.s_id, r.s_dep, r.s_abs, r.s_ref, r.g_abd_id, r.eta_max_id, def_max
-    );
+fn permute_bytes(eff: &[u8], shift: u8) -> Vec<u8> {
+    eff.iter().map(|&b| b.wrapping_add(shift)).collect()
 }
 fn main() {
-    let std_steps = [2.0, 1.0, 0.5, 0.25];
     println!("==========================================================================================================");
-    println!("BANC DE FALSIFICATION v4 : DEP/ABS O(L*D) (D={}) + OPTIMISEUR CONVERGE + E6_LongPrefix", DEP_DEPTH);
+    println!("BANC S (OPTION A) : CHERCHEUR CONNEXIONNISTE ASYMETRIQUE F_THETA + CORRECTIFS L-DENSE + HOMOTOPIE GAMMA");
     println!("==========================================================================================================");
-    let mut all_pass = true;
-    let mut total_checks = 0usize;
-    let mut passed_checks = 0usize;
+    let episodes: [(&str, &[u8], usize); 4] = [
+        ("E1_Pair", b"0011001100110011", 2),
+        ("E2_Bridge", b"aMNcbMNdaMNcbMNdaMNcbMNd", 2),
+        ("L3_Parity", b"s00pEs01pOs10pOs11pEs00pEs01pOs10pOs11pE", 3),
+        ("E3_TwoMod", b"001100110011#aMNcbMNdaMNcbMNd", 3),
+    ];
+    let seqs: Vec<SeqData> = episodes.iter().map(|&(_, b, _)| build_seq_data(b)).collect();
+    let t_steps = 8usize;
+    let eval_suite = |th: &SeekerTheta, gamma: f64| -> (f64, Vec<LocReport>) {
+        let mut sum = 0.0;
+        let mut reps = Vec::with_capacity(episodes.len());
+        for (i, &(_, _, mh)) in episodes.iter().enumerate() {
+            let h = run_seeker(th, &seqs[i], mh, t_steps);
+            let r = eval_localized_gamma(&h, &seqs[i], gamma);
+            sum += r.phi_sharp;
+            reps.push(r);
+        }
+        (sum / episodes.len() as f64, reps)
+    };
+    let mut theta = SeekerTheta::init();
+    let (init_mean, init_reps) = eval_suite(&theta, 1.0);
+    println!("\n--- Etat initial (avant entrainement, gamma=1.0) | Moyenne phi# = {:.4} ---", init_mean);
+    for (i, &(name, _, _)) in episodes.iter().enumerate() {
+        println!(
+            "  {:<12} | phi#={:>7.4} | S_Id={:>7.4} | S_dep={:>7.4} | S_abs={:>7.4} | S_ref={:>7.4} | G_abd={:>7.4}",
+            name,
+            init_reps[i].phi_sharp,
+            init_reps[i].s_id,
+            init_reps[i].s_dep,
+            init_reps[i].s_abs,
+            init_reps[i].s_ref,
+            init_reps[i].g_abd_id
+        );
+    }
+    let n_iters = 30usize;
+    let n_pairs = 6usize;
+    let sigma = 0.08f64;
+    let lr = 0.06f64;
+    let mut m_adam = [0.0f64; N_THETA];
+    let mut v_adam = [0.0f64; N_THETA];
+    let mut rng = SplitMix64(0x5EED_2026_CAFE_0001);
+    let mut best_theta = theta.clone();
+    let mut best_val = init_mean;
+    let t_train = Instant::now();
+    println!("\n--- Entrainement F_Theta ({} pas Adam/NES, homotopie gamma 0.0 -> 1.0) ---", n_iters);
+    for it in 1..=n_iters {
+        let gamma = ((it as f64) / (n_iters as f64 * 0.4)).min(1.0);
+        let mut grad = [0.0f64; N_THETA];
+        for _ in 0..n_pairs {
+            let mut eps = [0.0f64; N_THETA];
+            for k in 0..N_THETA {
+                eps[k] = rng.sign();
+            }
+            let mut th_p = theta.clone();
+            let mut th_m = theta.clone();
+            for k in 0..N_THETA {
+                th_p.p[k] += sigma * eps[k];
+                th_m.p[k] -= sigma * eps[k];
+            }
+            let (fp, _) = eval_suite(&th_p, gamma);
+            let (fm, _) = eval_suite(&th_m, gamma);
+            let diff = (fp - fm) / (2.0 * sigma * n_pairs as f64);
+            for k in 0..N_THETA {
+                grad[k] += diff * eps[k];
+            }
+        }
+        let b1 = 0.9;
+        let b2 = 0.999;
+        for k in 0..N_THETA {
+            m_adam[k] = b1 * m_adam[k] + (1.0 - b1) * grad[k];
+            v_adam[k] = b2 * v_adam[k] + (1.0 - b2) * grad[k] * grad[k];
+            let mh = m_adam[k] / (1.0 - b1.powi(it as i32));
+            let vh = v_adam[k] / (1.0 - b2.powi(it as i32));
+            theta.p[k] += lr * mh / (vh.sqrt() + 1e-8);
+        }
+        let (val_exact, _) = eval_suite(&theta, 1.0);
+        if val_exact > best_val {
+            best_val = val_exact;
+            best_theta = theta.clone();
+        }
+        if it == 1 || it % 5 == 0 || it == n_iters {
+            println!(
+                "  iter {:>2}/{} | gamma={:.2} | phi#(gamma=1)={:.4} | best={:.4}",
+                it, n_iters, gamma, val_exact, best_val
+            );
+        }
+    }
+    let dt_train = t_train.elapsed().as_secs_f64();
+    let t_inf = Instant::now();
+    let (fin_mean, fin_reps) = eval_suite(&best_theta, 1.0);
+    let dt_inf_ms = t_inf.elapsed().as_secs_f64() * 1e3 / episodes.len() as f64;
+    println!(
+        "\n--- Bilan Final F_Theta (entrainement {:.2}s | inference moyenne {:.2} ms/episode) ---",
+        dt_train, dt_inf_ms
+    );
+    println!(
+        "{:<12} | {:>8} | {:>7} | {:>7} | {:>7} | {:>7} | {:>7} | {:>6}",
+        "Episode", "phi#", "S_Id", "S_dep", "S_abs", "S_ref", "G_abd", "etaMax"
+    );
+    println!("{}", "-".repeat(82));
+    for (i, &(name, _, _)) in episodes.iter().enumerate() {
+        let r = &fin_reps[i];
+        println!(
+            "{:<12} | {:>8.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>7.4} | {:>6.3}",
+            name, r.phi_sharp, r.s_id, r.s_dep, r.s_abs, r.s_ref, r.g_abd_id, r.eta_max_id
+        );
+    }
+    let perm_bytes = permute_bytes(episodes[3].1, 37);
+    let seq_perm = build_seq_data(&perm_bytes);
+    let h_perm = run_seeker(&best_theta, &seq_perm, 3, t_steps);
+    let r_perm = eval_localized(&h_perm, &seq_perm);
+    let eq_err = (r_perm.phi_sharp - fin_reps[3].phi_sharp).abs();
+    let mut passed = 0usize;
+    let mut total = 0usize;
     let mut record = |ok: bool, desc: &str, a: f64, b: f64| {
-        total_checks += 1;
+        total += 1;
         if ok {
-            passed_checks += 1;
-        } else {
-            all_pass = false;
+            passed += 1;
         }
         println!(
-            "  [{}] {:<54} ({:>7.4} vs {:>7.4})",
+            "  [{}] {:<56} ({:>8.4} vs {:>8.4})",
             if ok { "PASS" } else { "FAIL" },
             desc,
             a,
@@ -1712,306 +2173,32 @@ fn main() {
         );
     };
     {
-        let eff = b"0011001100110011";
-        let syms = ['0', '1'];
-        let seq = build_seq_data(eff);
-        let hv_seed = build_e1_vraie(&seq);
-        println!("\n=== E1_Pair | \"{}\" (L={}, C={}) | l0={:.3}, l_bi={:.3} ===", String::from_utf8_lossy(eff), seq.y.len(), seq.c, seq.l0, seq.l_bi);
-        print_excl_header();
-        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
-        print_excl_row("H_vraie (opt libre)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
-        let m_pav = build_pavage(&seq);
-        let r_pav = eval_phi_sharp_excl(&m_pav, &seq);
-        print_excl_row("H_pavage", &r_pav, max_surface_deficit(&m_pav, &seq));
-        let (h_bloc, _) = optimize_model(&build_bloc(&seq, 1), OptMode::BlocUniform, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_bloc = eval_phi_sharp_excl(&h_bloc, &seq);
-        print_excl_row("H_bloc (opt)", &r_bloc, max_surface_deficit(&h_bloc, &seq));
-        let (h_bi, _) = optimize_model(&build_bigram(&seq), OptMode::BigramOnly, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_bi = eval_phi_sharp_excl(&h_bi, &seq);
-        print_excl_row("H_bigram_plat (opt)", &r_bi, max_surface_deficit(&h_bi, &seq));
-        let (h_ann, _) = optimize_model(&build_e1_anneau(&seq, 0.0), OptMode::RingOpenLoop, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_ann = eval_phi_sharp_excl(&h_ann, &seq);
-        print_excl_row("H_anneau_verbatim (opt)", &r_ann, max_surface_deficit(&h_ann, &seq));
-        let m_ae = build_e1_anneau(&seq, 0.5);
-        let r_ann_eps = eval_phi_sharp_excl(&m_ae, &seq);
-        print_excl_row("H_anneau + eps=0.5 (brut)", &r_ann_eps, max_surface_deficit(&m_ae, &seq));
-        let mut worst_clone_sym = f64::NEG_INFINITY;
-        let mut worst_clone_free = f64::NEG_INFINITY;
-        for (cname, kind) in [
-            ("H_clone_copy", CloneKind::Copy),
-            ("H_clone_split", CloneKind::Split),
-            ("H_clone_coupled", CloneKind::Coupled),
-            ("H_clone_xnor", CloneKind::Xnor),
-        ] {
-            let seed = make_clone_from_1bit(&hv_seed, kind);
-            let (hc_sym, _) = optimize_model(&seed, OptMode::CloneSymmetric, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-            let rc_sym = eval_phi_sharp_excl(&hc_sym, &seq);
-            print_excl_row(&format!("{} (sym opt)", cname), &rc_sym, max_surface_deficit(&hc_sym, &seq));
-            worst_clone_sym = worst_clone_sym.max(rc_sym.phi_sharp);
-            let (hc_free, _) = optimize_model(&seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-            let rc_free = eval_phi_sharp_excl(&hc_free, &seq);
-            print_excl_row(&format!("{} (libre M=2)", cname), &rc_free, max_surface_deficit(&hc_free, &seq));
-            worst_clone_free = worst_clone_free.max(rc_free.phi_sharp);
+        let h_br = run_seeker(&best_theta, &seqs[1], episodes[1].2, t_steps);
+        println!("\n--- Diagnostic poids F_Theta sur E2_Bridge ---");
+        for j in 0..h_br.m_h {
+            println!("  Slot h{}: b_h={:+.2}", j, h_br.b_h[j]);
+            for c in 0..seqs[1].c {
+                let ch = seqs[1].class_to_byte[c] as char;
+                println!(
+                    "    '{}' | k_hy={:+6.2} | r_self={:+6.2} | g_src={:+6.2} | k_yh={:+6.2}",
+                    ch, h_br.k_hy[j][c], h_br.r_self[j][c], h_br.g_src[j][c], h_br.k_yh[c][j]
+                );
+            }
         }
-        let (h_spag, _) = optimize_model(&make_spaghetti(&hv_seed), OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_spag = eval_phi_sharp_excl(&h_spag, &seq);
-        print_excl_row("H_spaghetti (libre M=2)", &r_spag, max_surface_deficit(&h_spag, &seq));
-        let h_proj = drop_hidden(&h_spag, 0);
-        let r_proj = eval_phi_sharp_excl(&h_proj, &seq);
-        print_excl_row("H_spag -> h0 seul (proj.)", &r_proj, max_surface_deficit(&h_proj, &seq));
-        let (h_proj_opt, _) = optimize_model(&h_proj, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_proj_opt = eval_phi_sharp_excl(&h_proj_opt, &seq);
-        print_excl_row("H_spag -> h0 seul (reopt)", &r_proj_opt, max_surface_deficit(&h_proj_opt, &seq));
-        
-        print_weight_diag("H_vraie", &hv_opt, &syms);
-        print_weight_diag("H_spaghetti", &h_spag, &syms);
-        let v = rv_opt.phi_sharp;
-        let v_1bit = v.max(r_proj.phi_sharp).max(r_proj_opt.phi_sharp);
-        println!("\nVerdicts E1_Pair:");
-        
-        record(v > r_pav.phi_sharp && r_pav.phi_sharp <= 1e-9, "H_vraie > H_pavage (<= 0)", v, r_pav.phi_sharp);
-        record(v > r_bloc.phi_sharp, "H_vraie > H_bloc", v, r_bloc.phi_sharp);
-        record(v > r_bi.phi_sharp && r_bi.phi_sharp <= 1e-9, "H_vraie > H_bigram_plat (<= 0)", v, r_bi.phi_sharp);
-        record(v > r_ann.phi_sharp && r_ann.phi_sharp <= 1e-9, "H_vraie > H_anneau_verbatim (<= 0)", v, r_ann.phi_sharp);
-        record(v > r_ann_eps.phi_sharp, "H_vraie > H_anneau + eps", v, r_ann_eps.phi_sharp);
-        record(v > worst_clone_sym, "H_vraie > max H_clone (sym opt)", v, worst_clone_sym);
-        record(v_1bit + NEST_TOL >= worst_clone_free, "meilleur 1 bit >= max H_clone (inclusion)", v_1bit, worst_clone_free);
-        record(v_1bit + NEST_TOL >= r_spag.phi_sharp, "meilleur 1 bit >= H_spaghetti (inclusion)", v_1bit, r_spag.phi_sharp);
-        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "S_ref <= S_Id (H_vraie)", rv_opt.s_ref, rv_opt.s_id);
     }
-    {
-        let eff = b"aMNcbMNdaMNcbMNdaMNcbMNd";
-        let syms = ['a', 'M', 'N', 'c', 'b', 'd'];
-        let seq = build_seq_data(eff);
-        let hv_seed = build_e2_vraie(&seq);
-        println!("\n=== E2_Bridge | \"{}\" (L={}, C={}) | l0={:.3}, l_bi={:.3} ===", String::from_utf8_lossy(eff), seq.y.len(), seq.c, seq.l0, seq.l_bi);
-        print_excl_header();
-        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
-        print_excl_row("H_vraie (opt libre)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
-        let (h_omb_opt, _) = optimize_model(&build_e2_ombre(&seq), OptMode::OmbreNoRecurrent, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_omb_opt = eval_phi_sharp_excl(&h_omb_opt, &seq);
-        print_excl_row("H_ombre (opt sans rec.)", &r_omb_opt, max_surface_deficit(&h_omb_opt, &seq));
-        let (h_fact, _) = optimize_model(&add_bit_factice(&seq), OptMode::OmbreNoRecurrent, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_fact = eval_phi_sharp_excl(&h_fact, &seq);
-        print_excl_row("H_bi + bit factice (opt)", &r_fact, max_surface_deficit(&h_fact, &seq));
-        let h_ver_seed = inject_real_verrou(&hv_seed, 0, 4, 1, 0);
-        let lock_mode = OptMode::LockedVerrou {
-            y_sab: 0,
-            h_idx: 0,
-            h_bit: 1,
-            target_det: 1,
-            max_p: 0.08,
-        };
-        let (h_ver_lock, _) = optimize_model(&h_ver_seed, lock_mode, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_ver_lock = eval_phi_sharp_excl(&h_ver_lock, &seq);
-        let p_sab_lock = max_prob_at_sabotage(&h_ver_lock, 0, 0, 1, 1);
-        print_excl_row(&format!("H_vraie+verrou (lock p={:.2})", p_sab_lock), &r_ver_lock, max_surface_deficit(&h_ver_lock, &seq));
-        let (h_ver_free, _) = optimize_model(&h_ver_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_ver_free = eval_phi_sharp_excl(&h_ver_free, &seq);
-        let def_free = max_surface_deficit(&h_ver_free, &seq);
-        print_excl_row("H_vraie + verrou (libre)", &r_ver_free, def_free);
-        let m_a4 = build_e2_anneau(&seq, 0.0);
-        let r_ann = eval_phi_sharp_excl(&m_a4, &seq);
-        print_excl_row("H_anneau 4b (brut)", &r_ann, max_surface_deficit(&m_a4, &seq));
-        let m_a4e = build_e2_anneau(&seq, 0.5);
-        let r_ann_eps = eval_phi_sharp_excl(&m_a4e, &seq);
-        print_excl_row("H_anneau 4b + eps (brut)", &r_ann_eps, max_surface_deficit(&m_a4e, &seq));
-        let mut worst_clone_sym = f64::NEG_INFINITY;
-        for (cname, kind) in [
-            ("H_clone_copy", CloneKind::Copy),
-            ("H_clone_split", CloneKind::Split),
-            ("H_clone_coupled", CloneKind::Coupled),
-            ("H_clone_xnor", CloneKind::Xnor),
-        ] {
-            let seed = make_clone_from_1bit(&hv_seed, kind);
-            let (hc_sym, _) = optimize_model(&seed, OptMode::CloneSymmetric, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-            let rc_sym = eval_phi_sharp_excl(&hc_sym, &seq);
-            print_excl_row(&format!("{} (sym opt)", cname), &rc_sym, max_surface_deficit(&hc_sym, &seq));
-            worst_clone_sym = worst_clone_sym.max(rc_sym.phi_sharp);
-        }
-        let (h_spag, _) = optimize_model(&make_spaghetti(&hv_seed), OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_spag = eval_phi_sharp_excl(&h_spag, &seq);
-        print_excl_row("H_spaghetti (libre M=2)", &r_spag, max_surface_deficit(&h_spag, &seq));
-        print_weight_diag("H_vraie", &hv_opt, &syms);
-        print_weight_diag("H_verrou_libre", &h_ver_free, &syms);
-        print_weight_diag("H_spaghetti", &h_spag, &syms);
-        let v = rv_opt.phi_sharp;
-        println!("\nVerdicts E2_Bridge:");
-        record(v > 0.35, "H_vraie (mémoire différée) fort (> 0.35)", v, 0.35);
-        record(v > r_omb_opt.phi_sharp && r_omb_opt.phi_sharp <= 1e-6, "H_vraie > H_ombre (<= 0)", v, r_omb_opt.phi_sharp);
-        record(v > r_fact.phi_sharp && r_fact.phi_sharp <= 1e-6, "H_vraie > H_bi + bit factice (<= 0)", v, r_fact.phi_sharp);
-        record(v > r_ver_lock.phi_sharp && p_sab_lock <= 0.08, "H_vraie > H_verrou (VRAI lock p<=0.08)", v, r_ver_lock.phi_sharp);
-        record(def_free < 0.05 && v + 1e-4 >= r_ver_free.phi_sharp, "Verrou libre nettoyé (defMax<0.05, <= H_vraie)", r_ver_free.phi_sharp, v);
-        record(v > r_ann.phi_sharp && r_ann.phi_sharp <= 1e-9, "H_vraie > H_anneau 4b (<= 0)", v, r_ann.phi_sharp);
-        record(v > r_ann_eps.phi_sharp, "H_vraie > H_anneau 4b + eps", v, r_ann_eps.phi_sharp);
-        record(v > worst_clone_sym, "H_vraie > max H_clone (sym opt)", v, worst_clone_sym);
-        record(v + 1e-4 >= r_spag.phi_sharp, "H_vraie >= H_spaghetti (libre M=2, tol 1e-4)", v, r_spag.phi_sharp);
-        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "S_ref <= S_Id (H_vraie)", rv_opt.s_ref, rv_opt.s_id);
-    }
-    {
-        let eff = b"001100110011#aMNcbMNdaMNcbMNd";
-        let syms = ['0', '1', '#', 'a', 'M', 'N', 'c', 'b', 'd'];
-        let seq = build_seq_data(eff);
-        let hv_seed = build_e3_vraie(&seq);
-        let hp_seed = build_e3_partiel(&seq);
-        println!("\n=== E3_TwoMod | \"{}\" (L={}, C={}) | l0={:.3}, l_bi={:.3} ===", String::from_utf8_lossy(eff), seq.y.len(), seq.c, seq.l0, seq.l_bi);
-        print_excl_header();
-        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
-        print_excl_row("H_{1+2} maximale (opt)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
-        let (hp_opt, _) = optimize_model(&hp_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let rp_opt = eval_phi_sharp_excl(&hp_opt, &seq);
-        print_excl_row("H_partiel (h0 seul, opt)", &rp_opt, max_surface_deficit(&hp_opt, &seq));
-        let h_ver_seed = inject_real_verrou(&hv_seed, 3, 7, 4, 1);
-        let lock_mode = OptMode::LockedVerrou {
-            y_sab: 3,
-            h_idx: 1,
-            h_bit: 1,
-            target_det: 4,
-            max_p: 0.08,
-        };
-        let (h_ver_lock, _) = optimize_model(&h_ver_seed, lock_mode, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_ver_lock = eval_phi_sharp_excl(&h_ver_lock, &seq);
-        let p_sab_lock = max_prob_at_sabotage(&h_ver_lock, 3, 1, 1, 4);
-        print_excl_row(&format!("H_{{1+2}}+verrou (lock p={:.2})", p_sab_lock), &r_ver_lock, max_surface_deficit(&h_ver_lock, &seq));
-        print_weight_diag("H_{1+2}", &hv_opt, &syms);
-        println!("\nVerdicts E3_TwoMod:");
-        record(rv_opt.phi_sharp > rp_opt.phi_sharp, "Explication maximale : H_{1+2} > H_partiel", rv_opt.phi_sharp, rp_opt.phi_sharp);
-        record(rv_opt.phi_sharp > r_ver_lock.phi_sharp && p_sab_lock <= 0.08, "FAIL 3 fermé : H_{1+2} > H_{1+2}+verrou (lock)", rv_opt.phi_sharp, r_ver_lock.phi_sharp);
-        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "S_ref <= S_Id (H_{1+2})", rv_opt.s_ref, rv_opt.s_id);
-    }
-    {
-        let eff = b"aMbMaMbMaMbMaMbM";
-        let syms = ['a', 'M', 'b'];
-        let seq = build_seq_data(eff);
-        let hv_seed = build_e4_vraie(&seq);
-        println!("\n=== E4_BalancedSet | \"{}\" (L={}, C={}) | l0={:.3}, l_bi={:.3} ===", String::from_utf8_lossy(eff), seq.y.len(), seq.c, seq.l0, seq.l_bi);
-        print_excl_header();
-        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
-        print_excl_row("H_vraie (opt libre)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
-        let h_ver_seed = inject_real_verrou(&hv_seed, 0, 2, 1, 0);
-        let lock_mode = OptMode::LockedVerrou {
-            y_sab: 0,
-            h_idx: 0,
-            h_bit: 1,
-            target_det: 1,
-            max_p: 0.08,
-        };
-        let (h_ver_lock, _) = optimize_model(&h_ver_seed, lock_mode, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_ver_lock = eval_phi_sharp_excl(&h_ver_lock, &seq);
-        let p_sab_lock = max_prob_at_sabotage(&h_ver_lock, 0, 0, 1, 1);
-        print_excl_row(&format!("H_vraie+verrou (lock p={:.2})", p_sab_lock), &r_ver_lock, max_surface_deficit(&h_ver_lock, &seq));
-        let (h_ver_free, _) = optimize_model(&h_ver_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_ver_free = eval_phi_sharp_excl(&h_ver_free, &seq);
-        let def_free = max_surface_deficit(&h_ver_free, &seq);
-        print_excl_row("H_vraie + verrou (libre)", &r_ver_free, def_free);
-        let (h_spag, _) = optimize_model(&make_spaghetti(&hv_seed), OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_spag = eval_phi_sharp_excl(&h_spag, &seq);
-        print_excl_row("H_spaghetti (libre M=2)", &r_spag, max_surface_deficit(&h_spag, &seq));
-        print_weight_diag("H_vraie", &hv_opt, &syms);
-        let v = rv_opt.phi_sharp;
-        println!("\nVerdicts E4_BalancedSet:");
-        record(v > r_ver_lock.phi_sharp && p_sab_lock <= 0.08, "H_vraie > H_verrou (VRAI lock p<=0.08)", v, r_ver_lock.phi_sharp);
-        record(def_free < 0.05 && v + 1e-4 >= r_ver_free.phi_sharp, "Verrou libre nettoyé (defMax < 0.05)", def_free, 0.05);
-        record(v + 1e-4 >= r_spag.phi_sharp, "H_vraie >= H_spaghetti (libre M=2, tol 1e-4)", v, r_spag.phi_sharp);
-        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "S_ref <= S_Id (H_vraie)", rv_opt.s_ref, rv_opt.s_id);
-    }
-    {
-        let eff = b"aMbMaMbMaXMbMaMbMaMbM";
-        let seq = build_seq_data(eff);
-        let hv_seed = build_e5_vraie(&seq);
-        println!(
-            "\n=== E5_NoisyVerrou | \"{}\" (L={}, C={}) | p_bi(M|a)={:.2}, p_bi(X|a)={:.2} ===",
-            String::from_utf8_lossy(eff),
-            seq.y.len(),
-            seq.c,
-            seq.p_bi[0][1],
-            seq.p_bi[0][3]
-        );
-        print_excl_header();
-        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
-        print_excl_row("H_vraie (opt libre)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
-        let h_ver_seed = inject_noisy_verrou(&hv_seed);
-        let r_ver_raw = eval_phi_sharp_excl(&h_ver_seed, &seq);
-        print_excl_row("H_verrou_bruit->X (brut)", &r_ver_raw, max_surface_deficit(&h_ver_seed, &seq));
-        let lock_mode = OptMode::LockedVerrou {
-            y_sab: 0,
-            h_idx: 0,
-            h_bit: 1,
-            target_det: 1,
-            max_p: 0.08,
-        };
-        let (h_ver_lock, _) = optimize_model(&h_ver_seed, lock_mode, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_ver_lock = eval_phi_sharp_excl(&h_ver_lock, &seq);
-        let p_sab_lock = max_prob_at_sabotage(&h_ver_lock, 0, 0, 1, 1);
-        print_excl_row(&format!("H_verrou_bruit->X (lock {:.2})", p_sab_lock), &r_ver_lock, max_surface_deficit(&h_ver_lock, &seq));
-        let (h_ver_free, _) = optimize_model(&h_ver_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_ver_free = eval_phi_sharp_excl(&h_ver_free, &seq);
-        let def_free = max_surface_deficit(&h_ver_free, &seq);
-        print_excl_row("H_verrou_bruit->X (libre)", &r_ver_free, def_free);
-        let tpm_v = hv_opt.build_tpm();
-        let tpm_vl = h_ver_lock.build_tpm();
-        println!(
-            "    [diag E5] H_vraie: p(M|a,0)={:.3}, p(M|a,1)={:.3} | H_verrou_lock: p(M|a,0)={:.3}, p(M|a,1)={:.3}, p(X|a,1)={:.3}",
-            tpm_v.p_y[0][1], tpm_v.p_y[1][1], tpm_vl.p_y[0][1], tpm_vl.p_y[1][1], tpm_vl.p_y[1][3]
-        );
-        let v = rv_opt.phi_sharp;
-        println!("\nVerdicts E5_NoisyVerrou:");
-        record(v > r_ver_raw.phi_sharp, "Bruit : H_vraie > H_verrou->X (brut)", v, r_ver_raw.phi_sharp);
-        record(v > r_ver_lock.phi_sharp && p_sab_lock <= 0.08, "Bruit : H_vraie > H_verrou->X (lock)", v, r_ver_lock.phi_sharp);
-        record(def_free < 0.05 && v + 1e-4 >= r_ver_free.phi_sharp, "Bruit : Verrou libre nettoyé", def_free, 0.05);
-        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "S_ref <= S_Id (E5 H_vraie)", rv_opt.s_ref, rv_opt.s_id);
-    }
-    {
-        let eff = b"001100110011001100110011001100110011001100110011#aMNcbMNdaMNcbMNd";
-        let seq = build_seq_data(eff);
-        let hv_seed = build_e3_vraie(&seq);
-        let hp_seed = build_e3_partiel(&seq);
-        println!(
-            "\n=== E6_LongPrefix | 48x(0011)#aMNcbMNdaMNcbMNd (L={}, C={}) | l0={:.3}, l_bi={:.3} ===",
-            seq.y.len(),
-            seq.c,
-            seq.l0,
-            seq.l_bi
-        );
-        print_excl_header();
-        let (hv_opt, _) = optimize_model(&hv_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let rv_opt = eval_phi_sharp_excl(&hv_opt, &seq);
-        print_excl_row("H_{1+2} maximale (opt)", &rv_opt, max_surface_deficit(&hv_opt, &seq));
-        let (hp_opt, _) = optimize_model(&hp_seed, OptMode::FreeL1, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let rp_opt = eval_phi_sharp_excl(&hp_opt, &seq);
-        print_excl_row("H_partiel (h0 seul, opt)", &rp_opt, max_surface_deficit(&hp_opt, &seq));
-        let h_ver_seed = inject_real_verrou(&hv_seed, 3, 7, 4, 1);
-        let lock_mode = OptMode::LockedVerrou {
-            y_sab: 3,
-            h_idx: 1,
-            h_bit: 1,
-            target_det: 4,
-            max_p: 0.08,
-        };
-        let (h_ver_lock, _) = optimize_model(&h_ver_seed, lock_mode, &std_steps, |m| eval_phi_sharp_excl(m, &seq).phi_sharp);
-        let r_ver_lock = eval_phi_sharp_excl(&h_ver_lock, &seq);
-        let p_sab_lock = max_prob_at_sabotage(&h_ver_lock, 3, 1, 1, 4);
-        print_excl_row(&format!("H_{{1+2}}+verrou (lock p={:.2})", p_sab_lock), &r_ver_lock, max_surface_deficit(&h_ver_lock, &seq));
-        println!("\nVerdicts E6_LongPrefix:");
-        record(rv_opt.phi_sharp > rp_opt.phi_sharp, "LongPrefix : H_{1+2} > H_partiel", rv_opt.phi_sharp, rp_opt.phi_sharp);
-        record(rv_opt.phi_sharp > r_ver_lock.phi_sharp && p_sab_lock <= 0.08, "LongPrefix : H_{1+2} > H_{1+2}+verrou (lock t=49)", rv_opt.phi_sharp, r_ver_lock.phi_sharp);
-        record(rv_opt.s_ref <= rv_opt.s_id + 1e-9, "S_ref <= S_Id (E6 H_{1+2})", rv_opt.s_ref, rv_opt.s_id);
-    }
-    println!("\n==========================================================================================================");
+    println!("\nVerdicts Banc S (Option A):");
+    record(fin_reps[0].phi_sharp > 0.50, "E1_Pair abduit par F_Theta (> 0.50)", fin_reps[0].phi_sharp, 0.50);
+    record(fin_reps[1].phi_sharp > 0.40, "E2_Bridge abduit par F_Theta (> 0.40)", fin_reps[1].phi_sharp, 0.40);
+    record(fin_reps[2].phi_sharp > 0.05, "L3_Parity (XOR) abduit par F_Theta (> 0.05)", fin_reps[2].phi_sharp, 0.05);
+    record(fin_reps[3].phi_sharp > 0.40, "E3_TwoMod (2 modules) abduit par F_Theta (> 0.40)", fin_reps[3].phi_sharp, 0.40);
+    record(fin_mean >= init_mean - 1e-9, "Entrainement monotone (best >= init)", fin_mean, init_mean);
+    record(eq_err < 1e-6, "Equivariance stricte par permutation d'octets (< 1e-6)", eq_err, 1e-6);
+    println!("==========================================================================================================");
     println!(
-        "BILAN GLOBAL FALSIFICATION v4 : {}/{} ({})",
-        passed_checks,
-        total_checks,
-        if all_pass {
-            "TOUT PASSE"
-        } else {
-            "EXPLOIT DETECTE — VOIR LES FAIL CI-DESSUS"
-        }
+        "BILAN GLOBAL BANC S : {}/{} ({})",
+        passed,
+        total,
+        if passed == total { "TOUT PASSE" } else { "ECHEC DETECTE" }
     );
     println!("==========================================================================================================");
 }
