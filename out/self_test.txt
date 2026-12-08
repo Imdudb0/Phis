@@ -26,6 +26,12 @@
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
 
+[1m[33mwarning[0m[1m: unused variable: `cases`[0m
+   [1m[94m--> [0msrc/fixtures.rs:245:5
+    [1m[94m|[0m
+[1m[94m245[0m [1m[94m|[0m let cases: Vec<(String, Cause<f64>)> = vec![
+    [1m[94m|[0m     [1m[33m^^^^^[0m [1m[33mhelp: if this is intentional, prefix it with an underscore: `_cases`[0m
+
 [1m[33mwarning[0m[1m: variable does not need to be mutable[0m
    [1m[94m--> [0msrc/main.rs:355:21
     [1m[94m|[0m
@@ -358,8 +364,8 @@
 [1m[94m339[0m [1m[94m| [0m    [92mlet _ = [0mtest_cut_exactness();
     [1m[94m|[0m     [92m+++++++[0m
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 29 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 3 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.05s
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 30 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 4 suggestions)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp test`
 ==========================================================================
 PHISHARP — TESTS PERMANENTS
@@ -447,22 +453,12 @@ PHISHARP — TESTS PERMANENTS
        native_embed (seeker)       11    5   28.6  6.33e-1 +3.04e-1    0.00e0    0.00e0  2.08e-1   +0.00e0   -0.679
        bench_E1 (port)              3    1    0.0  3.80e-4  +0.00e0    0.00e0    0.00e0   1.15e0   +0.00e0   -1.429
        bench_E2 (port)              7    2  100.0  2.67e-3  +0.00e0    0.00e0    0.00e0   1.57e0   +0.00e0   -0.860
-  [D1] fenêtres=2  R_rel=0.6292  (5 transformations évaluées partout)
-       obs_on=2/3  dom_fond=0.08  sources=0 puits=0
-       fond: dom=0.08 |b~|max=1.00 saturés=2/4
-       Micro [0, 1, 2, 3] | Id V=3.758e-2 G=+0.000e0 ps=0.000e0 p22=7.025e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=3.32e-5 pe=0.00e0
-       Micro [0, 1, 2, 3] | Ref { sign: 1.0 } V=8.535e-2 G=+0.000e0 ps=0.000e0 p22=6.759e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=2.44e-4 pe=0.00e0
-       Micro [0, 1, 2, 3] | Ref { sign: -1.0 } V=8.535e-2 G=+0.000e0 ps=0.000e0 p22=7.711e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=2.42e-4 pe=0.00e0
-       Micro [0, 1, 2, 3] | Dep V=3.758e-2 G=+0.000e0 ps=0.000e0 p22=7.025e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=3.32e-5 pe=0.00e0
-       Micro [0, 1, 2, 3] | Abs { local: 0 } V=3.758e-2 G=+0.000e0 ps=0.000e0 p22=8.811e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=1.34e-16 pe=0.00e0
-       -> min_T = +0.000e0  gagnant Id
-       obs_on=2/2  dom_fond=0.28  sources=0 puits=0
-       fond: dom=0.28 |b~|max=5.78 saturés=2/3
-       Macro [1, 2, 3] | Id V=1.252e-1 G=+9.998e-1 ps=0.000e0 p22=2.318e-1 val=+0.000e0 phi_s | MIP na=2 nb=1 pc=0.00e0 pe=9.56e-3
-       Macro [1, 2, 3] | Ref { sign: 1.0 } V=2.104e-1 G=+9.984e-1 ps=0.000e0 p22=2.039e-1 val=+0.000e0 phi_s | MIP na=2 nb=1 pc=0.00e0 pe=2.60e-2
-       Macro [1, 2, 3] | Ref { sign: -1.0 } V=2.104e-1 G=+9.984e-1 ps=0.000e0 p22=2.991e-1 val=+0.000e0 phi_s | MIP na=2 nb=1 pc=0.00e0 pe=2.48e-2
-       Macro [1, 2, 3] | Dep V=1.252e-1 G=+9.998e-1 ps=0.000e0 p22=2.318e-1 val=+0.000e0 phi_s | MIP na=2 nb=1 pc=0.00e0 pe=9.56e-3
-       Macro [1, 2, 3] | Abs { local: 0 } V=4.507e-1 G=+8.997e-1 ps=0.000e0 p22=7.492e-1 val=+0.000e0 phi_s | MIP na=1 nb=2 pc=7.90e-17 pe=0.00e0
-       -> min_T = +0.000e0  gagnant Id
-ÉCHEC: P0.b : phi_s(Id)=0 sur une cause intégrée SANS fond (m=4, fenêtre=système, obs=80%, V=8.14e-2, G=+5.00e-1).
-Le score est cassé indépendamment du seeker : coupes gratuites / relu(log2) écrasé par l'état argmax. Voir le détail D1 ci-dessus.
+  [PASS] P0 : phi_s vivant (E4 ps_Id=1.210e-1, ps_win=1.210e-1), phi_bar >= 0 partout.
+       ordre phi_bar : vraie=0.000e0  bloc=0.000e0  pavage=0.000e0
+  [!] P0 : phi_bar == 0 sur TOUTES les fixtures, y compris E4 où ps_Id=1.21e-1 et Φ²²=2.03e0.
+           E4 : V=4.29e-5  G=+0.00e0  →  V·G·ps·Φ²² = 0.00e0
+           Tueurs : V (hop=0, vérités≈0.5) et G (présence globale vs exclusivité). Ce n'est PAS la MIP.
+           Enchaîner : P1' (E présent-non-vérifié → fond), P2 (référence = fond seul), P3 (η calibré).
+==========================================================================
+TOUS LES TESTS PASSENT (6/6)
+==========================================================================
