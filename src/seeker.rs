@@ -301,7 +301,7 @@ fn build_support<C: Calc>(
     }
     Support { in_n, out_n }
 }
-fn project_and_prune<C: Calc>(ctx: &mut C, k: &mut [Vec<C::V>], w_max: f64) {
+fn project_and_prune<C: Calc>(ctx: &mut C, k: &mut [Vec<C::V>], w_max: f64, top_k: usize) {
     let wmax_c = ctx.cst(w_max);
     let zero = ctx.cst(0.0);
     for row in k.iter_mut() {
@@ -314,6 +314,13 @@ fn project_and_prune<C: Calc>(ctx: &mut C, k: &mut [Vec<C::V>], w_max: f64) {
             let sc = ctx.div(wmax_c, s);
             for x in row.iter_mut() { *x = ctx.mul(*x, sc); }
         }
+        // budget de degré : top-k par |K|, le reste à zéro (sélection discrète, équivariante)
+        let mut idx: Vec<usize> = (0..row.len()).collect();
+        idx.sort_by(|&a, &b| {
+            ctx.val(row[b]).abs().partial_cmp(&ctx.val(row[a]).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for &i in idx.iter().skip(top_k) { row[i] = zero; }
         for x in row.iter_mut() {
             if ctx.val(*x).abs() < EDGE_MIN { *x = zero; }
         }
@@ -694,7 +701,7 @@ pub fn seek<C: Calc>(
                 }
             }
         }
-        project_and_prune(ctx, &mut k, cfg.w_max_l1);
+        project_and_prune(ctx, &mut k, cfg.w_max_l1, cfg.top_k);
         let ib = in_bias(&cfg);
         let mut bin = vec![zero; ib];
         let cap = b_h_cap(&cfg);
