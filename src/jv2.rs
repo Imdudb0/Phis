@@ -111,6 +111,10 @@ pub fn local_slice<C: Calc>(
         bl[a] = acc;
         bl_dep[a] = acc_d;
     }
+    let mut s_obs_bits = 0usize;
+    for &a in &win.e_local {
+        if p.obs.s_obs[win.nodes[a]] { s_obs_bits |= 1 << a; }
+    }
     let l_eff = win.e_local.iter()
         .map(|&a| cause.p_end[win.nodes[a]].len())
         .min().unwrap_or(0).min(eff.l);
@@ -793,7 +797,7 @@ let pv: Vec<String> = det.iter().take(4)
 println!("       G_seq Id : pas={} [{}]", det.len(), pv.join(" "));
         let ts = transforms_for(&mut c, win, &prep.env);
         let wt = search_window(win, &sl, &ts, &full);
-        
+
         for tt in &wt.per_t {
             let (pc, pe, na, nb) = tt.sys.as_ref()
                 .map(|s| (s.phi_c, s.phi_e, s.na, s.nb))
