@@ -1,5 +1,3 @@
-// P0 — non-vacuité du score sur causes connues-bonnes.
-// N'altère ni le score, ni le seeker, ni les tests existants.
 use crate::autodiff::Rng64;
 use crate::calc::F64;
 use crate::iit::phi_s;
@@ -184,7 +182,7 @@ fn ps_id_max(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, seed: u64) -> 
     let prep = jv2::prepare(&mut c, cause, eff, cfg, &mut rng);
     let mut best = 0.0f64;
     for win in &prep.windows {
-        let sl = jv2::local_slice(&mut c, cause, win, &prep);
+        let sl = jv2::local_slice(&mut c, cause, eff, win, &prep);
         let (k2, b2) = apply_transform(&mut c, win, &sl.kl, &sl.bl, &sl.bl_dep,
                                        &sl.a_local, Transform::Id);
         let wt = build_window_tpm(&mut c, win, sl.s_obs_bits, &k2, &b2, cfg.tau_temp, None);
@@ -240,7 +238,7 @@ pub fn test_p0() -> Result<(), String> {
         println!("       {:<26} {:>3} {:>4} {:>6.1} {:>8.2e} {:>+8.2e} {:>9.2e} {:>9.2e} {:>8.2e} {:>+9.2e} {:>+8.3}",
                  r.name, r.m, r.nw, 100.0 * r.obs, r.v, r.g, r.ps_id, r.ps_w, r.p22, r.phi, r.j);
     }
-    
+
     let c_e4 = bench_port(&eff, "E4");
 let cases: Vec<(String, Cause<f64>)> = vec![
     ("native_balanced".into(), vraie.clone()),
