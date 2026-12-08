@@ -772,10 +772,10 @@ pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, see
                  dom / n as f64, bmax, n_sat, n);
         let ts = transforms_for(&mut c, win, &prep.env);
         let wt = search_window(win, &sl, &ts, &full);
-        let (pc, pe, na, nb) = tt.sys.as_ref()
-            .map(|s| (s.phi_c, s.phi_e, s.na, s.nb))
-            .unwrap_or((f64::NAN, f64::NAN, 0, 0));
         for tt in &wt.per_t {
+            let (pc, pe, na, nb) = tt.sys.as_ref()
+                .map(|s| (s.phi_c, s.phi_e, s.na, s.nb))
+                .unwrap_or((f64::NAN, f64::NAN, 0, 0));
             println!("       {:?} {:?} | {:?} V={:.3e} G={:+.3e} ps={:.3e} p22={:.3e} val={:+.3e} {} | MIP na={} nb={} pc={:.2e} pe={:.2e}",
                 win.kind, win.nodes, tt.t, tt.ver, tt.ge,
                 tt.phis.unwrap_or(f64::NAN), tt.phi22.unwrap_or(f64::NAN),
