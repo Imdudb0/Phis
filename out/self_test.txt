@@ -371,7 +371,7 @@
     [1m[94m|[0m     [92m+++++++[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 31 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 4 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp test`
 ==========================================================================
 PHISHARP — TESTS PERMANENTS
@@ -471,6 +471,26 @@ PHISHARP — TESTS PERMANENTS
            E4 : V=3.73e-4  G=+3.83e-1  →  V·G·ps·Φ²² = 3.13e-5
            Tueurs : V (hop=0, vérités≈0.5) et G (présence globale vs exclusivité). Ce n'est PAS la MIP.
            Enchaîner : P1' (E présent-non-vérifié → fond), P2 (référence = fond seul), P3 (η calibré).
+  [P0.d] décomposition par transformation — bench_E4 (m=4, fond nul)
+  [D1] fenêtres=2  R_rel=0.6292  (5 transformations évaluées partout)
+       obs_on=3/3  dom_fond=0.07  sources=0 puits=0
+       fond: dom=0.07 |b~|max=3.00 saturés=1/4 pas=15
+       G_seq Id : pas=15 [1->10/h0:0.940 10->100/h1:0.993 100->10/h0:0.940 10->1/h0:0.000]
+       Micro [0, 1, 2, 3] | Id V=2.076e-5 G=+7.661e-1 ps=0.000e0 p22=2.268e0 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=0.00e0 pe=0.00e0
+       Micro [0, 1, 2, 3] | Ref { sign: 1.0 } V=3.075e-4 G=+7.245e-1 ps=0.000e0 p22=1.973e0 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=0.00e0 pe=0.00e0
+       Micro [0, 1, 2, 3] | Ref { sign: -1.0 } V=3.075e-4 G=+7.245e-1 ps=0.000e0 p22=1.728e0 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=0.00e0 pe=0.00e0
+       Micro [0, 1, 2, 3] | Dep V=2.076e-5 G=+7.661e-1 ps=0.000e0 p22=2.268e0 val=+0.000e0 phi_s | MIP na=3 nb=1 pc=0.00e0 pe=0.00e0
+       Micro [0, 1, 2, 3] | Abs { local: 0 } V=1.534e-4 G=+4.637e-1 ps=0.000e0 p22=5.937e-1 val=+0.000e0 phi_s | MIP na=1 nb=3 pc=7.11e-17 pe=0.00e0
+       -> min_T = +0.000e0  gagnant Id
+       obs_on=2/2  dom_fond=0.41  sources=0 puits=0
+       fond: dom=0.41 |b~|max=3.00 saturés=0/3 pas=8
+       G_seq Id : pas=8 [1->0/h0:0.121 10->0/h0:0.121 1->0/h0:0.121 10->0/h0:0.121]
+       Macro [0, 2, 3] | Id V=6.510e-5 G=+1.206e-1 ps=1.210e-1 p22=1.789e0 val=+1.700e-6 vivant | MIP na=1 nb=2 pc=9.27e-1 pe=1.21e-1
+       Macro [0, 2, 3] | Ref { sign: 1.0 } V=7.248e-4 G=+0.000e0 ps=6.370e-2 p22=1.352e0 val=+0.000e0 vivant | MIP na=1 nb=2 pc=6.50e-1 pe=6.37e-2
+       Macro [0, 2, 3] | Ref { sign: -1.0 } V=7.248e-4 G=+0.000e0 ps=6.447e-2 p22=1.138e0 val=+0.000e0 vivant | MIP na=1 nb=2 pc=6.53e-1 pe=6.45e-2
+       Macro [0, 2, 3] | Dep V=6.510e-5 G=+1.206e-1 ps=1.210e-1 p22=1.789e0 val=+1.700e-6 vivant | MIP na=1 nb=2 pc=9.27e-1 pe=1.21e-1
+       Macro [0, 2, 3] | Abs { local: 0 } V=4.811e-4 G=+0.000e0 ps=0.000e0 p22=9.442e-2 val=+0.000e0 phi_s | MIP na=1 nb=2 pc=9.86e-17 pe=0.00e0
+       -> min_T = +0.000e0  gagnant Ref { sign: 1.0 }
 ==========================================================================
 TOUS LES TESTS PASSENT (6/6)
 ==========================================================================
