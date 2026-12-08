@@ -473,7 +473,8 @@ pub fn seek<C: Calc>(
                 bsum = ctx.add(bsum, b);
             }
             let eq_raw = eff.apply_eq(ctx, &base);
-            let eq_den = ctx.max2(bsum, ctx.cst(1e-9));
+            let cs = ctx.cst(1e-9);
+            let eq_den = ctx.max2(bsum, cs);
             let e_eq: Vec<C::V> = (0..l).map(|i| {
                 let v = ctx.div(eq_raw[i], eq_den);
                 ctx.clamp(v, 0.0, 1.0)
