@@ -294,5 +294,9 @@ let cases: Vec<(String, Cause<f64>)> = vec![
         println!("           Enchaîner : P1' (E présent-non-vérifié → fond), \
                   P2 (référence = fond seul), P3 (η calibré).");
     }
+
+    println!("  [P0.d] décomposition par transformation — bench_E4 (m=4, fond nul)");
+    jv2::diagnose_windows(&c_e4, &eff, &cfg, seed);
+
     Ok(())
 }
