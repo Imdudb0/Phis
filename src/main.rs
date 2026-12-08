@@ -9,6 +9,7 @@ mod store;
 mod train;
 mod veracity;
 mod windows;
+mod fixture;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -336,6 +337,7 @@ fn tests() -> Result<(), String> {
         println!("  [PASS] T6 : {} paramètres, bit à bit.", params.v.len());
     }
     test_cut_exactness();
+    fixtures::test_p0()?;
     println!("==========================================================================");
     println!("TOUS LES TESTS PASSENT (6/6)");
     println!("==========================================================================");
