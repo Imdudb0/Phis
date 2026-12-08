@@ -169,29 +169,29 @@ pub fn search_window(
         tt.h_star = wt.h_star;
         tt.s_star = wt.s_star;
         tt.ge = g_e_plus(&mut ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
-        tt.killed = Stage::Ge;
-        if tt.ge == 0.0 { tt.dead_factor = true; }
-        if !tt.dead_factor || cfg.force_full_eval {
-            let (ps, st) = phi_s(&mut ctx, &wt.p1, wt.s_star, None);
-            tt.phis = Some(ps);
-            tt.sys = Some(st);
-            tt.killed = Stage::PhiS;
-            if ps == 0.0 { tt.dead_factor = true; }
-            if !tt.dead_factor || cfg.force_full_eval {
-                let (p22, mt) = phi22(&mut ctx, &wt.p1, wt.s_star, None);
-                tt.live_mech = mt.iter().filter(|m| !m.dead).count();
-                tt.phi22 = Some(p22);
-                tt.mech = Some(mt);
-                tt.killed = Stage::Phi22;
-                if p22 == 0.0 { tt.dead_factor = true; }
-            }
+        // G_E signé ne tue plus structurellement : phi_s est toujours nécessaire.
+        let (ps, st) = phi_s(&mut ctx, &wt.p1, wt.s_star, None);
+        tt.phis = Some(ps);
+        tt.sys = Some(st);
+        tt.killed = Stage::PhiS;
+        let mut dead = ps == 0.0;
+        if !dead || cfg.force_full_eval {
+            let (p22, mt) = phi22(&mut ctx, &wt.p1, wt.s_star, None);
+            tt.live_mech = mt.iter().filter(|m| !m.dead).count();
+            tt.phi22 = Some(p22);
+            tt.mech = Some(mt);
+            if p22 == 0.0 { dead = true; tt.killed = Stage::Phi22; }
         }
-        tt.value = combine(&mut ctx, ver, tt.ge,
-                   tt.phis.unwrap_or(0.0), tt.phi22.unwrap_or(0.0));
-        if tt.value > 0.0 { tt.killed = Stage::Full; }
-        if tt.value < best { best = tt.value; winner = i; }
+        tt.dead_factor = dead;
+        tt.value = combine(&mut ctx, ver, tt.ge, tt.phis.unwrap_or(0.0), tt.phi22.unwrap_or(0.0));
+        if !dead { tt.killed = Stage::Full; }
+        // à égalité exacte, préférer un gagnant non structurellement mort :
+        // sinon Danskin sélectionne un sous-gradient nul alors qu'il en existe un vivant.
+        let better = tt.value < best
+            || (i > 0 && tt.value == best && !tt.dead_factor && per_t[winner].dead_factor);
+        if better { best = tt.value; winner = i; }
         per_t.push(tt);
-        if best == 0.0 && !cfg.force_full_eval { break; }
+        // PAS de break à 0 : les valeurs signées peuvent être négatives.
     }
     WindowTrace { per_t, winner, value: best }
 }
@@ -292,9 +292,9 @@ fn finite_mean(vals: impl Iterator<Item = f64>) -> f64 {
 }
 #[inline]
 fn kill_bucket(r: &WindowReport) -> Option<usize> {
-    if r.ge == 0.0 { Some(1) }
-    else if r.phis == 0.0 { Some(2) }
+    if r.phis == 0.0 { Some(2) }
     else if r.phi22 == 0.0 { Some(3) }
+    else if r.ge <= 0.0 { Some(1) }
     else { None }
 }
 fn summarize(
@@ -309,13 +309,10 @@ fn summarize(
     let mut n_underflow = 0usize;
     let mut n_dead = 0usize;
     for w in &reps {
-        match kill_bucket(w) {
-            Some(i) => kill_hist[i] += 1,
-            None => {
-                if w.value == 0.0 { n_underflow += 1; }
-            }
-        }
-        if w.value == 0.0 { n_dead += 1; }
+        let structural = w.phis == 0.0 || w.phi22 == 0.0;
+        if structural { n_dead += 1; }
+        else if w.value == 0.0 { n_underflow += 1; }
+        if let Some(i) = kill_bucket(w) { kill_hist[i] += 1; }
     }
     let obs_on: usize = reps.iter().map(|w| w.n_obs_on).sum();
     let obs_tot: usize = reps.iter().map(|w| w.n_e).sum();
