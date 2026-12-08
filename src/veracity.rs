@@ -720,3 +720,24 @@ pub fn relational_residual<C: Calc>(
     }
     RelResidual { r_rel, r_adj, r_eq, cov_adj, cov_eq, miss_e }
 }
+pub fn veracity_residual<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, tr: &Truth<C::V>) -> C::V {
+    let m = cause.m();
+    let zero = ctx.cst(0.0);
+    let one = ctx.cst(1.0);
+    let mut num = zero;
+    let mut den = zero;
+    for t in 0..m {
+        for n in 0..m {
+            if t == n { continue; }
+            let kv = cause.k[t][n];
+            if ctx.val(kv) == 0.0 { continue; }
+            let a = ctx.abs(kv);
+            den = ctx.add(den, a);
+            let imt = ctx.sub(one, tr.tau[t][n]);
+            let p = ctx.mul(a, imt);
+            num = ctx.add(num, p);
+        }
+    }
+    let d = ctx.max2(den, ctx.cst(EPS));
+    ctx.div(num, d)
+}
