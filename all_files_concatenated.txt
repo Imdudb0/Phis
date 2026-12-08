@@ -929,6 +929,10 @@ pub struct SysTrace {
     pub a_mask: usize,
     pub cut_type: usize,
     pub dead: bool,
+    pub phi_c: f64,
+    pub phi_e: f64,
+    pub na: usize,
+    pub nb: usize,
 }
 pub fn phi_s<C: Calc>(
     ctx: &mut C,
@@ -940,7 +944,8 @@ pub fn phi_s<C: Calc>(
     let ns = p1.ns;
     let zero = ctx.cst(0.0);
     if n < 2 {
-        return (zero, SysTrace { se_star: s, sc_star: s, a_mask: 0, cut_type: 0, dead: true });
+        return (zero, SysTrace { se_star: s, sc_star: s, a_mask: 0, cut_type: 0, dead: true,
+                         phi_c: 0.0, phi_e: 0.0, na: 0, nb: 0 });
     }
     let (se_star, sc_star) = match trace {
         Some(t) => (t.se_star, t.sc_star),
@@ -996,6 +1001,7 @@ pub fn phi_s<C: Calc>(
         None => vec![0, 1, 2],
     };
     let mut best_ratio = f64::INFINITY;
+    let (mut best_pc, mut best_pe, mut best_na, mut best_nb) = (0.0f64, 0.0f64, 0usize, 0usize);
     let mut best_val = zero;
     let mut best_a = a_list[0];
     let mut best_ct = ct_list[0];
@@ -1035,10 +1041,15 @@ pub fn phi_s<C: Calc>(
                 best_val = ratio_v;
                 best_a = a_mask;
                 best_ct = ct;
+                best_pc = ctx.val(phi_c);
+                best_pe = ctx.val(phi_e);
+                best_na = na;
+                best_nb = nb;
             }
         }
     }
-    (best_val, SysTrace { se_star, sc_star, a_mask: best_a, cut_type: best_ct, dead: false })
+    (best_val, SysTrace { se_star, sc_star, a_mask: best_a, cut_type: best_ct, dead: false,
+                      phi_c: best_pc, phi_e: best_pe, na: best_na, nb: best_nb })
 }
 pub fn subsets_le2(n: usize) -> Vec<Vec<usize>> {
     let mut v: Vec<Vec<usize>> = vec![Vec::new()];
@@ -1216,7 +1227,6 @@ pub fn phi22<C: Calc>(
     for (k, nodes) in sets.iter().enumerate() { idx_of[mask_of(nodes)] = k; }
     let mut cache = Caches::<C::V>::new();
     let zero = ctx.cst(0.0);
-    let one = ctx.cst(1.0);
     let mut total = zero;
     let mut traces: Vec<MechTrace> = Vec::with_capacity(nset - 1);
     for mi in 1..nset {
@@ -1226,8 +1236,9 @@ pub fn phi22<C: Calc>(
         let mnodes = &sets[mi];
         let nm = mnodes.len();
         let mass = local_state(s, mnodes);
-        let (mut best_e, mut be_pur, mut be_z, mut be_part) = (f64::NEG_INFINITY, 0usize, 0usize, 0usize);
+        let mut best_e = f64::NEG_INFINITY;   
         let mut be_val = zero;
+        let (mut be_pur, mut be_z, mut be_part) = (0usize, 0usize, 0usize);
         let pur_range_e: Vec<usize> = match trace {
             Some(t) => vec![t[mi - 1].pur_e],
             None => (1..nset).collect(),
@@ -1257,6 +1268,9 @@ pub fn phi22<C: Calc>(
                 Some(t) if t[mi - 1].pur_e == zi => vec![t[mi - 1].part_e],
                 _ => (0..parts.len()).collect(),
             };
+            let mut mip_val = f64::INFINITY;
+            let mut mip_var = zero;
+            let mut mip_pi = 0usize;
             for pi in part_range {
                 let (m1, z1, m2, z2, cap) = parts[pi];
                 let mn1: Vec<usize> = (0..nm).filter(|&k| bit(m1, k) == 1).collect();
@@ -1284,11 +1298,16 @@ pub fn phi22<C: Calc>(
                 let id = ctx.mul(intact[zstar], pos);
                 let nv = ctx.scale(id, 1.0 / cap);
                 let v = ctx.val(nv);
-                if v < best_e { best_e = v; be_val = nv; be_pur = zi; be_z = zstar; be_part = pi; }
+                if v < mip_val { mip_val = v; mip_var = nv; mip_pi = pi; }
+            }
+            if mip_val > best_e {
+                best_e = mip_val; be_val = mip_var;
+                be_pur = zi; be_z = zstar; be_part = mip_pi;
             }
         }
-        let (mut best_c, mut bc_pur, mut bc_z, mut bc_part) = (f64::NEG_INFINITY, 0usize, 0usize, 0usize);
+        let mut best_c = f64::NEG_INFINITY;
         let mut bc_val = zero;
+        let (mut bc_pur, mut bc_z, mut bc_part) = (0usize, 0usize, 0usize);
         let pur_range_c: Vec<usize> = match trace {
             Some(t) => vec![t[mi - 1].pur_c],
             None => (1..nset).collect(),
@@ -1318,6 +1337,9 @@ pub fn phi22<C: Calc>(
                 Some(t) if t[mi - 1].pur_c == zi => vec![t[mi - 1].part_c],
                 _ => (0..parts.len()).collect(),
             };
+            let mut mip_val = f64::INFINITY;
+            let mut mip_var = zero;
+            let mut mip_pi = 0usize;
             for pi in part_range {
                 let (m1, z1, m2, z2, cap) = parts[pi];
                 let mn1: Vec<usize> = (0..nm).filter(|&k| bit(m1, k) == 1).collect();
@@ -1345,7 +1367,11 @@ pub fn phi22<C: Calc>(
                 let id = ctx.mul(intact[zstar], pos);
                 let nv = ctx.scale(id, 1.0 / cap);
                 let v = ctx.val(nv);
-                if v < best_c { best_c = v; bc_val = nv; bc_pur = zi; bc_z = zstar; bc_part = pi; }
+                if v < mip_val { mip_val = v; mip_var = nv; mip_pi = pi; }
+            }
+            if mip_val > best_c {
+                best_c = mip_val; bc_val = mip_var;
+                bc_pur = zi; bc_z = zstar; bc_part = mip_pi;
             }
         }
         let use_c = best_c <= best_e;
@@ -1362,7 +1388,6 @@ pub fn phi22<C: Calc>(
             });
         }
     }
-    let _ = one;
     (total, traces)
 }
 pub fn test_cut_exactness() -> Result<(), String> {
@@ -1453,6 +1478,7 @@ use crate::calc::{Calc, F64, OnTape};
 use crate::iit::{phi22, phi_s, MechTrace, SysTrace};
 use crate::veracity::{
     activations, envelopes, fork, observe, relational_residual, truth, veracity_factor,
+    veracity_residual,
     Cause, Eff, Envelopes, Obs, RelResidual, Support, Truth,
 };
 use crate::windows::{
@@ -1467,6 +1493,7 @@ pub struct Jv2Config {
     pub lambda_front: f64,
     pub shared_windows: bool,
     pub force_full_eval: bool,
+    pub lambda_ver: f64, 
 }
 impl Default for Jv2Config {
     fn default() -> Self {
@@ -1477,6 +1504,7 @@ impl Default for Jv2Config {
             lambda_front: 0.25,
             shared_windows: true,
             force_full_eval: false,
+            lambda_ver: 1.0
         }
     }
 }
@@ -1499,6 +1527,7 @@ pub struct Prepared<V> {
     pub rel: RelResidual<V>,
     pub fk: Vec<V>,
     pub windows: Vec<Window>,
+    pub r_ver: V,
 }
 pub fn prepare<C: Calc>(
     ctx: &mut C,
@@ -1515,8 +1544,9 @@ pub fn prepare<C: Calc>(
     let fk = fork(ctx, cause, &a, cfg.tau_temp);
     let bg = background(ctx, cause, eff, &obs, cfg.tau_temp);
     let rel = relational_residual(ctx, cause, eff, &env, &tr);
+    let r_ver = veracity_residual(ctx, cause, &tr);
     let windows = sample_windows(ctx, cause, &env, &tr, &rel.miss_e, &fk, &cfg.sampler, rng);
-    Prepared { sup, env, tr, obs, bg, rel, fk, windows }
+    Prepared { sup, env, tr, obs, bg, rel, fk, windows, r_ver }
 }
 pub struct LocalSlice<V> {
     pub kl: Vec<Vec<V>>,
@@ -1618,29 +1648,25 @@ pub fn search_window(
         tt.h_star = wt.h_star;
         tt.s_star = wt.s_star;
         tt.ge = g_e_plus(&mut ctx, &wt.p1, wt.s_star, sl.s_obs_bits, win);
-        tt.killed = Stage::Ge;
-        if tt.ge == 0.0 { tt.dead_factor = true; }
-        if !tt.dead_factor || cfg.force_full_eval {
-            let (ps, st) = phi_s(&mut ctx, &wt.p1, wt.s_star, None);
-            tt.phis = Some(ps);
-            tt.sys = Some(st);
-            tt.killed = Stage::PhiS;
-            if ps == 0.0 { tt.dead_factor = true; }
-            if !tt.dead_factor || cfg.force_full_eval {
-                let (p22, mt) = phi22(&mut ctx, &wt.p1, wt.s_star, None);
-                tt.live_mech = mt.iter().filter(|m| !m.dead).count();
-                tt.phi22 = Some(p22);
-                tt.mech = Some(mt);
-                tt.killed = Stage::Phi22;
-                if p22 == 0.0 { tt.dead_factor = true; }
-            }
+        let (ps, st) = phi_s(&mut ctx, &wt.p1, wt.s_star, None);
+        tt.phis = Some(ps);
+        tt.sys = Some(st);
+        tt.killed = Stage::PhiS;
+        let mut dead = ps == 0.0;
+        if !dead || cfg.force_full_eval {
+            let (p22, mt) = phi22(&mut ctx, &wt.p1, wt.s_star, None);
+            tt.live_mech = mt.iter().filter(|m| !m.dead).count();
+            tt.phi22 = Some(p22);
+            tt.mech = Some(mt);
+            if p22 == 0.0 { dead = true; tt.killed = Stage::Phi22; }
         }
-        tt.value = combine(&mut ctx, ver, tt.ge,
-                   tt.phis.unwrap_or(0.0), tt.phi22.unwrap_or(0.0));
-        if tt.value > 0.0 { tt.killed = Stage::Full; }
-        if tt.value < best { best = tt.value; winner = i; }
+        tt.dead_factor = dead;
+        tt.value = combine(&mut ctx, ver, tt.ge, tt.phis.unwrap_or(0.0), tt.phi22.unwrap_or(0.0));
+        if !dead { tt.killed = Stage::Full; }
+        let better = tt.value < best
+            || (i > 0 && tt.value == best && !tt.dead_factor && per_t[winner].dead_factor);
+        if better { best = tt.value; winner = i; }
         per_t.push(tt);
-        if best == 0.0 && !cfg.force_full_eval { break; }
     }
     WindowTrace { per_t, winner, value: best }
 }
@@ -1698,6 +1724,7 @@ pub struct Jv2Report {
     pub phi22_mean: f64,
     pub kill_hist: [usize; 4],
     pub windows: Vec<WindowReport>,
+    pub r_ver: f64,
 }
 fn window_report(win: &Window, sl: &LocalSlice<f64>, wt: &WindowTrace) -> WindowReport {
     let w = &wt.per_t[wt.winner];
@@ -1741,15 +1768,17 @@ fn finite_mean(vals: impl Iterator<Item = f64>) -> f64 {
 }
 #[inline]
 fn kill_bucket(r: &WindowReport) -> Option<usize> {
-    if r.ge == 0.0 { Some(1) }
-    else if r.phis == 0.0 { Some(2) }
+    if r.phis == 0.0 { Some(2) }
     else if r.phi22 == 0.0 { Some(3) }
+    else if r.ge <= 0.0 { Some(1) }
     else { None }
 }
 fn summarize(
     reps: Vec<WindowReport>,
     r: (f64, f64, f64),   
+    r_ver: f64,
     lambda_rel: f64,
+    lambda_ver: f64
 ) -> Jv2Report {
     let nw = reps.len();
     let phi_sum = accumulate(reps.iter().map(|w| w.value));
@@ -1758,13 +1787,10 @@ fn summarize(
     let mut n_underflow = 0usize;
     let mut n_dead = 0usize;
     for w in &reps {
-        match kill_bucket(w) {
-            Some(i) => kill_hist[i] += 1,
-            None => {
-                if w.value == 0.0 { n_underflow += 1; }
-            }
-        }
-        if w.value == 0.0 { n_dead += 1; }
+        let structural = w.phis == 0.0 || w.phi22 == 0.0;
+        if structural { n_dead += 1; }
+        else if w.value == 0.0 { n_underflow += 1; }
+        if let Some(i) = kill_bucket(w) { kill_hist[i] += 1; }
     }
     let obs_on: usize = reps.iter().map(|w| w.n_obs_on).sum();
     let obs_tot: usize = reps.iter().map(|w| w.n_e).sum();
@@ -1776,7 +1802,8 @@ fn summarize(
         r_rel: r.0,
         r_adj: r.1,
         r_eq: r.2,
-        j: phi_mean - lambda_rel * r.0,
+        j: phi_mean - lambda_rel * r.0 - lambda_ver * r_ver,
+        r_ver,
         n_windows: nw,
         n_dead,
         n_underflow,
@@ -1809,7 +1836,7 @@ pub fn eval_cause_f64(
         reps.push(window_report(win, &sl, &wt));
     }
     let r = (prep.rel.r_rel, prep.rel.r_adj, prep.rel.r_eq);
-    let rep = summarize(reps, r, cfg.lambda_rel);
+    let rep = summarize(reps, r, prep.r_ver, cfg.lambda_rel, cfg.lambda_ver);
     (rep.j, rep)
 }
 pub fn cause_values(tape: &Tape, c: &Cause<Var>) -> Cause<f64> {
@@ -1945,6 +1972,7 @@ pub fn eval_trajectory_tape(
     let mut cache: Vec<CkCache> = Vec::with_capacity(k);
     let mut ck: Vec<Jv2Report> = Vec::with_capacity(k);
     let mut r_vars: Vec<Var> = Vec::with_capacity(k);
+    let mut r_ver_vars: Vec<Var> = Vec::with_capacity(k);
     let mut phi_means: Vec<f64> = Vec::with_capacity(k);
     for (ki, cause) in causes.iter().enumerate() {
         let mut rng = Rng64::new(seed ^ (ki as u64).wrapping_mul(0x9E37_79B9));
@@ -1982,8 +2010,9 @@ pub fn eval_trajectory_tape(
         }
         phi_means.push(mean_of(sum, wins.len()));
         r_vars.push(prep.rel.r_rel);
+        r_ver_vars.push(prep.r_ver);
         let r = (parent.val(prep.rel.r_rel), parent.val(prep.rel.r_adj), parent.val(prep.rel.r_eq));
-        ck.push(summarize(reps, r, cfg.lambda_rel));
+        ck.push(summarize(reps, r, parent.val(prep.r_ver), cfg.lambda_rel, cfg.lambda_ver));
         cache.push((wins, slices, traces));
     }
     let mut phi_rec = phi_means[0];
@@ -2020,12 +2049,14 @@ pub fn eval_trajectory_tape(
     let mut j = parent.constant(0.0);
     let mut j_weighted = 0.0;
     for ki in 0..k {
-        let phi_c = parent.constant(phi_means[ki]); 
+        let phi_c = parent.constant(phi_means[ki]);
         let lr = parent.scale(r_vars[ki], cfg.lambda_rel);
-        let term = parent.sub(phi_c, lr);
+        let lv = parent.scale(r_ver_vars[ki], cfg.lambda_ver);
+        let pr = parent.sub(phi_c, lr);
+        let term = parent.sub(pr, lv);
         let w = parent.scale(term, omega[ki]);
         j = parent.add(j, w);
-        j_weighted += omega[ki] * (phi_means[ki] - cfg.lambda_rel * ck[ki].r_rel);
+        j_weighted += omega[ki] * (phi_means[ki] - cfg.lambda_rel * ck[ki].r_rel - cfg.lambda_ver * ck[ki].r_ver);
         if a_coef[ki] > 0.0 {                     
             let prev = parent.constant(res_records[ki - 1]);
             let gap = parent.sub(prev, r_vars[ki]);
@@ -2151,10 +2182,75 @@ pub fn eval_on_windows<C: Calc>(
     let nw = prep.windows.len();
     let mean = ctx.scale(acc, 1.0 / nw.max(1) as f64);
     let r = (ctx.val(prep.rel.r_rel), ctx.val(prep.rel.r_adj), ctx.val(prep.rel.r_eq));
-    let rep = summarize(reps, r, cfg.lambda_rel);
+    let rep = summarize(reps, r, ctx.val(prep.r_ver), cfg.lambda_rel, cfg.lambda_ver);
     debug_assert_eq!(ctx.val(mean), rep.phi_mean,
         "forward et rejeu ne calculent pas la meme fonction flottante");
     (mean, rep)
+}
+pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, seed: u64) {
+    let mut full = cfg.clone();
+    full.force_full_eval = true;
+    let mut c = F64;
+    let mut rng = Rng64::new(seed);
+    let prep = prepare(&mut c, cause, eff, &full, &mut rng);
+    println!("  [D1] fenêtres={}  R_rel={:.4}  (5 transformations évaluées partout)",
+             prep.windows.len(), prep.rel.r_rel);
+    for win in &prep.windows {
+        let sl = local_slice(&mut c, cause, win, &prep);
+        let n = win.n();
+        let n_on = win.e_local.iter().filter(|&&a| (sl.s_obs_bits >> a) & 1 == 1).count();
+        let mut dom = 0.0;
+        for a in 0..n {
+            let mut internal = 0.0;
+            for b in 0..n {
+                if b == a { continue; }
+                internal += (sl.kl[a][b] * sl.a_local[b]).abs();
+            }
+            let bg = sl.bl[a].abs();
+            dom += bg / (bg + internal + 1e-12);
+        }
+        let n_src = (0..n).filter(|&a| {
+            !(0..n).any(|b| b != a && sl.kl[a][b] != 0.0)
+        }).count();
+        let n_sink = (0..n).filter(|&a| {
+            !(0..n).any(|b| b != a && sl.kl[b][a] != 0.0)
+        }).count();
+        println!("       obs_on={}/{}  dom_fond={:.2}  sources={} puits={}",
+                 n_on, win.n_e(), dom / n as f64, n_src, n_sink);
+        let mut dom = 0.0;
+        let mut bmax = 0.0f64;
+        for a in 0..n {
+            let mut internal = 0.0;
+            for b in 0..n {
+                if b == a { continue; }
+                internal += (sl.kl[a][b] * sl.a_local[b]).abs();
+            }
+            let bg = sl.bl[a].abs();
+            dom += bg / (bg + internal + 1e-12);
+            bmax = bmax.max(bg);
+        }
+        let (k2, b2) = apply_transform(&mut c, win, &sl.kl, &sl.bl, &sl.bl_dep,
+                                      &sl.a_local, Transform::Id);
+        let wt = build_window_tpm(&mut c, win, sl.s_obs_bits, &k2, &b2, full.tau_temp, None);
+        let n_sat = (0..n).filter(|&a| {
+            let p = wt.p1.p[wt.s_star][a];
+            p > 0.99 || p < 0.01
+        }).count();
+        println!("       fond: dom={:.2} |b~|max={:.2} saturés={}/{}",
+                 dom / n as f64, bmax, n_sat, n);
+        let ts = transforms_for(&mut c, win, &prep.env);
+        let wt = search_window(win, &sl, &ts, &full);
+        for tt in &wt.per_t {
+            let (pc, pe, na, nb) = tt.sys.as_ref()
+                .map(|s| (s.phi_c, s.phi_e, s.na, s.nb))
+                .unwrap_or((f64::NAN, f64::NAN, 0, 0));
+            println!("       {:?} {:?} | {:?} V={:.3e} G={:+.3e} ps={:.3e} p22={:.3e} val={:+.3e} {} | MIP na={} nb={} pc={:.2e} pe={:.2e}",
+                win.kind, win.nodes, tt.t, tt.ver, tt.ge,
+                tt.phis.unwrap_or(f64::NAN), tt.phi22.unwrap_or(f64::NAN),
+                tt.value, if tt.dead_factor { tt.killed.label() } else { "vivant" }, na, nb, pc, pe);
+        }
+        println!("       -> min_T = {:+.3e}  gagnant {:?}", wt.value, wt.per_t[wt.winner].t);
+    }
 }
 
 
@@ -2390,6 +2486,43 @@ fn tests() -> Result<(), String> {
             return Err(format!("T4 : G_E+ pavage = {:.3e}", rep.ge_mean));
         }
         println!("  [PASS] T4 : pavage / feedforward / self-loops => phi_bar = 0 exactement.");
+    }
+    {
+    let mut c = F64;
+    let n = 3usize;
+    let mut k = vec![vec![0.0f64; n]; n];
+    k[2][0] = 0.7; k[0][2] = 0.7;   
+    k[2][1] = 0.7; k[1][2] = 0.7;   
+    let sys = iit::BinSys { n, k, b: vec![0.0; n], tau: 0.70 };
+    let p1 = iit::build_p1(&mut c, &sys);
+    let mut n_live = 0usize;
+    let mut best22 = 0.0f64;
+    let mut best_s = 0.0f64;
+    for s in 0..(1usize << n) {
+        let (v22, mt) = iit::phi22(&mut c, &p1, s, None);
+        let (vs, _) = iit::phi_s(&mut c, &p1, s, None);
+        n_live += mt.iter().filter(|m| !m.dead).count();
+        best22 = best22.max(v22);
+        best_s = best_s.max(vs);
+    }
+    println!("  [T9] réciproque E<->H : max Φ²²={:.3e}  max phi_s={:.3e}  mécanismes vivants={}",
+             best22, best_s, n_live);
+    if best22 <= 0.0 || n_live == 0 {
+        return Err("T9 : Φ²² identiquement nul sur une cause réciproque intégrée. \
+                    Un facteur de φ_sharp est mort en dur (vacuité).".into());
+    }
+    if best_s <= 0.0 {
+        return Err("T9 : phi_s identiquement nul sur une cause réciproque intégrée.".into());
+    }
+    println!("  [PASS] T9 : non-vacuité (Φ²² et phi_s strictement positifs).");
+}
+    {
+        let mut c = F64;
+        let eff = Eff::hard(&mut c, bytes);
+        let pf = SeekParams::lift(&mut c, &params);
+        let mut r = Rng64::new(sd);
+        let tr = seek(&mut c, &pf, &eff, &mut r);
+        jv2::diagnose_windows(&tr.causes[tr.causes.len() - 1], &eff, &jc, es);
     }
     {
         let mut perm: Vec<u8> = (0u8..=255).collect();
@@ -2737,7 +2870,8 @@ pub fn unfold<C: Calc>(
             let oh = ctx.st_onehot(&q);
             let mut best = 0usize;
             for b in 0..c { if ctx.val(oh[b]) > 0.5 { best = b; break; } }
-            rows.push(oh);
+            let gated: Vec<C::V> = oh.iter().map(|&x| ctx.mul(alpha_alive, x)).collect();
+            rows.push(gated);
             classes.push(best);
             bytes.push(eff.byte_of[best]);
         }
@@ -3337,7 +3471,8 @@ fn span_cont_field<C: Calc>(
         if eff.chain_ok(s, e) { ends.push(e); mass = ctx.add(mass, p_end[e]); }
     }
     if ends.is_empty() || ctx.val(mass) < 1e-7 { return out; }
-    let den = ctx.addc(mass, 1e-9);
+    let cs = ctx.cst(1e-9);
+    let den = ctx.max2(mass, cs);
     let mut q = vec![vec![zero; eff.c]; lm];
     for off in 0..lm {
         for &e in &ends {
@@ -3581,7 +3716,7 @@ pub fn seek<C: Calc>(
             }
             let seed = ctx.softmax(&sl);
             let mut base = vec![zero; l];
-            let mut bsum = ctx.cst(1e-6);
+            let mut bsum = ctx.cst(0.0); 
             for i in 0..l {
                 let add = ctx.mul(a_miss, seed[i]);
                 let b = ctx.add(p_end[mm][i], add);
@@ -3589,8 +3724,10 @@ pub fn seek<C: Calc>(
                 bsum = ctx.add(bsum, b);
             }
             let eq_raw = eff.apply_eq(ctx, &base);
+            let cs = ctx.cst(1e-9);
+            let eq_den = ctx.max2(bsum, cs);
             let e_eq: Vec<C::V> = (0..l).map(|i| {
-                let v = ctx.div(eq_raw[i], bsum);
+                let v = ctx.div(eq_raw[i], eq_den);
                 ctx.clamp(v, 0.0, 1.0)
             }).collect();
             let cont = span_cont_field(ctx, eff, &p_end[mm], unit_lens[mm]);
@@ -4396,7 +4533,8 @@ pub struct Envelopes<V> {
 fn norm_row<C: Calc>(ctx: &mut C, r: &mut [C::V]) {
     let mut s = ctx.cst(0.0);
     for &x in r.iter() { s = ctx.add(s, x); }
-    let sd = ctx.addc(s, EPS);
+    let cs = ctx.cst(EPS);
+    let sd = ctx.max2(s, cs);   
     for x in r.iter_mut() { *x = ctx.div(*x, sd); }
 }
 pub fn envelopes<C: Calc>(
@@ -4517,7 +4655,8 @@ pub fn envelopes<C: Calc>(
         for i in 0..l {
             eff.add_to_class(ctx, &mut acc, i, all[a][i]);
         }
-        let sd = ctx.addc(sa, EPS);   
+        let cs = ctx.cst(EPS);
+        let sd = ctx.max2(sa, cs); 
         for b in 0..eff.c {
             hist[a][b] = ctx.div(acc[b], sd);
         }
@@ -4551,7 +4690,8 @@ fn pair_truth<C: Calc>(
     if let Some(v) = cache.get(&(n, t)) { return *v; }
     let zero = ctx.cst(0.0);
     let shifted = eff.apply_adj(ctx, &env.end[n]);
-    let den = ctx.addc(env.mass_end[n], EPS);
+    let cs = ctx.cst(EPS);
+    let den = ctx.max2(env.mass_end[n], cs);
     let mut num = zero;
     for i in 0..eff.l {
         if ctx.val(shifted[i]) < 1e-14 { continue; }
@@ -4671,7 +4811,8 @@ pub fn span_purity<C: Calc>(
         if eff.chain_ok(s, e) { ends.push(e); mass = ctx.add(mass, p_end_m[e]); }
     }
     if ends.is_empty() || ctx.val(mass) < 1e-7 { return (zero, zero); }
-    let den = ctx.addc(mass, EPS);
+    let cs = ctx.cst(EPS);
+    let den = ctx.max2(mass, cs);
     let mut pur = one;
     for off in 0..lm {
         let mut q = vec![zero; eff.c];
@@ -4907,11 +5048,32 @@ pub fn relational_residual<C: Calc>(
             let t = ctx.mul(env.all[e][i], cv);
             num = ctx.add(num, t);
         }
-        let md  = ctx.addc(env.mass_all[e], EPS);
+        let cs = ctx.cst(EPS);
+        let md = ctx.max2(env.mass_all[e], cs);
         let cov = ctx.div(num, md);
         miss_e[e] = ctx.sub(one, cov);
     }
     RelResidual { r_rel, r_adj, r_eq, cov_adj, cov_eq, miss_e }
+}
+pub const VER_NORM: f64 = 12.0;   
+pub fn veracity_residual<C: Calc>(ctx: &mut C, cause: &Cause<C::V>, tr: &Truth<C::V>) -> C::V {
+    let m = cause.m();
+    let zero = ctx.cst(0.0);
+    let one = ctx.cst(1.0);
+    let mut num = zero;
+    for t in 0..m {
+        for n in 0..m {
+            if t == n { continue; }
+            let kv = cause.k[t][n];
+            if ctx.val(kv) == 0.0 { continue; }
+            let a = ctx.abs(kv);
+            let imt = ctx.sub(one, tr.tau[t][n]);
+            let p = ctx.mul(a, imt);
+            num = ctx.add(num, p);
+        }
+    }
+    let norm = (m as f64) * VER_NORM;
+    ctx.scale(num, 1.0 / norm)
 }
 
 
@@ -4952,7 +5114,7 @@ pub struct SamplerCfg {
 }
 impl Default for SamplerCfg {
     fn default() -> Self {
-        SamplerCfg { n_micro: 4, n_macro: 2, n_proj: 2, n_target: MAX_N }
+        SamplerCfg { n_micro: 4, n_macro: 2, n_proj: 2, n_target: 4 }
     }
 }
 fn roulette(rng: &mut Rng64, w: &[f64], banned: &[bool]) -> Option<usize> {
@@ -5283,8 +5445,7 @@ pub fn g_e_plus<C: Calc>(
     let gm = ctx.pow_pos(lik, 1.0 / win.n_e() as f64);
     let cs = ctx.cst(0.5);
     let excess = ctx.sub(gm, cs);
-    let pos = ctx.relu(excess);
-    ctx.scale(pos, 2.0)
+    ctx.scale(excess, 2.0)    
 }
 
 
