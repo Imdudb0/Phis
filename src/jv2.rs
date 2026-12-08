@@ -4,6 +4,7 @@ use crate::calc::{Calc, F64, OnTape};
 use crate::iit::{phi22, phi_s, MechTrace, SysTrace};
 use crate::veracity::{
     activations, envelopes, fork, observe, relational_residual, truth, veracity_factor,
+    veracity_residual,
     Cause, Eff, Envelopes, Obs, RelResidual, Support, Truth,
 };
 use crate::windows::{
@@ -18,6 +19,7 @@ pub struct Jv2Config {
     pub lambda_front: f64,
     pub shared_windows: bool,
     pub force_full_eval: bool,
+    pub lambda_ver: f64, 
 }
 impl Default for Jv2Config {
     fn default() -> Self {
@@ -28,6 +30,7 @@ impl Default for Jv2Config {
             lambda_front: 0.25,
             shared_windows: true,
             force_full_eval: false,
+            lambda_ver: 1.0
         }
     }
 }
@@ -50,6 +53,7 @@ pub struct Prepared<V> {
     pub rel: RelResidual<V>,
     pub fk: Vec<V>,
     pub windows: Vec<Window>,
+    pub r_ver: V,
 }
 pub fn prepare<C: Calc>(
     ctx: &mut C,
@@ -66,8 +70,9 @@ pub fn prepare<C: Calc>(
     let fk = fork(ctx, cause, &a, cfg.tau_temp);
     let bg = background(ctx, cause, eff, &obs, cfg.tau_temp);
     let rel = relational_residual(ctx, cause, eff, &env, &tr);
+    let r_ver = veracity_residual(ctx, cause, &tr);
     let windows = sample_windows(ctx, cause, &env, &tr, &rel.miss_e, &fk, &cfg.sampler, rng);
-    Prepared { sup, env, tr, obs, bg, rel, fk, windows }
+    Prepared { sup, env, tr, obs, bg, rel, fk, windows, r_ver }
 }
 pub struct LocalSlice<V> {
     pub kl: Vec<Vec<V>>,
@@ -249,6 +254,7 @@ pub struct Jv2Report {
     pub phi22_mean: f64,
     pub kill_hist: [usize; 4],
     pub windows: Vec<WindowReport>,
+    pub r_ver: f64,
 }
 fn window_report(win: &Window, sl: &LocalSlice<f64>, wt: &WindowTrace) -> WindowReport {
     let w = &wt.per_t[wt.winner];
@@ -300,7 +306,9 @@ fn kill_bucket(r: &WindowReport) -> Option<usize> {
 fn summarize(
     reps: Vec<WindowReport>,
     r: (f64, f64, f64),   
+    r_ver: f64,
     lambda_rel: f64,
+    lambda_ver: f64
 ) -> Jv2Report {
     let nw = reps.len();
     let phi_sum = accumulate(reps.iter().map(|w| w.value));
@@ -324,7 +332,8 @@ fn summarize(
         r_rel: r.0,
         r_adj: r.1,
         r_eq: r.2,
-        j: phi_mean - lambda_rel * r.0,
+        j: phi_mean - lambda_rel * r.0 - lambda_ver * r_ver,
+        r_ver,
         n_windows: nw,
         n_dead,
         n_underflow,
@@ -357,7 +366,7 @@ pub fn eval_cause_f64(
         reps.push(window_report(win, &sl, &wt));
     }
     let r = (prep.rel.r_rel, prep.rel.r_adj, prep.rel.r_eq);
-    let rep = summarize(reps, r, cfg.lambda_rel);
+    let rep = summarize(reps, r, prep.r_ver, cfg.lambda_rel, cfg.lambda_ver);
     (rep.j, rep)
 }
 pub fn cause_values(tape: &Tape, c: &Cause<Var>) -> Cause<f64> {
@@ -493,6 +502,7 @@ pub fn eval_trajectory_tape(
     let mut cache: Vec<CkCache> = Vec::with_capacity(k);
     let mut ck: Vec<Jv2Report> = Vec::with_capacity(k);
     let mut r_vars: Vec<Var> = Vec::with_capacity(k);
+    let mut r_ver_vars: Vec<Var> = Vec::with_capacity(k);
     let mut phi_means: Vec<f64> = Vec::with_capacity(k);
     for (ki, cause) in causes.iter().enumerate() {
         let mut rng = Rng64::new(seed ^ (ki as u64).wrapping_mul(0x9E37_79B9));
@@ -530,8 +540,9 @@ pub fn eval_trajectory_tape(
         }
         phi_means.push(mean_of(sum, wins.len()));
         r_vars.push(prep.rel.r_rel);
+        r_ver_vars.push(prep.r_ver);
         let r = (parent.val(prep.rel.r_rel), parent.val(prep.rel.r_adj), parent.val(prep.rel.r_eq));
-        ck.push(summarize(reps, r, cfg.lambda_rel));
+        ck.push(summarize(reps, r, parent.val(prep.r_ver), cfg.lambda_rel, cfg.lambda_ver));
         cache.push((wins, slices, traces));
     }
     let mut phi_rec = phi_means[0];
@@ -568,12 +579,13 @@ pub fn eval_trajectory_tape(
     let mut j = parent.constant(0.0);
     let mut j_weighted = 0.0;
     for ki in 0..k {
-        let phi_c = parent.constant(phi_means[ki]); 
+        let phi_c = parent.constant(phi_means[ki]);
         let lr = parent.scale(r_vars[ki], cfg.lambda_rel);
-        let term = parent.sub(phi_c, lr);
+        let lv = parent.scale(r_ver_vars[ki], cfg.lambda_ver);
+        let term = parent.sub(parent.sub(phi_c, lr), lv);   // ((phi - lr) - lv), même ordre que summarize
         let w = parent.scale(term, omega[ki]);
         j = parent.add(j, w);
-        j_weighted += omega[ki] * (phi_means[ki] - cfg.lambda_rel * ck[ki].r_rel);
+        j_weighted += omega[ki] * (phi_means[ki] - cfg.lambda_rel * ck[ki].r_rel - cfg.lambda_ver * ck[ki].r_ver);
         if a_coef[ki] > 0.0 {                     
             let prev = parent.constant(res_records[ki - 1]);
             let gap = parent.sub(prev, r_vars[ki]);
@@ -699,7 +711,7 @@ pub fn eval_on_windows<C: Calc>(
     let nw = prep.windows.len();
     let mean = ctx.scale(acc, 1.0 / nw.max(1) as f64);
     let r = (ctx.val(prep.rel.r_rel), ctx.val(prep.rel.r_adj), ctx.val(prep.rel.r_eq));
-    let rep = summarize(reps, r, cfg.lambda_rel);
+    let rep = summarize(reps, r, ctx.val(prep.r_ver), cfg.lambda_rel, cfg.lambda_ver);
     debug_assert_eq!(ctx.val(mean), rep.phi_mean,
         "forward et rejeu ne calculent pas la meme fonction flottante");
     (mean, rep)
