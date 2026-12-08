@@ -261,6 +261,19 @@ pub fn test_p0() -> Result<(), String> {
         return Err(format!("P0.c : ordre phi_bar cassé — vraie={:.3e} bloc={:.3e} pavage={:.3e}",
                            v.phi, bl.phi, pv.phi));
     }
+let e4 = &rows[4];               // bench_E4 (port)
+if e4.ps_id <= 0.0 {
+    return Err("P0.b : phi_s mort sur le port E4 lui-même → machinerie cassée".into());
+}
+if rows.iter().any(|r| r.phi < 0.0) {
+    return Err("P0.c : phi_bar négatif → G_E+ non clampé (spec [·]_+)".into());
+}
+println!("  [PASS] P0 : phi_s vivant (E4 ps={:.3e}), phi_bar >= 0 partout.", e4.ps_id);
+if e4.phi < 1e-3 {
+    println!("  [!] P0 : ps={:.2e} Φ²²={:.2e} mais phi_bar={:.2e} : V={:.2e} et G={:+.2e} \
+              écrasent le produit. C'est P1'/P2/P3, pas la MIP.",
+             e4.ps_id, e4.p22, e4.phi, e4.v, e4.g);
+}
     println!("  [PASS] P0 : ps_Id={:.3e} > 0, phi_bar={:.3e} > bloc={:.3e} > pavage=0.",
              v.ps_id, v.phi, bl.phi);
     if v.phi < 1e-3 {
