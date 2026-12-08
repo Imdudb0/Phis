@@ -135,6 +135,16 @@
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `MechTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
+[1m[33mwarning[0m[1m: variant `Ge` is never constructed[0m
+  [1m[94m--> [0msrc/jv2.rs:35:23
+   [1m[94m|[0m
+[1m[94m35[0m [1m[94m|[0m pub enum Stage { Ver, Ge, PhiS, Phi22, Full }
+   [1m[94m|[0m          [1m[94m-----[0m        [1m[33m^^[0m
+   [1m[94m|[0m          [1m[94m|[0m
+   [1m[94m|[0m          [1m[94mvariant in this enum[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `Stage` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
 [1m[33mwarning[0m[1m: method `label` is never used[0m
   [1m[94m--> [0msrc/jv2.rs:37:12
    [1m[94m|[0m
@@ -199,24 +209,24 @@
     [1m[94m= [0m[1mnote[0m: `Jv2Report` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: fields `times`, `weights`, `phi_records`, `res_records`, `frontier_bonus`, and `j_total` are never read[0m
-   [1m[94m--> [0msrc/jv2.rs:462:9
+   [1m[94m--> [0msrc/jv2.rs:459:9
     [1m[94m|[0m
-[1m[94m461[0m [1m[94m|[0m pub struct TrajReport {
+[1m[94m458[0m [1m[94m|[0m pub struct TrajReport {
     [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
-[1m[94m462[0m [1m[94m|[0m     pub times: Vec<usize>,
+[1m[94m459[0m [1m[94m|[0m     pub times: Vec<usize>,
     [1m[94m|[0m         [1m[33m^^^^^[0m
-[1m[94m463[0m [1m[94m|[0m     pub weights: Vec<f64>,
+[1m[94m460[0m [1m[94m|[0m     pub weights: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^[0m
-[1m[94m464[0m [1m[94m|[0m     pub ck: Vec<Jv2Report>,
-[1m[94m465[0m [1m[94m|[0m     pub phi_records: Vec<f64>,
+[1m[94m461[0m [1m[94m|[0m     pub ck: Vec<Jv2Report>,
+[1m[94m462[0m [1m[94m|[0m     pub phi_records: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m466[0m [1m[94m|[0m     pub res_records: Vec<f64>,
+[1m[94m463[0m [1m[94m|[0m     pub res_records: Vec<f64>,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m467[0m [1m[94m|[0m     pub frontier_flags: Vec<bool>,
-[1m[94m468[0m [1m[94m|[0m     pub frontier_bonus: f64,
+[1m[94m464[0m [1m[94m|[0m     pub frontier_flags: Vec<bool>,
+[1m[94m465[0m [1m[94m|[0m     pub frontier_bonus: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
-[1m[94m469[0m [1m[94m|[0m     pub j_weighted: f64,
-[1m[94m470[0m [1m[94m|[0m     pub j_total: f64,
+[1m[94m466[0m [1m[94m|[0m     pub j_weighted: f64,
+[1m[94m467[0m [1m[94m|[0m     pub j_total: f64,
     [1m[94m|[0m         [1m[33m^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `TrajReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
@@ -361,8 +371,8 @@
 [1m[94m380[0m [1m[94m| [0m    [92mlet _ = [0mtest_cut_exactness();
     [1m[94m|[0m     [92m+++++++[0m
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 29 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 3 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 30 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 3 suggestions)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp test`
 ==========================================================================
 PHISHARP v3 — TESTS PERMANENTS
