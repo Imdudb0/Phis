@@ -739,7 +739,16 @@ pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, see
             let bg = sl.bl[a].abs();
             dom += bg / (bg + internal + 1e-12);
         }
-        println!("       obs_on={}/{}  dom_fond={:.2}", n_on, win.n_e(), dom / n as f64);
+        
+        let n_src = (0..n).filter(|&a| {
+            !(0..n).any(|b| b != a && sl.kl[a][b] != 0.0)
+        }).count();
+        let n_sink = (0..n).filter(|&a| {
+            !(0..n).any(|b| b != a && sl.kl[b][a] != 0.0)
+        }).count();
+        println!("       obs_on={}/{}  dom_fond={:.2}  sources={} puits={}",
+                 n_on, win.n_e(), dom / n as f64, n_src, n_sink);
+        
         let mut dom = 0.0;
         let mut bmax = 0.0f64;
         for a in 0..n {
@@ -763,11 +772,14 @@ pub fn diagnose_windows(cause: &Cause<f64>, eff: &Eff<f64>, cfg: &Jv2Config, see
                  dom / n as f64, bmax, n_sat, n);
         let ts = transforms_for(&mut c, win, &prep.env);
         let wt = search_window(win, &sl, &ts, &full);
+        let (pc, pe, na, nb) = tt.sys.as_ref()
+            .map(|s| (s.phi_c, s.phi_e, s.na, s.nb))
+            .unwrap_or((f64::NAN, f64::NAN, 0, 0));
         for tt in &wt.per_t {
-            println!("       {:?} {:?} | {:?} V={:.3e} G={:+.3e} ps={:.3e} p22={:.3e} val={:+.3e} {}",
+            println!("       {:?} {:?} | {:?} V={:.3e} G={:+.3e} ps={:.3e} p22={:.3e} val={:+.3e} {} | MIP na={} nb={} pc={:.2e} pe={:.2e}",
                 win.kind, win.nodes, tt.t, tt.ver, tt.ge,
                 tt.phis.unwrap_or(f64::NAN), tt.phi22.unwrap_or(f64::NAN),
-                tt.value, if tt.dead_factor { tt.killed.label() } else { "vivant" });
+                tt.value, if tt.dead_factor { tt.killed.label() } else { "vivant" }, na, nb, pc, pe);
         }
         println!("       -> min_T = {:+.3e}  gagnant {:?}", wt.value, wt.per_t[wt.winner].t);
     }
