@@ -365,29 +365,48 @@ pub fn g_e_plus<C: Calc>(
     let excess = ctx.relu(sb);
     ctx.scale(excess, 2.0)    
 }
-pub fn g_e_seq<C: Calc>(ctx: &mut C, p1: &P1<C::V>, win: &Window,
-                        steps: &[(usize, usize)]) -> C::V {
+pub fn g_e_seq<C: Calc>(
+    ctx: &mut C,
+    p1: &P1<C::V>,
+    win: &Window,
+    steps: &[(usize, usize)],
+    frozen: Option<&[usize]>,
+) -> (C::V, Vec<usize>) {
+    let mut hs: Vec<usize> = Vec::with_capacity(steps.len());
+    if steps.is_empty() {
+        return (ctx.cst(0.0), hs);
+    }
+    if let Some(f) = frozen {
+        assert_eq!(f.len(), steps.len(), "g_e_seq : désalignement des pas");
+    }
     let one = ctx.cst(1.0);
     let half = ctx.cst(0.5);
     let inv_ne = 1.0 / win.n_e().max(1) as f64;
+    let nh_cfg = 1usize << win.n_h();
     let mut acc = ctx.cst(0.0);
-    let mut n = 0usize;
-    for &(s_cur, s_nxt) in steps {
-        if s_cur == 0 { continue; }                 // pas d'ancre -> pas informatif
-        let mut best = f64::NEG_INFINITY;
-        let mut hb = 0usize;
-        for sh in 0..(1usize << win.n_h()) {        // abduction d'un pas sur h
-            let mut s = s_cur;
-            for (j, &a) in win.h_local.iter().enumerate() {
-                if (sh >> j) & 1 == 1 { s |= 1 << a; }
+
+    for (k, &(s_cur, s_nxt)) in steps.iter().enumerate() {
+        let hb = match frozen {
+            Some(f) => f[k],
+            None => {
+                let mut best = f64::NEG_INFINITY;
+                let mut hb = 0usize;
+                for sh in 0..nh_cfg {
+                    let mut s = s_cur;
+                    for (j, &a) in win.h_local.iter().enumerate() {
+                        if (sh >> j) & 1 == 1 { s |= 1 << a; }
+                    }
+                    let mut lk = 1.0f64;
+                    for &a in &win.e_local {
+                        let p = ctx.val(p1.p[s][a]);
+                        lk *= if (s_nxt >> a) & 1 == 1 { p } else { 1.0 - p };
+                    }
+                    if lk > best { best = lk; hb = sh; }
+                }
+                hb
             }
-            let mut lk = 1.0f64;
-            for &a in &win.e_local {
-                let p = ctx.val(p1.p[s][a]);
-                lk *= if (s_nxt >> a) & 1 == 1 { p } else { 1.0 - p };
-            }
-            if lk > best { best = lk; hb = sh; }
-        }
+        };
+        hs.push(hb);
         let mut s_star = s_cur;
         for (j, &a) in win.h_local.iter().enumerate() {
             if (hb >> j) & 1 == 1 { s_star |= 1 << a; }
@@ -399,10 +418,43 @@ pub fn g_e_seq<C: Calc>(ctx: &mut C, p1: &P1<C::V>, win: &Window,
             lik = ctx.mul(lik, f);
         }
         let gm = ctx.pow_pos(lik, inv_ne);
-        let g = ctx.scale(ctx.relu(ctx.sub(gm, half)), 2.0);
+        let excess = ctx.relu(ctx.sub(gm, half));
+        let g = ctx.scale(excess, 2.0);
         acc = ctx.add(acc, g);
-        n += 1;
     }
-    if n == 0 { return ctx.cst(0.0); }
-    ctx.scale(acc, 1.0 / n as f64)
+    (ctx.scale(acc, 1.0 / steps.len() as f64), hs)
+}
+pub fn g_e_steps_f64(p1: &P1<f64>, win: &Window, steps: &[(usize, usize)])
+    -> Vec<(usize, usize, usize, f64)>
+{
+    let mut out = Vec::with_capacity(steps.len());
+    let inv_ne = 1.0 / win.n_e().max(1) as f64;
+    for &(sc, sn) in steps {
+        let mut best = f64::NEG_INFINITY;
+        let mut hb = 0usize;
+        for sh in 0..(1usize << win.n_h()) {
+            let mut s = sc;
+            for (j, &a) in win.h_local.iter().enumerate() {
+                if (sh >> j) & 1 == 1 { s |= 1 << a; }
+            }
+            let mut lk = 1.0f64;
+            for &a in &win.e_local {
+                let p = p1.p[s][a];
+                lk *= if (sn >> a) & 1 == 1 { p } else { 1.0 - p };
+            }
+            if lk > best { best = lk; hb = sh; }
+        }
+        let mut s = sc;
+        for (j, &a) in win.h_local.iter().enumerate() {
+            if (hb >> j) & 1 == 1 { s |= 1 << a; }
+        }
+        let mut lk = 1.0f64;
+        for &a in &win.e_local {
+            let p = p1.p[s][a];
+            lk *= if (sn >> a) & 1 == 1 { p } else { 1.0 - p };
+        }
+        let gm = (lk.max(1e-30).ln() * inv_ne).clamp(-80.0, 80.0).exp();
+        out.push((sc, sn, hb, 2.0 * (gm - 0.5).max(0.0)));
+    }
+    out
 }
