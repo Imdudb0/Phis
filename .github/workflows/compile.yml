@@ -28,9 +28,9 @@ jobs:
       - name: Run Phisharp
         run: |
           #RUST_BACKTRACE=1 cargo run --release -- train --steps 600 --batch 2 --eval-every 150 --out out/sharp.phis > out/train.txt 2>&1
-          cargo run --release -- test > out/self_test.txt 2>&1
+          #cargo run --release -- test > out/self_test.txt 2>&1
           #cargo run --release -- ask --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
-          #cargo run --release > out/output.txt 2>&1
+          cargo run --release > out/output.txt 2>&1
         env:
           RUSTFLAGS: "-C target-cpu=native"
 
