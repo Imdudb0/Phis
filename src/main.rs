@@ -900,7 +900,6 @@ fn build_autonomous_tpm_scalable(m: &CondModel, u_nodes: &[usize]) -> FullTpm {
                     }
                 }
             } else {
-                // Walsh-Hadamard d'ordre 32 (64 points antithétiques)
                 let inv = 1.0 / 64.0;
                 for s_idx in 0..32usize {
                     for &flip in &[1.0f64, -1.0f64] {
@@ -1795,7 +1794,6 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         }
     }
 
-    // 1. Traces lineaires multi-echelles avec attenuation aux frontieres de resolution de fourche
     let alphas = [0.0f64, 0.55, 0.85];
     let mut zeta = vec![vec![vec![0.0f64; c]; n_trans]; 3];
     for d in 0..3 {
@@ -1814,7 +1812,6 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         }
     }
 
-    // 2. Traces bilineaires antisymetriques d'ordre (u precede v vs v precede u)
     let order_alphas = [0.55f64, 0.85];
     let mut order_tr = vec![vec![vec![vec![0.0f64; c]; c]; n_trans]; 2];
     for d in 0..2 {
@@ -1847,7 +1844,6 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         }
     }
 
-    // 3. Trace de phase par symbole (rotation pi uniquement sur le symbole observe)
     let mut phase_tr = vec![vec![1.0f64; c]; n_trans];
     let mut max_phase_flips = vec![0usize; c];
     {
@@ -1954,23 +1950,19 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             }
         }
 
-        // Residus vectoriels post-modele sur chaque fourche (autorise les fourches K-aires)
+        // Surprise residuelle non expliquee par branche (yf -> yn)
         let mut fork_err = vec![0.0; c];
-        let mut fork_e_vec = vec![vec![0.0; c]; c];
+        let mut branch_unexpl = vec![vec![0.0; c]; c];
         for t in 0..n_trans {
             let yf = seq.y[t];
             if traces.is_fork_src[yf] && r_miss[t] > 1e-4 {
                 let yn = seq.y[t + 1];
-                let resid_yn = (1.0 - dists[t][yn]).max(0.0);
-                fork_err[yf] += r_miss[t] * resid_yn / n_trans as f64;
-                for ct in 0..c {
-                    let ind = if ct == yn { 1.0 } else { 0.0 };
-                    fork_e_vec[yf][ct] += r_miss[t] * (ind - dists[t][ct]) / n_trans as f64;
-                }
+                let resid = (r_miss[t] * (1.0 - dists[t][yn]).max(0.0)) / n_trans as f64;
+                fork_err[yf] += resid;
+                branch_unexpl[yf][yn] += resid;
             }
         }
 
-        // Inhibition laterale de rivalite et oisivete
         let mut rival = vec![0.0; m_h];
         for j in 0..m_h {
             let mut mx = 0.0f64;
@@ -2012,7 +2004,6 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
         }
         z_slot = z_next;
 
-        // Fourches ouvertes classees par erreur residuelle restante (sans blocage claimed < 0.25)
         let mut open_forks: Vec<(f64, usize)> = (0..c)
             .filter(|&yf| traces.is_fork_src[yf] && fork_err[yf] > 2e-3)
             .map(|yf| (fork_err[yf], yf))
@@ -2059,31 +2050,26 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                 continue;
             };
 
-            // Selection des poles de sortie par projection sur le residu vectoriel fork_e_vec[yf]
-            let mut c_pos = None;
-            let mut c_neg = None;
-            let mut max_ev = 1e-5f64;
-            let mut min_ev = -1e-5f64;
-            for ct in 0..c {
-                if seq.p_bi[yf][ct] <= 0.05 {
-                    continue;
-                }
-                let ev = fork_e_vec[yf][ct];
-                if ev > max_ev {
-                    max_ev = ev;
-                    c_pos = Some(ct);
-                }
-                if ev < min_ev {
-                    min_ev = ev;
-                    c_neg = Some(ct);
-                }
-            }
-            let (Some(cp_pos), Some(cp_neg)) = (c_pos, c_neg) else {
-                continue;
-            };
-            if cp_pos == cp_neg {
+            // Selection des branches actives triees par surprise residuelle non expliquee
+            let mut active_br: Vec<(f64, usize)> = (0..c)
+                .filter(|&ct| seq.p_bi[yf][ct] > 0.05)
+                .map(|ct| {
+                    let score_br = if slot_cr_sum[j] >= 0.01 {
+                        m.k_yh[ct][j].abs() + branch_unexpl[yf][ct]
+                    } else {
+                        branch_unexpl[yf][ct]
+                    };
+                    (score_br, ct)
+                })
+                .collect();
+            active_br.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
+            if active_br.len() < 2 {
                 continue;
             }
+
+            let cp_pos = active_br[0].1;
+            let neg_branches: Vec<usize> = active_br[1..].iter().map(|&(_, ct)| ct).collect();
+            let neg_share = 1.0 / neg_branches.len() as f64;
 
             let mut corr_lag = vec![0.0f64; c];
             let mut corr_ord = vec![vec![0.0f64; c]; c];
@@ -2097,8 +2083,8 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                 let yn = seq.y[t + 1];
                 let sgn_t = if yn == cp_pos {
                     1.0
-                } else if yn == cp_neg {
-                    -1.0
+                } else if neg_branches.contains(&yn) {
+                    -neg_share
                 } else {
                     continue;
                 };
@@ -2110,7 +2096,8 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                     corr_lag[cp] += sgn_t * tr_val;
                     corr_phs[cp] += sgn_t * traces.phase_tr[t][cp];
                     for cq in 0..c {
-                        let o_val = 0.5 * (traces.order_tr[0][t][cp][cq] + traces.order_tr[1][t][cp][cq]);
+                        let o_val = 0.5
+                            * (traces.order_tr[0][t][cp][cq] + traces.order_tr[1][t][cp][cq]);
                         corr_ord[cp][cq] += sgn_t * o_val;
                     }
                 }
@@ -2120,7 +2107,6 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             }
 
             for cp in 0..c {
-                // Interdiction de renforcer un symbole terminal de fourche comme cause primaire
                 if traces.is_fork_tgt[cp] {
                     corr_lag[cp] = 0.0;
                 } else {
@@ -2158,7 +2144,9 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
 
             m.g_src[j][yf] += eta_g * (1.0 + fork_err[yf]);
             m.k_yh[cp_pos][j] += eta_kyh * 2.5;
-            m.k_yh[cp_neg][j] -= eta_kyh * 2.5;
+            for &cn in &neg_branches {
+                m.k_yh[cn][j] -= eta_kyh * 2.5 * neg_share;
+            }
 
             let mut cooc_before = vec![0.0f64; c];
             let mut after_fork = vec![0.0f64; c];
@@ -2169,13 +2157,12 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                         cooc_before[seq.y[t - 2]] += 1.0 / cnt_f;
                     }
                 }
-                if seq.y[t - 1] == cp_pos || seq.y[t - 1] == cp_neg {
+                if seq.y[t - 1] == cp_pos || neg_branches.contains(&seq.y[t - 1]) {
                     after_fork[seq.y[t]] += 1.0 / cnt_f;
                 }
             }
 
             if max_phs > max_lag * 1.15 && max_phs > max_ord && max_phs > 0.25 {
-                // Regime 1 : Parite / phase locale par symbole (auto-recurrence negative sur les symboles oscillants)
                 let mut best_phs_c = 0usize;
                 let mut best_phs_v = 0.0f64;
                 for cp in 0..c {
@@ -2186,7 +2173,9 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                 }
                 if corr_phs[best_phs_c] < 0.0 {
                     m.k_yh[cp_pos][j] -= eta_kyh * 5.0;
-                    m.k_yh[cp_neg][j] += eta_kyh * 5.0;
+                    for &cn in &neg_branches {
+                        m.k_yh[cn][j] += eta_kyh * 5.0 * neg_share;
+                    }
                 }
                 for cp in 0..c {
                     if cp == yf || traces.is_fork_tgt[cp] {
@@ -2202,7 +2191,6 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                 }
                 m.r_self[j][yf] += eta_r_hold * 2.5;
             } else if max_ord > max_lag * 1.10 && max_ord > 0.12 {
-                // Regime 2 : Cle non commutative ordonnee (u precede v -> v ecrase u)
                 m.k_hy[j][best_v] += eta_khy * 3.5;
                 m.k_hy[j][best_u] -= eta_khy * 3.5;
                 for cp in 0..c {
@@ -2216,7 +2204,6 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                     }
                 }
             } else if max_lag > 0.05 {
-                // Regime 3 : Cle causale directe / pont de memoire
                 for cp in 0..c {
                     if traces.is_fork_tgt[cp] {
                         m.k_hy[j][cp] -= eta_khy * 1.5;
@@ -2230,8 +2217,10 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                 if traces.is_fork_src[cp_pos] && seq.p_bi[cp_pos][yf] > 0.05 {
                     m.g_src[j][cp_pos] += eta_g * (1.0 + fork_err[cp_pos]);
                 }
-                if traces.is_fork_src[cp_neg] && seq.p_bi[cp_neg][yf] > 0.05 {
-                    m.g_src[j][cp_neg] += eta_g * (1.0 + fork_err[cp_neg]);
+                for &cn in &neg_branches {
+                    if traces.is_fork_src[cn] && seq.p_bi[cn][yf] > 0.05 {
+                        m.g_src[j][cn] += eta_g * (1.0 + fork_err[cn]);
+                    }
                 }
                 let mut bridge_freq = vec![0.0f64; c];
                 for t in 1..n_trans {
@@ -2252,7 +2241,6 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
         m.project_budget_l1(W_MAX_L1);
     }
 
-    // Elagage universel par falsification solo (phi#_solo > 0) : elimine toute hallucination sur bruit
     for j in 0..m_h {
         let active_w: f64 = (0..c)
             .map(|r| m.k_yh[r][j].abs() + m.k_hy[j][r].abs() + m.g_src[j][r].abs())
@@ -2269,7 +2257,6 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
     m
 }
 
-// Permutation non triviale qui inverse l'ordre d'apparition des classes et remappe les octets
 fn permute_blocks_and_bytes(eff: &[u8]) -> Vec<u8> {
     let half = eff.len() / 2;
     let mut swapped = Vec::with_capacity(eff.len());
@@ -2407,13 +2394,10 @@ fn main() {
         );
     }
 
-    // =====================================================================
-    // BATTERIE DE 5 TESTS ADVERSARIAUX HORS-DISTRIBUTION (BEST_THETA FIGE)
-    // =====================================================================
     println!("\n--- Batterie Hors-Distribution Zero-Shot (best_theta fige) ---");
 
-    // T1: Chaine de Markov d'ordre 1 pure (cycle deterministe + bifurcation purement Markovienne)
-    let seq_null = build_seq_data(b"xaybxaybxaybxaybxaybxayb");
+    // T1: Tour eulerien equilibre de Markov-1 (P_bi = 0.5 partout, P(z|x,y) = P_bi(z|y) = 0.5)
+    let seq_null = build_seq_data(b"ababcbcacbacababcbcacbacababcbcacbacab");
     let h_null = run_seeker(&best_theta, &seq_null, 2, t_steps);
     let r_null = eval_localized(&h_null, &seq_null);
 
