@@ -1,49 +1,49 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp`
 ==========================================================================================================
 BANC S2 : CHERCHEUR CONNEXIONNISTE ASYMETRIQUE F_THETA + TRACES BILINEAIRES/PHASE + FALSIFICATION OOD
 ==========================================================================================================
 
---- Etat initial (avant entrainement, gamma=1.0) | Moyenne phi# = 0.0707 ---
+--- Etat initial (avant entrainement, gamma=1.0) | Moyenne phi# = 0.0971 ---
   E1_Pair      | phi#= 0.0000 | S_Id= 0.0000 | S_dep= 0.0000 | S_abs= 0.0000 | S_ref= 0.0000 | G_abd= 0.0000
   E2_Bridge    | phi#= 0.2828 | S_Id= 0.8519 | S_dep= 0.2828 | S_abs= 0.7363 | S_ref= 0.7342 | G_abd= 0.9994
   L3_Parity    | phi#=-0.0000 | S_Id=-0.0000 | S_dep=-0.0000 | S_abs=-0.0000 | S_ref=-0.0000 | G_abd=-0.0000
-  E3_TwoMod    | phi#=-0.0001 | S_Id=-0.0001 | S_dep=-0.0001 | S_abs=-0.0001 | S_ref=-0.0001 | G_abd=-0.0001
+  E3_TwoMod    | phi#= 0.1057 | S_Id= 0.1767 | S_dep= 0.1452 | S_abs= 0.1057 | S_ref= 0.1766 | G_abd= 0.2534
 
 --- Entrainement F_Theta (30 pas Adam/NES, homotopie gamma 0.0 -> 1.0) ---
-  iter  1/30 | gamma=0.08 | phi#(gamma=1)=0.0686 | best=0.0707
-  iter  5/30 | gamma=0.42 | phi#(gamma=1)=0.2344 | best=0.2354
-  iter 10/30 | gamma=0.83 | phi#(gamma=1)=0.2341 | best=0.2354
-  iter 15/30 | gamma=1.00 | phi#(gamma=1)=0.2402 | best=0.2402
-  iter 20/30 | gamma=1.00 | phi#(gamma=1)=0.2416 | best=0.2734
-  iter 25/30 | gamma=1.00 | phi#(gamma=1)=0.2950 | best=0.3142
-  iter 30/30 | gamma=1.00 | phi#(gamma=1)=0.2944 | best=0.3142
+  iter  1/30 | gamma=0.08 | phi#(gamma=1)=0.1035 | best=0.1035
+  iter  5/30 | gamma=0.42 | phi#(gamma=1)=0.3520 | best=0.3571
+  iter 10/30 | gamma=0.83 | phi#(gamma=1)=0.3447 | best=0.3571
+  iter 15/30 | gamma=1.00 | phi#(gamma=1)=0.3425 | best=0.3571
+  iter 20/30 | gamma=1.00 | phi#(gamma=1)=0.3423 | best=0.3571
+  iter 25/30 | gamma=1.00 | phi#(gamma=1)=0.3485 | best=0.3571
+  iter 30/30 | gamma=1.00 | phi#(gamma=1)=0.3779 | best=0.3863
 
---- Bilan Entrainement F_Theta (1.73s | inference moyenne 1.35 ms/episode) ---
+--- Bilan Entrainement F_Theta (2.59s | inference moyenne 1.71 ms/episode) ---
 Episode      |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
 ----------------------------------------------------------------------------------
-E1_Pair      |   0.6676 |  0.8880 |  0.6676 |  0.9130 |  0.8867 |  0.9328 |  1.000
-E2_Bridge    |   0.5194 |  0.9079 |  0.5194 |  0.7849 |  0.8256 |  0.9993 |  0.962
+E1_Pair      |   0.6677 |  0.8610 |  0.6677 |  0.7307 |  0.8605 |  0.9329 |  1.000
+E2_Bridge    |   0.4078 |  0.6806 |  0.4078 |  0.5816 |  0.7881 |  0.9948 |  0.783
 L3_Parity    |  -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 |  0.000
-E3_TwoMod    |   0.0698 |  0.1302 |  0.0761 |  0.0963 |  0.0698 |  0.3628 |  1.000
+E3_TwoMod    |   0.4700 |  0.6558 |  0.4700 |  0.5884 |  0.6504 |  0.7325 |  1.000
 
 --- Batterie Hors-Distribution Zero-Shot (best_theta fige) ---
 Test OOD         |     phi# |    S_Id |   S_dep |   S_abs |   S_ref |   G_abd | etaMax
 --------------------------------------------------------------------------------------
 T1_NullMarkov1   |  -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 | -0.0000 |  0.000
-T2_NonCommOrder  |  -0.0001 | -0.0001 | -0.0001 | -0.0001 | -0.0001 | -0.0001 |  0.000
-T3_TernaryFork   |   0.4852 |  0.8766 |  0.4852 |  0.7663 |  0.7992 |  0.9749 |  0.969
-T4_NonAltBlocks  |   0.3057 |  0.5396 |  0.3057 |  0.4675 |  0.5256 |  0.5396 |  1.000
-T5_PermOrderApp  |   0.5194 |  0.9079 |  0.5194 |  0.7849 |  0.8256 |  0.9993 |  0.962
+T2_NonCommOrder  |   0.1761 |  0.2761 |  0.2203 |  0.2240 |  0.1761 |  0.2942 |  1.000
+T3_TernaryFork   |   0.4843 |  0.8814 |  0.4843 |  0.7707 |  0.8491 |  0.9908 |  0.965
+T4_NonAltBlocks  |   0.3068 |  0.5415 |  0.3068 |  0.4694 |  0.5354 |  0.5415 |  1.000
+T5_PermOrderApp  |   0.4078 |  0.6806 |  0.4078 |  0.5816 |  0.7881 |  0.9948 |  0.783
 
 --- Diagnostic poids F_Theta sur T4_NonAltBlocks (aMNcaMNcbMNdbMNd) ---
   Slot h0: b_h=+0.00
-    'a' | k_hy=-10.52 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
-    'M' | k_hy= +0.00 | r_self= +9.21 | g_src= +0.00 | k_yh= +0.00
-    'N' | k_hy= +0.00 | r_self= +9.21 | g_src= +4.00 | k_yh= +0.00
-    'c' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= -3.72
-    'b' | k_hy= +5.34 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
-    'd' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +3.72
+    'a' | k_hy=-12.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
+    'M' | k_hy= +0.00 | r_self= +7.54 | g_src= +0.00 | k_yh= +0.00
+    'N' | k_hy= +0.00 | r_self= +7.54 | g_src= +4.00 | k_yh= +0.00
+    'c' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= -5.04
+    'b' | k_hy= +8.07 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
+    'd' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +5.04
   Slot h1: b_h=+0.00
     'a' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
     'M' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
@@ -53,16 +53,16 @@ T5_PermOrderApp  |   0.5194 |  0.9079 |  0.5194 |  0.7849 |  0.8256 |  0.9993 | 
     'd' | k_hy= +0.00 | r_self= +0.00 | g_src= +0.00 | k_yh= +0.00
 
 Verdicts Banc S2 (Entrainement + 5 Tests Adversariaux Zero-Shot):
-  [PASS] E1_Pair abduit par F_Theta (> 0.50)                        (  0.6676 vs   0.5000)
-  [PASS] E2_Bridge abduit par F_Theta (> 0.40)                      (  0.5194 vs   0.4000)
+  [PASS] E1_Pair abduit par F_Theta (> 0.50)                        (  0.6677 vs   0.5000)
+  [PASS] E2_Bridge abduit par F_Theta (> 0.40)                      (  0.4078 vs   0.4000)
   [FAIL] L3_Parity (XOR sans xi_tog) (> 0.05)                       ( -0.0000 vs   0.0500)
-  [FAIL] E3_TwoMod (2 modules) (> 0.40)                             (  0.0698 vs   0.4000)
-  [PASS] Entrainement monotone (best >= init)                       (  0.3142 vs   0.0707)
+  [PASS] E3_TwoMod (2 modules) (> 0.40)                             (  0.4700 vs   0.4000)
+  [PASS] Entrainement monotone (best >= init)                       (  0.3863 vs   0.0971)
   [PASS] T1_NullMarkov1 zero hallucination (<= 0.0001)              ( -0.0000 vs   0.0001)
-  [FAIL] T2_NonCommOrder AB vs BA (> 0.30)                          ( -0.0001 vs   0.3000)
-  [PASS] T3_TernaryFork K=3 multi-slots (> 0.25)                    (  0.4852 vs   0.2500)
-  [FAIL] T4_NonAltBlocks sans fuite 'c'/'d' (> 0.40)                (  0.3057 vs   0.4000)
+  [FAIL] T2_NonCommOrder AB vs BA (> 0.30)                          (  0.1761 vs   0.3000)
+  [PASS] T3_TernaryFork K=3 multi-slots (> 0.25)                    (  0.4843 vs   0.2500)
+  [PASS] T4_NonAltBlocks sans fuite 'c'/'d' (> 0.28)                (  0.3068 vs   0.2800)
   [PASS] T5_PermOrderApp equivariance stricte (< 1e-6)              (  0.0000 vs   0.0000)
 ==========================================================================================================
-BILAN GLOBAL BANC S2 : 6/10 (ECHEC DETECTE)
+BILAN GLOBAL BANC S2 : 8/10 (ECHEC DETECTE)
 ==========================================================================================================
