@@ -1,10 +1,3 @@
-// Banc de falsification de J_v2 — Phisharp. Rust pur, zéro dépendance.
-// Évalue EXACTEMENT J_v2 sur 5 causes construites à la main × 3 épisodes PTGRS.
-// Aucune exécution de chercheur, aucune BPTT : uniquement la fonctionnelle de score.
-//
-// Convention d'indexation : K[effect][cause] = poids de l'arête cause -> effect.
-// Voir le tableau de conventions en tête de conversation pour les choix de banc.
-
 const TAU: f64 = 1.0;          // température de la TPM
 const EPS_REF: f64 = 0.25;     // T_ref
 const BETA_VER: f64 = 1.0;     // pente de véracité
@@ -22,6 +15,18 @@ fn pc(mask: usize) -> usize { mask.count_ones() as usize }
 fn compress(x: usize, mask: usize) -> usize {
     let mut r = 0; let mut k = 0;
     for i in bits(mask) { if (x >> i) & 1 == 1 { r |= 1 << k; } k += 1; }
+    r
+}
+
+// Restreint un état compressé sur z (rangs = bits(z)) au sous-purview sub ⊆ z,
+// re-compressé sur sub. `state` est indexé par RANG dans z, PAS par indice de nœud.
+fn restrict(state: usize, z: usize, sub: usize) -> usize {
+    let zb = bits(z);
+    let mut r = 0;
+    for (r1, &i) in bits(sub).iter().enumerate() {
+        let rz = zb.iter().position(|&x| x == i).unwrap();
+        if (state >> rz) & 1 == 1 { r |= 1 << r1; }
+    }
     r
 }
 
@@ -88,7 +93,7 @@ fn pavage(ep: &Episode) -> Candidate {
     let mut classes: Vec<u8> = ep.bytes.to_vec(); classes.sort(); classes.dedup();
     let nodes: Vec<Node> = classes.iter().map(|&b| Node {
         kind: Kind::E,
-        anchor: ep.bytes.iter().enumerate().filter(|(_, &x)| x == b).map(|(i, _)| i).collect(),
+        anchor: ep.bytes.iter().enumerate().filter(|&(_, &x)| x == b).map(|(i, _)| i).collect(),
     }).collect();
     let m = nodes.len();
     Candidate { name: "pavage", nodes, m_e: m, k: vec![vec![0.0; m]; m], b: vec![0.0; m] }
@@ -333,43 +338,68 @@ fn phi_2_2(q: &[Vec<f64>], s_star: usize, n: usize) -> f64 {
     let ns = 1 << n;
     let mut avg = vec![0.0; n];
     for i in 0..n { avg[i] = q[i].iter().sum::<f64>() / ns as f64; }
-    // caches : eff[M][i][état_M], cause[Z][i][état_Z]
+
+    // caches exacts : eff[M][i][s_M]   = E_{s̄ hors M}[p_i(1 | s_M, s̄)]
+    //                 cause[Z][i][s_Z] = E_{s̄ hors Z}[p_i(1 | s_Z, s̄)]
     let mut eff = vec![vec![vec![0.0; 4]; n]; ns];
     let mut cause = vec![vec![vec![0.0; 4]; n]; ns];
     for mask in 0..ns {
         if pc(mask) > 2 { continue; }
         let cnt = (1 << (n - pc(mask))) as f64;
         let mut acc = vec![vec![0.0; 1 << pc(mask)]; n];
-        for s in 0..ns { let st = compress(s, mask); for i in 0..n { acc[i][st] += q[i][s]; } }
-        for i in 0..n { for st in 0..(1 << pc(mask)) {
-            eff[mask][i][st] = acc[i][st] / cnt; cause[mask][i][st] = acc[i][st] / cnt;
-        }}
+        for s in 0..ns {
+            let st = compress(s, mask);
+            for i in 0..n { acc[i][st] += q[i][s]; }
+        }
+        for i in 0..n {
+            for st in 0..(1 << pc(mask)) {
+                eff[mask][i][st] = acc[i][st] / cnt;
+                cause[mask][i][st] = acc[i][st] / cnt;
+            }
+        }
     }
+
+    // répertoire d'effet du mécanisme m (état s*_m) sur purview z, indexé par rang dans z
     let rep_e = |m: usize, z: usize| -> Vec<f64> {
-        let zb = bits(z); let mz = compress(s_star, m); let mut pi = vec![1.0; 1 << zb.len()];
-        for zz in 0..(1 << zb.len()) { for (r, &i) in zb.iter().enumerate() {
-            pi[zz] *= sel(eff[m][i][mz], (zz >> r) & 1 == 1);
-        }}
+        let zb = bits(z);
+        let mz = compress(s_star, m);
+        let mut pi = vec![1.0; 1 << zb.len()];
+        for zz in 0..pi.len() {
+            for (r, &i) in zb.iter().enumerate() {
+                pi[zz] *= sel(eff[m][i][mz], (zz >> r) & 1 == 1);
+            }
+        }
         pi
     };
+    // répertoire de cause (Bayes, prior plat). Mécanisme vide → produit vide → uniforme.
     let rep_c = |m: usize, z: usize| -> Vec<f64> {
-        let zb = bits(z); let mb = bits(m); let mut raw = vec![1.0; 1 << zb.len()];
-        for zz in 0..(1 << zb.len()) { for &i in &mb {
-            raw[zz] *= sel(cause[z][i][zz], (s_star >> i) & 1 == 1);
-        }}
-        let s: f64 = raw.iter().sum(); if s > 0.0 { for v in &mut raw { *v /= s; } }
+        let zb = bits(z);
+        let mb = bits(m);
+        let mut raw = vec![1.0; 1 << zb.len()];
+        for zz in 0..raw.len() {
+            for &i in &mb {
+                raw[zz] *= sel(cause[z][i][zz], (s_star >> i) & 1 == 1);
+            }
+        }
+        let s: f64 = raw.iter().sum();
+        if s > 0.0 { for v in &mut raw { *v /= s; } }
         raw
     };
+
     let mechs: Vec<usize> = (1..ns).filter(|&m| pc(m) <= 2).collect();
     let purvs: Vec<usize> = (1..ns).filter(|&z| pc(z) <= 2).collect();
     let mut total = 0.0;
     for &m in &mechs {
         let (mut best_c, mut best_e) = (0.0f64, 0.0f64);
         for &z in &purvs {
-            let zb = bits(z); let nz = 1 << zb.len();
-            let pie = rep_e(m, z); let pic = rep_c(m, z);
+            let zb = bits(z);
+            let nz = 1 << zb.len();
+            let pie = rep_e(m, z);
+            let pic = rep_c(m, z);
             let pie_u: Vec<f64> = (0..nz).map(|zz| {
-                let mut p = 1.0; for (r, &i) in zb.iter().enumerate() { p *= sel(avg[i], (zz >> r) & 1 == 1); } p
+                let mut p = 1.0;
+                for (r, &i) in zb.iter().enumerate() { p *= sel(avg[i], (zz >> r) & 1 == 1); }
+                p
             }).collect();
             let mut se = 0; let mut be = f64::NEG_INFINITY;
             for zz in 0..nz { let v = pie[zz] * (pie[zz] / pie_u[zz]).log2(); if v > be { be = v; se = zz; } }
@@ -378,47 +408,26 @@ fn phi_2_2(q: &[Vec<f64>], s_star: usize, n: usize) -> f64 {
             let (mut phi_e, mut phi_c) = (f64::INFINITY, f64::INFINITY);
             for (m1, z1, m2, z2) in partitions(m, z) {
                 let norm = if pc(z1) > 0 && pc(z2) > 0 { pc(z1).min(pc(z2)) as f64 } else { 1.0 };
-                // effet partitionné
-                let pe1 = if pc(z1) == 0 { vec![1.0] } else { rep_e(m1, z1) };
-                let pe2 = if pc(z2) == 0 { vec![1.0] } else { rep_e(m2, z2) };
+                // effet partitionné : produit des parties ; mécanisme vide → eff[0] = non contraint
                 let mut pth_e = 1.0;
-                if pc(z1) > 0 { pth_e *= pe1[compress(se, z1)]; } // se indexé sur z ; compress vers z1
-                if pc(z2) > 0 { pth_e *= pe2[compress(se, z2)]; }
-                // NB : se est compressé sur z ; on re-compresse depuis les bits de z
-                let mut pth_e2 = 1.0;
-                { let zbits = bits(z);
-                  let expand = |zz: usize, sub: usize| -> usize {
-                      let sb = bits(sub); let mut r = 0;
-                      for (r2, &i) in sb.iter().enumerate() { if (zz >> r2) & 1 == 1 { r |= 1 << zbits.iter().position(|&x| x == i).unwrap(); } }
-                      r };
-                  if pc(z1) > 0 { pth_e2 *= pe1[expand(compress(se, z1), z1) & ((1 << pc(z1)) - 1)]; }
-                  if pc(z2) > 0 { pth_e2 *= pe2[expand(compress(se, z2), z2) & ((1 << pc(z2)) - 1)]; }
-                }
-                let _ = pth_e; // version correcte = pth_e2
-                let id_e = pie[se] * ((pie[se] / pth_e2).log2()).max(0.0);
+                if pc(z1) > 0 { pth_e *= rep_e(m1, z1)[restrict(se, z, z1)]; }
+                if pc(z2) > 0 { pth_e *= rep_e(m2, z2)[restrict(se, z, z2)]; }
+                let id_e = pie[se] * ((pie[se] / pth_e).log2()).max(0.0);
                 phi_e = phi_e.min(id_e / norm);
-                // cause partitionnée
-                let pc1 = if pc(z1) == 0 { vec![1.0] } else if m1 == 0 { vec![1.0 / (1 << pc(z1)) as f64; 1 << pc(z1)] } else { rep_c(m1, z1) };
-                let pc2 = if pc(z2) == 0 { vec![1.0] } else if m2 == 0 { vec![1.0 / (1 << pc(z2)) as f64; 1 << pc(z2)] } else { rep_c(m2, z2) };
+                // cause partitionnée : mécanisme vide → rep_c(0, zk) = uniforme sur zk
                 let mut pth_c = 1.0;
-                { let zbits = bits(z);
-                  let expand = |zz: usize, sub: usize| -> usize {
-                      let sb = bits(sub); let mut r = 0;
-                      for (r2, &i) in sb.iter().enumerate() { if (zz >> r2) & 1 == 1 { r |= 1 << zbits.iter().position(|&x| x == i).unwrap(); } }
-                      r };
-                  if pc(z1) > 0 { pth_c *= pc1[expand(compress(sc, z1), z1) & ((1 << pc(z1)) - 1)]; }
-                  if pc(z2) > 0 { pth_c *= pc2[expand(compress(sc, z2), z2) & ((1 << pc(z2)) - 1)]; }
-                }
+                if pc(z1) > 0 { pth_c *= rep_c(m1, z1)[restrict(sc, z, z1)]; }
+                if pc(z2) > 0 { pth_c *= rep_c(m2, z2)[restrict(sc, z, z2)]; }
                 let id_c = pic[sc] * ((pic[sc] / pth_c).log2()).max(0.0);
                 phi_c = phi_c.min(id_c / norm);
             }
-            best_e = best_e.max(phi_e); best_c = best_c.max(phi_c);
+            best_e = best_e.max(phi_e);
+            best_c = best_c.max(phi_c);
         }
         total += best_c.min(best_e);
     }
     total
 }
-
 // ---------- Score de fenêtre sous une transformation ----------
 
 #[derive(Clone, Copy)]
