@@ -1735,10 +1735,10 @@ impl SeekerTheta {
         Self {
             p: [
                 0.85, // 0: eta_kyh
-                0.90, // 1: eta_khy
+                0.95, // 1: eta_khy
                 1.20, // 2: eta_g
-                0.95, // 3: eta_r_hold
-                0.95, // 4: eta_r_phase
+                1.15, // 3: eta_r_hold
+                1.05, // 4: eta_r_phase
                 0.08, // 5: decay_w
                 0.35, // 6: beta_u
                 0.35, // 7: gamma_u
@@ -1766,7 +1766,7 @@ impl SeekerTheta {
 
 struct RecurrentTraces {
     zeta: Vec<Vec<Vec<f64>>>,         // [3][n_trans][c]
-    pres_tr: Vec<Vec<f64>>,           // [n_trans][c] (presence non ponderee dans le bloc courant)
+    pres_tr: Vec<Vec<f64>>,           // [n_trans][c]
     order_tr: Vec<Vec<Vec<Vec<f64>>>>, // [2][n_trans][c][c]
     phase_tr: Vec<Vec<f64>>,          // [n_trans][c]
     max_phase_flips: Vec<usize>,      // [c]
@@ -1790,7 +1790,6 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         }
     }
 
-    // 1. Traces lineaires multi-echelles + trace de presence par bloc
     let alphas = [0.0f64, 0.55, 0.85];
     let mut zeta = vec![vec![vec![0.0f64; c]; n_trans]; 3];
     for d in 0..3 {
@@ -1827,7 +1826,6 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         }
     }
 
-    // 2. Traces bilineaires antisymetriques d'ordre
     let order_alphas = [0.55f64, 0.85];
     let mut order_tr = vec![vec![vec![vec![0.0f64; c]; c]; n_trans]; 2];
     for d in 0..2 {
@@ -1860,7 +1858,6 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         }
     }
 
-    // 3. Trace de phase par symbole (reset apres resolution d'une fourche)
     let mut phase_tr = vec![vec![1.0f64; c]; n_trans];
     let mut max_phase_flips = vec![0usize; c];
     {
@@ -1892,6 +1889,79 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         max_phase_flips,
         is_fork_src,
     }
+}
+
+fn fork_explainability(
+    seq: &SeqData,
+    traces: &RecurrentTraces,
+    yf: usize,
+    min_br_cnt: usize,
+    w_m: &[f64; 3],
+    w_order: f64,
+    w_phase: f64,
+) -> f64 {
+    let c = seq.c;
+    let n_trans = seq.y.len().saturating_sub(1);
+    let mut br: Vec<(usize, usize)> = (0..c)
+        .filter(|&ct| seq.p_bi[yf][ct] > 0.05 && seq.bi_cnt[yf][ct] >= min_br_cnt)
+        .map(|ct| (seq.bi_cnt[yf][ct], ct))
+        .collect();
+    br.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    if br.len() < 2 {
+        return 0.0;
+    }
+    let cp_pos = br[0].1;
+    let neg_branches: Vec<usize> = br[1..].iter().map(|&(_, ct)| ct).collect();
+    let neg_share = 1.0 / neg_branches.len() as f64;
+
+    let mut corr_lag = vec![0.0f64; c];
+    let mut corr_ord = vec![vec![0.0f64; c]; c];
+    let mut corr_phs = vec![0.0f64; c];
+    let mut cnt_f = 0.0;
+    for t in 0..n_trans {
+        if seq.y[t] != yf {
+            continue;
+        }
+        let yn = seq.y[t + 1];
+        let sgn_t = if yn == cp_pos {
+            1.0
+        } else if neg_branches.contains(&yn) {
+            -neg_share
+        } else {
+            continue;
+        };
+        cnt_f += 1.0;
+        for cp in 0..c {
+            let tr_val = w_m[0] * traces.zeta[0][t][cp]
+                + w_m[1] * traces.zeta[1][t][cp]
+                + w_m[2] * traces.zeta[2][t][cp];
+            corr_lag[cp] += sgn_t * tr_val;
+            corr_phs[cp] += sgn_t * traces.phase_tr[t][cp];
+            for cq in 0..c {
+                let o_val =
+                    0.5 * (traces.order_tr[0][t][cp][cq] + traces.order_tr[1][t][cp][cq]);
+                corr_ord[cp][cq] += sgn_t * o_val;
+            }
+        }
+    }
+    if cnt_f < 1.0 {
+        return 0.0;
+    }
+    let max_lag = corr_lag.iter().map(|x| (x / cnt_f).abs()).fold(0.0f64, f64::max);
+    let max_phs = (0..c)
+        .filter(|&cp| traces.max_phase_flips[cp] >= 2)
+        .map(|cp| (corr_phs[cp] / cnt_f).abs() * w_phase)
+        .fold(0.0f64, f64::max);
+    let mut max_ord = 0.0f64;
+    for u in 0..c {
+        for v in 0..c {
+            let val = (corr_ord[u][v] / cnt_f) * w_order;
+            if val > max_ord {
+                max_ord = val;
+            }
+        }
+    }
+    max_lag.max(max_phs).max(max_ord)
 }
 
 fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) -> CondModel {
@@ -1930,6 +2000,13 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
 
     let traces = compute_recurrent_traces(seq, lambda_span);
     let min_br_cnt = if n_trans >= 10 { 2 } else { 1 };
+    let mut fork_exp = vec![0.0f64; c];
+    for yf in 0..c {
+        if traces.is_fork_src[yf] {
+            fork_exp[yf] =
+                fork_explainability(seq, &traces, yf, min_br_cnt, &w_m, w_order, w_phase);
+        }
+    }
 
     for _tau in 0..t_steps {
         let cache = FastModelCache::build(&m);
@@ -2022,13 +2099,13 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
 
         let mut open_forks: Vec<(f64, usize)> = (0..c)
             .filter(|&yf| traces.is_fork_src[yf] && fork_err[yf] > 2e-3)
-            .map(|yf| (fork_err[yf], yf))
+            .map(|yf| (fork_err[yf] * (0.05 + fork_exp[yf]), yf))
             .collect();
         open_forks.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
 
         let mut free_slot: Option<usize> = None;
         for j in 0..m_h {
-            if slot_cr_sum[j] < 0.01 {
+            if slot_cr_sum[j] < 0.03 {
                 free_slot = Some(j);
                 break;
             }
@@ -2046,7 +2123,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             }
             m.b_h[j] *= erod;
 
-            let target_yf = if slot_cr_sum[j] >= 0.01 {
+            let target_yf = if slot_cr_sum[j] >= 0.03 {
                 let mut best_y = None;
                 let mut best_g = 0.1f64;
                 for y in 0..c {
@@ -2069,7 +2146,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             let mut active_br: Vec<(f64, usize)> = (0..c)
                 .filter(|&ct| seq.p_bi[yf][ct] > 0.05 && seq.bi_cnt[yf][ct] >= min_br_cnt)
                 .map(|ct| {
-                    let score_br = if slot_cr_sum[j] >= 0.01 {
+                    let score_br = if slot_cr_sum[j] >= 0.03 {
                         m.k_yh[ct][j].abs() + branch_unexpl[yf][ct]
                     } else {
                         branch_unexpl[yf][ct]
