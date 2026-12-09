@@ -2099,13 +2099,13 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
 
         let mut open_forks: Vec<(f64, usize)> = (0..c)
             .filter(|&yf| traces.is_fork_src[yf] && fork_err[yf] > 2e-3)
-            .map(|yf| (fork_err[yf] * (0.05 + fork_exp[yf]), yf))
+            .map(|yf| (fork_err[yf] * (0.10 + fork_exp[yf]), yf))
             .collect();
         open_forks.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.1.cmp(&b.1)));
 
         let mut free_slot: Option<usize> = None;
         for j in 0..m_h {
-            if slot_cr_sum[j] < 0.03 {
+            if slot_cr_sum[j] < 0.008 {
                 free_slot = Some(j);
                 break;
             }
@@ -2123,7 +2123,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             }
             m.b_h[j] *= erod;
 
-            let target_yf = if slot_cr_sum[j] >= 0.03 {
+            let target_yf = if slot_cr_sum[j] >= 0.008 {
                 let mut best_y = None;
                 let mut best_g = 0.1f64;
                 for y in 0..c {
@@ -2146,7 +2146,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             let mut active_br: Vec<(f64, usize)> = (0..c)
                 .filter(|&ct| seq.p_bi[yf][ct] > 0.05 && seq.bi_cnt[yf][ct] >= min_br_cnt)
                 .map(|ct| {
-                    let score_br = if slot_cr_sum[j] >= 0.03 {
+                    let score_br = if slot_cr_sum[j] >= 0.008 {
                         m.k_yh[ct][j].abs() + branch_unexpl[yf][ct]
                     } else {
                         branch_unexpl[yf][ct]
@@ -2262,7 +2262,8 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                         best_phs_c = cp;
                     }
                 }
-                if corr_phs[best_phs_c] < 0.0 {
+                // k_hy < 0 reinitialise h_j -> 0 (sgn = -1), correspondant a cur_phase = +1.0
+                if corr_phs[best_phs_c] > 0.0 {
                     m.k_yh[cp_pos][j] -= eta_kyh * 5.0;
                     for &cn in &neg_branches {
                         m.k_yh[cn][j] += eta_kyh * 5.0 * neg_share;
@@ -2297,14 +2298,6 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                     let v = corr_lag[cp];
                     if v.abs() > 0.15 * max_lag {
                         m.k_hy[j][cp] += eta_khy * 3.5 * (v / max_lag);
-                    }
-                }
-                if traces.is_fork_src[cp_pos] && seq.p_bi[cp_pos][yf] > 0.05 {
-                    m.g_src[j][cp_pos] += eta_g * (1.0 + fork_err[cp_pos]);
-                }
-                for &cn in &neg_branches {
-                    if traces.is_fork_src[cn] && seq.p_bi[cn][yf] > 0.05 {
-                        m.g_src[j][cn] += eta_g * (1.0 + fork_err[cn]);
                     }
                 }
                 let mut bridge_freq = vec![0.0f64; c];
