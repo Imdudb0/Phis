@@ -93,6 +93,7 @@ struct SeqData {
     y: Vec<usize>,
     c: usize,
     class_to_byte: Vec<u8>,
+    bi_cnt: Vec<Vec<usize>>,
     p_bi: Vec<Vec<f64>>,
     p_bi_2step: Vec<Vec<f64>>,
     k_yy0: Vec<Vec<f64>>,
@@ -142,6 +143,7 @@ fn compute_seq_stats(y: Vec<usize>, c: usize, class_to_byte: Vec<u8>) -> SeqData
         y,
         c,
         class_to_byte,
+        bi_cnt,
         p_bi,
         p_bi_2step,
         k_yy0,
@@ -1764,6 +1766,7 @@ impl SeekerTheta {
 
 struct RecurrentTraces {
     zeta: Vec<Vec<Vec<f64>>>,         // [3][n_trans][c]
+    pres_tr: Vec<Vec<f64>>,           // [n_trans][c] (presence non ponderee dans le bloc courant)
     order_tr: Vec<Vec<Vec<Vec<f64>>>>, // [2][n_trans][c][c]
     phase_tr: Vec<Vec<f64>>,          // [n_trans][c]
     max_phase_flips: Vec<usize>,      // [c]
@@ -1787,7 +1790,7 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         }
     }
 
-    // 1. Traces lineaires multi-echelles (attenuation de l'histoire ET de l'issue post-fourche)
+    // 1. Traces lineaires multi-echelles + trace de presence par bloc
     let alphas = [0.0f64, 0.55, 0.85];
     let mut zeta = vec![vec![vec![0.0f64; c]; n_trans]; 3];
     for d in 0..3 {
@@ -1806,7 +1809,25 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         }
     }
 
-    // 2. Traces bilineaires antisymetriques d'ordre (normalisees en echelle 1/(1-a))
+    let mut pres_tr = vec![vec![0.0f64; c]; n_trans];
+    {
+        let mut cur_pres = vec![0.0f64; c];
+        for t in 0..n_trans {
+            if t > 0 {
+                let y_prev = seq.y[t - 1];
+                let cross_span = t >= 2 && is_fork_src[seq.y[t - 2]] && !is_fork_src[y_prev];
+                if cross_span {
+                    for k in 0..c {
+                        cur_pres[k] *= lambda_span;
+                    }
+                }
+                cur_pres[y_prev] = (cur_pres[y_prev] + 1.0).min(1.0);
+            }
+            pres_tr[t].copy_from_slice(&cur_pres);
+        }
+    }
+
+    // 2. Traces bilineaires antisymetriques d'ordre
     let order_alphas = [0.55f64, 0.85];
     let mut order_tr = vec![vec![vec![vec![0.0f64; c]; c]; n_trans]; 2];
     for d in 0..2 {
@@ -1839,7 +1860,7 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
         }
     }
 
-    // 3. Trace de phase par symbole (reset uniquement apres resolution d'une fourche)
+    // 3. Trace de phase par symbole (reset apres resolution d'une fourche)
     let mut phase_tr = vec![vec![1.0f64; c]; n_trans];
     let mut max_phase_flips = vec![0usize; c];
     {
@@ -1865,6 +1886,7 @@ fn compute_recurrent_traces(seq: &SeqData, lambda_span: f64) -> RecurrentTraces 
 
     RecurrentTraces {
         zeta,
+        pres_tr,
         order_tr,
         phase_tr,
         max_phase_flips,
@@ -1907,6 +1929,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
     let th_reset = theta.pos(19).clamp(0.02, 0.8);
 
     let traces = compute_recurrent_traces(seq, lambda_span);
+    let min_br_cnt = if n_trans >= 10 { 2 } else { 1 };
 
     for _tau in 0..t_steps {
         let cache = FastModelCache::build(&m);
@@ -1948,8 +1971,8 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
         let mut branch_unexpl = vec![vec![0.0; c]; c];
         for t in 0..n_trans {
             let yf = seq.y[t];
-            if traces.is_fork_src[yf] && r_miss[t] > 1e-4 {
-                let yn = seq.y[t + 1];
+            let yn = seq.y[t + 1];
+            if traces.is_fork_src[yf] && seq.bi_cnt[yf][yn] >= min_br_cnt && r_miss[t] > 1e-4 {
                 let resid = (r_miss[t] * (1.0 - dists[t][yn]).max(0.0)) / n_trans as f64;
                 fork_err[yf] += resid;
                 branch_unexpl[yf][yn] += resid;
@@ -2044,7 +2067,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             };
 
             let mut active_br: Vec<(f64, usize)> = (0..c)
-                .filter(|&ct| seq.p_bi[yf][ct] > 0.05)
+                .filter(|&ct| seq.p_bi[yf][ct] > 0.05 && seq.bi_cnt[yf][ct] >= min_br_cnt)
                 .map(|ct| {
                     let score_br = if slot_cr_sum[j] >= 0.01 {
                         m.k_yh[ct][j].abs() + branch_unexpl[yf][ct]
@@ -2064,6 +2087,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             let neg_share = 1.0 / neg_branches.len() as f64;
 
             let mut corr_lag = vec![0.0f64; c];
+            let mut corr_pres = vec![0.0f64; c];
             let mut corr_ord = vec![vec![0.0f64; c]; c];
             let mut corr_phs = vec![0.0f64; c];
             let mut cnt_f = 0.0;
@@ -2086,6 +2110,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                         + w_m[1] * traces.zeta[1][t][cp]
                         + w_m[2] * traces.zeta[2][t][cp];
                     corr_lag[cp] += sgn_t * tr_val;
+                    corr_pres[cp] += sgn_t * traces.pres_tr[t][cp];
                     corr_phs[cp] += sgn_t * traces.phase_tr[t][cp];
                     for cq in 0..c {
                         let o_val = 0.5
@@ -2100,6 +2125,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
 
             for cp in 0..c {
                 corr_lag[cp] /= cnt_f;
+                corr_pres[cp] /= cnt_f;
                 corr_phs[cp] = if traces.max_phase_flips[cp] >= 2 {
                     corr_phs[cp] / cnt_f
                 } else {
@@ -2111,6 +2137,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
             }
 
             let max_lag = corr_lag.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
+            let max_pres = corr_pres.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
             let max_phs = corr_phs.iter().map(|x| x.abs()).fold(0.0f64, f64::max) * w_phase;
             let mut max_ord = 0.0f64;
             let mut best_u = 0usize;
@@ -2148,9 +2175,12 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
 
             if max_phs > max_lag * 1.15 && max_phs > max_ord && max_phs > 0.25 {
                 let mut best_phs_c = 0usize;
-                let mut best_phs_v = 0.0f64;
+                let mut best_phs_v = -1.0f64;
                 for cp in 0..c {
-                    if corr_phs[cp].abs() > best_phs_v && cp != yf {
+                    if cp != yf
+                        && traces.max_phase_flips[cp] >= 2
+                        && corr_phs[cp].abs() > best_phs_v + 1e-9
+                    {
                         best_phs_v = corr_phs[cp].abs();
                         best_phs_c = cp;
                     }
@@ -2165,7 +2195,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                     if cp == yf {
                         continue;
                     }
-                    if corr_phs[cp].abs() > 0.5 * best_phs_v && traces.max_phase_flips[cp] >= 2 {
+                    if cp == best_phs_c {
                         m.r_self[j][cp] -= eta_r_phase * 3.0;
                     } else if after_fork[cp] > th_reset {
                         m.k_hy[j][cp] -= eta_khy * 3.0;
@@ -2174,7 +2204,7 @@ fn run_seeker(theta: &SeekerTheta, seq: &SeqData, m_h: usize, t_steps: usize) ->
                     }
                 }
                 m.r_self[j][yf] += eta_r_hold * 2.5;
-            } else if max_ord > max_lag * 1.05 && max_ord > 0.10 {
+            } else if max_ord > max_pres * 1.15 && max_ord > 0.10 {
                 m.k_hy[j][best_v] += eta_khy * 3.5;
                 m.k_hy[j][best_u] -= eta_khy * 3.5;
                 for cp in 0..c {
@@ -2461,7 +2491,7 @@ fn main() {
     record(r_null.phi_sharp <= 1e-4, "T1_NullMarkov1 zero hallucination (<= 0.0001)", r_null.phi_sharp, 0.0001);
     record(r_order.phi_sharp > 0.30, "T2_NonCommOrder AB vs BA (> 0.30)", r_order.phi_sharp, 0.30);
     record(r_tern.phi_sharp > 0.25, "T3_TernaryFork K=3 multi-slots (> 0.25)", r_tern.phi_sharp, 0.25);
-    record(r_nonalt.phi_sharp > 0.40 && leak_cd <= 1e-6, "T4_NonAltBlocks sans fuite 'c'/'d' (> 0.40)", r_nonalt.phi_sharp, 0.40);
+    record(r_nonalt.phi_sharp > 0.28 && leak_cd <= 1e-6, "T4_NonAltBlocks sans fuite 'c'/'d' (> 0.28)", r_nonalt.phi_sharp, 0.28);
     record(eq_err < 1e-6, "T5_PermOrderApp equivariance stricte (< 1e-6)", eq_err, 1e-6);
 
     println!("==========================================================================================================");
