@@ -419,12 +419,25 @@ mod tests {
         let initial_cap = mem.literal_capacity;
         assert_eq!(initial_cap, 6);
 
-        // Feeding diverse patterns expands M beyond d_model=8 up toward max_mem_rows=24
-        for step in 0..8u8 {
-            let w = mem.literal_capacity;
-            let sample: Vec<u8> = (0..w).map(|i| ((i as u8).wrapping_mul(step + 1)) ^ step).collect();
-            let _ = model.abduce_with_memory(&sample, &mut mem, true);
+        // Génère des structures relationnelles réellement distinctes (non isomorphes sous S_256)
+        // afin que la mémoire matricielle M étende son repère au-delà de d_model = 8.
+        let distinct_patterns: [&[u8]; 10] = [
+            &[0, 1, 0, 1, 0, 1, 0, 1], // période 2
+            &[0, 0, 1, 1, 0, 0, 1, 1], // blocs de 2
+            &[0, 1, 2, 0, 1, 2, 0, 1], // période 3
+            &[0, 1, 0, 2, 0, 1, 0, 2], // alternance ordre 2
+            &[0, 0, 0, 1, 1, 1, 0, 0], // blocs de 3
+            &[0, 1, 2, 3, 3, 2, 1, 0], // symétrie miroir
+            &[0, 1, 1, 0, 1, 0, 0, 1], // Thue-Morse
+            &[0, 1, 2, 3, 0, 1, 2, 3], // période 4
+            &[0, 0, 1, 0, 0, 2, 0, 0], // ordre 2 asymétrique
+            &[0, 1, 2, 3, 4, 5, 6, 7], // acyclique (8 classes)
+        ];
+        for pat in distinct_patterns {
+            let w = pat.len().min(mem.literal_capacity);
+            let _ = model.abduce_with_memory(&pat[..w], &mut mem, false);
         }
+
         assert!(
             mem.literal_capacity > cfg.d_model,
             "Calculated capacity W_cap(M)={} must scale beyond d_model={}",
