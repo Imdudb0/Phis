@@ -1,17 +1,9 @@
-//! L'apprentissage : la procédure d'abduire, rien d'autre.
-//!
-//! Les deux réseaux ne voient jamais un octet, seulement des égalités et des positions. Ils
-//! s'entraînent donc sur des effets synthétiques dont on connaît la genèse : des hypothèses
-//! (isométries du treillis), une carte des causes, des graines dans un alphabet quelconque.
-//! L'observateur apprend à retenir les hypothèses génératrices puis à s'arrêter ; le
-//! concluant apprend à attribuer à chaque cellule sa cause, ou aucune.
-
 use std::cmp::Reverse;
 use std::fmt;
 
 use crate::Model;
 use crate::conclude::{self, CON_IN, Field, SEED, UNKNOWN};
-use crate::explain::explain;
++use crate::explain::{Mold, explain, explain_under};
 use crate::memory::{ABSENT, Grid};
 use crate::net::{Mlp, Rng, Trace, softmax};
 use crate::observe::{self, Cand, MAX_HYP, OBS_IN, Scan, State, tally};
@@ -35,11 +27,13 @@ pub struct Config {
     pub seed: u64,
     pub max_h: usize,
     pub max_w: usize,
+    pub min_h: usize,
+    pub min_w: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { rounds: 1500, batch: 8, lr: 2e-3, seed: 1, max_h: 14, max_w: 20 }
+        Self { rounds: 1500, batch: 8, lr: 2e-3, seed: 1, max_h: 14, max_w: 20, min_h: 4, min_w: 6 }
     }
 }
 
@@ -159,8 +153,8 @@ fn regions(rng: &mut Rng, h: usize, w: usize, k: usize) -> Vec<u8> {
 
 impl Sample {
     pub fn draw(rng: &mut Rng, cfg: &Config) -> Sample {
-        let h = rng.range(4, cfg.max_h as i32) as usize;
-        let w = rng.range(6, cfg.max_w as i32) as usize;
+        let h = rng.range(cfg.min_h as i32, cfg.max_h as i32) as usize;
+        let w = rng.range(cfg.min_w as i32, cfg.max_w as i32) as usize;
         let ragged = rng.chance(0.25);
         let lens: Vec<usize> =
             (0..h).map(|_| if ragged { w - rng.below(w / 3 + 1) } else { w }).collect();
@@ -532,8 +526,11 @@ pub struct Score {
     pub spurious: usize,
     pub cells: usize,
     pub right: usize,
+    pub seeds: usize,
+    pub repaired: usize,
     pub holds: usize,
     pub saved: f64,
+    pub oracle: f64,
 }
 
 /// Éprouve le modèle : l'observateur retrouve-t-il les hypothèses génératrices, le concluant
@@ -556,12 +553,17 @@ pub fn evaluate(model: &Model, samples: usize, cfg: &Config, seed: u64) -> Score
             let i = s.grid.index(r, c);
             sc.cells += 1;
             sc.right += usize::from(guess[i] == s.cause[i]);
+            sc.seeds += usize::from(s.cause[i] == SEED);
         }
-
+        sc.repaired += Mold::project(&s.grid, &s.rels, &guess, s.reach).refuted.len();
         let e = explain(model, &s.grid, s.reach);
         sc.holds += usize::from(e.holds(&s.grid));
         if e.raw > 0.0 {
             sc.saved += (e.raw - e.bits) / e.raw;
+        }
+        let o = explain_under(model, &s.grid, s.reach, &s.rels);
+        if o.raw > 0.0 {
+            sc.oracle += (o.raw - o.bits) / o.raw;
         }
     }
     sc
@@ -581,16 +583,19 @@ impl fmt::Display for Score {
         )?;
         writeln!(
             f,
-            "  causes justes sous les vraies hypothèses : {}/{} ({:.1} %)",
+            "  causes justes sous les vraies hypothèses : {}/{} ({:.1} %) · « toujours graine » : {:.1} % · réparées par le Moule : {}",
             self.right,
             self.cells,
-            pct(self.right, self.cells)
+            pct(self.right, self.cells),
+            pct(self.seeds, self.cells),
+            self.repaired
         )?;
         writeln!(f, "  Moules qui régénèrent l'effet : {}/{}", self.holds, self.samples)?;
         write!(
             f,
-            "  économie moyenne de description : {:.1} %",
-            100.0 * self.saved / self.samples.max(1) as f64
+            "  économie moyenne de description : {:.1} % (sous les vraies hypothèses : {:.1} %)",
+            100.0 * self.saved / self.samples.max(1) as f64,
+            100.0 * self.oracle / self.samples.max(1) as f64
         )
     }
 }
