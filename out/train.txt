@@ -1,56 +1,57 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.06s
-[1m[92m     Running[0m `target/release/train --rounds 10000 --eval 5000`
-mémoire 16 × 24 · 10000 tours de 8 effets d'au plus 14 × 20 · pas 0.002 · graine 1
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.08s
+[1m[92m     Running[0m `target/release/train --rounds 1500 --eval 50`
+mémoire 16 × 24 · 1500 tours de 8 effets d'au plus 14 × 20 · pas 0.002 · graine 1
 avant l'apprentissage
-épreuve sur 5000 effets inédits
-  hypothèses génératrices retrouvées : 0/8092 (0.0 %), retenues à tort : 59686
-  causes justes sous les vraies hypothèses : 490711/566440 (86.6 %)
-  Moules qui régénèrent l'effet : 5000/5000
+épreuve sur 50 effets inédits
+  hypothèses génératrices retrouvées : 0/72 (0.0 %), retenues à tort : 597
+  causes justes sous les vraies hypothèses : 4531/5172 (87.6 %)
+  Moules qui régénèrent l'effet : 50/50
   économie moyenne de description : 0.0 %
-tour 250/10000 · observateur 0.2171 · concluant 0.2991 · 5 s
-tour 500/10000 · observateur 0.3182 · concluant 0.2413 · 10 s
-tour 750/10000 · observateur 0.2578 · concluant 0.1865 · 15 s
-tour 1000/10000 · observateur 0.2129 · concluant 0.1536 · 20 s
-tour 1250/10000 · observateur 0.2973 · concluant 0.2462 · 26 s
-tour 1500/10000 · observateur 0.2783 · concluant 0.2611 · 31 s
-tour 1750/10000 · observateur 0.1021 · concluant 0.1701 · 36 s
-tour 2000/10000 · observateur 0.2583 · concluant 0.1476 · 41 s
-tour 2250/10000 · observateur 0.2783 · concluant 0.2396 · 46 s
-tour 2500/10000 · observateur 0.1617 · concluant 0.2225 · 51 s
-tour 2750/10000 · observateur 0.2047 · concluant 0.2449 · 56 s
-tour 3000/10000 · observateur 0.1204 · concluant 0.1665 · 62 s
-tour 3250/10000 · observateur 0.1493 · concluant 0.2427 · 67 s
-tour 3500/10000 · observateur 0.2743 · concluant 0.3653 · 72 s
-tour 3750/10000 · observateur 0.2241 · concluant 0.2742 · 77 s
-tour 4000/10000 · observateur 0.1521 · concluant 0.1546 · 82 s
-tour 4250/10000 · observateur 0.1191 · concluant 0.2790 · 87 s
-tour 4500/10000 · observateur 0.0830 · concluant 0.0720 · 93 s
-tour 4750/10000 · observateur 0.2335 · concluant 0.4559 · 98 s
-tour 5000/10000 · observateur 0.3490 · concluant 0.2887 · 103 s
-tour 5250/10000 · observateur 0.2219 · concluant 0.4926 · 109 s
-tour 5500/10000 · observateur 0.2063 · concluant 0.3429 · 115 s
-tour 5750/10000 · observateur 0.0685 · concluant 0.1498 · 122 s
-tour 6000/10000 · observateur 0.2460 · concluant 0.2218 · 128 s
-tour 6250/10000 · observateur 0.2448 · concluant 0.1803 · 135 s
-tour 6500/10000 · observateur 0.1469 · concluant 0.1263 · 141 s
-tour 6750/10000 · observateur 0.1951 · concluant 0.3591 · 148 s
-tour 7000/10000 · observateur 0.2682 · concluant 0.1957 · 154 s
-tour 7250/10000 · observateur 0.2269 · concluant 0.4144 · 161 s
-tour 7500/10000 · observateur 0.1511 · concluant 0.1935 · 167 s
-tour 7750/10000 · observateur 0.1103 · concluant 0.1895 · 174 s
-tour 8000/10000 · observateur 0.1569 · concluant 0.2312 · 180 s
-tour 8250/10000 · observateur 0.2842 · concluant 0.2397 · 187 s
-tour 8500/10000 · observateur 0.1333 · concluant 0.1240 · 193 s
-tour 8750/10000 · observateur 0.2122 · concluant 0.1140 · 199 s
-tour 9000/10000 · observateur 0.1733 · concluant 0.1574 · 206 s
-tour 9250/10000 · observateur 0.1852 · concluant 0.1312 · 213 s
-tour 9500/10000 · observateur 0.1703 · concluant 0.1876 · 219 s
-tour 9750/10000 · observateur 0.3115 · concluant 0.3345 · 226 s
-tour 10000/10000 · observateur 0.1760 · concluant 0.1850 · 232 s
+tour 37/1500 · observateur 0.4663 · concluant 0.5018 · 1 s
+tour 74/1500 · observateur 0.2355 · concluant 0.1126 · 1 s
+tour 111/1500 · observateur 0.2766 · concluant 0.2938 · 2 s
+tour 148/1500 · observateur 0.2836 · concluant 0.2136 · 3 s
+tour 185/1500 · observateur 0.1456 · concluant 0.2912 · 4 s
+tour 222/1500 · observateur 0.1915 · concluant 0.1983 · 4 s
+tour 259/1500 · observateur 0.2347 · concluant 0.3994 · 5 s
+tour 296/1500 · observateur 0.1157 · concluant 0.1511 · 6 s
+tour 333/1500 · observateur 0.3609 · concluant 0.3911 · 7 s
+tour 370/1500 · observateur 0.2234 · concluant 0.3593 · 7 s
+tour 407/1500 · observateur 0.2539 · concluant 0.1843 · 8 s
+tour 444/1500 · observateur 0.2423 · concluant 0.3050 · 9 s
+tour 481/1500 · observateur 0.2502 · concluant 0.2689 · 10 s
+tour 518/1500 · observateur 0.3142 · concluant 0.5345 · 10 s
+tour 555/1500 · observateur 0.1403 · concluant 0.2250 · 11 s
+tour 592/1500 · observateur 0.1645 · concluant 0.2586 · 12 s
+tour 629/1500 · observateur 0.2336 · concluant 0.2924 · 12 s
+tour 666/1500 · observateur 0.3108 · concluant 0.1606 · 13 s
+tour 703/1500 · observateur 0.2857 · concluant 0.1624 · 14 s
+tour 740/1500 · observateur 0.2507 · concluant 0.2948 · 14 s
+tour 777/1500 · observateur 0.3685 · concluant 0.3517 · 15 s
+tour 814/1500 · observateur 0.1950 · concluant 0.3171 · 16 s
+tour 851/1500 · observateur 0.1657 · concluant 0.2339 · 17 s
+tour 888/1500 · observateur 0.1925 · concluant 0.1469 · 18 s
+tour 925/1500 · observateur 0.2595 · concluant 0.1165 · 19 s
+tour 962/1500 · observateur 0.2769 · concluant 0.1823 · 20 s
+tour 999/1500 · observateur 0.1215 · concluant 0.4026 · 21 s
+tour 1036/1500 · observateur 0.1155 · concluant 0.2268 · 22 s
+tour 1073/1500 · observateur 0.2093 · concluant 0.2760 · 23 s
+tour 1110/1500 · observateur 0.2510 · concluant 0.1754 · 24 s
+tour 1147/1500 · observateur 0.1654 · concluant 0.2798 · 25 s
+tour 1184/1500 · observateur 0.1947 · concluant 0.2775 · 26 s
+tour 1221/1500 · observateur 0.3113 · concluant 0.1427 · 27 s
+tour 1258/1500 · observateur 0.2405 · concluant 0.2069 · 28 s
+tour 1295/1500 · observateur 0.2022 · concluant 0.0915 · 29 s
+tour 1332/1500 · observateur 0.3251 · concluant 0.2996 · 30 s
+tour 1369/1500 · observateur 0.2111 · concluant 0.2809 · 31 s
+tour 1406/1500 · observateur 0.2616 · concluant 0.1942 · 31 s
+tour 1443/1500 · observateur 0.3762 · concluant 0.4076 · 32 s
+tour 1480/1500 · observateur 0.1409 · concluant 0.1334 · 33 s
+tour 1500/1500 · observateur 0.2993 · concluant 0.1838 · 34 s
 modèle écrit : out/sharp.phis
 après l'apprentissage
-épreuve sur 5000 effets inédits
-  hypothèses génératrices retrouvées : 5598/8092 (69.2 %), retenues à tort : 2153
-  causes justes sous les vraies hypothèses : 529965/566440 (93.6 %)
-  Moules qui régénèrent l'effet : 5000/5000
-  économie moyenne de description : 6.9 %
+épreuve sur 50 effets inédits
+  hypothèses génératrices retrouvées : 42/72 (58.3 %), retenues à tort : 10
+  causes justes sous les vraies hypothèses : 4777/5172 (92.4 %)
+  Moules qui régénèrent l'effet : 50/50
+  économie moyenne de description : 5.2 %
