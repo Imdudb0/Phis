@@ -30,11 +30,11 @@ pub struct ModelConfig {
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
-            initial_mem_rows: 6,
+            initial_mem_rows: 8,
             max_mem_rows: 128,
             d_model: 32,
             d_hidden: 64,
-            refl_steps: 4,
+            refl_steps: 3,
             conv_eps: 1e-3,
             mold_threshold: 0.90,
         }
@@ -144,13 +144,15 @@ pub struct PhisharpModel {
     pub b_seed_q: usize,
     pub gamma_seed: usize,
 
-    // Non-contracting Referential Mold Projector (unfolds C via M to regenerate R_hat)
+    // Non-contracting Referential Mold Projector with unit-RMS equivalence readout
     pub w_proj_b: usize,
     pub w_proj_q: usize,
     pub w_proj_k: usize,
     pub w_proj_v: usize,
     pub w_mold_q1: usize,
     pub w_mold_q2: usize,
+    pub gamma_mold1: usize,
+    pub gamma_mold2: usize,
     pub b_mold: usize,
 }
 
@@ -212,14 +214,17 @@ impl PhisharpModel {
         let b_seed_q = push_param(&mut params, Tensor::zeros(1, d));
         let gamma_seed = push_param(&mut params, Tensor::ones(1, d));
 
-        // Non-contracting Referential Mold Projector
+        // Non-contracting Referential Mold Projector with unit-RMS equivalence readout
         let w_proj_b = push_param(&mut params, Tensor::zeros(1, d));
         let w_proj_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, d, 1.0, &mut rng));
         let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, d, 1.0, &mut rng));
-        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![0.0]));
+        // Gamma initialized to sqrt(6.0) ~= 2.45 so unit-RMS cosine similarity spans [-6, +6] logits
+        let gamma_mold1 = push_param(&mut params, Tensor::from_vec(1, d, vec![2.45; d]));
+        let gamma_mold2 = push_param(&mut params, Tensor::from_vec(1, d, vec![2.45; d]));
+        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-3.0]));
 
         Self {
             config,
@@ -267,6 +272,8 @@ impl PhisharpModel {
             w_proj_v,
             w_mold_q1,
             w_mold_q2,
+            gamma_mold1,
+            gamma_mold2,
             b_mold,
         }
     }
@@ -424,7 +431,7 @@ impl PhisharpModel {
 
         let w_next = tape.add(w_mid, ff_out);
 
-        // 5. Online associative matrix memory update
+        // 5. Slot-addressed orthogonal online matrix memory update
         let m_next = self
             .mem
             .update_online(tape, &self.params, m_node, w_next, w, d);
@@ -453,7 +460,6 @@ impl PhisharpModel {
         let wcg = tape.push_param(self.w_cause_glob, &self.params[self.w_cause_glob]);
         let bc = tape.push_param(self.b_cause, &self.params[self.b_cause]);
 
-        // Bilinear causal law synthesis across the entire workspace
         let u = tape.matmul(w_norm, wcu);
         let v = tape.matmul(w_norm, wcv);
         let u_t = tape.transpose(u);
@@ -469,13 +475,12 @@ impl PhisharpModel {
         let c_raw = tape.add(c_raw, bc);
         let causal_op = tape.tanh(c_raw);
 
-        // Workspace-wide attention-pooled causal seed c_0 anchored on onset + global law + M
         let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
-        let pool_logits = tape.matmul(w_norm, wsp); // (w, 1)
-        let pool_logits_t = tape.transpose(pool_logits); // (1, w)
-        let pool_weights = tape.row_softmax(pool_logits_t); // (1, w)
-        let w_pooled = tape.matmul(pool_weights, w_norm); // (1, D)
-        let w_first = tape.slice_rows(w_norm, 0, 1); // (1, D)
+        let pool_logits = tape.matmul(w_norm, wsp);
+        let pool_logits_t = tape.transpose(pool_logits);
+        let pool_weights = tape.row_softmax(pool_logits_t);
+        let w_pooled = tape.matmul(pool_weights, w_norm);
+        let w_first = tape.slice_rows(w_norm, 0, 1);
         let seed_base = tape.add(w_first, w_pooled);
 
         let wsq = tape.push_param(self.w_seed_q, &self.params[self.w_seed_q]);
@@ -497,8 +502,9 @@ impl PhisharpModel {
     }
 
     /// Referentially projects a Conclusion (C, c_0) onto the online Matrix Memory M
-    /// using a **non-contracting residual dynamical law** so latent trajectories sustain
-    /// periodic orbits, mirror symmetries, and regime transitions without fixed-point collapse.
+    /// using a non-contracting residual dynamical law and unit-RMS equivalence readout:
+    /// normalizing each step readout y_t = RmsNorm(W_q z_t, gamma) prevents norm growth
+    /// over time from biasing the relational similarity kernel <y_i, y_j> / D.
     pub fn project_mold_on_tape(
         &self,
         tape: &mut Tape,
@@ -509,7 +515,8 @@ impl PhisharpModel {
         target_len: usize,
     ) -> (NodeId, NodeId) {
         let d = self.config.d_model;
-        let inv_sqrt_d = 1.0 / (d as f32).sqrt();
+        let inv_d = 1.0 / (d as f32);
+        let inv_sqrt_d = inv_d.sqrt();
 
         let m_active = self.mem.read_active(tape, m_node, active_w);
         let b_proj = tape.push_param(self.w_proj_b, &self.params[self.w_proj_b]);
@@ -525,7 +532,6 @@ impl PhisharpModel {
         states.push(z_t);
 
         for _step in 1..target_len {
-            // Bounded state readout before applying transition operator C
             let z_scaled = tape.scale(z_t, 0.5);
             let z_bounded = tape.tanh(z_scaled);
 
@@ -541,31 +547,33 @@ impl PhisharpModel {
             let mem_attn = tape.row_softmax(mem_scores);
             let dz_mem = tape.matmul(mem_attn, mem_vals);
 
-            // Non-contracting residual integration: z_t = z_{t-1} + 0.55 * (dz_cause + dz_mem)
+            // Non-contracting residual integration
             let dz_total = tape.add(dz_cause, dz_mem);
-            let dz_step = tape.scale(dz_total, 0.55);
+            let dz_step = tape.scale(dz_total, 0.50);
             z_t = tape.add(z_t, dz_step);
             states.push(z_t);
         }
 
-        let z_traj = stack_row_vectors(tape, &states);
-        let z_traj_scaled = tape.scale(z_traj, 0.5);
-        let z_traj_bounded = tape.tanh(z_traj_scaled);
+        let z_traj = stack_row_vectors(tape, &states); // (L, D)
 
-        // Guaranteed symmetric dual-head bilinear relational kernel:
-        // L_hat_ij = 0.5 * (<Q1 z_i, Q1 z_j> + <Q2 z_i, Q2 z_j>) / sqrt(D) + b_mold
+        // Unit-RMS normalized dual-head equivalence readout:
+        // eliminates temporal norm drift so <y_i, y_j> / D measures pure equivalence alignment.
         let w_mq1 = tape.push_param(self.w_mold_q1, &self.params[self.w_mold_q1]);
         let w_mq2 = tape.push_param(self.w_mold_q2, &self.params[self.w_mold_q2]);
+        let gm1 = tape.push_param(self.gamma_mold1, &self.params[self.gamma_mold1]);
+        let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
         let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
 
-        let z_p1 = tape.matmul(z_traj_bounded, w_mq1);
-        let sim1 = tape.matmul_t(z_p1, z_p1);
+        let raw_p1 = tape.matmul(z_traj, w_mq1);
+        let y1 = tape.rms_norm(raw_p1, gm1, 1e-5);
+        let sim1 = tape.matmul_t(y1, y1);
 
-        let z_p2 = tape.matmul(z_traj_bounded, w_mq2);
-        let sim2 = tape.matmul_t(z_p2, z_p2);
+        let raw_p2 = tape.matmul(z_traj, w_mq2);
+        let y2 = tape.rms_norm(raw_p2, gm2, 1e-5);
+        let sim2 = tape.matmul_t(y2, y2);
 
         let sim_sum = tape.add(sim1, sim2);
-        let scaled_sim = tape.scale(sim_sum, 0.5 * inv_sqrt_d);
+        let scaled_sim = tape.scale(sim_sum, 0.5 * inv_d);
         let mold_logits = tape.add_row_bias_2d(scaled_sim, b_m, target_len);
         let mold_probs = tape.sigmoid(mold_logits);
 
@@ -657,7 +665,6 @@ impl PhisharpModel {
 
         let (causal_op, causal_seed) = self.synthesize_conclusion(&mut tape, w_curr, m_curr, w);
 
-        // Update live matrix memory and dynamically grow orthogonal rows if novel structure appeared
         let updated_mem = self
             .mem
             .wrap_with_capacity(&self.params, tape.tensor(m_curr).clone());
