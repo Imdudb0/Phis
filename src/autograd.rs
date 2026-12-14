@@ -32,7 +32,7 @@ impl Param {
     }
 }
 
-/// AdamW optimizer operating directly over slice of mutable parameters.
+/// AdamW optimizer operating directly over a slice of mutable parameters.
 pub struct AdamW {
     pub lr: f32,
     pub beta1: f32,
@@ -104,7 +104,6 @@ enum Op {
         x: NodeId,
         gamma: NodeId,
         rms: Vec<f32>,
-        eps: f32,
     },
     ConcatCols(NodeId, NodeId),
     SliceCols {
@@ -125,6 +124,18 @@ enum Op {
     BceWithLogitsLoss {
         logits: NodeId,
         target: Tensor,
+    },
+    WeightedBceWithLogitsLoss {
+        logits: NodeId,
+        target: Tensor,
+        weights: Vec<f32>,
+        weight_sum: f32,
+    },
+    OffDiagDiceLoss {
+        logits: NodeId,
+        target: Tensor,
+        inter: f32,
+        union: f32,
     },
     L1Loss {
         pred: NodeId,
@@ -154,7 +165,7 @@ impl Default for Tape {
 impl Tape {
     pub fn new() -> Self {
         Self {
-            nodes: Vec::with_capacity(256),
+            nodes: Vec::with_capacity(512),
         }
     }
 
@@ -367,7 +378,6 @@ impl Tape {
                 x,
                 gamma,
                 rms: rms_vec,
-                eps,
             },
             req,
         )
@@ -458,6 +468,97 @@ impl Tape {
         self.push_op(
             Tensor::from_vec(1, 1, vec![loss]),
             Op::BceWithLogitsLoss { logits, target },
+            req,
+        )
+    }
+
+    /// Class-balanced Binary Cross-Entropy with logits over square relational matrices (L x L).
+    /// Upweights positive off-diagonal equivalence links and downweights trivial diagonal entries.
+    pub fn weighted_bce_with_logits_loss(
+        &mut self,
+        logits: NodeId,
+        target: Tensor,
+        pos_weight: f32,
+        diag_weight: f32,
+    ) -> NodeId {
+        let tz = &self.nodes[logits.0].val;
+        assert_eq!((tz.rows, tz.cols), (target.rows, target.cols));
+        assert_eq!(tz.rows, tz.cols);
+        let n = tz.rows;
+        let mut weights = Vec::with_capacity(n * n);
+        let mut weight_sum = 0.0f32;
+        let mut loss_sum = 0.0f32;
+
+        for i in 0..n {
+            for j in 0..n {
+                let idx = i * n + j;
+                let z = tz.data[idx];
+                let t = target.data[idx];
+                let mut w = if i == j { diag_weight } else { 1.0 };
+                if i != j && t > 0.5 {
+                    w *= pos_weight;
+                }
+                let bce = z.max(0.0) - z * t + (1.0 + (-z.abs()).exp()).ln();
+                loss_sum += w * bce;
+                weight_sum += w;
+                weights.push(w);
+            }
+        }
+
+        let norm_sum = weight_sum.max(1e-8);
+        let loss = loss_sum / norm_sum;
+        let req = self.nodes[logits.0].requires_grad;
+        self.push_op(
+            Tensor::from_vec(1, 1, vec![loss]),
+            Op::WeightedBceWithLogitsLoss {
+                logits,
+                target,
+                weights,
+                weight_sum: norm_sum,
+            },
+            req,
+        )
+    }
+
+    /// Differentiable Soft-Dice loss directly optimizing off-diagonal relational F1 score.
+    pub fn offdiag_dice_loss(&mut self, logits: NodeId, target: Tensor) -> NodeId {
+        let tz = &self.nodes[logits.0].val;
+        assert_eq!((tz.rows, tz.cols), (target.rows, target.cols));
+        assert_eq!(tz.rows, tz.cols);
+        let n = tz.rows;
+        let eps = 1e-4f32;
+
+        let mut dot_pt = 0.0f32;
+        let mut sum_p = 0.0f32;
+        let mut sum_t = 0.0f32;
+
+        for i in 0..n {
+            for j in 0..n {
+                if i == j {
+                    continue;
+                }
+                let idx = i * n + j;
+                let p = sigmoid(tz.data[idx]);
+                let t = target.data[idx];
+                dot_pt += p * t;
+                sum_p += p;
+                sum_t += t;
+            }
+        }
+
+        let inter = 2.0 * dot_pt + eps;
+        let union = sum_p + sum_t + eps;
+        let loss = 1.0 - (inter / union);
+        let req = self.nodes[logits.0].requires_grad;
+
+        self.push_op(
+            Tensor::from_vec(1, 1, vec![loss]),
+            Op::OffDiagDiceLoss {
+                logits,
+                target,
+                inter,
+                union,
+            },
             req,
         )
     }
@@ -667,12 +768,7 @@ impl Tape {
                         }
                     }
                 }
-                Op::RmsNorm {
-                    x,
-                    gamma,
-                    rms,
-                    eps: _,
-                } => {
+                Op::RmsNorm { x, gamma, rms } => {
                     let (x, gamma) = (*x, *gamma);
                     let rms = rms.clone();
                     let tx = self.nodes[x.0].val.clone();
@@ -799,6 +895,57 @@ impl Tape {
                             .zip(z_val.iter().zip(&target_data))
                         {
                             *dst += scale * (sigmoid(z) - t);
+                        }
+                    }
+                }
+                Op::WeightedBceWithLogitsLoss {
+                    logits,
+                    target,
+                    weights,
+                    weight_sum,
+                } => {
+                    let logits = *logits;
+                    let target_data = target.data.clone();
+                    let w_data = weights.clone();
+                    let inv_w = grad_out.data[0] / *weight_sum;
+                    if self.nodes[logits.0].requires_grad {
+                        let z_val = self.nodes[logits.0].val.data.clone();
+                        for (dst, ((&z, &t), &w)) in self.nodes[logits.0]
+                            .grad
+                            .data
+                            .iter_mut()
+                            .zip(z_val.iter().zip(&target_data).zip(&w_data))
+                        {
+                            *dst += inv_w * w * (sigmoid(z) - t);
+                        }
+                    }
+                }
+                Op::OffDiagDiceLoss {
+                    logits,
+                    target,
+                    inter,
+                    union,
+                } => {
+                    let logits = *logits;
+                    let n = target.rows;
+                    let inter_v = *inter;
+                    let union_v = *union;
+                    let inv_u2 = grad_out.data[0] / (union_v * union_v);
+                    let target_data = target.data.clone();
+                    if self.nodes[logits.0].requires_grad {
+                        let z_val = self.nodes[logits.0].val.data.clone();
+                        let dst = &mut self.nodes[logits.0].grad.data;
+                        for i in 0..n {
+                            for j in 0..n {
+                                if i == j {
+                                    continue;
+                                }
+                                let k = i * n + j;
+                                let p = sigmoid(z_val[k]);
+                                let t = target_data[k];
+                                let d_loss_dp = -(2.0 * t * union_v - inter_v) * inv_u2;
+                                dst[k] += d_loss_dp * p * (1.0 - p);
+                            }
                         }
                     }
                 }
