@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::abductor::{ModelConfig, PhisharpModel};
 use crate::tensor::Tensor;
 
-const MAGIC: &[u8; 10] = b"PHISHARP\x02\x00";
+const MAGIC: &[u8; 10] = b"PHISHARP\x03\x00";
 
 /// Deterministic 64-bit FNV-1a checksum for model binary integrity verification.
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -18,15 +18,14 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Serializes a `PhisharpModel` into a self-contained binary `.phis` artifact.
+/// Serializes a `PhisharpModel` into a self-contained binary `.phis` v3 artifact.
 pub fn save_model(path: &Path, model: &PhisharpModel) -> Result<(), String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
+        }
     }
-
     let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
     buf.extend_from_slice(MAGIC);
 
@@ -56,16 +55,18 @@ pub fn save_model(path: &Path, model: &PhisharpModel) -> Result<(), String> {
         .map_err(|e| format!("Failed to write model file {}: {e}", path.display()))
 }
 
-/// Loads and verifies a binary `.phis` model file.
+/// Loads and verifies a binary `.phis` v3 model file.
 pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
     let bytes = fs::read(path)
         .map_err(|e| format!("Failed to read model file {}: {e}", path.display()))?;
-
     if bytes.len() < MAGIC.len() + 28 + 8 {
         return Err("Corrupted .phis file: truncated header".to_string());
     }
     if &bytes[..MAGIC.len()] != MAGIC {
-        return Err("Invalid .phis file: unrecognized magic header or version".to_string());
+        return Err(
+            "Invalid .phis file: unrecognized magic header or incompatible format version (expected v3)"
+                .to_string(),
+        );
     }
 
     let payload_len = bytes.len() - 8;
