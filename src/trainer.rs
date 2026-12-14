@@ -22,13 +22,13 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 1200,
+            steps: 1400,
             batch_size: 4,
             lr: 4.5e-3,
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             seed: 0x5048_4953_4841_5250,
-            log_every: 240,
+            log_every: 280,
         }
     }
 }
@@ -201,20 +201,20 @@ impl ProceduralLaw {
     }
 }
 
-/// Builds a training memory substrate of shape `(req_rows, d_model)` anchored on `m0`
+/// Builds a training memory substrate of shape `(req_rows, d_model)` anchored on `base_m`
 /// and extended via two-pass modified Gram-Schmidt unit-norm orthonormal rows whenever
-/// `req_rows > m0.rows`.
-fn build_training_memory(m0: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor {
-    let d = m0.cols;
-    let rows = req_rows.max(m0.rows).min(d);
-    if rows <= m0.rows {
-        return m0.clone();
+/// `req_rows > base_m.rows`.
+fn build_training_memory(base_m: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor {
+    let d = base_m.cols;
+    let rows = req_rows.max(base_m.rows).min(d);
+    if rows <= base_m.rows {
+        return base_m.clone();
     }
 
     let mut data = Vec::with_capacity(rows * d);
-    data.extend_from_slice(&m0.data);
+    data.extend_from_slice(&base_m.data);
 
-    for r in m0.rows..rows {
+    for r in base_m.rows..rows {
         let mut vec: Vec<f32> = (0..d).map(|_| rng.next_normal()).collect();
         for _pass in 0..2 {
             for prev in 0..r {
@@ -269,9 +269,10 @@ fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
 /// Trains a `PhisharpModel` purely on the procedural mechanics of abduction:
 /// 1. Observing relational hypotheses from S_256-scrambled effects;
 /// 2. Reflexively refining hypotheses on hypotheses toward a fixed point;
-/// 3. Preserving unit-norm orthonormal rank r_eff(M) of the online matrix memory;
-/// 4. Distilling a generative causal operator C whose referential Mold regenerates
-///    both the observed window and its causal continuation.
+/// 3. Maintaining consistent abduction across both fresh substrates M_0 and
+///    online-evolved matrix memories M' during streaming conjecture revisions;
+/// 4. Distilling a directed generative causal operator C whose referential Mold
+///    regenerates both the observed window and its causal continuation.
 pub fn train_procedural_abductor(
     model_cfg: ModelConfig,
     train_cfg: TrainConfig,
@@ -330,11 +331,26 @@ pub fn train_procedural_abductor(
                 target_len
             };
 
-            let m_init = build_training_memory(
+            let base_m = build_training_memory(
                 &model.params[model.mem.m0].value,
                 obs_w,
                 &mut rng,
             );
+
+            // Curriculum: on 25% of samples with obs_w >= 6, simulate a prior streaming
+            // perception pass so M has already undergone online slot writes and novelty growth,
+            // matching the exact state encountered during a conjecture REVISION pass.
+            let m_init = if obs_w >= 6 && ((step + b_idx) % 4 == 1) {
+                let prefix_w = ((obs_w * 3) / 4).max(min_w).min(obs_w - 1);
+                let mut evolved_mem = model.mem.wrap_with_capacity(&model.params, base_m);
+                if prefix_w <= evolved_mem.literal_capacity {
+                    let _ = model.abduce_with_memory(&effect[..prefix_w], &mut evolved_mem, true);
+                }
+                build_training_memory(&evolved_mem.matrix, obs_w, &mut rng)
+            } else {
+                base_m
+            };
+
             let (calc_cap, _) = model.calculate_memory_capacity(&m_init);
             let norm_cap = calc_cap.max(obs_w);
 
