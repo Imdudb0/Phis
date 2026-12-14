@@ -93,15 +93,8 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp ask benchmark --model out/sharp.phis --trials 12`
-[phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  400/2000 | loss=0.3190 | mold_acc=92.04% | mold_F1=82.19% | r_eff(M)=8.63
-[phisharp:train] step  800/2000 | loss=0.4124 | mold_acc=88.09% | mold_F1=74.60% | r_eff(M)=8.75
-[phisharp:train] step 1200/2000 | loss=0.3146 | mold_acc=91.87% | mold_F1=86.53% | r_eff(M)=8.59
-[phisharp:train] step 1600/2000 | loss=0.3702 | mold_acc=89.56% | mold_F1=82.34% | r_eff(M)=8.47
-[phisharp:train] step 2000/2000 | loss=0.3473 | mold_acc=91.16% | mold_F1=82.29% | r_eff(M)=8.40
-[phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: BENCHMARK CAUSAL (9 FAMILLES) & INVARIANCE S_256 ===
 Modèle           : out/sharp.phis
 Substrat initial : 10x32 (max 128 lignes) | W_cap(M_0) = 10 (r_eff = 10.00) | Seuil Moule = 85%
