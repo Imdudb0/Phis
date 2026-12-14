@@ -175,7 +175,7 @@ fn cmd_benchmark(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let model = load_or_train_model(&model_path)?;
+    let model = load_or_train_model(Path::new(&model_path))?;
     let report = benchmark::evaluate_model_benchmark(&model, cfg);
     print!(
         "{}",
@@ -196,6 +196,28 @@ fn cmd_benchmark(args: &[String]) -> Result<(), String> {
     }
     Ok(())
 }
+
+fn load_or_train_model(path: &Path) -> Result<crate::abductor::PhisharpModel, String> {
+    if path.exists() {
+        load_model(path)
+    } else {
+        eprintln!(
+            "[phisharp:init] Model `{}` not found. Training pure abduction procedure (S_256 content-free)...",
+            path.display()
+        );
+        let trained = train_procedural_abductor(
+            ModelConfig::default(),
+            TrainConfig::default(),
+            true,
+        );
+        save_model(path, &trained)?;
+        eprintln!(
+            "[phisharp:init] Saved abductive model to `{}`.",
+            path.display()
+        );
+        Ok(trained)
+    }
+}
     
 fn main() {
     match parse_cli() {
@@ -215,33 +237,12 @@ fn main() {
 }
 
 fn run_abduction(cli: CliArgs) {
-    let model = if cli.model_path.exists() {
-        match load_model(&cli.model_path) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("[phisharp:error] {e}");
-                process::exit(1);
-            }
-        }
-    } else {
-        eprintln!(
-            "[phisharp:init] Model `{}` not found. Training pure abduction procedure (S_256 content-free)...",
-            cli.model_path.display()
-        );
-        let trained = train_procedural_abductor(
-            ModelConfig::default(),
-            TrainConfig::default(),
-            true,
-        );
-        if let Err(e) = save_model(&cli.model_path, &trained) {
+    let model = match load_or_train_model(&cli.model_path) {
+        Ok(m) => m,
+        Err(e) => {
             eprintln!("[phisharp:error] {e}");
             process::exit(1);
         }
-        eprintln!(
-            "[phisharp:init] Saved abductive model to `{}`.",
-            cli.model_path.display()
-        );
-        trained
     };
 
     let perceived_bytes = match fs::read(&cli.file_path) {
