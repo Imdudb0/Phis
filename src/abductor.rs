@@ -2,15 +2,19 @@
 
 use crate::autograd::{NodeId, Param, Tape};
 use crate::memory::{
-    MemoryParams, NODE_REL_DIM, PAIR_REL_DIM, RelationalPerception,
+    DynamicMatrixMemory, MemoryParams, NODE_REL_DIM, PAIR_REL_DIM, RelationalPerception,
 };
 use crate::tensor::{Rng, Tensor, sigmoid};
 
 /// Architectural configuration of the Phisharp abductive agent.
+/// Note: The literal single-shot perception capacity W_cap(M) is NOT hardcoded here;
+/// it is dynamically calculated from the live online Matrix Memory M.
 #[derive(Clone, Copy, Debug)]
 pub struct ModelConfig {
-    /// Literal row capacity W_cap of the online matrix memory M in R^{W_cap x D}.
-    pub w_cap: usize,
+    /// Initial row count of the online matrix memory substrate M_0.
+    pub initial_mem_rows: usize,
+    /// Upper physical row ceiling for dynamic online matrix memory expansion.
+    pub max_mem_rows: usize,
     /// Latent workspace dimension D.
     pub d_model: usize,
     /// Hidden dimension H of the reflexive neural blocks.
@@ -26,7 +30,8 @@ pub struct ModelConfig {
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
-            w_cap: 32,
+            initial_mem_rows: 6,
+            max_mem_rows: 128,
             d_model: 32,
             d_hidden: 64,
             refl_steps: 4,
@@ -43,28 +48,32 @@ pub struct AbductiveConclusion {
     pub operator: Tensor,
     /// Initial causal state c_0 in R^{1 x D}.
     pub seed: Tensor,
-    /// Snapshot of the online matrix memory M in R^{W_cap x D} bound during abduction.
+    /// Snapshot of the dynamic online matrix memory M in R^{R x D} bound during abduction.
     pub memory_snapshot: Tensor,
-    /// Perceived effect width w <= W_cap from which this conclusion was abduced.
+    /// Literal perception capacity W_cap(M) calculated from the matrix memory at abduction time.
+    pub calculated_capacity: usize,
+    /// Effective orthogonal rank r_eff(M) of the matrix memory at abduction time.
+    pub effective_memory_rank: f32,
+    /// Perceived effect width w <= W_cap(M) from which this conclusion was abduced.
     pub active_width: usize,
     /// Number of reflexive passes executed until stabilization.
     pub reflexive_steps: usize,
     /// Final normalized workspace delta ||W^(K) - W^(K-1)||_F / ||W^(K-1)||_F.
     pub convergence_delta: f32,
-    /// True while the perception stream is still open/incomplete or awaiting validation on wider effects.
+    /// True while perception is incomplete or real effect width > calculated W_cap(M).
     pub is_conjecture: bool,
 }
 
 /// Evaluation of a referentially projected Mold against a target relational effect R(E).
 #[derive(Clone, Debug)]
 pub struct MoldReport {
-    /// Regenerated relational probability matrix R_hat in [0, 1]^{L x L}.
+    /// Regenerated symmetric relational probability matrix R_hat in [0, 1]^{L x L}.
     pub mold_probs: Tensor,
     /// Pre-sigmoid relational logits of shape (L, L).
     pub mold_logits: Tensor,
     /// Exact binary match ratio between (R_hat >= 0.5) and R(E).
     pub relational_accuracy: f32,
-    /// F1 score on off-diagonal equivalence links (prevents degenerate trivial molds).
+    /// F1 score on off-diagonal equivalence links.
     pub relational_f1: f32,
     /// Mean binary cross-entropy divergence between R_hat and R(E).
     pub bce_loss: f32,
@@ -130,21 +139,25 @@ pub struct PhisharpModel {
     pub w_cause_v: usize,
     pub w_cause_glob: usize,
     pub b_cause: usize,
+    pub w_seed_pool: usize,
     pub w_seed_q: usize,
     pub b_seed_q: usize,
     pub gamma_seed: usize,
 
-    // Referential Mold Projector (unfolds C via M to regenerate relational effect R_hat)
+    // Non-contracting Referential Mold Projector (unfolds C via M to regenerate R_hat)
     pub w_proj_b: usize,
-    pub gamma_proj: usize,
-    pub w_mold_q: usize,
+    pub w_proj_q: usize,
+    pub w_proj_k: usize,
+    pub w_proj_v: usize,
+    pub w_mold_q1: usize,
+    pub w_mold_q2: usize,
     pub b_mold: usize,
 }
 
 impl PhisharpModel {
     pub fn new(config: ModelConfig, seed: u64) -> Self {
         let mut rng = Rng::from_seed(seed);
-        let mut params = Vec::with_capacity(48);
+        let mut params = Vec::with_capacity(56);
 
         let d = config.d_model;
         let h = config.d_hidden;
@@ -153,7 +166,7 @@ impl PhisharpModel {
         let s_d = (1.0 / (d as f32)).sqrt();
         let s_h = (1.0 / (h as f32)).sqrt();
 
-        let mem = MemoryParams::register(&mut params, config.w_cap, d, &mut rng);
+        let mem = MemoryParams::register(&mut params, config.initial_mem_rows, d, &mut rng);
 
         // Perception encoder
         let w_node1 = push_param(&mut params, Tensor::randn(NODE_REL_DIM, h, s_node, &mut rng));
@@ -194,15 +207,19 @@ impl PhisharpModel {
         let w_cause_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_glob = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
         let b_cause = push_param(&mut params, Tensor::zeros(d, d));
+        let w_seed_pool = push_param(&mut params, Tensor::randn(d, 1, s_d, &mut rng));
         let w_seed_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let b_seed_q = push_param(&mut params, Tensor::zeros(1, d));
         let gamma_seed = push_param(&mut params, Tensor::ones(1, d));
 
-        // Referential Mold projector
+        // Non-contracting Referential Mold Projector
         let w_proj_b = push_param(&mut params, Tensor::zeros(1, d));
-        let gamma_proj = push_param(&mut params, Tensor::ones(1, d));
-        let w_mold_q = push_param(&mut params, Tensor::orthogonal(d, d, 1.0, &mut rng));
-        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-0.5]));
+        let w_proj_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_proj_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_proj_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, d, 1.0, &mut rng));
+        let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, d, 1.0, &mut rng));
+        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![0.0]));
 
         Self {
             config,
@@ -240,12 +257,16 @@ impl PhisharpModel {
             w_cause_v,
             w_cause_glob,
             b_cause,
+            w_seed_pool,
             w_seed_q,
             b_seed_q,
             gamma_seed,
             w_proj_b,
-            gamma_proj,
-            w_mold_q,
+            w_proj_q,
+            w_proj_k,
+            w_proj_v,
+            w_mold_q1,
+            w_mold_q2,
             b_mold,
         }
     }
@@ -258,6 +279,16 @@ impl PhisharpModel {
 
     pub fn params_mut(&mut self) -> Vec<&mut Param> {
         self.params.iter_mut().collect()
+    }
+
+    /// Spawns a fresh dynamic online matrix memory with calculated literal capacity W_cap(M_0).
+    pub fn spawn_memory(&self) -> DynamicMatrixMemory {
+        self.mem.spawn_dynamic(&self.params)
+    }
+
+    /// Calculates the literal single-shot perception capacity W_cap(M) directly from `m`.
+    pub fn calculate_memory_capacity(&self, m: &Tensor) -> (usize, f32) {
+        self.mem.calculate_capacity(&self.params, m)
     }
 
     /// Encodes a content-free relational perception into the initial workspace W^(0) in R^{w x D}
@@ -274,7 +305,6 @@ impl PhisharpModel {
         let x_node = tape.push_const(perc.node_features.clone());
         let x_pair = tape.push_const(perc.pair_features.clone());
 
-        // Node relational MLP
         let wn1 = tape.push_param(self.w_node1, &self.params[self.w_node1]);
         let bn1 = tape.push_param(self.b_node1, &self.params[self.b_node1]);
         let wn2 = tape.push_param(self.w_node2, &self.params[self.w_node2]);
@@ -286,7 +316,6 @@ impl PhisharpModel {
         let node_emb = tape.matmul(nh, wn2);
         let node_emb = tape.add_row_bias(node_emb, bn2);
 
-        // Pairwise relational MLP -> edge affinity logits (w*w, 1) & edge messages (w*w, D)
         let we1 = tape.push_param(self.w_edge1, &self.params[self.w_edge1]);
         let be1 = tape.push_param(self.b_edge1, &self.params[self.b_edge1]);
         let web = tape.push_param(self.w_edge_bias, &self.params[self.w_edge_bias]);
@@ -304,15 +333,11 @@ impl PhisharpModel {
         let edge_msgs_flat = tape.matmul(eh, wem);
         let edge_msgs_flat = tape.add_row_bias(edge_msgs_flat, bem);
 
-        // Reshape edge_logits_flat (w*w, 1) -> B_rel^(0) (w, w)
         let b_rel0 = reshape_flat_to_square(tape, edge_logits_flat, w);
-
-        // Aggregate pairwise relational messages per position via softmax(B_rel^(0))
         let edge_attn = tape.row_softmax(b_rel0);
         let rel_ctx = aggregate_edge_messages(tape, edge_attn, edge_msgs_flat, w, d);
 
-        // Bind with active memory substrate M_0[0..w, :] to form W^(0) in R^{w x D}
-        let m_active = self.mem.read_active(tape, m_node, w, self.config.w_cap);
+        let m_active = self.mem.read_active(tape, m_node, w);
         let combined = tape.add(node_emb, rel_ctx);
         let combined = tape.add(combined, m_active);
         let gamma0 = tape.push_param(self.gamma_init, &self.params[self.gamma_init]);
@@ -336,7 +361,7 @@ impl PhisharpModel {
 
         let g1 = tape.push_param(self.gamma_refl1, &self.params[self.gamma_refl1]);
         let w_norm = tape.rms_norm(workspace, g1, 1e-5);
-        let m_active = self.mem.read_active(tape, m_node, w, self.config.w_cap);
+        let m_active = self.mem.read_active(tape, m_node, w);
 
         // 1. Relational self-interaction across the workspace
         let wqw = tape.push_param(self.w_qw, &self.params[self.w_qw]);
@@ -399,16 +424,10 @@ impl PhisharpModel {
 
         let w_next = tape.add(w_mid, ff_out);
 
-        // 5. Update online matrix memory M with newly formed hypotheses
-        let m_next = self.mem.update_online(
-            tape,
-            &self.params,
-            m_node,
-            w_next,
-            w,
-            self.config.w_cap,
-            d,
-        );
+        // 5. Online associative matrix memory update
+        let m_next = self
+            .mem
+            .update_online(tape, &self.params, m_node, w_next, w, d);
 
         (w_next, m_next)
     }
@@ -434,36 +453,43 @@ impl PhisharpModel {
         let wcg = tape.push_param(self.w_cause_glob, &self.params[self.w_cause_glob]);
         let bc = tape.push_param(self.b_cause, &self.params[self.b_cause]);
 
-        // Bilinear causal law synthesis: C = tanh((1/w) U^T V + diag(mean(W_norm) W_glob) + b_cause)
-        let u = tape.matmul(w_norm, wcu); // (w, D)
-        let v = tape.matmul(w_norm, wcv); // (w, D)
-        let u_t = tape.transpose(u); // (D, w)
-        let outer_acc = tape.matmul(u_t, v); // (D, D)
+        // Bilinear causal law synthesis across the entire workspace
+        let u = tape.matmul(w_norm, wcu);
+        let v = tape.matmul(w_norm, wcv);
+        let u_t = tape.transpose(u);
+        let outer_acc = tape.matmul(u_t, v);
         let outer_mean = tape.scale(outer_acc, inv_w);
 
         let ones_row = tape.push_const(Tensor::from_vec(1, w, vec![inv_w; w]));
-        let w_mean = tape.matmul(ones_row, w_norm); // (1, D)
-        let glob_vec = tape.matmul(w_mean, wcg); // (1, D)
-        let glob_outer = tape.outer_product(glob_vec, glob_vec); // (D, D)
+        let w_mean = tape.matmul(ones_row, w_norm);
+        let glob_vec = tape.matmul(w_mean, wcg);
+        let glob_outer = tape.outer_product(glob_vec, glob_vec);
 
         let c_raw = tape.add(outer_mean, glob_outer);
         let c_raw = tape.add(c_raw, bc);
         let causal_op = tape.tanh(c_raw);
 
-        // Initial causal seed c_0 anchored on the onset of the workspace and matrix memory
+        // Workspace-wide attention-pooled causal seed c_0 anchored on onset + global law + M
+        let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
+        let pool_logits = tape.matmul(w_norm, wsp); // (w, 1)
+        let pool_logits_t = tape.transpose(pool_logits); // (1, w)
+        let pool_weights = tape.row_softmax(pool_logits_t); // (1, w)
+        let w_pooled = tape.matmul(pool_weights, w_norm); // (1, D)
         let w_first = tape.slice_rows(w_norm, 0, 1); // (1, D)
+        let seed_base = tape.add(w_first, w_pooled);
+
         let wsq = tape.push_param(self.w_seed_q, &self.params[self.w_seed_q]);
         let bsq = tape.push_param(self.b_seed_q, &self.params[self.b_seed_q]);
-        let seed_q = tape.matmul(w_first, wsq);
+        let seed_q = tape.matmul(seed_base, wsq);
         let seed_q = tape.add_row_bias(seed_q, bsq);
 
-        let m_active = self.mem.read_active(tape, m_node, w, self.config.w_cap);
+        let m_active = self.mem.read_active(tape, m_node, w);
         let seed_scores = tape.matmul_t(seed_q, m_active);
         let seed_scores = tape.scale(seed_scores, inv_sqrt_d);
         let seed_attn = tape.row_softmax(seed_scores);
         let seed_mem = tape.matmul(seed_attn, m_active);
 
-        let seed_sum = tape.add(w_first, seed_mem);
+        let seed_sum = tape.add(seed_base, seed_mem);
         let gs = tape.push_param(self.gamma_seed, &self.params[self.gamma_seed]);
         let causal_seed = tape.rms_norm(seed_sum, gs, 1e-5);
 
@@ -471,8 +497,8 @@ impl PhisharpModel {
     }
 
     /// Referentially projects a Conclusion (C, c_0) onto the online Matrix Memory M
-    /// over `target_len` steps to regenerate the abstract relational Mold R_hat in [0, 1]^{L x L}.
-    /// Never accesses ground-truth bytes during generation.
+    /// using a **non-contracting residual dynamical law** so latent trajectories sustain
+    /// periodic orbits, mirror symmetries, and regime transitions without fixed-point collapse.
     pub fn project_mold_on_tape(
         &self,
         tape: &mut Tape,
@@ -485,63 +511,79 @@ impl PhisharpModel {
         let d = self.config.d_model;
         let inv_sqrt_d = 1.0 / (d as f32).sqrt();
 
-        let m_active = self.mem.read_active(tape, m_node, active_w, self.config.w_cap);
+        let m_active = self.mem.read_active(tape, m_node, active_w);
         let b_proj = tape.push_param(self.w_proj_b, &self.params[self.w_proj_b]);
-        let g_proj = tape.push_param(self.gamma_proj, &self.params[self.gamma_proj]);
+        let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
+        let wpk = tape.push_param(self.w_proj_k, &self.params[self.w_proj_k]);
+        let wpv = tape.push_param(self.w_proj_v, &self.params[self.w_proj_v]);
+
+        let mem_keys = tape.matmul(m_active, wpk);
+        let mem_vals = tape.matmul(m_active, wpv);
 
         let mut states: Vec<NodeId> = Vec::with_capacity(target_len);
         let mut z_t = causal_seed; // (1, D)
         states.push(z_t);
 
         for _step in 1..target_len {
-            // Advance latent causal trajectory under Conclusion operator C
-            let z_lin = tape.matmul(z_t, causal_op);
-            let z_lin = tape.add_row_bias(z_lin, b_proj);
-            let z_act = tape.silu(z_lin);
+            // Bounded state readout before applying transition operator C
+            let z_scaled = tape.scale(z_t, 0.5);
+            let z_bounded = tape.tanh(z_scaled);
 
-            // Referential projection onto matrix memory M_active
-            let mem_scores = tape.matmul_t(z_act, m_active);
+            // Causal transition step: dz_cause = tanh(z_bounded * C + b_proj)
+            let z_lin = tape.matmul(z_bounded, causal_op);
+            let z_lin = tape.add_row_bias(z_lin, b_proj);
+            let dz_cause = tape.tanh(z_lin);
+
+            // Referential memory consultation: dz_mem = softmax(Q(z) K(M)^T / sqrt(D)) V(M)
+            let q_step = tape.matmul(z_bounded, wpq);
+            let mem_scores = tape.matmul_t(q_step, mem_keys);
             let mem_scores = tape.scale(mem_scores, inv_sqrt_d);
             let mem_attn = tape.row_softmax(mem_scores);
-            let mem_ref = tape.matmul(mem_attn, m_active);
+            let dz_mem = tape.matmul(mem_attn, mem_vals);
 
-            let z_combined = tape.add(z_act, mem_ref);
-            z_t = tape.rms_norm(z_combined, g_proj, 1e-5);
+            // Non-contracting residual integration: z_t = z_{t-1} + 0.55 * (dz_cause + dz_mem)
+            let dz_total = tape.add(dz_cause, dz_mem);
+            let dz_step = tape.scale(dz_total, 0.55);
+            z_t = tape.add(z_t, dz_step);
             states.push(z_t);
         }
 
-        // Stack trajectory states [z_0; ...; z_{L-1}] into Z of shape (L, D)
         let z_traj = stack_row_vectors(tape, &states);
+        let z_traj_scaled = tape.scale(z_traj, 0.5);
+        let z_traj_bounded = tape.tanh(z_traj_scaled);
 
-        // Compute pairwise relational Mold logits L_hat_ij = <W_mold z_i, W_mold z_j> / sqrt(D) + b_mold
-        let w_mq = tape.push_param(self.w_mold_q, &self.params[self.w_mold_q]);
+        // Guaranteed symmetric dual-head bilinear relational kernel:
+        // L_hat_ij = 0.5 * (<Q1 z_i, Q1 z_j> + <Q2 z_i, Q2 z_j>) / sqrt(D) + b_mold
+        let w_mq1 = tape.push_param(self.w_mold_q1, &self.params[self.w_mold_q1]);
+        let w_mq2 = tape.push_param(self.w_mold_q2, &self.params[self.w_mold_q2]);
         let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
 
-        let z_proj = tape.matmul(z_traj, w_mq);
-        let raw_sim = tape.matmul_t(z_proj, z_proj);
-        let scaled_sim = tape.scale(raw_sim, inv_sqrt_d);
+        let z_p1 = tape.matmul(z_traj_bounded, w_mq1);
+        let sim1 = tape.matmul_t(z_p1, z_p1);
+
+        let z_p2 = tape.matmul(z_traj_bounded, w_mq2);
+        let sim2 = tape.matmul_t(z_p2, z_p2);
+
+        let sim_sum = tape.add(sim1, sim2);
+        let scaled_sim = tape.scale(sim_sum, 0.5 * inv_sqrt_d);
         let mold_logits = tape.add_row_bias_2d(scaled_sim, b_m, target_len);
         let mold_probs = tape.sigmoid(mold_logits);
 
         (mold_logits, mold_probs)
     }
 
-    /// Full differentiable forward pass used during procedural training:
-    /// 1. Encodes perception (S_256 invariant)
-    /// 2. Step k=1: observes hypotheses from perception
-    /// 3. Steps k=2..K: reflexively applies the exact same Phi_theta to its own workspace
-    /// 4. Distills causal conclusion (C, c_0)
-    /// 5. Referentially projects Mold over `target_len` steps
+    /// Full differentiable forward pass used during procedural training.
     pub fn forward_trace(
         &self,
         tape: &mut Tape,
         perc: &RelationalPerception,
+        m_init: &Tensor,
         target_len: usize,
     ) -> AbductionTrace {
         let w = perc.width;
         let inv_sqrt_d = 1.0 / (self.config.d_model as f32).sqrt();
 
-        let m0 = self.mem.init_memory(tape, &self.params);
+        let m0 = tape.push_const(m_init.clone());
         let (w0, b_rel0) = self.encode_perception(tape, perc, m0);
 
         // Step k = 1: Observe hypotheses from perception
@@ -574,15 +616,22 @@ impl PhisharpModel {
         }
     }
 
-    /// Inference-time reflexive abduction over an observed window `bytes` (len <= W_cap).
-    /// Supports early fixed-point halting when reflexive meta-hypotheses stabilize.
-    pub fn abduce_window(&self, bytes: &[u8], is_conjecture: bool) -> AbductiveConclusion {
-        let perc = RelationalPerception::from_bytes(bytes, self.config.w_cap);
+    /// Inference-time reflexive abduction over an observed window `bytes` (len <= W_cap(M))
+    /// coupled to a live `DynamicMatrixMemory`. Updates `mem` online (including dynamic row
+    /// expansion on novel orthogonal structure) and recalculates W_cap(M).
+    pub fn abduce_with_memory(
+        &self,
+        bytes: &[u8],
+        mem: &mut DynamicMatrixMemory,
+        is_conjecture: bool,
+    ) -> AbductiveConclusion {
+        let cap_before = mem.literal_capacity;
+        let perc = RelationalPerception::from_bytes(bytes, cap_before);
         let w = perc.width;
         let inv_sqrt_d = 1.0 / (self.config.d_model as f32).sqrt();
 
         let mut tape = Tape::new();
-        let m0 = self.mem.init_memory(&mut tape, &self.params);
+        let m0 = tape.push_const(mem.matrix.clone());
         let (w0, b_rel0) = self.encode_perception(&mut tape, &perc, m0);
 
         // Step k = 1: Hypothesis observation
@@ -608,10 +657,25 @@ impl PhisharpModel {
 
         let (causal_op, causal_seed) = self.synthesize_conclusion(&mut tape, w_curr, m_curr, w);
 
+        // Update live matrix memory and dynamically grow orthogonal rows if novel structure appeared
+        let updated_mem = self
+            .mem
+            .wrap_with_capacity(&self.params, tape.tensor(m_curr).clone());
+        let grown_mem = self.mem.grow_on_novelty(
+            &self.params,
+            &updated_mem,
+            tape.tensor(w_curr),
+            self.config.max_mem_rows,
+            0.35,
+        );
+        *mem = grown_mem;
+
         AbductiveConclusion {
             operator: tape.tensor(causal_op).clone(),
             seed: tape.tensor(causal_seed).clone(),
-            memory_snapshot: tape.tensor(m_curr).clone(),
+            memory_snapshot: mem.matrix.clone(),
+            calculated_capacity: mem.literal_capacity,
+            effective_memory_rank: mem.effective_rank,
             active_width: w,
             reflexive_steps: executed_steps,
             convergence_delta: delta,
@@ -699,7 +763,6 @@ pub fn evaluate_mold(
     let relational_accuracy = (correct as f32) / (total.max(1) as f32);
     let denom_f1 = 2 * tp + fp + fn_count;
     let relational_f1 = if denom_f1 == 0 {
-        // When there are zero off-diagonal equivalences (all distinct bytes), F1 is 1.0 iff fp == 0
         if fp == 0 { 1.0 } else { 0.0 }
     } else {
         (2 * tp) as f32 / (denom_f1 as f32)
@@ -736,21 +799,19 @@ fn relative_frob_diff(a: &Tensor, b: &Tensor) -> f32 {
     diff_sq.sqrt() / (norm_sq.sqrt() + 1e-8)
 }
 
-/// Reshapes a (w * w, 1) flat tensor into a (w, w) square matrix on the autograd tape.
 fn reshape_flat_to_square(tape: &mut Tape, flat: NodeId, w: usize) -> NodeId {
     let mut cols_as_rows: Vec<NodeId> = Vec::with_capacity(w);
     for i in 0..w {
-        let col_i = tape.slice_rows(flat, i * w, (i + 1) * w); // (w, 1)
+        let col_i = tape.slice_rows(flat, i * w, (i + 1) * w);
         cols_as_rows.push(col_i);
     }
     let mut acc = cols_as_rows[0];
     for &col in &cols_as_rows[1..] {
-        acc = tape.concat_cols(acc, col); // (w, k)
+        acc = tape.concat_cols(acc, col);
     }
-    tape.transpose(acc) // (w, w)
+    tape.transpose(acc)
 }
 
-/// Aggregates pairwise edge messages (w * w, D) weighted by attention matrix (w, w) -> (w, D).
 fn aggregate_edge_messages(
     tape: &mut Tape,
     attn: NodeId,
@@ -760,24 +821,23 @@ fn aggregate_edge_messages(
 ) -> NodeId {
     let mut row_vecs: Vec<NodeId> = Vec::with_capacity(w);
     for i in 0..w {
-        let a_i = tape.slice_rows(attn, i, i + 1); // (1, w)
-        let e_i = tape.slice_rows(edge_msgs_flat, i * w, (i + 1) * w); // (w, D)
-        let msg_i = tape.matmul(a_i, e_i); // (1, D)
+        let a_i = tape.slice_rows(attn, i, i + 1);
+        let e_i = tape.slice_rows(edge_msgs_flat, i * w, (i + 1) * w);
+        let msg_i = tape.matmul(a_i, e_i);
         row_vecs.push(msg_i);
     }
     stack_row_vectors(tape, &row_vecs)
 }
 
-/// Stacks `L` row vectors of shape (1, D) into a single tensor of shape (L, D) on the tape.
 fn stack_row_vectors(tape: &mut Tape, rows: &[NodeId]) -> NodeId {
     assert!(!rows.is_empty());
-    let first_t = tape.transpose(rows[0]); // (D, 1)
+    let first_t = tape.transpose(rows[0]);
     let mut acc = first_t;
     for &r in &rows[1..] {
-        let r_t = tape.transpose(r); // (D, 1)
-        acc = tape.concat_cols(acc, r_t); // (D, k)
+        let r_t = tape.transpose(r);
+        acc = tape.concat_cols(acc, r_t);
     }
-    tape.transpose(acc) // (L, D)
+    tape.transpose(acc)
 }
 
 trait TapeScalarBiasExt {
@@ -787,12 +847,11 @@ trait TapeScalarBiasExt {
 impl TapeScalarBiasExt for Tape {
     fn add_row_bias_2d(&mut self, mat: NodeId, scalar_1x1: NodeId, dim: usize) -> NodeId {
         let ones = self.push_const(Tensor::ones(1, dim));
-        let bias_row = self.matmul(scalar_1x1, ones); // (1, dim)
+        let bias_row = self.matmul(scalar_1x1, ones);
         self.add_row_bias(mat, bias_row)
     }
 }
 
-/// Computes element-wise sigmoid on a standalone Tensor (utility for diagnostics).
 pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
     let data = t.data.iter().map(|&v| sigmoid(v)).collect();
     Tensor::from_vec(t.rows, t.cols, data)
