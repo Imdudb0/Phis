@@ -2,6 +2,7 @@
 
 mod abductor;
 mod autograd;
+mod benchmark;
 mod codec;
 mod engine;
 mod memory;
@@ -19,33 +20,44 @@ use crate::engine::{ConjectureTransition, StreamingAbductionEngine};
 use crate::tensor::Tensor;
 use crate::trainer::{TrainConfig, train_procedural_abductor};
 
+const DEFAULT_MODEL_PATH: &str = "out/sharp.phis";
+
 struct CliArgs {
     model_path: PathBuf,
     file_path: PathBuf,
+    verbose_matrix: bool,
 }
 
-fn parse_cli() -> Result<CliArgs, String> {
+enum CliMode {
+    Abduce(CliArgs),
+    Benchmark(Vec<String>),
+}
+
+fn parse_cli() -> Result<CliMode, String> {
     let args: Vec<String> = env::args().collect();
     if args.is_empty() {
         return Err(usage());
     }
-
     let invoked_as_ask = Path::new(&args[0])
         .file_stem()
         .and_then(|s| s.to_str())
         .map(|s| s == "ask")
         .unwrap_or(false);
-
-    let mut idx = if invoked_as_ask {
+    let start_idx = if invoked_as_ask {
         1
     } else if args.len() >= 2 && args[1] == "ask" {
         2
     } else {
         return Err(usage());
     };
+    if start_idx < args.len() && args[start_idx] == "benchmark" {
+        return Ok(CliMode::Benchmark(args[start_idx + 1..].to_vec()));
+    }
 
-    let mut model_path: Option<PathBuf> = None;
+    let mut idx = start_idx;
+    let mut model_path = PathBuf::from(DEFAULT_MODEL_PATH);
     let mut file_path: Option<PathBuf> = None;
+    let mut verbose_matrix = false;
 
     while idx < args.len() {
         match args[idx].as_str() {
@@ -54,7 +66,7 @@ fn parse_cli() -> Result<CliArgs, String> {
                 if idx >= args.len() {
                     return Err("Missing value after --model".to_string());
                 }
-                model_path = Some(PathBuf::from(&args[idx]));
+                model_path = PathBuf::from(&args[idx]);
             }
             "--file" => {
                 idx += 1;
@@ -63,6 +75,7 @@ fn parse_cli() -> Result<CliArgs, String> {
                 }
                 file_path = Some(PathBuf::from(&args[idx]));
             }
+            "--verbose-matrix" => verbose_matrix = true,
             other => {
                 return Err(format!("Unexpected argument `{other}`.\n{}", usage()));
             }
@@ -70,17 +83,24 @@ fn parse_cli() -> Result<CliArgs, String> {
         idx += 1;
     }
 
-    match (model_path, file_path) {
-        (Some(m), Some(f)) => Ok(CliArgs {
-            model_path: m,
+    match file_path {
+        Some(f) => Ok(CliMode::Abduce(CliArgs {
+            model_path,
             file_path: f,
-        }),
-        _ => Err(usage()),
+            verbose_matrix,
+        })),
+        None => Err(usage()),
     }
 }
 
 fn usage() -> String {
-    "Usage: ask --model out/sharp.phis --file perceived.eff".to_string()
+    concat!(
+        "Usage:\n",
+        "  ask [--model <path>] --file <path> [--verbose-matrix]\n",
+        "  ask benchmark [--model <path>] [--trials N] [--min-len N]\n",
+        "                [--max-len N] [--seed N] [--strict]"
+    )
+    .to_string()
 }
 
 fn summarize_operator(op: &Tensor) -> (f32, f32, f32) {
@@ -99,44 +119,125 @@ fn summarize_operator(op: &Tensor) -> (f32, f32, f32) {
     (op.frobenius_norm(), trace, max_abs)
 }
 
+fn cmd_benchmark(args: &[String]) -> Result<(), String> {
+    let mut model_path = String::from(DEFAULT_MODEL_PATH);
+    let mut cfg = benchmark::BenchmarkConfig::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--model" => {
+                i += 1;
+                model_path = args
+                    .get(i)
+                    .ok_or_else(|| "Option --model requiert un chemin de fichier".to_string())?
+                    .clone();
+            }
+            "--trials" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Option --trials requiert un entier".to_string())?;
+                cfg.trials_per_family = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("Valeur --trials invalide: {raw}"))?;
+            }
+            "--min-len" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Option --min-len requiert un entier".to_string())?;
+                cfg.min_len = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("Valeur --min-len invalide: {raw}"))?;
+            }
+            "--max-len" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Option --max-len requiert un entier".to_string())?;
+                cfg.max_len = raw
+                    .parse::<usize>()
+                    .map_err(|_| format!("Valeur --max-len invalide: {raw}"))?;
+            }
+            "--seed" => {
+                i += 1;
+                let raw = args
+                    .get(i)
+                    .ok_or_else(|| "Option --seed requiert un entier u64".to_string())?;
+                cfg.seed = raw
+                    .parse::<u64>()
+                    .map_err(|_| format!("Valeur --seed invalide: {raw}"))?;
+            }
+            "--strict" => cfg.strict = true,
+            other => return Err(format!("Argument inconnu pour benchmark: {other}")),
+        }
+        i += 1;
+    }
+
+    let model = load_or_train_model(Path::new(&model_path))?;
+    let report = benchmark::evaluate_model_benchmark(&model, cfg);
+    print!(
+        "{}",
+        benchmark::format_benchmark_report(&model_path, &model, cfg, &report)
+    );
+    if !report.s256_all_passed {
+        return Err(format!(
+            "Échec de l'invariance stricte S_256 (écart max = {:.3e})",
+            report.s256_global_max_delta
+        ));
+    }
+    if cfg.strict && report.global_validated_ratio < 0.75 {
+        return Err(format!(
+            "Mode --strict : taux global de validation insuffisant ({:.1}% < 75.0%)",
+            report.global_validated_ratio * 100.0
+        ));
+    }
+    Ok(())
+}
+
+fn load_or_train_model(path: &Path) -> Result<crate::abductor::PhisharpModel, String> {
+    if path.exists() {
+        load_model(path)
+    } else {
+        eprintln!(
+            "[phisharp:init] Model `{}` not found. Training pure abduction procedure (S_256 content-free)...",
+            path.display()
+        );
+        let trained =
+            train_procedural_abductor(ModelConfig::default(), TrainConfig::default(), true);
+        save_model(path, &trained)?;
+        eprintln!(
+            "[phisharp:init] Saved abductive model to `{}`.",
+            path.display()
+        );
+        Ok(trained)
+    }
+}
+
 fn main() {
-    let cli = match parse_cli() {
-        Ok(c) => c,
+    match parse_cli() {
+        Ok(CliMode::Benchmark(bench_args)) => {
+            if let Err(msg) = cmd_benchmark(&bench_args) {
+                eprintln!("{msg}");
+                process::exit(1);
+            }
+        }
+        Ok(CliMode::Abduce(cli)) => run_abduction(cli),
         Err(msg) => {
             eprintln!("{msg}");
             process::exit(1);
         }
-    };
+    }
+}
 
-    let model = if cli.model_path.exists() {
-        match load_model(&cli.model_path) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("[phisharp:error] {e}");
-                process::exit(1);
-            }
-        }
-    } else {
-        eprintln!(
-            "[phisharp:init] Model `{}` not found. Training pure abduction procedure (S_256 content-free)...",
-            cli.model_path.display()
-        );
-        let trained = train_procedural_abductor(
-            ModelConfig::default(),
-            TrainConfig::default(),
-            true,
-        );
-        if let Err(e) = save_model(&cli.model_path, &trained) {
+fn run_abduction(cli: CliArgs) {
+    let model = match load_or_train_model(&cli.model_path) {
+        Ok(m) => m,
+        Err(e) => {
             eprintln!("[phisharp:error] {e}");
             process::exit(1);
         }
-        eprintln!(
-            "[phisharp:init] Saved abductive model to `{}`.",
-            cli.model_path.display()
-        );
-        trained
     };
-
     let perceived_bytes = match fs::read(&cli.file_path) {
         Ok(b) => b,
         Err(e) => {
@@ -148,14 +249,14 @@ fn main() {
         }
     };
 
-    let outcome = match StreamingAbductionEngine::process_progressive_effect(&model, &perceived_bytes)
-    {
-        Ok(o) => o,
-        Err(e) => {
-            eprintln!("[phisharp:error] {e}");
-            process::exit(1);
-        }
-    };
+    let outcome =
+        match StreamingAbductionEngine::process_progressive_effect(&model, &perceived_bytes) {
+            Ok(o) => o,
+            Err(e) => {
+                eprintln!("[phisharp:error] {e}");
+                process::exit(1);
+            }
+        };
 
     let (op_norm, op_trace, op_max) = summarize_operator(&outcome.conclusion.operator);
     let seed_norm = outcome.conclusion.seed.frobenius_norm();
@@ -182,7 +283,6 @@ fn main() {
         outcome.equivalence_classes
     );
     println!();
-
     println!("--- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---");
     for ev in &outcome.history {
         let tag = match ev.transition {
@@ -208,7 +308,6 @@ fn main() {
         );
     }
     println!();
-
     println!("--- CONCLUSION / EXPLICATION CAUSALE ---");
     if outcome.conclusion.is_conjecture {
         if outcome.total_perceived_len > outcome.final_memory_capacity {
@@ -245,6 +344,14 @@ fn main() {
         outcome.final_mold_report.relational_f1 * 100.0,
         outcome.final_mold_report.bce_loss
     );
+    if cli.verbose_matrix {
+        print!(
+            "{}",
+            outcome
+                .conclusion
+                .format_verbose_matrix(&outcome.final_mold_report, &perceived_bytes)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -261,20 +368,18 @@ mod tests {
             max_mem_rows: 32,
             d_model: 16,
             d_hidden: 32,
-            refl_steps: 3,
+            refl_steps: 4,
             conv_eps: 1e-4,
             mold_threshold: 0.85,
         };
         let model = PhisharpModel::new(cfg, 42);
         let mut rng = Rng::from_seed(999);
-
         let effect_a = b"ABACABACABAC";
         let effect_b = permute_bytes(effect_a, &mut rng);
         assert_ne!(effect_a.as_slice(), effect_b.as_slice());
 
         let mut mem_a = model.spawn_memory();
         let mut mem_b = model.spawn_memory();
-
         let conc_a = model.abduce_with_memory(effect_a, &mut mem_a, false);
         let conc_b = model.abduce_with_memory(&effect_b, &mut mem_b, false);
 
@@ -291,6 +396,7 @@ mod tests {
             );
         }
         assert_eq!(conc_a.calculated_capacity, conc_b.calculated_capacity);
+        assert_eq!(conc_a.reflexive_steps, conc_b.reflexive_steps);
 
         let mold_a = model.verify_conclusion(&conc_a, effect_a);
         let mold_b = model.verify_conclusion(&conc_b, &effect_b);
@@ -298,27 +404,54 @@ mod tests {
     }
 
     #[test]
-    fn test_dynamic_capacity_calculation_and_growth() {
+    fn test_dynamic_capacity_growth_beyond_d_model() {
         let cfg = ModelConfig {
-            initial_mem_rows: 4,
-            max_mem_rows: 16,
-            d_model: 16,
-            d_hidden: 32,
-            refl_steps: 3,
+            initial_mem_rows: 6,
+            max_mem_rows: 24,
+            d_model: 8,
+            d_hidden: 16,
+            refl_steps: 4,
             conv_eps: 1e-3,
             mold_threshold: 0.80,
         };
         let model = PhisharpModel::new(cfg, 123);
         let mut mem = model.spawn_memory();
         let initial_cap = mem.literal_capacity;
-        assert!(initial_cap >= 2 && initial_cap <= 4);
+        assert_eq!(initial_cap, 6);
 
-        // Feeding structurally rich perception grows orthogonal rows of M and increases W_cap(M)
-        let _ = model.abduce_with_memory(b"ABCD", &mut mem, true);
-        let _ = model.abduce_with_memory(b"EFGH", &mut mem, true);
+        // Feeding diverse patterns expands M beyond d_model=8 up toward max_mem_rows=24
+        for step in 0..8u8 {
+            let w = mem.literal_capacity;
+            let sample: Vec<u8> = (0..w).map(|i| ((i as u8).wrapping_mul(step + 1)) ^ step).collect();
+            let _ = model.abduce_with_memory(&sample, &mut mem, true);
+        }
         assert!(
-            mem.literal_capacity >= initial_cap,
-            "Calculated capacity W_cap(M) must dynamically reflect matrix memory growth"
+            mem.literal_capacity > cfg.d_model,
+            "Calculated capacity W_cap(M)={} must scale beyond d_model={}",
+            mem.literal_capacity,
+            cfg.d_model
+        );
+    }
+
+    #[test]
+    fn test_acyclic_capacity_no_collapse() {
+        let cfg = ModelConfig {
+            initial_mem_rows: 10,
+            max_mem_rows: 32,
+            d_model: 16,
+            d_hidden: 32,
+            refl_steps: 4,
+            conv_eps: 1e-3,
+            mold_threshold: 0.85,
+        };
+        let model = PhisharpModel::new(cfg, 31415);
+        let acyclic: Vec<u8> = (0..16u8).collect();
+        let outcome = StreamingAbductionEngine::process_progressive_effect(&model, &acyclic)
+            .expect("acyclic progressive abduction succeeds");
+        assert!(
+            outcome.final_memory_capacity >= 10,
+            "Acyclic sequence must not collapse W_cap(M) (got {})",
+            outcome.final_memory_capacity
         );
     }
 
@@ -329,7 +462,7 @@ mod tests {
             max_mem_rows: 8,
             d_model: 16,
             d_hidden: 32,
-            refl_steps: 3,
+            refl_steps: 4,
             conv_eps: 1e-3,
             mold_threshold: 0.80,
         };
@@ -339,12 +472,10 @@ mod tests {
             ..TrainConfig::default()
         };
         let model = train_procedural_abductor(cfg, train_cfg, false);
-
         // Effect length 28 > max_mem_rows 8 -> calculated W_cap(M) <= 8 < 28 -> stays conjecture
         let long_effect = b"XYXYXYXYXYXYXYXYXYXYXYXYXYXY";
         let outcome = StreamingAbductionEngine::process_progressive_effect(&model, long_effect)
             .expect("abduction succeeds");
-
         assert!(outcome.final_memory_capacity <= 8);
         assert_eq!(outcome.total_perceived_len, 28);
         assert!(
@@ -360,21 +491,19 @@ mod tests {
             max_mem_rows: 24,
             d_model: 24,
             d_hidden: 48,
-            refl_steps: 3,
+            refl_steps: 4,
             conv_eps: 1e-3,
             mold_threshold: 0.85,
         };
         let train_cfg = TrainConfig {
-            steps: 220,
+            steps: 240,
             batch_size: 3,
             ..TrainConfig::default()
         };
         let model = train_procedural_abductor(cfg, train_cfg, false);
-
         let mut stream = StreamingAbductionEngine::new(&model);
         stream.push_perception(b"AAAA", false);
         stream.push_perception(b"BCDEFG", true);
-
         let outcome = stream.finalize().expect("finalize succeeds");
         assert_eq!(outcome.history.len(), 2);
         assert_eq!(
@@ -391,13 +520,12 @@ mod tests {
             max_mem_rows: 24,
             d_model: 12,
             d_hidden: 24,
-            refl_steps: 2,
+            refl_steps: 3,
             conv_eps: 1e-3,
             mold_threshold: 0.85,
         };
         let model = PhisharpModel::new(cfg, 777);
-        let tmp_path = env::temp_dir().join("phisharp_test_roundtrip_v2.phis");
-
+        let tmp_path = env::temp_dir().join("phisharp_test_roundtrip_v3.phis");
         save_model(&tmp_path, &model).expect("save_model");
         let loaded = load_model(&tmp_path).expect("load_model");
         let _ = fs::remove_file(&tmp_path);
