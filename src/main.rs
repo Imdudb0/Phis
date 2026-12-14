@@ -46,6 +46,8 @@ fn parse_cli() -> Result<CliArgs, String> {
 
     let mut model_path: Option<PathBuf> = None;
     let mut file_path: Option<PathBuf> = None;
+    let mut verbose_matrix = false;
+
 
     while idx < args.len() {
         match args[idx].as_str() {
@@ -63,6 +65,7 @@ fn parse_cli() -> Result<CliArgs, String> {
                 }
                 file_path = Some(PathBuf::from(&args[idx]));
             }
+            "--verbose-matrix" => verbose_matrix = true,
             other => {
                 return Err(format!("Unexpected argument `{other}`.\n{}", usage()));
             }
@@ -245,6 +248,9 @@ fn main() {
         outcome.final_mold_report.relational_f1 * 100.0,
         outcome.final_mold_report.bce_loss
     );
+    if verbose_matrix {
+        print!("{}", conclusion.format_verbose_matrix(&final_report, &effect));
+    }
 }
 
 #[cfg(test)]
