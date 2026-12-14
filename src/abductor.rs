@@ -802,8 +802,10 @@ impl PhisharpModel {
         let wcg = tape.push_param(self.w_cause_glob, &self.params[self.w_cause_glob]);
 
         // 1. Directed lag-1 transition operator (t -> t+1)
-        let u1 = tape.rms_norm(tape.matmul(w_norm, wcu1), gcu1, 1e-5);
-        let v1 = tape.rms_norm(tape.matmul(w_norm, wcv1), gcv1, 1e-5);
+        let u1_raw = tape.matmul(w_norm, wcu1);
+        let u1 = tape.rms_norm(u1_raw, gcu1, 1e-5);
+        let v1_raw = tape.matmul(w_norm, wcv1);
+        let v1 = tape.rms_norm(v1_raw, gcv1, 1e-5);
         let trans1 = if w >= 2 {
             let u1_prev = tape.slice_rows(u1, 0, w - 1);
             let v1_next = tape.slice_rows(v1, 1, w);
@@ -818,8 +820,10 @@ impl PhisharpModel {
 
         // 2. Directed lag-2 transition operator (t -> t+2)
         let trans12 = if w >= 3 {
-            let u2 = tape.rms_norm(tape.matmul(w_norm, wcu2), gcu2, 1e-5);
-            let v2 = tape.rms_norm(tape.matmul(w_norm, wcv2), gcv2, 1e-5);
+            let u2_raw = tape.matmul(w_norm, wcu2);
+            let u2 = tape.rms_norm(u2_raw, gcu2, 1e-5);
+            let v2_raw = tape.matmul(w_norm, wcv2);
+            let v2 = tape.rms_norm(v2_raw, gcv2, 1e-5);
             let u2_prev = tape.slice_rows(u2, 0, w - 2);
             let v2_next = tape.slice_rows(v2, 2, w);
             let u2_t = tape.transpose(u2_prev);
@@ -832,22 +836,27 @@ impl PhisharpModel {
 
         // 3. Directed lag-3 transition operator (t -> t+3)
         let trans_local = if w >= 4 {
-            let u3 = tape.rms_norm(tape.matmul(w_norm, wcu3), gcu3, 1e-5);
-            let v3 = tape.rms_norm(tape.matmul(w_norm, wcv3), gcv3, 1e-5);
+            let u3_raw = tape.matmul(w_norm, wcu3);
+            let u3 = tape.rms_norm(u3_raw, gcu3, 1e-5);
+            let v3_raw = tape.matmul(w_norm, wcv3);
+            let v3 = tape.rms_norm(v3_raw, gcv3, 1e-5);
             let u3_prev = tape.slice_rows(u3, 0, w - 3);
-            let v3_next = tape.slice_rows(v3, 3, w);
-            let u3_t = tape.transpose(u3_prev);
-            let acc3 = tape.matmul(u3_t, v3_next);
-            let trans3 = tape.scale(acc3, inv_sqrt_d / ((w - 3) as f32));
-            tape.add(trans12, trans3)
+        let v3_next = tape.slice_rows(v3, 3, w);
+        let u3_t = tape.transpose(u3_prev);
+        let acc3 = tape.matmul(u3_t, v3_next);
+        let trans3 = tape.scale(acc3, inv_sqrt_d / ((w - 3) as f32));
+        tape.add(trans12, trans3)
         } else {
             trans12
         };
 
         // 4. Non-local associative transition distillation across all workspace positions
-        let qa = tape.rms_norm(tape.matmul(w_norm, wcqa), gcqa, 1e-5);
-        let ka = tape.rms_norm(tape.matmul(w_norm, wcka), gcka, 1e-5);
-        let va = tape.rms_norm(tape.matmul(w_norm, wcva), gcva, 1e-5);
+        let qa_raw = tape.matmul(w_norm, wcqa);
+        let qa = tape.rms_norm(qa_raw, gcqa, 1e-5);
+        let ka_raw = tape.matmul(w_norm, wcka);
+        let ka = tape.rms_norm(ka_raw, gcka, 1e-5);
+        let va_raw = tape.matmul(w_norm, wcva);
+        let va = tape.rms_norm(va_raw, gcva, 1e-5);
         let assoc_scores1 = tape.matmul_t(qa, ka);
         let assoc_scores = tape.scale(assoc_scores1, inv_sqrt_d);
         let assoc_attn = tape.row_softmax(assoc_scores);
@@ -857,22 +866,22 @@ impl PhisharpModel {
         let trans_assoc = tape.scale(assoc_acc, inv_sqrt_d * inv_w);
         let trans_all = tape.add(trans_local, trans_assoc);
 
-        // 5. Global regime summary
-        let ones_row = tape.push_const(Tensor::from_vec(1, w, vec![inv_w; w]));
-        let w_mean = tape.matmul(ones_row, w_norm);
-        let glob_vec = tape.matmul(w_mean, wcg);
-        let glob_outer_raw = tape.outer_product(glob_vec, glob_vec);
-        let glob_outer = tape.scale(glob_outer_raw, inv_sqrt_d);
+    // 5. Global regime summary
+    let ones_row = tape.push_const(Tensor::from_vec(1, w, vec![inv_w; w]));
+    let w_mean = tape.matmul(ones_row, w_norm);
+    let glob_vec = tape.matmul(w_mean, wcg);
+    let glob_outer_raw = tape.outer_product(glob_vec, glob_vec);
+    let glob_outer = tape.scale(glob_outer_raw, inv_sqrt_d);
 
-        let c_raw = tape.add(trans_all, glob_outer);
-        let causal_op = tape.tanh(c_raw);
+    let c_raw = tape.add(trans_all, glob_outer);
+    let causal_op = tape.tanh(c_raw);
 
-        // Initial causal seed c_0 anchored on position 0, pooled workspace, and memory lookup
-        let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
-        let pool_logits = tape.matmul(w_norm, wsp);
-        let pool_logits_t = tape.transpose(pool_logits);
-        let pool_weights = tape.row_softmax(pool_logits_t);
-        let w_pooled = tape.matmul(pool_weights, w_norm);
+    // Initial causal seed c_0 anchored on position 0, pooled workspace, and memory lookup
+    let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
+    let pool_logits = tape.matmul(w_norm, wsp);
+    let pool_logits_t = tape.transpose(pool_logits);
+    let pool_weights = tape.row_softmax(pool_logits_t);
+    let w_pooled = tape.matmul(pool_weights, w_norm);
         let w_first = tape.slice_rows(w_norm, 0, 1);
         let seed_base = tape.add(w_first, w_pooled);
 
