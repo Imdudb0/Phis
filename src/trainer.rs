@@ -3,12 +3,15 @@
 use crate::abductor::{ModelConfig, PhisharpModel, evaluate_mold};
 use crate::autograd::{AdamW, Tape};
 use crate::memory::{RelationalPerception, permute_bytes};
-use crate::tensor::Rng;
+use crate::tensor::{Rng, Tensor};
 
 /// Procedural training configuration for learning the pure abduction procedure.
 #[derive(Clone, Copy, Debug)]
 pub struct TrainConfig {
+    /// Number of AdamW optimizer updates.
     pub steps: usize,
+    /// Number of independent abstract causal laws accumulated per optimizer step.
+    pub batch_size: usize,
     pub lr: f32,
     pub weight_decay: f32,
     pub max_grad_norm: f32,
@@ -19,12 +22,13 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 640,
-            lr: 3.5e-3,
+            steps: 450,
+            batch_size: 4,
+            lr: 4e-3,
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             seed: 0x5048_4953_4841_5250,
-            log_every: 160,
+            log_every: 90,
         }
     }
 }
@@ -58,7 +62,6 @@ impl ProceduralLaw {
         let mut motif: Vec<u8> = (0..period)
             .map(|_| rng.next_usize(period.min(8).max(2)) as u8)
             .collect();
-        // Ensure non-triviality when period >= 2
         if period >= 2 && motif.iter().all(|&x| x == motif[0]) {
             motif[1] = motif[0].wrapping_add(1);
         }
@@ -131,7 +134,6 @@ impl ProceduralLaw {
             for &sym in &seq {
                 match variant {
                     0 => {
-                        // Thue-Morse: 0 -> 01, 1 -> 10
                         if sym == 0 {
                             next.extend_from_slice(&[0, 1]);
                         } else {
@@ -139,7 +141,6 @@ impl ProceduralLaw {
                         }
                     }
                     1 => {
-                        // Fibonacci morphism: 0 -> 01, 1 -> 0
                         if sym == 0 {
                             next.extend_from_slice(&[0, 1]);
                         } else {
@@ -147,7 +148,6 @@ impl ProceduralLaw {
                         }
                     }
                     _ => {
-                        // Ternary rotation: 0 -> 01, 1 -> 12, 2 -> 20
                         let nxt = (sym + 1) % 3;
                         next.extend_from_slice(&[sym, nxt]);
                     }
@@ -187,11 +187,72 @@ impl ProceduralLaw {
     }
 }
 
+/// Builds a training memory substrate of shape `(req_rows, d_model)` anchored on `m0`
+/// and extended via modified Gram-Schmidt orthogonal rows whenever `req_rows > m0.rows`.
+fn build_training_memory(m0: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor {
+    let d = m0.cols;
+    let rows = req_rows.max(m0.rows);
+    if rows == m0.rows {
+        return m0.clone();
+    }
+
+    let mut data = Vec::with_capacity(rows * d);
+    data.extend_from_slice(&m0.data);
+
+    for r in m0.rows..rows {
+        let mut vec: Vec<f32> = (0..d).map(|_| rng.next_normal()).collect();
+        for prev in 0..r {
+            let basis = &data[prev * d..(prev + 1) * d];
+            let b_norm_sq: f32 = basis.iter().map(|v| v * v).sum();
+            if b_norm_sq < 1e-8 {
+                continue;
+            }
+            let dot: f32 = vec.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
+            let coeff = dot / b_norm_sq;
+            for c in 0..d {
+                vec[c] -= coeff * basis[c];
+            }
+        }
+        let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+        let scale = 0.75 / norm;
+        for v in &mut vec {
+            *v *= scale;
+        }
+        data.extend_from_slice(&vec);
+    }
+
+    Tensor::from_vec(rows, d, data)
+}
+
+/// Computes positive class weight for off-diagonal entries of an incidence matrix `R(E)`.
+fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
+    let n = inc.rows;
+    let mut pos = 0.0f32;
+    let mut neg = 0.0f32;
+    for i in 0..n {
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            if inc.get(i, j) > 0.5 {
+                pos += 1.0;
+            } else {
+                neg += 1.0;
+            }
+        }
+    }
+    if pos < 1.0 {
+        1.0
+    } else {
+        (neg / pos).clamp(1.0, 6.0)
+    }
+}
+
 /// Trains a `PhisharpModel` purely on the procedural mechanics of abduction:
 /// 1. Observing relational hypotheses from S_256-scrambled effects;
 /// 2. Reflexively refining hypotheses on hypotheses toward a fixed point;
 /// 3. Distilling a generative causal operator C whose referential Mold regenerates
-///    both the observed window and its causal continuation.
+///    both the observed window and its causal continuation (balanced BCE + off-diagonal Dice).
 pub fn train_procedural_abductor(
     model_cfg: ModelConfig,
     train_cfg: TrainConfig,
@@ -202,11 +263,14 @@ pub fn train_procedural_abductor(
     let mut rng = Rng::from_seed(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
     let mut tape = Tape::new();
 
-    let w_cap = model_cfg.w_cap;
-    let min_w = 4.min(w_cap);
+    let max_train_w = 20.min(model_cfg.max_mem_rows).max(model_cfg.initial_mem_rows);
+    let min_w = 4.min(max_train_w);
+    let batch_size = train_cfg.batch_size.max(1);
+    let inv_batch = 1.0 / (batch_size as f32);
 
     let mut ema_loss = 0.0f32;
     let mut ema_acc = 0.0f32;
+    let mut ema_f1 = 0.0f32;
 
     for step in 1..=train_cfg.steps {
         // Cosine learning rate schedule
@@ -214,72 +278,105 @@ pub fn train_procedural_abductor(
         let cosine = 0.5 * (1.0 + (std::f32::consts::PI * progress).cos());
         optimizer.lr = train_cfg.lr * (0.1 + 0.9 * cosine);
 
-        // Sample an abstract causal effect of length L in [min_w, w_cap]
-        let target_len = if w_cap > min_w {
-            min_w + rng.next_usize(w_cap - min_w + 1)
-        } else {
-            w_cap
-        };
-        let effect = ProceduralLaw::sample_effect(target_len, &mut rng);
-
-        // Alternate between full auto-explanation (w == target_len) and
-        // prefix-to-expanded-effect abduction (w < target_len)
-        let obs_w = if target_len > min_w && (step % 2 == 0) {
-            let low = (target_len / 2).max(min_w);
-            low + rng.next_usize(target_len - low + 1)
-        } else {
-            target_len
-        };
-
-        let perc = RelationalPerception::from_bytes(&effect[..obs_w], w_cap);
-        let target_inc = RelationalPerception::incidence_only(&effect[..target_len]);
-
-        tape.clear();
-        let trace = model.forward_trace(&mut tape, &perc, target_len);
-
-        // 1. Primary Mold regeneration loss (BCE against R(E_{0..target_len}))
-        let mold_loss = tape.bce_with_logits_loss(trace.mold_logits, target_inc.clone());
-
-        // 2. Reflexive workspace stabilization loss ||W^(K) - W^(K-1)||_F^2
-        let ws_diff = tape.sub(trace.workspace_final, trace.workspace_prev);
-        let refl_loss = tape.mean_sq_norm(ws_diff);
-
-        // 3. Causal operator conditioning regularization
-        let op_reg = tape.mean_sq_norm(trace.causal_operator);
-
-        let scaled_refl = tape.scale(refl_loss, 0.05);
-        let scaled_reg = tape.scale(op_reg, 0.01);
-        let aux_loss = tape.add(scaled_refl, scaled_reg);
-        let total_loss = tape.add(mold_loss, aux_loss);
-
-        let loss_val = tape.tensor(total_loss).data[0];
-        let report = evaluate_mold(
-            tape.tensor(trace.mold_logits),
-            tape.tensor(trace.mold_probs),
-            &target_inc,
-            model_cfg.mold_threshold,
-        );
-
         model.zero_grad();
+        let mut batch_loss = 0.0f32;
+        let mut batch_acc = 0.0f32;
+        let mut batch_f1 = 0.0f32;
+
+        for b_idx in 0..batch_size {
+            let target_len = if max_train_w > min_w {
+                min_w + rng.next_usize(max_train_w - min_w + 1)
+            } else {
+                max_train_w
+            };
+            let effect = ProceduralLaw::sample_effect(target_len, &mut rng);
+
+            // Alternate between full auto-explanation (w == target_len) and
+            // prefix-to-expanded-effect abduction (w < target_len)
+            let obs_w = if target_len > min_w && ((step + b_idx) % 2 == 0) {
+                let low = ((target_len * 2) / 3).max(min_w);
+                low + rng.next_usize(target_len - low + 1)
+            } else {
+                target_len
+            };
+
+            let m_init = build_training_memory(
+                &model.params[model.mem.m0].value,
+                obs_w,
+                &mut rng,
+            );
+            let (calc_cap, _) = model.calculate_memory_capacity(&m_init);
+            let norm_cap = calc_cap.max(obs_w);
+
+            let perc = RelationalPerception::from_bytes(&effect[..obs_w], norm_cap);
+            let target_inc = RelationalPerception::incidence_only(&effect[..target_len]);
+            let pos_weight = compute_offdiag_pos_weight(&target_inc);
+
+            tape.clear();
+            let trace = model.forward_trace(&mut tape, &perc, &m_init, target_len);
+
+            // 1. Class-balanced Mold regeneration loss (weighted BCE + off-diagonal Soft-Dice)
+            let wbce_loss = tape.weighted_bce_with_logits_loss(
+                trace.mold_logits,
+                target_inc.clone(),
+                pos_weight,
+                0.25,
+            );
+            let dice_loss = tape.offdiag_dice_loss(trace.mold_logits, target_inc.clone());
+            let wbce_scaled = tape.scale(wbce_loss, 0.55);
+            let dice_scaled = tape.scale(dice_loss, 0.45);
+            let mold_loss = tape.add(wbce_scaled, dice_scaled);
+
+            // 2. Reflexive workspace stabilization loss ||W^(K) - W^(K-1)||_F^2
+            let ws_diff = tape.sub(trace.workspace_final, trace.workspace_prev);
+            let refl_loss = tape.mean_sq_norm(ws_diff);
+
+            // 3. Causal operator conditioning regularization
+            let op_reg = tape.mean_sq_norm(trace.causal_operator);
+
+            let scaled_refl = tape.scale(refl_loss, 0.04);
+            let scaled_reg = tape.scale(op_reg, 0.005);
+            let aux_loss = tape.add(scaled_refl, scaled_reg);
+            let sample_loss = tape.add(mold_loss, aux_loss);
+            let normalized_loss = tape.scale(sample_loss, inv_batch);
+
+            let raw_loss_val = tape.tensor(sample_loss).data[0];
+            let report = evaluate_mold(
+                tape.tensor(trace.mold_logits),
+                tape.tensor(trace.mold_probs),
+                &target_inc,
+                model_cfg.mold_threshold,
+            );
+
+            batch_loss += raw_loss_val * inv_batch;
+            batch_acc += report.relational_accuracy * inv_batch;
+            batch_f1 += report.relational_f1 * inv_batch;
+
+            let mut params_slice = model.params_mut();
+            tape.backward(normalized_loss, &mut params_slice);
+        }
+
         {
             let mut params_slice = model.params_mut();
-            tape.backward(total_loss, &mut params_slice);
             optimizer.step(&mut params_slice, train_cfg.max_grad_norm);
         }
 
         if step == 1 {
-            ema_loss = loss_val;
-            ema_acc = report.relational_accuracy;
+            ema_loss = batch_loss;
+            ema_acc = batch_acc;
+            ema_f1 = batch_f1;
         } else {
-            ema_loss = 0.95 * ema_loss + 0.05 * loss_val;
-            ema_acc = 0.95 * ema_acc + 0.05 * report.relational_accuracy;
+            ema_loss = 0.94 * ema_loss + 0.06 * batch_loss;
+            ema_acc = 0.94 * ema_acc + 0.06 * batch_acc;
+            ema_f1 = 0.94 * ema_f1 + 0.06 * batch_f1;
         }
 
         if verbose && (step % train_cfg.log_every == 0 || step == train_cfg.steps) {
             eprintln!(
-                "[phisharp:train] step {step:>4}/{} | loss={ema_loss:.4} | mold_rel_acc={:.2}%",
+                "[phisharp:train] step {step:>4}/{} | loss={ema_loss:.4} | mold_acc={:.2}% | mold_F1={:.2}%",
                 train_cfg.steps,
-                ema_acc * 100.0
+                ema_acc * 100.0,
+                ema_f1 * 100.0
             );
         }
     }
