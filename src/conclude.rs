@@ -1,40 +1,32 @@
-//! Le concluant : de l'hypothèse à la cause de chaque effet.
-//!
-//! Pour chaque cellule, il pèse chaque hypothèse retenue qui l'atteint : l'égalité avec la
-//! cause, l'accord local de l'hypothèse, ses rivales, ce que les voisines ont déjà conclu.
-//! Puis il relit ses propres conclusions jusqu'à ce qu'elles se stabilisent.
-//! Il ne voit ni valeur ni octet : seulement des égalités et des positions.
-
+//! Conclusion pure. Pour chaque cellule, le masque d'attention est le tenseur d'égalité
+//! lui-même : seules les relations dont la source égale la cellule peuvent la causer.
+//! Le Moule ne peut donc plus démentir le réseau ; la régénération devient structurelle.
 use crate::memory::{ABSENT, Grid};
 use crate::net::{Mlp, Trace};
-use crate::observe::census;
+use crate::observe::collision;
 use crate::relation::{Reach, Relation};
-
-/// Taille de l'entrée du concluant.
-pub const CON_IN: usize = 23;
-/// Pas de cause : la cellule est sa propre origine.
+/// Demi-côté de la fenêtre de preuves lue autour de chaque cellule.
+const SIDE: i32 = 2;
+const WINDOW: usize = ((2 * SIDE + 1) * (2 * SIDE + 1) - 1) as usize;
+const TAPS: usize = WINDOW;
+pub const CON_IN: usize = 23 + TAPS;
 pub const SEED: u8 = 0;
-/// Cellule pas encore tranchée dans la lecture en cours.
 pub const UNKNOWN: u8 = u8::MAX;
-/// Lectures au plus : la première, puis des relectures.
 pub const PASSES: usize = 3;
-
-/// Une grille, ses hypothèses retenues, et ce que chacune dit de chaque cellule.
 pub struct Field<'a> {
     pub grid: &'a Grid,
     pub rels: &'a [Relation],
-    /// Par hypothèse et par cellule : 0 inatteignable, 1 cause égale, -1 cause différente.
     ev: Vec<Vec<i8>>,
-    lift: Vec<f32>,
+    rate: Vec<f32>,
     cover: Vec<f32>,
+    collide: f32,
 }
-
 impl<'a> Field<'a> {
     pub fn new(grid: &'a Grid, rels: &'a [Relation], reach: Reach) -> Self {
-        let cen = census(grid.cells().map(|c| c.2));
-        let total = cen.n.max(1) as f64;
+        let total = grid.count().max(1) as f64;
+        let collide = collision(grid.cells().map(|c| c.2)) as f32;
         let mut ev = Vec::with_capacity(rels.len());
-        let mut lift = Vec::with_capacity(rels.len());
+        let mut rate = Vec::with_capacity(rels.len());
         let mut cover = Vec::with_capacity(rels.len());
         for rel in rels {
             let mut e = vec![0i8; grid.area()];
@@ -56,38 +48,40 @@ impl<'a> Field<'a> {
                     -1
                 };
             }
-            let ratio = f64::from(agree) / f64::from(support.max(1));
-            lift.push(((ratio - cen.chance) / (1.0 - cen.chance + 1e-6)).clamp(-1.0, 1.0) as f32);
+            rate.push((f64::from(agree) / f64::from(support.max(1))) as f32);
             cover.push((f64::from(agree) / total) as f32);
             ev.push(e);
         }
-        Self { grid, rels, ev, lift, cover }
+        Self { grid, rels, ev, rate, cover, collide }
     }
-
-    /// Les causes possibles de la cellule `i`, chacune avec son vecteur d'entrée.
-    /// `prior` : ce que l'on sait déjà des conclusions (`UNKNOWN` quand rien).
-    /// `second` : vrai quand c'est une relecture.
     pub fn at(&self, i: usize, prior: &[u8], second: bool) -> Vec<(usize, [f32; CON_IN])> {
         let g = self.grid;
         let k = self.rels.len();
-        let live: Vec<usize> = (0..k).filter(|&j| self.ev[j][i] != 0).collect();
+        let live: Vec<usize> = (0..k).filter(|&j| self.ev[j][i] > 0).collect();
         if live.is_empty() {
             return Vec::new();
         }
         let (h, w) = (g.h as i32, g.w as i32);
         let (r, c) = ((i / g.w) as i32, (i % g.w) as i32);
-
-        // L'accord local de chaque hypothèse : voisinage 5×5, centre exclu.
         let mut local = vec![(0.0f32, 0.0f32); k];
+        let mut taps = vec![0.0f32; k * TAPS];
         for (j, slot) in local.iter_mut().enumerate() {
-            let (mut reached, mut equal) = (0u32, 0u32);
-            for dr in -2..=2 {
-                for dc in -2..=2 {
-                    let (rr, cc) = (r + dr, c + dc);
-                    if (dr == 0 && dc == 0) || rr < 0 || cc < 0 || rr >= h || cc >= w {
+            let (mut reached, mut equal, mut t) = (0u32, 0u32, 0usize);
+            for dr in -SIDE..=SIDE {
+                for dc in -SIDE..=SIDE {
+                    if dr == 0 && dc == 0 {
                         continue;
                     }
-                    let e = self.ev[j][g.index(rr, cc)];
+                    let (rr, cc) = (r + dr, c + dc);
+                    let e = if rr < 0 || cc < 0 || rr >= h || cc >= w {
+                        0
+                    } else {
+                        self.ev[j][g.index(rr, cc)]
+                    };
+                    if TAPS > 0 {
+                        taps[j * TAPS + t] = f32::from(e);
+                    }
+                    t += 1;
                     if e != 0 {
                         reached += 1;
                         equal += u32::from(e > 0);
@@ -95,11 +89,9 @@ impl<'a> Field<'a> {
                 }
             }
             if reached > 0 {
-                *slot = (equal as f32 / reached as f32, reached as f32 / 24.0);
+                *slot = (equal as f32 / reached as f32, reached as f32 / WINDOW as f32);
             }
         }
-
-        // Ce que les voisines ont déjà conclu : voisinage 3×3, centre exclu.
         let (mut seen, mut seeds) = (0u32, 0u32);
         let mut votes = vec![0u32; k];
         for dr in -1..=1 {
@@ -130,11 +122,9 @@ impl<'a> Field<'a> {
             }
         }
         let share = |n: u32| if seen > 0 { n as f32 / seen as f32 } else { 0.0 };
-
-        let equal_here = live.iter().filter(|&&j| self.ev[j][i] > 0).count();
         let mut out = Vec::with_capacity(live.len());
         for &j in &live {
-            let rivals = equal_here - usize::from(self.ev[j][i] > 0);
+            let rivals = live.len() - 1;
             let rival_agree = (0..k)
                 .filter(|&o| o != j)
                 .map(|o| local[o].0)
@@ -142,10 +132,10 @@ impl<'a> Field<'a> {
             let margin = if k > 1 { local[j].0 - rival_agree } else { 0.0 };
             let q = self.rels[j].apply((r, c));
             let head = [
-                if self.ev[j][i] > 0 { 1.0 } else { 0.0 },
                 local[j].0,
                 local[j].1,
-                self.lift[j],
+                self.rate[j],
+                self.collide,
                 self.cover[j],
                 rivals as f32 / (k.max(2) - 1) as f32,
                 margin,
@@ -163,15 +153,14 @@ impl<'a> Field<'a> {
                 *slot = v;
             }
             x[15 + usize::from(self.rels[j].o)] = 1.0;
+            if TAPS > 0 {
+                x[23..23 + TAPS].copy_from_slice(&taps[j * TAPS..(j + 1) * TAPS]);
+            }
             out.push((j, x));
         }
         out
     }
 }
-
-/// Une lecture : chaque cellule reçoit sa cause (indice d'hypothèse + 1) ou reste graine.
-/// Sans `prior`, c'est la première lecture, où seules les cellules déjà tranchées guident.
-/// Avec `prior`, c'est une relecture : toutes les conclusions précédentes sont visibles.
 pub fn pass(net: &Mlp, f: &Field<'_>, prior: Option<&[u8]>) -> Vec<u8> {
     let g = f.grid;
     let n = g.area();
@@ -198,8 +187,6 @@ pub fn pass(net: &Mlp, f: &Field<'_>, prior: Option<&[u8]>) -> Vec<u8> {
     }
     cur
 }
-
-/// Conclure : lire, puis relire ses propres conclusions jusqu'à ce qu'elles ne bougent plus.
 pub fn conclude(net: &Mlp, f: &Field<'_>) -> Vec<u8> {
     let mut cause = pass(net, f, None);
     for _ in 1..PASSES {
