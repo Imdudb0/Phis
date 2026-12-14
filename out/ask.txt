@@ -1,78 +1,86 @@
-[1m[33mwarning[0m[1m: fields `mold_probs` and `mold_logits` are never read[0m
-  [1m[94m--> [0msrc/abductor.rs:62:9
+[1m[33mwarning[0m[1m: field `calculated_capacity` is never read[0m
+  [1m[94m--> [0msrc/abductor.rs:54:9
    [1m[94m|[0m
-[1m[94m60[0m [1m[94m|[0m pub struct MoldReport {
+[1m[94m46[0m [1m[94m|[0m pub struct AbductiveConclusion {
+   [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m54[0m [1m[94m|[0m     pub calculated_capacity: usize,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `AbductiveConclusion` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: fields `mold_probs` and `mold_logits` are never read[0m
+  [1m[94m--> [0msrc/abductor.rs:71:9
+   [1m[94m|[0m
+[1m[94m69[0m [1m[94m|[0m pub struct MoldReport {
    [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
-[1m[94m61[0m [1m[94m|[0m     /// Regenerated relational probability matrix R_hat in [0, 1]^{L x L}.
-[1m[94m62[0m [1m[94m|[0m     pub mold_probs: Tensor,
+[1m[94m70[0m [1m[94m|[0m     /// Regenerated symmetric relational probability matrix R_hat in [0, 1]^{L x L}.
+[1m[94m71[0m [1m[94m|[0m     pub mold_probs: Tensor,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
-[1m[94m63[0m [1m[94m|[0m     /// Pre-sigmoid relational logits of shape (L, L).
-[1m[94m64[0m [1m[94m|[0m     pub mold_logits: Tensor,
+[1m[94m72[0m [1m[94m|[0m     /// Pre-sigmoid relational logits of shape (L, L).
+[1m[94m73[0m [1m[94m|[0m     pub mold_logits: Tensor,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
-   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 [1m[33mwarning[0m[1m: fields `memory_final` and `causal_seed` are never read[0m
-  [1m[94m--> [0msrc/abductor.rs:80:9
+  [1m[94m--> [0msrc/abductor.rs:89:9
    [1m[94m|[0m
-[1m[94m77[0m [1m[94m|[0m pub struct AbductionTrace {
+[1m[94m86[0m [1m[94m|[0m pub struct AbductionTrace {
    [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m80[0m [1m[94m|[0m     pub memory_final: NodeId,
+[1m[94m89[0m [1m[94m|[0m     pub memory_final: NodeId,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^[0m
-[1m[94m81[0m [1m[94m|[0m     pub causal_operator: NodeId,
-[1m[94m82[0m [1m[94m|[0m     pub causal_seed: NodeId,
+[1m[94m90[0m [1m[94m|[0m     pub causal_operator: NodeId,
+[1m[94m91[0m [1m[94m|[0m     pub causal_seed: NodeId,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-   [1m[94m--> [0msrc/abductor.rs:796:8
+   [1m[94m--> [0msrc/abductor.rs:855:8
     [1m[94m|[0m
-[1m[94m796[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m855[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
-[1m[33mwarning[0m[1m: field `eps` is never read[0m
-   [1m[94m--> [0msrc/autograd.rs:107:9
-    [1m[94m|[0m
-[1m[94m103[0m [1m[94m|[0m     RmsNorm {
-    [1m[94m|[0m     [1m[94m-------[0m [1m[94mfield in this variant[0m
-[1m[94m...[0m
-[1m[94m107[0m [1m[94m|[0m         eps: f32,
-    [1m[94m|[0m         [1m[33m^^^[0m
-
-[1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, and `L1Loss` are never constructed[0m
-   [1m[94m--> [0msrc/autograd.rs:110:5
+[1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, `BceWithLogitsLoss`, and `L1Loss` are never constructed[0m
+   [1m[94m--> [0msrc/autograd.rs:109:5
     [1m[94m|[0m
 [1m[94m 88[0m [1m[94m|[0m enum Op {
     [1m[94m|[0m      [1m[94m--[0m [1m[94mvariants in this enum[0m
 [1m[94m...[0m
-[1m[94m110[0m [1m[94m|[0m     SliceCols {
+[1m[94m109[0m [1m[94m|[0m     SliceCols {
     [1m[94m|[0m     [1m[33m^^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m121[0m [1m[94m|[0m     MseLoss {
+[1m[94m120[0m [1m[94m|[0m     MseLoss {
     [1m[94m|[0m     [1m[33m^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m129[0m [1m[94m|[0m     L1Loss {
+[1m[94m124[0m [1m[94m|[0m     BceWithLogitsLoss {
+    [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m140[0m [1m[94m|[0m     L1Loss {
     [1m[94m|[0m     [1m[33m^^^^^^[0m
 
-[1m[33mwarning[0m[1m: methods `push_var`, `slice_cols`, `mse_loss`, and `l1_loss` are never used[0m
-   [1m[94m--> [0msrc/autograd.rs:181:12
+[1m[33mwarning[0m[1m: methods `push_var`, `slice_cols`, `mse_loss`, `bce_with_logits_loss`, and `l1_loss` are never used[0m
+   [1m[94m--> [0msrc/autograd.rs:192:12
     [1m[94m|[0m
-[1m[94m154[0m [1m[94m|[0m impl Tape {
+[1m[94m165[0m [1m[94m|[0m impl Tape {
     [1m[94m|[0m [1m[94m---------[0m [1m[94mmethods in this implementation[0m
 [1m[94m...[0m
-[1m[94m181[0m [1m[94m|[0m     pub fn push_var(&mut self, val: Tensor) -> NodeId {
+[1m[94m192[0m [1m[94m|[0m     pub fn push_var(&mut self, val: Tensor) -> NodeId {
     [1m[94m|[0m            [1m[33m^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m391[0m [1m[94m|[0m     pub fn slice_cols(&mut self, x: NodeId, c_start: usize, c_end: usize) -> NodeId {
+[1m[94m401[0m [1m[94m|[0m     pub fn slice_cols(&mut self, x: NodeId, c_start: usize, c_end: usize) -> NodeId {
     [1m[94m|[0m            [1m[33m^^^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m427[0m [1m[94m|[0m     pub fn mse_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
+[1m[94m437[0m [1m[94m|[0m     pub fn mse_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
     [1m[94m|[0m            [1m[33m^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m465[0m [1m[94m|[0m     pub fn l1_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
+[1m[94m456[0m [1m[94m|[0m     pub fn bce_with_logits_loss(&mut self, logits: NodeId, target: Tensor) -> NodeId {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m566[0m [1m[94m|[0m     pub fn l1_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
     [1m[94m|[0m            [1m[33m^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: field `incidence` is never read[0m
@@ -93,26 +101,30 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
 [phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  160/640 | loss=0.6455 | mold_rel_acc=64.41%
-[phisharp:train] step  320/640 | loss=0.6204 | mold_rel_acc=68.20%
-[phisharp:train] step  480/640 | loss=0.5658 | mold_rel_acc=69.76%
-[phisharp:train] step  640/640 | loss=0.5723 | mold_rel_acc=71.37%
+[phisharp:train] step   90/450 | loss=0.6372 | mold_acc=45.71% | mold_F1=49.53%
+[phisharp:train] step  180/450 | loss=0.6174 | mold_acc=45.45% | mold_F1=50.68%
+[phisharp:train] step  270/450 | loss=0.6035 | mold_acc=53.12% | mold_F1=51.00%
+[phisharp:train] step  360/450 | loss=0.5808 | mold_acc=65.41% | mold_F1=57.40%
+[phisharp:train] step  450/450 | loss=0.5401 | mold_acc=66.37% | mold_F1=58.29%
 [phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 12 octets | Capacité mémoire matricielle (W_cap) : 32 lignes
+Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 5 -> 3 lignes (r_eff=3.20, substrat=11x32)
 Classes S_256    : 3 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT   ] effet[0..  8] (fenêtre 0..8) | Moule acc=70.31% F1=0.00% | régénère=NON | statut=CONJECTURE
-[RÉVISION] effet[0.. 12] (fenêtre 0..12) | Moule acc=68.75% F1=0.00% | régénère=NON | statut=CONJECTURE
+[INIT    ] effet[0..  5] (fenêtre 0..5) | W_cap(M)= 3 (r_eff=3.47) | Moule acc=52.00% F1=0.00% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0..  7] (fenêtre 4..7) | W_cap(M)= 3 (r_eff=3.35) | Moule acc=50.00% F1=0.00% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0..  9] (fenêtre 6..9) | W_cap(M)= 3 (r_eff=3.52) | Moule acc=50.00% F1=0.00% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 11] (fenêtre 8..11) | W_cap(M)= 3 (r_eff=3.32) | Moule acc=50.00% F1=0.00% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 12] (fenêtre 9..12) | W_cap(M)= 3 (r_eff=3.20) | Moule acc=50.00% F1=18.18% | régénère=NON | statut=CONJECTURE
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
-Statut           : CONJECTURE (le Moule n'atteint pas encore le seuil de régénération relationnelle)
-Passes réflexives: 4 (delta point fixe = 0.018514) | Révisions de conjecture : 1
-Opérateur C      : forme (32x32), ||C||_F=21.4176, tr(C)=4.4580, max|C|=1.0000, ||c_0||=5.6261
-Moule final      : précision relationnelle=68.75%, F1=0.00%, BCE=0.5993
+Statut           : CONJECTURE (capacité calculée W_cap(M)=3 < largeur réelle=12; l'effet dépasse la fenêtre littérale)
+Passes réflexives: 4 (delta point fixe = 0.104028) | Révisions de conjecture : 4
+Opérateur C      : forme (32x32), ||C||_F=17.8332, tr(C)=-17.3305, max|C|=0.9720, ||c_0||=5.3660
+Moule final      : précision relationnelle=50.00%, F1=18.18%, BCE=0.7997
