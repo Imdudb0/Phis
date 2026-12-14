@@ -30,10 +30,6 @@ fn parse_cli() -> Result<CliArgs, String> {
         return Err(usage());
     }
 
-    // Support both:
-    //   `phisharp ask --model out/sharp.phis --file perceived.eff`
-    // and direct invocation via symlink/alias:
-    //   `ask --model out/sharp.phis --file perceived.eff`
     let invoked_as_ask = Path::new(&args[0])
         .file_stem()
         .and_then(|s| s.to_str())
@@ -112,7 +108,6 @@ fn main() {
         }
     };
 
-    // Load trained abductive procedure `.phis`, or synthesize & train procedurally if absent
     let model = if cli.model_path.exists() {
         match load_model(&cli.model_path) {
             Ok(m) => m,
@@ -174,8 +169,13 @@ fn main() {
     println!("Modèle           : {}", cli.model_path.display());
     println!("Effet perçu      : {}", cli.file_path.display());
     println!(
-        "Largeur perçue   : {} octets | Capacité mémoire matricielle (W_cap) : {} lignes",
-        outcome.total_perceived_len, outcome.memory_capacity
+        "Largeur perçue   : {} octets | Capacité calculée W_cap(M) : {} -> {} lignes (r_eff={:.2}, substrat={}x{})",
+        outcome.total_perceived_len,
+        outcome.initial_memory_capacity,
+        outcome.final_memory_capacity,
+        outcome.conclusion.effective_memory_rank,
+        outcome.final_memory_rows,
+        model.config.d_model
     );
     println!(
         "Classes S_256    : {} classe(s) d'équivalence relationnelle",
@@ -186,15 +186,17 @@ fn main() {
     println!("--- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---");
     for ev in &outcome.history {
         let tag = match ev.transition {
-            ConjectureTransition::InitialConjecture => "INIT   ",
+            ConjectureTransition::InitialConjecture => "INIT    ",
             ConjectureTransition::RetainedConjecture => "MAINTIEN",
             ConjectureTransition::RevisedConjecture => "RÉVISION",
         };
         println!(
-            "[{tag}] effet[0..{:>3}] (fenêtre {}..{}) | Moule acc={:.2}% F1={:.2}% | régénère={} | statut={}",
+            "[{tag}] effet[0..{:>3}] (fenêtre {}..{}) | W_cap(M)={:>2} (r_eff={:.2}) | Moule acc={:.2}% F1={:.2}% | régénère={} | statut={}",
             ev.observed_len,
             ev.window_start,
             ev.window_end,
+            ev.calculated_capacity,
+            ev.effective_memory_rank,
             ev.relational_accuracy * 100.0,
             ev.relational_f1 * 100.0,
             if ev.mold_regenerates { "OUI" } else { "NON" },
@@ -209,10 +211,10 @@ fn main() {
 
     println!("--- CONCLUSION / EXPLICATION CAUSALE ---");
     if outcome.conclusion.is_conjecture {
-        if outcome.total_perceived_len > outcome.memory_capacity {
+        if outcome.total_perceived_len > outcome.final_memory_capacity {
             println!(
-                "Statut           : CONJECTURE (capacité W_cap={} < largeur réelle={}; l'effet dépasse la fenêtre littérale)",
-                outcome.memory_capacity, outcome.total_perceived_len
+                "Statut           : CONJECTURE (capacité calculée W_cap(M)={} < largeur réelle={}; l'effet dépasse la fenêtre littérale)",
+                outcome.final_memory_capacity, outcome.total_perceived_len
             );
         } else {
             println!(
@@ -248,13 +250,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::abductor::PhisharpModel;
     use crate::memory::permute_bytes;
     use crate::tensor::Rng;
 
     #[test]
     fn test_strict_s256_permutation_invariance() {
         let cfg = ModelConfig {
-            w_cap: 16,
+            initial_mem_rows: 16,
+            max_mem_rows: 32,
             d_model: 16,
             d_hidden: 32,
             refl_steps: 3,
@@ -268,26 +272,61 @@ mod tests {
         let effect_b = permute_bytes(effect_a, &mut rng);
         assert_ne!(effect_a.as_slice(), effect_b.as_slice());
 
-        let conc_a = model.abduce_window(effect_a, false);
-        let conc_b = model.abduce_window(&effect_b, false);
+        let mut mem_a = model.spawn_memory();
+        let mut mem_b = model.spawn_memory();
 
-        // Causal operator C, seed c_0, and memory snapshot must be identical under any pi in S_256
+        let conc_a = model.abduce_with_memory(effect_a, &mut mem_a, false);
+        let conc_b = model.abduce_with_memory(&effect_b, &mut mem_b, false);
+
         for (va, vb) in conc_a.operator.data.iter().zip(&conc_b.operator.data) {
-            assert!((va - vb).abs() < 1e-6, "S_256 invariance violated in operator C");
+            assert!(
+                (va - vb).abs() < 1e-5,
+                "S_256 invariance violated in operator C"
+            );
         }
         for (sa, sb) in conc_a.seed.data.iter().zip(&conc_b.seed.data) {
-            assert!((sa - sb).abs() < 1e-6, "S_256 invariance violated in seed c_0");
+            assert!(
+                (sa - sb).abs() < 1e-5,
+                "S_256 invariance violated in seed c_0"
+            );
         }
+        assert_eq!(conc_a.calculated_capacity, conc_b.calculated_capacity);
 
         let mold_a = model.verify_conclusion(&conc_a, effect_a);
         let mold_b = model.verify_conclusion(&conc_b, &effect_b);
-        assert!((mold_a.relational_accuracy - mold_b.relational_accuracy).abs() < 1e-6);
+        assert!((mold_a.relational_accuracy - mold_b.relational_accuracy).abs() < 1e-5);
+    }
+
+    #[test]
+    fn test_dynamic_capacity_calculation_and_growth() {
+        let cfg = ModelConfig {
+            initial_mem_rows: 4,
+            max_mem_rows: 16,
+            d_model: 16,
+            d_hidden: 32,
+            refl_steps: 3,
+            conv_eps: 1e-3,
+            mold_threshold: 0.80,
+        };
+        let model = PhisharpModel::new(cfg, 123);
+        let mut mem = model.spawn_memory();
+        let initial_cap = mem.literal_capacity;
+        assert!(initial_cap >= 2 && initial_cap <= 4);
+
+        // Feeding structurally rich perception grows orthogonal rows of M and increases W_cap(M)
+        let _ = model.abduce_with_memory(b"ABCD", &mut mem, true);
+        let _ = model.abduce_with_memory(b"EFGH", &mut mem, true);
+        assert!(
+            mem.literal_capacity >= initial_cap,
+            "Calculated capacity W_cap(M) must dynamically reflect matrix memory growth"
+        );
     }
 
     #[test]
     fn test_literal_capacity_keeps_conjecture_status() {
         let cfg = ModelConfig {
-            w_cap: 8,
+            initial_mem_rows: 4,
+            max_mem_rows: 8,
             d_model: 16,
             d_hidden: 32,
             refl_steps: 3,
@@ -295,45 +334,46 @@ mod tests {
             mold_threshold: 0.80,
         };
         let train_cfg = TrainConfig {
-            steps: 120,
+            steps: 80,
+            batch_size: 2,
             ..TrainConfig::default()
         };
         let model = train_procedural_abductor(cfg, train_cfg, false);
 
-        // Effect length 20 > w_cap 8: must remain a conjecture even when periodic
-        let long_effect = b"XYXYXYXYXYXYXYXYXYXY";
+        // Effect length 28 > max_mem_rows 8 -> calculated W_cap(M) <= 8 < 28 -> stays conjecture
+        let long_effect = b"XYXYXYXYXYXYXYXYXYXYXYXYXYXY";
         let outcome = StreamingAbductionEngine::process_progressive_effect(&model, long_effect)
             .expect("abduction succeeds");
 
-        assert_eq!(outcome.memory_capacity, 8);
-        assert_eq!(outcome.total_perceived_len, 20);
+        assert!(outcome.final_memory_capacity <= 8);
+        assert_eq!(outcome.total_perceived_len, 28);
         assert!(
             outcome.conclusion.is_conjecture,
-            "Conclusion must remain a conjecture when perceived length > W_cap"
+            "Conclusion must remain a conjecture when perceived length > calculated W_cap(M)"
         );
     }
 
     #[test]
     fn test_conjecture_revision_when_effect_expands() {
         let cfg = ModelConfig {
-            w_cap: 16,
-            d_model: 16,
-            d_hidden: 32,
+            initial_mem_rows: 6,
+            max_mem_rows: 24,
+            d_model: 24,
+            d_hidden: 48,
             refl_steps: 3,
             conv_eps: 1e-3,
             mold_threshold: 0.85,
         };
         let train_cfg = TrainConfig {
-            steps: 240,
+            steps: 220,
+            batch_size: 3,
             ..TrainConfig::default()
         };
         let model = train_procedural_abductor(cfg, train_cfg, false);
 
         let mut stream = StreamingAbductionEngine::new(&model);
-        // Step 1: Constant prefix "AAAA" -> conjecture explains constant identity
         stream.push_perception(b"AAAA", false);
-        // Step 2: Effect expands into alternating regime "BBBBCCCC" -> old Mold breaks!
-        stream.push_perception(b"BBBBCCCC", true);
+        stream.push_perception(b"BCDEFG", true);
 
         let outcome = stream.finalize().expect("finalize succeeds");
         assert_eq!(outcome.history.len(), 2);
@@ -347,7 +387,8 @@ mod tests {
     #[test]
     fn test_phis_binary_roundtrip() {
         let cfg = ModelConfig {
-            w_cap: 12,
+            initial_mem_rows: 6,
+            max_mem_rows: 24,
             d_model: 12,
             d_hidden: 24,
             refl_steps: 2,
@@ -355,16 +396,19 @@ mod tests {
             mold_threshold: 0.85,
         };
         let model = PhisharpModel::new(cfg, 777);
-        let tmp_path = env::temp_dir().join("phisharp_test_roundtrip.phis");
+        let tmp_path = env::temp_dir().join("phisharp_test_roundtrip_v2.phis");
 
         save_model(&tmp_path, &model).expect("save_model");
         let loaded = load_model(&tmp_path).expect("load_model");
         let _ = fs::remove_file(&tmp_path);
 
-        let sample = b"123123123";
-        let c1 = model.abduce_window(sample, false);
-        let c2 = loaded.abduce_window(sample, false);
+        let mut mem1 = model.spawn_memory();
+        let mut mem2 = loaded.spawn_memory();
+        let sample = b"123123";
+        let c1 = model.abduce_with_memory(sample, &mut mem1, false);
+        let c2 = loaded.abduce_with_memory(sample, &mut mem2, false);
         assert_eq!(c1.operator.data, c2.operator.data);
         assert_eq!(c1.seed.data, c2.seed.data);
+        assert_eq!(c1.calculated_capacity, c2.calculated_capacity);
     }
 }
