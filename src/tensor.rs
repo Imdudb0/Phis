@@ -1,9 +1,11 @@
 #![forbid(unsafe_code)]
+
 /// Deterministic Xoshiro256** PRNG for reproducible neural initialization and procedural synthesis.
 #[derive(Clone, Debug)]
 pub struct Rng {
     s: [u64; 4],
 }
+
 impl Rng {
     pub fn from_seed(seed: u64) -> Self {
         let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -15,6 +17,7 @@ impl Rng {
         }
         Self { s }
     }
+
     #[inline]
     pub fn next_u64(&mut self) -> u64 {
         let res = (self.s[1].wrapping_mul(5)).rotate_left(7).wrapping_mul(9);
@@ -27,10 +30,12 @@ impl Rng {
         self.s[3] = self.s[3].rotate_left(45);
         res
     }
+
     #[inline]
     pub fn next_f32(&mut self) -> f32 {
         ((self.next_u64() >> 40) as f32) * (1.0 / 16_777_216.0)
     }
+
     #[inline]
     pub fn next_usize(&mut self, bound: usize) -> usize {
         if bound <= 1 {
@@ -38,12 +43,14 @@ impl Rng {
         }
         (self.next_u64() as usize) % bound
     }
+
     /// Standard normal sample via Box-Muller transform.
     pub fn next_normal(&mut self) -> f32 {
         let u1 = self.next_f32().max(1e-7);
         let u2 = self.next_f32();
         (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos()
     }
+
     /// In-place Fisher-Yates shuffle.
     pub fn shuffle<T>(&mut self, slice: &mut [T]) {
         for i in (1..slice.len()).rev() {
@@ -52,6 +59,7 @@ impl Rng {
         }
     }
 }
+
 /// Dense 2D matrix stored in row-major layout.
 #[derive(Clone, Debug)]
 pub struct Tensor {
@@ -59,6 +67,7 @@ pub struct Tensor {
     pub cols: usize,
     pub data: Vec<f32>,
 }
+
 impl Tensor {
     pub fn zeros(rows: usize, cols: usize) -> Self {
         Self {
@@ -67,6 +76,7 @@ impl Tensor {
             data: vec![0.0; rows * cols],
         }
     }
+
     pub fn ones(rows: usize, cols: usize) -> Self {
         Self {
             rows,
@@ -74,10 +84,12 @@ impl Tensor {
             data: vec![1.0; rows * cols],
         }
     }
+
     pub fn from_vec(rows: usize, cols: usize, data: Vec<f32>) -> Self {
         assert_eq!(rows * cols, data.len(), "Tensor shape mismatch");
         Self { rows, cols, data }
     }
+
     pub fn randn(rows: usize, cols: usize, std: f32, rng: &mut Rng) -> Self {
         let mut data = Vec::with_capacity(rows * cols);
         for _ in 0..(rows * cols) {
@@ -85,6 +97,7 @@ impl Tensor {
         }
         Self { rows, cols, data }
     }
+
     /// Orthogonal rows initialization via modified Gram-Schmidt.
     pub fn orthogonal(rows: usize, cols: usize, scale: f32, rng: &mut Rng) -> Self {
         let mut t = Self::randn(rows, cols, 1.0, rng);
@@ -116,24 +129,29 @@ impl Tensor {
         }
         t
     }
+
     #[inline]
     pub fn get(&self, r: usize, c: usize) -> f32 {
         self.data[r * self.cols + c]
     }
+
     #[inline]
     pub fn set(&mut self, r: usize, c: usize, val: f32) {
         self.data[r * self.cols + c] = val;
     }
+
     #[inline]
     pub fn row(&self, r: usize) -> &[f32] {
         let start = r * self.cols;
         &self.data[start..start + self.cols]
     }
+
     #[inline]
     pub fn row_mut(&mut self, r: usize) -> &mut [f32] {
         let start = r * self.cols;
         &mut self.data[start..start + self.cols]
     }
+
     pub fn transpose(&self) -> Self {
         let mut out = Self::zeros(self.cols, self.rows);
         for r in 0..self.rows {
@@ -143,6 +161,7 @@ impl Tensor {
         }
         out
     }
+
     /// Standard matrix multiplication: (M x K) * (K x N) -> (M x N)
     pub fn matmul(&self, rhs: &Self) -> Self {
         assert_eq!(self.cols, rhs.rows, "Matmul inner dim mismatch");
@@ -166,6 +185,7 @@ impl Tensor {
         }
         out
     }
+
     /// Computes A * B^T: (M x K) * (N x K)^T -> (M x N)
     pub fn matmul_t(&self, rhs: &Self) -> Self {
         assert_eq!(self.cols, rhs.cols, "Matmul_t inner dim mismatch");
@@ -186,6 +206,7 @@ impl Tensor {
         }
         out
     }
+
     /// Computes A^T * B: (K x M)^T * (K x N) -> (M x N)
     pub fn t_matmul(&self, rhs: &Self) -> Self {
         assert_eq!(self.rows, rhs.rows, "T_matmul inner dim mismatch");
@@ -209,6 +230,7 @@ impl Tensor {
         }
         out
     }
+
     pub fn add_inplace(&mut self, other: &Self) {
         assert_eq!(self.rows, other.rows);
         assert_eq!(self.cols, other.cols);
@@ -216,6 +238,7 @@ impl Tensor {
             *a += *b;
         }
     }
+
     pub fn scale(&self, factor: f32) -> Self {
         Self {
             rows: self.rows,
@@ -223,10 +246,12 @@ impl Tensor {
             data: self.data.iter().map(|v| v * factor).collect(),
         }
     }
+
     pub fn frobenius_norm(&self) -> f32 {
         self.data.iter().map(|v| v * v).sum::<f32>().sqrt()
     }
 }
+
 #[inline]
 pub fn sigmoid(x: f32) -> f32 {
     if x >= 0.0 {
@@ -236,10 +261,12 @@ pub fn sigmoid(x: f32) -> f32 {
         ex / (1.0 + ex)
     }
 }
+
 #[inline]
 pub fn silu(x: f32) -> f32 {
     x * sigmoid(x)
 }
+
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     let mut dot = 0.0f32;
     let mut na = 0.0f32;
