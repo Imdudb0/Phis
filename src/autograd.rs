@@ -725,25 +725,31 @@ impl Tape {
                     }
                 }
                 Op::OuterProduct(a, b) => {
-                    let a_val = &self.nodes[a].value;
-                    let b_val = &self.nodes[b].value;
-                    let mut ga = vec![0.0f32; a_val.cols];
-                    let mut gb = vec![0.0f32; b_val.cols];
-                    for i in 0..a_val.cols {
+                    // Capture everything we need from the immutable borrows up front.
+                    let a_cols = self.nodes[a].value.cols;
+                    let b_cols = self.nodes[b].value.cols;
+                    let b_data = self.nodes[b].value.data.clone(); // clone is fine (tiny, 1×N)
+
+                    let mut ga = vec![0.0f32; a_cols];
+                    let mut gb = vec![0.0f32; b_cols];
+
+                    for i in 0..a_cols {
                         let row = grad_out.row(i);
-                        let ai = a_val.data[i];
-                        for j in 0..b_val.cols {
+                        let ai = self.nodes[a].value.data[i];
+                        for j in 0..b_cols {
                             let g = row[j];
-                            ga[i] += g * b_val.data[j];
+                            ga[i] += g * b_data[j];
                             gb[j] += g * ai;
                         }
                     }
+
+                    // Immutable borrows are dead now; mutating self.nodes is allowed.
                     self.nodes[a]
                         .grad
-                        .add_assign(&Tensor::from_vec(1, a_val.cols, ga));
+                        .add_assign(&Tensor::from_vec(1, a_cols, ga));
                     self.nodes[b]
                         .grad
-                        .add_assign(&Tensor::from_vec(1, b_val.cols, gb));
+                        .add_assign(&Tensor::from_vec(1, b_cols, gb));
                 }
                 Op::BceWithLogits { logits, target } => {
                     let z_val = &self.nodes[logits].value;
