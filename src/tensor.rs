@@ -98,21 +98,36 @@ impl Tensor {
         Self { rows, cols, data }
     }
 
-    /// Orthogonal rows initialization via modified Gram-Schmidt.
+    /// Orthogonal rows initialization via two-pass modified Gram-Schmidt.
+    /// When `rows > cols`, rows beyond `cols` are unit-normalized and incoherently spread.
     pub fn orthogonal(rows: usize, cols: usize, scale: f32, rng: &mut Rng) -> Self {
         let mut t = Self::randn(rows, cols, 1.0, rng);
-        let limit = rows.min(cols);
-        for i in 0..limit {
-            for prev in 0..i {
-                let mut dot = 0.0f32;
-                for c in 0..cols {
-                    dot += t.get(i, c) * t.get(prev, c);
-                }
-                for c in 0..cols {
-                    let v = t.get(i, c) - dot * t.get(prev, c);
-                    t.set(i, c, v);
+        let orth_limit = rows.min(cols);
+        for i in 0..orth_limit {
+            for _pass in 0..2 {
+                for prev in 0..i {
+                    let mut dot = 0.0f32;
+                    for c in 0..cols {
+                        dot += t.get(i, c) * t.get(prev, c);
+                    }
+                    for c in 0..cols {
+                        let v = t.get(i, c) - dot * t.get(prev, c);
+                        t.set(i, c, v);
+                    }
                 }
             }
+            let mut norm = 0.0f32;
+            for c in 0..cols {
+                let v = t.get(i, c);
+                norm += v * v;
+            }
+            norm = norm.sqrt().max(1e-8);
+            for c in 0..cols {
+                let v = t.get(i, c) / norm;
+                t.set(i, c, v);
+            }
+        }
+        for i in orth_limit..rows {
             let mut norm = 0.0f32;
             for c in 0..cols {
                 let v = t.get(i, c);
@@ -236,6 +251,14 @@ impl Tensor {
         assert_eq!(self.cols, other.cols);
         for (a, b) in self.data.iter_mut().zip(&other.data) {
             *a += *b;
+        }
+    }
+
+    pub fn sub_inplace(&mut self, other: &Self) {
+        assert_eq!(self.rows, other.rows);
+        assert_eq!(self.cols, other.cols);
+        for (a, b) in self.data.iter_mut().zip(&other.data) {
+            *a -= *b;
         }
     }
 
