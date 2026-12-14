@@ -13,8 +13,8 @@ use crate::tensor::{Rng, Tensor, sigmoid};
 const EQUIV_DIM: usize = 12;
 
 /// Dimension of the byte-invariant positional phase clock injected into trajectory rollout
-/// (6 horizon-normalized features + 18 absolute integer-period harmonics P in 2..=10).
-const POS_PHASE_DIM: usize = 24;
+/// (6 horizon-normalized features + 12 absolute integer-period harmonics P in {2, 3, 4, 5, 6, 8}).
+const POS_PHASE_DIM: usize = 18;
 
 /// Complex eigenvalue representation for nonsymmetric causal operator spectral analysis.
 #[derive(Clone, Copy, Debug)]
@@ -100,6 +100,8 @@ pub struct AbductiveConclusion {
     pub seed: Tensor,
     /// Snapshot of the stabilized online matrix memory M^{(K)} bound during abduction.
     pub memory_snapshot: Tensor,
+    /// Mirror-involution closure gate alpha in (0, 1) distilled from the stabilized workspace W^(K).
+    pub involution_gate: f32,
     /// Literal perception capacity W_cap(M) calculated from the matrix memory at abduction time.
     pub calculated_capacity: usize,
     /// Effective incoherent slot count r_eff(M) of the matrix memory at abduction time.
@@ -385,7 +387,7 @@ pub struct PhisharpModel {
     pub w_seed_q: usize,
     pub b_seed_q: usize,
     pub gamma_seed: usize,
-    // Workspace Mirror-Involution Coherence Detector (W^(K) vs rev(W^(K)))
+    // Workspace Mirror-Involution Coherence Detector (W^(K) vs rev(W^(K)), gated by off-diag density)
     pub w_inv_q: usize,
     pub gamma_inv_q: usize,
     pub w_sym_gate: usize,
@@ -480,8 +482,8 @@ impl PhisharpModel {
         let gamma_cv4 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
         let gamma_cu5 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
         let gamma_cv5 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
-        let gamma_cu_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
-        let gamma_cv_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
+        let gamma_cu_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
+        let gamma_cv_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
         let gamma_cqa = push_param(&mut params, Tensor::from_vec(1, d, vec![1.0; d]));
         let gamma_cka = push_param(&mut params, Tensor::from_vec(1, d, vec![1.0; d]));
         let gamma_cva = push_param(&mut params, Tensor::from_vec(1, d, vec![1.0; d]));
@@ -509,10 +511,8 @@ impl PhisharpModel {
         // Workspace Mirror-Involution Coherence Detector (measures W^(K) vs rev(W^(K)))
         let w_inv_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let gamma_inv_q = push_param(&mut params, Tensor::ones(1, d));
-        // On palindromes ||Q_inv(W) - rev(Q_inv(W))||^2 / (w*D) ~ 0 -> logit ~ +1.4 -> sym_alpha ~ 0.80+;
-        // on directional laws it is ~ 1.0 -> logit ~ -0.6 -> sym_alpha -> 0.
-        let w_sym_gate = push_param(&mut params, Tensor::from_vec(d, 1, vec![-2.0; d]));
-        let b_sym_gate = push_param(&mut params, Tensor::from_vec(1, 1, vec![1.40]));
+        let w_sym_gate = push_param(&mut params, Tensor::from_vec(d, 1, vec![-2.2; d]));
+        let b_sym_gate = push_param(&mut params, Tensor::from_vec(1, 1, vec![1.60]));
 
         // Critically-scaled Referential Mold Projector with Positional Phase Clock & Involution Closure
         let gamma_z = push_param(&mut params, Tensor::ones(1, d));
@@ -1013,7 +1013,9 @@ impl PhisharpModel {
         let gs = tape.push_param(self.gamma_seed, &self.params[self.gamma_seed]);
         let causal_seed = tape.rms_norm(seed_sum, gs, 1e-5);
 
-        // 9. Workspace mirror-involution coherence gate: measures ||Q_inv(W) - rev(Q_inv(W))||^2 / (w*D)
+        // 9. Workspace Mirror-Involution Coherence Gate:
+        //    Combines (a) mirror symmetry ||Q_inv(W) - rev(Q_inv(W))||^2 / (w*D) and
+        //    (b) off-diagonal equivalence density of W^(K) so acyclic I_L sequences keep alpha=0.
         let w_iq = tape.push_param(self.w_inv_q, &self.params[self.w_inv_q]);
         let g_iq = tape.push_param(self.gamma_inv_q, &self.params[self.gamma_inv_q]);
         let q_inv_lin = tape.matmul(w_norm, w_iq);
@@ -1032,7 +1034,28 @@ impl PhisharpModel {
         let b_sg = tape.push_param(self.b_sym_gate, &self.params[self.b_sym_gate]);
         let sym_logit1 = tape.matmul(inv_err_norm, w_sg);
         let sym_logit = tape.add_row_bias(sym_logit1, b_sg);
-        let sym_alpha = tape.sigmoid(sym_logit);
+        let sym_alpha_raw = tape.sigmoid(sym_logit);
+
+        // Off-diagonal equivalence density gate on W^(K)
+        let ws_rel_logits = self.compute_relational_logits(tape, w_norm, w_norm, w);
+        let ws_rel_probs = tape.sigmoid(ws_rel_logits);
+        let off_denom = (w * w.saturating_sub(1)).max(1) as f32;
+        let mut mask_vec = vec![1.0 / off_denom; w * w];
+        for i in 0..w {
+            mask_vec[i * w + i] = 0.0;
+        }
+        let off_mask = tape.push_const(Tensor::from_vec(w, w, mask_vec));
+        let off_weighted = tape.mul(ws_rel_probs, off_mask);
+        let ones_1xw = tape.push_const(Tensor::ones(1, w));
+        let ones_wx1 = tape.push_const(Tensor::ones(w, 1));
+        let off_col_sum = tape.matmul(ones_1xw, off_weighted);
+        let off_density = tape.matmul(off_col_sum, ones_wx1);
+        let dens_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.035]));
+        let dens_shifted = tape.add(off_density, dens_bias);
+        let dens_scaled = tape.scale(dens_shifted, 120.0);
+        let dens_gate = tape.sigmoid(dens_scaled);
+
+        let sym_alpha = tape.mul(sym_alpha_raw, dens_gate);
 
         (causal_op, causal_seed, sym_alpha)
     }
@@ -1085,8 +1108,8 @@ impl PhisharpModel {
     /// - Scales `C` by `1 / sqrt(D)` inside the recurrent step so `tanh` operates in its
     ///   non-saturating oscillatory regime (`rho(C / sqrt(D)) ~ 1.0`).
     /// - Injects a strictly byte-invariant hybrid positional phase clock `pos_t` (normalized
-    ///   horizon position + absolute integer-period harmonics P in 2..=10) so periods and block
-    ///   durations learned on `obs_w` extrapolate without phase drift to `target_len`.
+    ///   horizon position + absolute integer-period harmonics P in {2, 3, 4, 5, 6, 8}) so periods
+    ///   and block durations learned on `obs_w` extrapolate without phase drift to `target_len`.
     /// - Applies mirror involution closure `z_tilde[t] = (1 - alpha/2) * z[t] + (alpha/2) * z[L-1-t]`.
     fn rollout_trajectory(
         &self,
@@ -1318,8 +1341,9 @@ impl PhisharpModel {
             }
         }
 
-        let (causal_op, causal_seed, _sym_alpha) =
+        let (causal_op, causal_seed, sym_alpha_node) =
             self.synthesize_conclusion(&mut tape, w_curr, m_curr, w);
+        let involution_gate = tape.tensor(sym_alpha_node).get(0, 0);
         let m_final_tensor = tape.tensor(m_curr).clone();
         let updated_mem = self
             .mem
@@ -1337,6 +1361,7 @@ impl PhisharpModel {
             operator: tape.tensor(causal_op).clone(),
             seed: tape.tensor(causal_seed).clone(),
             memory_snapshot: m_final_tensor,
+            involution_gate,
             calculated_capacity: mem.literal_capacity,
             effective_memory_rank: mem.effective_rank,
             active_width: w,
@@ -1359,33 +1384,8 @@ impl PhisharpModel {
         let c_node = tape.push_const(conclusion.operator.clone());
         let s_node = tape.push_const(conclusion.seed.clone());
         let m_node = tape.push_const(conclusion.memory_snapshot.clone());
-
-        // Compute mirror-involution coherence gate from the bound memory snapshot's active rows
-        let w = conclusion.active_width.min(conclusion.memory_snapshot.rows).max(1);
-        let d = self.config.d_model;
-        let inv_w = 1.0 / (w as f32);
-        let inv_d = 1.0 / (d as f32);
-        let m_active = self.mem.read_active(&mut tape, m_node, w);
-        let w_iq = tape.push_param(self.w_inv_q, &self.params[self.w_inv_q]);
-        let g_iq = tape.push_param(self.gamma_inv_q, &self.params[self.gamma_inv_q]);
-        let q_inv_lin = tape.matmul(m_active, w_iq);
-        let q_inv = tape.rms_norm(q_inv_lin, g_iq, 1e-5);
-        let mut q_rev_rows: Vec<NodeId> = Vec::with_capacity(w);
-        for t in 0..w {
-            let qr = tape.slice_rows(q_inv, w - 1 - t, w - t);
-            q_rev_rows.push(qr);
-        }
-        let q_inv_rev = stack_row_vectors(&mut tape, &q_rev_rows);
-        let inv_diff = tape.sub(q_inv, q_inv_rev);
-        let inv_sq = tape.mul(inv_diff, inv_diff);
-        let ones_row = tape.push_const(Tensor::from_vec(1, w, vec![inv_w; w]));
-        let inv_err_pool = tape.matmul(ones_row, inv_sq);
-        let inv_err_norm = tape.scale(inv_err_pool, inv_d);
-        let w_sg = tape.push_param(self.w_sym_gate, &self.params[self.w_sym_gate]);
-        let b_sg = tape.push_param(self.b_sym_gate, &self.params[self.b_sym_gate]);
-        let sym_logit1 = tape.matmul(inv_err_norm, w_sg);
-        let sym_logit = tape.add_row_bias(sym_logit1, b_sg);
-        let sym_alpha = tape.sigmoid(sym_logit);
+        let sym_alpha =
+            tape.push_const(Tensor::from_vec(1, 1, vec![conclusion.involution_gate]));
 
         let (logits_id, probs_id) = self.project_mold_on_tape(
             &mut tape,
@@ -1403,13 +1403,13 @@ impl PhisharpModel {
     }
 }
 
-/// Generates a strictly byte-invariant positional phase vector of dimension `POS_PHASE_DIM` (24)
+/// Generates a strictly byte-invariant positional phase vector of dimension `POS_PHASE_DIM` (18)
 /// for rollout step `step` within horizon `target_len`:
 /// - Indices 0..6: normalized horizon coordinates (`frac`, `1 - frac`, plus low-frequency
 ///   horizon harmonics `f in {1.0, 2.0}`) enabling mirror-symmetric midpoint awareness.
-/// - Indices 6..24: horizon-independent integer-period harmonics `sin(2*pi*step/P)` and
-///   `cos(2*pi*step/P)` for `P in 2..=10`, preventing phase drift during prefix-to-full
-///   extrapolation (`obs_w < target_len`).
+/// - Indices 6..18: horizon-independent integer-period harmonics `sin(2*pi*step/P)` and
+///   `cos(2*pi*step/P)` for `P in {2, 3, 4, 5, 6, 8}`, preserving stream parity and preventing
+///   phase drift during prefix-to-full extrapolation (`obs_w < target_len`).
 fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     let denom = (target_len.max(2) - 1) as f32;
     let frac = (step as f32) / denom;
@@ -1424,7 +1424,7 @@ fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     v[4] = a2.sin();
     v[5] = a2.cos();
 
-    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 8.0];
     for (idx, &p) in periods.iter().enumerate() {
         let angle = two_pi * (step as f32) / p;
         v[6 + 2 * idx] = angle.sin();
