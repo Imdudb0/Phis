@@ -1,8 +1,6 @@
 #![forbid(unsafe_code)]
-
 use crate::abductor::{AbductiveConclusion, MoldReport, PhisharpModel};
 use crate::memory::DynamicMatrixMemory;
-
 /// Action taken by the streaming abductive engine when perception expands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConjectureTransition {
@@ -13,7 +11,6 @@ pub enum ConjectureTransition {
     /// Existing conjecture's projected Mold failed on the widened effect -> revised conjecture.
     RevisedConjecture,
 }
-
 /// Trace of a single widening/streaming perception step, including the live calculated
 /// literal capacity W_cap(M) derived from the online Matrix Memory M.
 #[derive(Clone, Debug)]
@@ -31,7 +28,6 @@ pub struct ConjectureEvent {
     pub mold_regenerates: bool,
     pub still_conjecture: bool,
 }
-
 /// Complete abductive outcome over a perceived byte stream or file.
 #[derive(Clone, Debug)]
 pub struct AbductionOutcome {
@@ -52,7 +48,6 @@ pub struct AbductionOutcome {
     /// Chronological trace of conjecture retention and revision events as the effect expanded.
     pub history: Vec<ConjectureEvent>,
 }
-
 /// Continuous perception & conjecture engine with dynamic Matrix Memory capacity W_cap(M).
 ///
 /// Enforces the core epistemic rules of Phisharp:
@@ -74,7 +69,6 @@ pub struct StreamingAbductionEngine<'a> {
     history: Vec<ConjectureEvent>,
     eof_reached: bool,
 }
-
 impl<'a> StreamingAbductionEngine<'a> {
     pub fn new(model: &'a PhisharpModel) -> Self {
         let memory = model.spawn_memory();
@@ -90,11 +84,9 @@ impl<'a> StreamingAbductionEngine<'a> {
             eof_reached: false,
         }
     }
-
     pub fn current_capacity(&self) -> usize {
         self.memory.literal_capacity
     }
-
     /// Feeds a new chunk of perceived bytes into the continuous stream.
     /// `is_final_chunk` indicates whether the perception stream has closed (EOF).
     pub fn push_perception(&mut self, chunk: &[u8], is_final_chunk: bool) {
@@ -102,21 +94,17 @@ impl<'a> StreamingAbductionEngine<'a> {
         if is_final_chunk {
             self.eof_reached = true;
         }
-
         let n = self.buffer.len();
         if n == 0 {
             return;
         }
-
         // Current literal single-shot capacity calculated from M
         let cap_before = self.memory.literal_capacity;
         let win_start = n.saturating_sub(cap_before);
         let active_slice = &self.buffer[win_start..n];
-
         // Verification horizon up to 2 * cap_before recent effect bytes
         let verify_start = n.saturating_sub(cap_before * 2);
         let verify_slice = &self.buffer[verify_start..n];
-
         match self.current.take() {
             None => {
                 // First perception: observe hypotheses, update M online, and form initial conjecture
@@ -125,11 +113,9 @@ impl<'a> StreamingAbductionEngine<'a> {
                         .abduce_with_memory(active_slice, &mut self.memory, true);
                 let cap_after = self.memory.literal_capacity;
                 let report = self.model.verify_conclusion(&conc, verify_slice);
-
                 let capacity_exceeded = n > cap_after;
                 let must_remain_conjecture = !self.eof_reached || capacity_exceeded;
                 conc.is_conjecture = must_remain_conjecture || !report.regenerates_effect;
-
                 self.history.push(ConjectureEvent {
                     observed_len: n,
                     window_start: win_start,
@@ -142,7 +128,6 @@ impl<'a> StreamingAbductionEngine<'a> {
                     mold_regenerates: report.regenerates_effect,
                     still_conjecture: conc.is_conjecture,
                 });
-
                 self.current = Some(conc);
                 self.latest_report = Some(report);
             }
@@ -153,7 +138,6 @@ impl<'a> StreamingAbductionEngine<'a> {
                 let cap_now = self.memory.literal_capacity;
                 let capacity_exceeded = n > cap_now;
                 let must_remain_conjecture = !self.eof_reached || capacity_exceeded;
-
                 if check_report.regenerates_effect {
                     // Existing conjecture still explains the widened effect -> retain it
                     prev_conc.is_conjecture = must_remain_conjecture;
@@ -180,12 +164,10 @@ impl<'a> StreamingAbductionEngine<'a> {
                     let verify_after_start = n.saturating_sub(cap_after * 2);
                     let verify_after_slice = &self.buffer[verify_after_start..n];
                     let rev_report = self.model.verify_conclusion(&revised, verify_after_slice);
-
                     let cap_exceeded_after = n > cap_after;
                     let must_stay_conj_after = !self.eof_reached || cap_exceeded_after;
                     revised.is_conjecture =
                         must_stay_conj_after || !rev_report.regenerates_effect;
-
                     self.history.push(ConjectureEvent {
                         observed_len: n,
                         window_start: win_start,
@@ -198,14 +180,12 @@ impl<'a> StreamingAbductionEngine<'a> {
                         mold_regenerates: rev_report.regenerates_effect,
                         still_conjecture: revised.is_conjecture,
                     });
-
                     self.current = Some(revised);
                     self.latest_report = Some(rev_report);
                 }
             }
         }
     }
-
     /// Processes a complete perceived effect buffer progressively as a widening stream,
     /// paced by the agent's live calculated matrix memory capacity W_cap(M).
     pub fn process_progressive_effect(
@@ -215,17 +195,13 @@ impl<'a> StreamingAbductionEngine<'a> {
         if effect.is_empty() {
             return Err("Perceived effect is empty (0 bytes): nothing to abduce.".to_string());
         }
-
         let mut engine = Self::new(model);
         let n = effect.len();
-
         // Start within the initial calculated capacity W_cap(M_0)
         let init_cap = engine.current_capacity().max(2);
         let initial_w = n.min(init_cap);
-
         let mut cursor = initial_w;
         engine.push_perception(&effect[..cursor], cursor == n);
-
         while cursor < n {
             // Step width adapts dynamically to the newly calculated capacity W_cap(M)
             let stride = (engine.current_capacity() / 2).max(2);
@@ -233,10 +209,8 @@ impl<'a> StreamingAbductionEngine<'a> {
             engine.push_perception(&effect[cursor..next_cursor], next_cursor == n);
             cursor = next_cursor;
         }
-
         engine.finalize()
     }
-
     pub fn finalize(self) -> Result<AbductionOutcome, String> {
         let conclusion = self
             .current
@@ -245,7 +219,6 @@ impl<'a> StreamingAbductionEngine<'a> {
             .latest_report
             .ok_or_else(|| "No Mold verification report available".to_string())?;
         let equivalence_classes = count_equivalence_classes(&self.buffer);
-
         Ok(AbductionOutcome {
             conclusion,
             final_mold_report,
@@ -258,7 +231,6 @@ impl<'a> StreamingAbductionEngine<'a> {
         })
     }
 }
-
 /// Counts distinct byte values in `bytes` (invariant under all permutations pi in S_256).
 pub fn count_equivalence_classes(bytes: &[u8]) -> usize {
     let mut seen = [false; 256];
