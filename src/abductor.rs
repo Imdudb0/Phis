@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+use std::fmt::Write as _;
+
 use crate::autograd::{NodeId, Param, Tape};
 use crate::memory::{
     DynamicMatrixMemory, MemoryParams, NODE_REL_DIM, PAIR_REL_DIM, RelationalPerception,
@@ -9,6 +11,46 @@ use crate::tensor::{Rng, Tensor, sigmoid};
 /// Subspace dimension for the relational equivalence readout (strictly smaller than d_model
 /// so the orthogonal complement carries causal phase/history without colliding transitions).
 const EQUIV_DIM: usize = 12;
+
+/// Complex eigenvalue representation for nonsymmetric causal operator spectral analysis.
+#[derive(Clone, Copy, Debug)]
+pub struct ComplexF64 {
+    pub re: f64,
+    pub im: f64,
+}
+
+impl ComplexF64 {
+    #[inline]
+    pub fn abs(self) -> f64 {
+        self.re.hypot(self.im)
+    }
+
+    #[inline]
+    pub fn phase(self) -> f64 {
+        self.im.atan2(self.re)
+    }
+}
+
+/// Complete spectral decomposition of the directed causal operator C in R^{D x D}.
+#[derive(Clone, Debug)]
+pub struct OperatorSpectrum {
+    /// Complex eigenvalues sorted descending by modulus |lambda_k|.
+    pub eigenvalues: Vec<ComplexF64>,
+    /// Singular values sigma_1 >= ... >= sigma_D >= 0.
+    pub singular_values: Vec<f64>,
+    /// Spectral radius rho(C) = max_k |lambda_k|.
+    pub spectral_radius: f64,
+    /// Operator 2-norm ||C||_2 = sigma_1.
+    pub operator_norm_2: f64,
+    /// Effective spectral rank (sum sigma_k^2)^2 / sum sigma_k^4.
+    pub effective_spectral_rank: f64,
+    /// Fraction of Frobenius energy captured by top 4 singular modes.
+    pub top4_energy_ratio: f64,
+    /// Fraction of Frobenius energy captured by top 8 singular modes.
+    pub top8_energy_ratio: f64,
+    /// Sum of real parts of eigenvalues (invariant equal to tr(C)).
+    pub eigenvalue_trace_sum: f64,
+}
 
 /// Architectural configuration of the Phisharp abductive agent.
 /// Note: The literal single-shot perception capacity W_cap(M) is NOT hardcoded here;
@@ -66,6 +108,182 @@ pub struct AbductiveConclusion {
     pub convergence_delta: f32,
     /// True while perception is incomplete or real effect width > calculated W_cap(M).
     pub is_conjecture: bool,
+}
+
+impl AbductiveConclusion {
+    /// Computes the exact complex eigenvalue spectrum (via Hessenberg + Francis double-shift QR)
+    /// and singular value spectrum (via one-sided Jacobi SVD) of `self.operator`.
+    pub fn spectrum(&self) -> OperatorSpectrum {
+        let eigenvalues = compute_nonsymmetric_eigenvalues(&self.operator);
+        let singular_values = compute_singular_values(&self.operator);
+
+        let spectral_radius = eigenvalues.first().map(|z| z.abs()).unwrap_or(0.0);
+        let operator_norm_2 = singular_values.first().copied().unwrap_or(0.0);
+        let eigenvalue_trace_sum: f64 = eigenvalues.iter().map(|z| z.re).sum();
+
+        let total_energy: f64 = singular_values.iter().map(|&s| s * s).sum();
+        let fourth_sum: f64 = singular_values.iter().map(|&s| s.powi(4)).sum();
+        let effective_spectral_rank = if fourth_sum > 1e-24 {
+            (total_energy * total_energy) / fourth_sum
+        } else {
+            0.0
+        };
+
+        let top4_energy: f64 = singular_values.iter().take(4).map(|&s| s * s).sum();
+        let top8_energy: f64 = singular_values.iter().take(8).map(|&s| s * s).sum();
+        let top4_energy_ratio = if total_energy > 1e-24 {
+            top4_energy / total_energy
+        } else {
+            0.0
+        };
+        let top8_energy_ratio = if total_energy > 1e-24 {
+            top8_energy / total_energy
+        } else {
+            0.0
+        };
+
+        OperatorSpectrum {
+            eigenvalues,
+            singular_values,
+            spectral_radius,
+            operator_norm_2,
+            effective_spectral_rank,
+            top4_energy_ratio,
+            top8_energy_ratio,
+            eigenvalue_trace_sum,
+        }
+    }
+
+    /// Formats the complete spectrum of operator C and the regenerated relational incidence
+    /// matrix R_hat (probabilities + binary comparison against R(E)) for `--verbose-matrix`.
+    pub fn format_verbose_matrix(&self, report: &MoldReport, target_effect: &[u8]) -> String {
+        let mut out = String::with_capacity(4096);
+        let spec = self.spectrum();
+        let d = self.operator.rows;
+        let sigma_min = spec.singular_values.last().copied().unwrap_or(0.0);
+        let cond_num = if sigma_min > 1e-12 {
+            spec.operator_norm_2 / sigma_min
+        } else {
+            f64::INFINITY
+        };
+
+        let _ = writeln!(
+            out,
+            "\n--- SPECTRE DE L'OPÉRATEUR CAUSAL C ({d}x{d}) ---"
+        );
+        let _ = writeln!(
+            out,
+            "Rayon spectral rho(C) : {:.4} | Norme ||C||_2 = sigma_1 : {:.4} | Cond(C) : {:.2}",
+            spec.spectral_radius, spec.operator_norm_2, cond_num
+        );
+        let _ = writeln!(
+            out,
+            "Rang spectral effectif: {:.2} | Énergie top-4 : {:.1}% | Énergie top-8 : {:.1}% | Somme Re(lambda) : {:.4}",
+            spec.effective_spectral_rank,
+            spec.top4_energy_ratio * 100.0,
+            spec.top8_energy_ratio * 100.0,
+            spec.eigenvalue_trace_sum
+        );
+        let _ = writeln!(
+            out,
+            "Mode | Valeur propre lambda_k           | |lambda_k| | Angle (rad) | Période T_k   | Singulière sigma_k"
+        );
+        let _ = writeln!(
+            out,
+            "-----+----------------------------------+------------+-------------+---------------+-------------------"
+        );
+
+        let rows_count = spec.eigenvalues.len().max(spec.singular_values.len());
+        for k in 0..rows_count {
+            let (eig_str, mod_str, arg_str, period_str) = if let Some(&z) = spec.eigenvalues.get(k)
+            {
+                let sign = if z.im >= 0.0 { '+' } else { '-' };
+                let e_s = format!("{:>9.4} {} {:>8.4}i", z.re, sign, z.im.abs());
+                let m_s = format!("{:>10.4}", z.abs());
+                let theta = z.phase();
+                let a_s = format!("{:>11.4}", theta);
+                let p_s = if z.im.abs() > 1e-4 {
+                    let period = (2.0 * std::f64::consts::PI) / theta.abs();
+                    format!("{:>10.2} pas", period)
+                } else if z.re < -1e-4 {
+                    "   2.00 (alt)".to_string()
+                } else {
+                    "   apériodique".to_string()
+                };
+                (e_s, m_s, a_s, p_s)
+            } else {
+                (
+                    "-".repeat(32),
+                    "-".to_string(),
+                    "-".to_string(),
+                    "-".to_string(),
+                )
+            };
+
+            let sig_str = spec
+                .singular_values
+                .get(k)
+                .map(|&s| format!("{:>10.4}", s))
+                .unwrap_or_else(|| "-".to_string());
+
+            let _ = writeln!(
+                out,
+                " #{:<2} | {} | {} | {} | {} | {}",
+                k + 1,
+                eig_str,
+                mod_str,
+                arg_str,
+                period_str,
+                sig_str
+            );
+        }
+
+        let n = report.mold_probs.rows;
+        let target_inc = RelationalPerception::incidence_only(target_effect);
+        let _ = writeln!(
+            out,
+            "\n--- MATRICE D'INCIDENCE RÉGÉNÉRÉE R_hat ({n}x{n}) ---"
+        );
+        let _ = writeln!(
+            out,
+            "Légende binaire vs R(E) : [1]=vrai positif  [.]=vrai négatif  [+]=faux positif  [-]=faux négatif"
+        );
+
+        let _ = write!(out, "i\\j |");
+        for j in 0..n {
+            let _ = write!(out, "  {:>2} ", j);
+        }
+        let _ = writeln!(out, " | Binaire vs R(E)");
+        let _ = write!(out, "----+");
+        for _ in 0..n {
+            let _ = write!(out, "-----");
+        }
+        let _ = writeln!(out, "-+----------------");
+
+        for i in 0..n {
+            let _ = write!(out, " {:>2} |", i);
+            let mut bin_row = String::with_capacity(n * 2);
+            for j in 0..n {
+                let p = report.mold_probs.get(i, j);
+                let _ = write!(out, " {:.2}", p);
+                let pred = p >= 0.5;
+                let truth = target_inc.get(i, j) >= 0.5;
+                let glyph = match (pred, truth) {
+                    (true, true) => '1',
+                    (false, false) => '.',
+                    (true, false) => '+',
+                    (false, true) => '-',
+                };
+                if j > 0 {
+                    bin_row.push(' ');
+                }
+                bin_row.push(glyph);
+            }
+            let _ = writeln!(out, " | {}", bin_row);
+        }
+
+        out
+    }
 }
 
 /// Evaluation of a referentially projected Mold against a target relational effect R(E).
@@ -948,6 +1166,320 @@ pub fn evaluate_mold(
         bce_loss,
         regenerates_effect,
     }
+}
+
+/// Computes all complex eigenvalues of a real square matrix via Householder upper-Hessenberg
+/// reduction followed by Francis double-shift implicit QR iterations in f64 precision.
+fn compute_nonsymmetric_eigenvalues(mat: &Tensor) -> Vec<ComplexF64> {
+    let n = mat.rows;
+    assert_eq!(n, mat.cols, "Eigenvalues require a square matrix");
+    if n == 0 {
+        return Vec::new();
+    }
+
+    let mut h: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| mat.get(i, j) as f64).collect())
+        .collect();
+
+    // 1. Reduce to upper Hessenberg form via Householder reflections
+    if n > 2 {
+        for k in 0..(n - 2) {
+            let m_len = n - k - 1;
+            let mut v = vec![0.0f64; m_len];
+            let mut norm_sq = 0.0f64;
+            for r in 0..m_len {
+                v[r] = h[k + 1 + r][k];
+                norm_sq += v[r] * v[r];
+            }
+            let norm = norm_sq.sqrt();
+            if norm <= 1e-30 {
+                continue;
+            }
+            let alpha = if v[0] >= 0.0 { -norm } else { norm };
+            v[0] -= alpha;
+            let u_norm: f64 = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if u_norm <= 1e-30 {
+                continue;
+            }
+            for x in &mut v {
+                *x /= u_norm;
+            }
+
+            // Left multiplication: H[k+1..n, k..n] -= 2 v (v^T H)
+            for j in k..n {
+                let mut dot = 0.0;
+                for r in 0..m_len {
+                    dot += v[r] * h[k + 1 + r][j];
+                }
+                let two_dot = 2.0 * dot;
+                for r in 0..m_len {
+                    h[k + 1 + r][j] -= two_dot * v[r];
+                }
+            }
+
+            // Right multiplication: H[0..n, k+1..n] -= 2 (H v) v^T
+            for i in 0..n {
+                let mut dot = 0.0;
+                for r in 0..m_len {
+                    dot += h[i][k + 1 + r] * v[r];
+                }
+                let two_dot = 2.0 * dot;
+                for r in 0..m_len {
+                    h[i][k + 1 + r] -= two_dot * v[r];
+                }
+            }
+        }
+    }
+
+    // 2. Francis double-shift implicit QR bulge-chasing
+    let mut eigs = Vec::with_capacity(n);
+    let mut m = n;
+    let mut iter_count = 0usize;
+
+    while m > 0 {
+        if m == 1 {
+            eigs.push(ComplexF64 {
+                re: h[0][0],
+                im: 0.0,
+            });
+            break;
+        }
+
+        let mut l = m - 1;
+        while l > 0 {
+            let tst = h[l - 1][l - 1].abs() + h[l][l].abs();
+            let tol = if tst > 0.0 { 1e-13 * tst } else { 1e-15 };
+            if h[l][l - 1].abs() <= tol {
+                h[l][l - 1] = 0.0;
+                break;
+            }
+            l -= 1;
+        }
+
+        if l == m - 1 {
+            eigs.push(ComplexF64 {
+                re: h[m - 1][m - 1],
+                im: 0.0,
+            });
+            m -= 1;
+            iter_count = 0;
+            continue;
+        }
+
+        if l == m - 2 {
+            let (e1, e2) = eig_2x2(
+                h[m - 2][m - 2],
+                h[m - 2][m - 1],
+                h[m - 1][m - 2],
+                h[m - 1][m - 1],
+            );
+            eigs.push(e1);
+            eigs.push(e2);
+            m -= 2;
+            iter_count = 0;
+            continue;
+        }
+
+        iter_count += 1;
+        if iter_count > 600 {
+            let mut idx = l;
+            while idx < m {
+                if idx + 1 < m && h[idx + 1][idx].abs() > 1e-12 {
+                    let (e1, e2) = eig_2x2(
+                        h[idx][idx],
+                        h[idx][idx + 1],
+                        h[idx + 1][idx],
+                        h[idx + 1][idx + 1],
+                    );
+                    eigs.push(e1);
+                    eigs.push(e2);
+                    idx += 2;
+                } else {
+                    eigs.push(ComplexF64 {
+                        re: h[idx][idx],
+                        im: 0.0,
+                    });
+                    idx += 1;
+                }
+            }
+            break;
+        }
+
+        let a11 = h[m - 2][m - 2];
+        let a12 = h[m - 2][m - 1];
+        let a21 = h[m - 1][m - 2];
+        let a22 = h[m - 1][m - 1];
+        let (s, t) = if iter_count % 15 == 0 {
+            let w = h[m - 1][m - 2].abs() + h[m - 2][m - 3].abs();
+            (1.5 * w, w * w)
+        } else {
+            (a11 + a22, a11 * a22 - a12 * a21)
+        };
+
+        let h00 = h[l][l];
+        let h10 = h[l + 1][l];
+        let h01 = h[l][l + 1];
+        let h11 = h[l + 1][l + 1];
+        let h21 = h[l + 2][l + 1];
+
+        let mut x = h00 * h00 + h01 * h10 - s * h00 + t;
+        let mut y = h10 * (h00 + h11 - s);
+        let mut z = h10 * h21;
+
+        for k in l..(m - 1) {
+            let nr = (m - k).min(3);
+            let v = if nr == 3 { [x, y, z] } else { [x, y, 0.0] };
+            let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if norm > 1e-30 {
+                let alpha = if v[0] >= 0.0 { -norm } else { norm };
+                let u0 = v[0] - alpha;
+                let u1 = v[1];
+                let u2 = v[2];
+                let u_norm = (u0 * u0 + u1 * u1 + u2 * u2).sqrt();
+                if u_norm > 1e-30 {
+                    let u = [u0 / u_norm, u1 / u_norm, u2 / u_norm];
+                    let col_start = if k > l { k - 1 } else { l };
+                    for j in col_start..n {
+                        let mut dot = 0.0;
+                        for r in 0..nr {
+                            dot += u[r] * h[k + r][j];
+                        }
+                        let two_dot = 2.0 * dot;
+                        for r in 0..nr {
+                            h[k + r][j] -= two_dot * u[r];
+                        }
+                    }
+
+                    let row_end = (k + 4).min(m);
+                    for i in 0..row_end {
+                        let mut dot = 0.0;
+                        for r in 0..nr {
+                            dot += h[i][k + r] * u[r];
+                        }
+                        let two_dot = 2.0 * dot;
+                        for r in 0..nr {
+                            h[i][k + r] -= two_dot * u[r];
+                        }
+                    }
+                }
+            }
+
+            if k + 2 < m {
+                x = h[k + 1][k];
+                y = h[k + 2][k];
+                z = if k + 3 < m { h[k + 3][k] } else { 0.0 };
+            }
+        }
+    }
+
+    eigs.sort_by(|a, b| {
+        b.abs()
+            .partial_cmp(&a.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                b.im.partial_cmp(&a.im)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    eigs
+}
+
+fn eig_2x2(a: f64, b: f64, c: f64, d: f64) -> (ComplexF64, ComplexF64) {
+    let tr = a + d;
+    let det = a * d - b * c;
+    let disc = tr * tr - 4.0 * det;
+    if disc >= 0.0 {
+        let s = disc.sqrt();
+        (
+            ComplexF64 {
+                re: 0.5 * (tr + s),
+                im: 0.0,
+            },
+            ComplexF64 {
+                re: 0.5 * (tr - s),
+                im: 0.0,
+            },
+        )
+    } else {
+        let im = 0.5 * (-disc).sqrt();
+        (
+            ComplexF64 { re: 0.5 * tr, im },
+            ComplexF64 {
+                re: 0.5 * tr,
+                im: -im,
+            },
+        )
+    }
+}
+
+/// Computes all singular values of a matrix via one-sided Jacobi orthogonalization in f64.
+fn compute_singular_values(mat: &Tensor) -> Vec<f64> {
+    let rows = mat.rows;
+    let cols = mat.cols;
+    let mut a: Vec<Vec<f64>> = (0..rows)
+        .map(|i| (0..cols).map(|j| mat.get(i, j) as f64).collect())
+        .collect();
+
+    for _sweep in 0..32 {
+        let mut max_cos = 0.0f64;
+        for p in 0..cols {
+            for q in (p + 1)..cols {
+                let mut app = 0.0;
+                let mut aqq = 0.0;
+                let mut apq = 0.0;
+                for r in 0..rows {
+                    let xp = a[r][p];
+                    let xq = a[r][q];
+                    app += xp * xp;
+                    aqq += xq * xq;
+                    apq += xp * xq;
+                }
+                let denom = (app * aqq).sqrt();
+                if denom <= 1e-30 {
+                    continue;
+                }
+                let cos_angle = apq.abs() / denom;
+                if cos_angle > max_cos {
+                    max_cos = cos_angle;
+                }
+                if cos_angle <= 1e-14 {
+                    continue;
+                }
+
+                let tau = (aqq - app) / (2.0 * apq);
+                let t = if tau >= 0.0 {
+                    1.0 / (tau + (1.0 + tau * tau).sqrt())
+                } else {
+                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+                };
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = t * c;
+
+                for r in 0..rows {
+                    let xp = a[r][p];
+                    let xq = a[r][q];
+                    a[r][p] = c * xp - s * xq;
+                    a[r][q] = s * xp + c * xq;
+                }
+            }
+        }
+        if max_cos <= 1e-13 {
+            break;
+        }
+    }
+
+    let mut sigmas: Vec<f64> = (0..cols)
+        .map(|j| {
+            let mut sum_sq = 0.0;
+            for r in 0..rows {
+                sum_sq += a[r][j] * a[r][j];
+            }
+            sum_sq.sqrt()
+        })
+        .collect();
+
+    sigmas.sort_by(|x, y| y.partial_cmp(x).unwrap_or(std::cmp::Ordering::Equal));
+    sigmas
 }
 
 fn push_param(params: &mut Vec<Param>, value: Tensor) -> usize {
