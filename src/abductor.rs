@@ -879,16 +879,22 @@ impl PhisharpModel {
         let gm3 = tape.push_param(self.gamma_mold3, &self.params[self.gamma_mold3]);
         let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
 
-        let a_p1 = tape.rms_norm(tape.matmul(traj_a, w_mq1), gm1, 1e-5);
-        let b_p1 = tape.rms_norm(tape.matmul(traj_b, w_mq1), gm1, 1e-5);
+        let tm = tape.matmul(traj_a, w_mq1);
+        let a_p1 = tape.rms_norm(tm, gm1, 1e-5);
+        let tm_ = tape.matmul(traj_b, w_mq1);
+        let b_p1 = tape.rms_norm(tm_, gm1, 1e-5);
         let sim1 = tape.matmul_t(a_p1, b_p1);
 
-        let a_p2 = tape.rms_norm(tape.matmul(traj_a, w_mq2), gm2, 1e-5);
-        let b_p2 = tape.rms_norm(tape.matmul(traj_b, w_mq2), gm2, 1e-5);
+        let tpm = tape.matmul(traj_a, w_mq2);
+        let a_p2 = tape.rms_norm(tpm, gm2, 1e-5);
+        let tpm_ = tape.matmul(traj_b, w_mq2);
+        let b_p2 = tape.rms_norm(tpm_, gm2, 1e-5);
         let sim2 = tape.matmul_t(a_p2, b_p2);
 
-        let a_p3 = tape.rms_norm(tape.matmul(traj_a, w_mq3), gm3, 1e-5);
-        let b_p3 = tape.rms_norm(tape.matmul(traj_b, w_mq3), gm3, 1e-5);
+        let tpml = tape.matmul(traj_a, w_mq3);
+        let a_p3 = tape.rms_norm(tpml, gm3, 1e-5);
+        let tpml_ = tape.matmul(traj_b, w_mq3);
+        let b_p3 = tape.rms_norm(tpml_, gm3, 1e-5);
         let sim3 = tape.matmul_t(a_p3, b_p3);
 
         let sim_12 = tape.add(sim1, sim2);
