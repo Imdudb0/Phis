@@ -6,6 +6,13 @@ use crate::memory::{
 };
 use crate::tensor::{Rng, Tensor, sigmoid};
 
+/// Dimension of the S_256-invariant causal phase oscillator fed into the rollout state.
+const CLOCK_DIM: usize = 8;
+
+/// Subspace dimension for the relational equivalence readout (strictly smaller than d_model
+/// so the nullspace carries causal phase/history without colliding distinct transitions).
+const EQUIV_DIM: usize = 12;
+
 /// Architectural configuration of the Phisharp abductive agent.
 /// Note: The literal single-shot perception capacity W_cap(M) is NOT hardcoded here;
 /// it is dynamically calculated from the live online Matrix Memory M.
@@ -146,12 +153,13 @@ pub struct PhisharpModel {
     pub b_seed_q: usize,
     pub gamma_seed: usize,
 
-    // Gated Referential Mold Projector with unit-RMS equivalence readout
+    // Phase-Coupled Gated Referential Mold Projector with Subspace Equivalence Readout
     pub gamma_step: usize,
     pub w_proj_b: usize,
     pub w_proj_q: usize,
     pub w_proj_k: usize,
     pub w_proj_v: usize,
+    pub w_clock: usize,
     pub w_step_g: usize,
     pub b_step_g: usize,
     pub w_mold_q1: usize,
@@ -168,10 +176,12 @@ impl PhisharpModel {
 
         let d = config.d_model;
         let h = config.d_hidden;
+        let eq_dim = EQUIV_DIM.min(d);
         let s_node = (1.0 / (NODE_REL_DIM as f32)).sqrt();
         let s_pair = (1.0 / (PAIR_REL_DIM as f32)).sqrt();
         let s_d = (1.0 / (d as f32)).sqrt();
         let s_h = (1.0 / (h as f32)).sqrt();
+        let s_clk = (1.0 / (CLOCK_DIM as f32)).sqrt();
 
         let mem = MemoryParams::register(&mut params, config.initial_mem_rows, d, &mut rng);
 
@@ -219,19 +229,20 @@ impl PhisharpModel {
         let b_seed_q = push_param(&mut params, Tensor::zeros(1, d));
         let gamma_seed = push_param(&mut params, Tensor::ones(1, d));
 
-        // Gated Referential Mold Projector
+        // Phase-Coupled Gated Referential Mold Projector with Subspace Equivalence Readout
         let gamma_step = push_param(&mut params, Tensor::ones(1, d));
         let w_proj_b = push_param(&mut params, Tensor::zeros(1, d));
         let w_proj_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_clock = push_param(&mut params, Tensor::randn(CLOCK_DIM, d, s_clk * 0.6, &mut rng));
         let w_step_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
         let b_step_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.4; d]));
-        let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, d, 1.0, &mut rng));
-        let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, d, 1.0, &mut rng));
-        let gamma_mold1 = push_param(&mut params, Tensor::from_vec(1, d, vec![2.45; d]));
-        let gamma_mold2 = push_param(&mut params, Tensor::from_vec(1, d, vec![2.45; d]));
-        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-2.5]));
+        let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
+        let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
+        let gamma_mold1 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.45; eq_dim]));
+        let gamma_mold2 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.45; eq_dim]));
+        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-2.0]));
 
         Self {
             config,
@@ -278,6 +289,7 @@ impl PhisharpModel {
             w_proj_q,
             w_proj_k,
             w_proj_v,
+            w_clock,
             w_step_g,
             b_step_g,
             w_mold_q1,
@@ -327,11 +339,11 @@ impl PhisharpModel {
         let wn2 = tape.push_param(self.w_node2, &self.params[self.w_node2]);
         let bn2 = tape.push_param(self.b_node2, &self.params[self.b_node2]);
 
-        let nh = tape.matmul(x_node, wn1);
-        let nh = tape.add_row_bias(nh, bn1);
-        let nh = tape.silu(nh);
-        let node_emb = tape.matmul(nh, wn2);
-        let node_emb = tape.add_row_bias(node_emb, bn2);
+        let nh1 = tape.matmul(x_node, wn1);
+        let nh2 = tape.add_row_bias(nh1, bn1);
+        let nh3 = tape.silu(nh2);
+        let node_emb1 = tape.matmul(nh3, wn2);
+        let node_emb = tape.add_row_bias(node_emb1, bn2);
 
         let we1 = tape.push_param(self.w_edge1, &self.params[self.w_edge1]);
         let be1 = tape.push_param(self.b_edge1, &self.params[self.b_edge1]);
@@ -340,23 +352,23 @@ impl PhisharpModel {
         let wem = tape.push_param(self.w_edge_msg, &self.params[self.w_edge_msg]);
         let bem = tape.push_param(self.b_edge_msg, &self.params[self.b_edge_msg]);
 
-        let eh = tape.matmul(x_pair, we1);
-        let eh = tape.add_row_bias(eh, be1);
-        let eh = tape.silu(eh);
+        let eh1 = tape.matmul(x_pair, we1);
+        let eh2 = tape.add_row_bias(eh1, be1);
+        let eh = tape.silu(eh2);
 
-        let edge_logits_flat = tape.matmul(eh, web);
-        let edge_logits_flat = tape.add_row_bias(edge_logits_flat, beb);
+        let edge_logits1 = tape.matmul(eh, web);
+        let edge_logits_flat = tape.add_row_bias(edge_logits1, beb);
 
-        let edge_msgs_flat = tape.matmul(eh, wem);
-        let edge_msgs_flat = tape.add_row_bias(edge_msgs_flat, bem);
+        let edge_msgs1 = tape.matmul(eh, wem);
+        let edge_msgs_flat = tape.add_row_bias(edge_msgs1, bem);
 
         let b_rel0 = reshape_flat_to_square(tape, edge_logits_flat, w);
         let edge_attn = tape.row_softmax(b_rel0);
         let rel_ctx = aggregate_edge_messages(tape, edge_attn, edge_msgs_flat, w, d);
 
         let m_active = self.mem.read_active(tape, m_node, w);
-        let combined = tape.add(node_emb, rel_ctx);
-        let combined = tape.add(combined, m_active);
+        let combined1 = tape.add(node_emb, rel_ctx);
+        let combined = tape.add(combined1, m_active);
         let gamma0 = tape.push_param(self.gamma_init, &self.params[self.gamma_init]);
         let w0 = tape.rms_norm(combined, gamma0, 1e-5);
 
@@ -388,9 +400,9 @@ impl PhisharpModel {
         let kw = tape.matmul(w_norm, wkw);
         let vw = tape.matmul(w_norm, wvw);
 
-        let self_scores = tape.matmul_t(qw, kw);
-        let self_scores = tape.scale(self_scores, inv_sqrt_d);
-        let self_scores = tape.add(self_scores, rel_bias);
+        let self_scores1 = tape.matmul_t(qw, kw);
+        let self_scores2 = tape.scale(self_scores1, inv_sqrt_d);
+        let self_scores = tape.add(self_scores2, rel_bias);
         let self_attn = tape.row_softmax(self_scores);
         let h_self = tape.matmul(self_attn, vw);
 
@@ -402,16 +414,16 @@ impl PhisharpModel {
         let km = tape.matmul(m_active, wkm);
         let vm = tape.matmul(m_active, wvm);
 
-        let mem_scores = tape.matmul_t(qm, km);
-        let mem_scores = tape.scale(mem_scores, inv_sqrt_d);
+        let mem_scores1 = tape.matmul_t(qm, km);
+        let mem_scores = tape.scale(mem_scores1, inv_sqrt_d);
         let mem_attn = tape.row_softmax(mem_scores);
         let h_mem = tape.matmul(mem_attn, vm);
 
         let h_cat = tape.concat_cols(h_self, h_mem);
         let w_ao = tape.push_param(self.w_attn_out, &self.params[self.w_attn_out]);
         let b_ao = tape.push_param(self.b_attn_out, &self.params[self.b_attn_out]);
-        let delta_attn = tape.matmul(h_cat, w_ao);
-        let delta_attn = tape.add_row_bias(delta_attn, b_ao);
+        let delta_attn1 = tape.matmul(h_cat, w_ao);
+        let delta_attn = tape.add_row_bias(delta_attn1, b_ao);
         let w_mid = tape.add(workspace, delta_attn);
 
         let g2 = tape.push_param(self.gamma_refl2, &self.params[self.gamma_refl2]);
@@ -424,16 +436,16 @@ impl PhisharpModel {
         let wff3 = tape.push_param(self.w_ff3, &self.params[self.w_ff3]);
         let bff3 = tape.push_param(self.b_ff3, &self.params[self.b_ff3]);
 
-        let gate_pre = tape.matmul(w_mid_norm, wff1);
-        let gate_pre = tape.add_row_bias(gate_pre, bff1);
-        let gate = tape.silu(gate_pre);
+        let gate_pre1 = tape.matmul(w_mid_norm, wff1);
+        let gate_pre2 = tape.add_row_bias(gate_pre1, bff1);
+        let gate = tape.silu(gate_pre2);
 
-        let up = tape.matmul(w_mid_norm, wff2);
-        let up = tape.add_row_bias(up, bff2);
+        let up1 = tape.matmul(w_mid_norm, wff2);
+        let up = tape.add_row_bias(up1, bff2);
 
         let gated = tape.mul(gate, up);
-        let ff_out = tape.matmul(gated, wff3);
-        let ff_out = tape.add_row_bias(ff_out, bff3);
+        let ff_out1 = tape.matmul(gated, wff3);
+        let ff_out = tape.add_row_bias(ff_out1, bff3);
 
         let w_next = tape.add(w_mid, ff_out);
 
@@ -476,8 +488,8 @@ impl PhisharpModel {
         let glob_vec = tape.matmul(w_mean, wcg);
         let glob_outer = tape.outer_product(glob_vec, glob_vec);
 
-        let c_raw = tape.add(outer_mean, glob_outer);
-        let c_raw = tape.add(c_raw, bc);
+        let c_raw1 = tape.add(outer_mean, glob_outer);
+        let c_raw = tape.add(c_raw1, bc);
         let causal_op = tape.tanh(c_raw);
 
         let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
@@ -490,12 +502,12 @@ impl PhisharpModel {
 
         let wsq = tape.push_param(self.w_seed_q, &self.params[self.w_seed_q]);
         let bsq = tape.push_param(self.b_seed_q, &self.params[self.b_seed_q]);
-        let seed_q = tape.matmul(seed_base, wsq);
-        let seed_q = tape.add_row_bias(seed_q, bsq);
+        let seed_q1 = tape.matmul(seed_base, wsq);
+        let seed_q = tape.add_row_bias(seed_q1, bsq);
 
         let m_active = self.mem.read_active(tape, m_node, w);
-        let seed_scores = tape.matmul_t(seed_q, m_active);
-        let seed_scores = tape.scale(seed_scores, inv_sqrt_d);
+        let seed_scores1 = tape.matmul_t(seed_q, m_active);
+        let seed_scores = tape.scale(seed_scores1, inv_sqrt_d);
         let seed_attn = tape.row_softmax(seed_scores);
         let seed_mem = tape.matmul(seed_attn, m_active);
 
@@ -507,7 +519,8 @@ impl PhisharpModel {
     }
 
     /// Computes symmetric dual-head relational equivalence logits between `traj_a` (L1, D)
-    /// and `traj_b` (L2, D) using unit-RMS normalized projections.
+    /// and `traj_b` (L2, D) by projecting into the lower-dimensional equivalence manifold
+    /// `R^{EQUIV_DIM}` with unit-RMS normalization.
     fn compute_relational_logits(
         &self,
         tape: &mut Tape,
@@ -515,8 +528,8 @@ impl PhisharpModel {
         traj_b: NodeId,
         cols_b: usize,
     ) -> NodeId {
-        let d = self.config.d_model;
-        let inv_d = 1.0 / (d as f32);
+        let eq_dim = EQUIV_DIM.min(self.config.d_model);
+        let inv_eq = 1.0 / (eq_dim as f32);
 
         let w_mq1 = tape.push_param(self.w_mold_q1, &self.params[self.w_mold_q1]);
         let w_mq2 = tape.push_param(self.w_mold_q2, &self.params[self.w_mold_q2]);
@@ -524,28 +537,46 @@ impl PhisharpModel {
         let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
         let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
 
-        let tm = tape.matmul(traj_a, w_mq1);
-        let a_p1 = tape.rms_norm(tm, gm1, 1e-5);
-        let tm_ = tape.matmul(traj_b, w_mq1);
-        let b_p1 = tape.rms_norm(tm_, gm1, 1e-5);
+        let raw_a1 = tape.matmul(traj_a, w_mq1);
+        let a_p1 = tape.rms_norm(raw_a1, gm1, 1e-5);
+        let raw_b1 = tape.matmul(traj_b, w_mq1);
+        let b_p1 = tape.rms_norm(raw_b1, gm1, 1e-5);
         let sim1 = tape.matmul_t(a_p1, b_p1);
 
-        let tpm = tape.matmul(traj_a, w_mq2);
-        let a_p2 = tape.rms_norm(tpm, gm2, 1e-5);
-        let tpm_ = tape.matmul(traj_b, w_mq2);
-        let b_p2 = tape.rms_norm(tpm_, gm2, 1e-5);
+        let raw_a2 = tape.matmul(traj_a, w_mq2);
+        let a_p2 = tape.rms_norm(raw_a2, gm2, 1e-5);
+        let raw_b2 = tape.matmul(traj_b, w_mq2);
+        let b_p2 = tape.rms_norm(raw_b2, gm2, 1e-5);
         let sim2 = tape.matmul_t(a_p2, b_p2);
 
         let sim_sum = tape.add(sim1, sim2);
-        let scaled_sim = tape.scale(sim_sum, 0.5 * inv_d);
+        let scaled_sim = tape.scale(sim_sum, 0.5 * inv_eq);
         tape.add_row_bias_2d(scaled_sim, b_m, cols_b)
     }
 
+    /// Generates the S_256-invariant ordinal causal clock feature vector at rollout step `t`.
+    fn causal_clock_features(t: usize) -> Tensor {
+        let tf = t as f32;
+        let pi = std::f32::consts::PI;
+        let data = vec![
+            (tf * pi * 0.5).sin(),
+            (tf * pi * 0.5).cos(),
+            (tf * pi / 3.0).sin(),
+            (tf * pi / 3.0).cos(),
+            (tf * pi * 0.25).sin(),
+            (tf * pi * 0.25).cos(),
+            (tf * pi / 6.0).sin(),
+            (tf / 24.0).tanh(),
+        ];
+        Tensor::from_vec(1, CLOCK_DIM, data)
+    }
+
     /// Referentially projects a Conclusion (C, c_0) onto the online Matrix Memory M
-    /// using a gated state-space law:
+    /// using a phase-coupled gated state-space law:
     ///   u_{t-1} = RmsNorm(z_{t-1})
-    ///   z_t = (1 - g_t) * u_{t-1} + g_t * (tanh(u_{t-1} C + b) + MemRead(u_{t-1}, M))
-    /// Supporting both constant persistence (g_t -> 0) and instantaneous phase jumps (g_t -> 1).
+    ///   z_t = (1 - g_t) * u_{t-1} + g_t * (tanh(u_{t-1} C + b) + MemRead(u_{t-1}, M) + Clock(t))
+    /// The clock drive keeps z_t distinct across steps (resolving A->B vs A->C collisions),
+    /// while the subspace readout W_eq collapses identical equivalence classes onto the same ray.
     fn rollout_trajectory(
         &self,
         tape: &mut Tape,
@@ -564,6 +595,7 @@ impl PhisharpModel {
         let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
         let wpk = tape.push_param(self.w_proj_k, &self.params[self.w_proj_k]);
         let wpv = tape.push_param(self.w_proj_v, &self.params[self.w_proj_v]);
+        let wclk = tape.push_param(self.w_clock, &self.params[self.w_clock]);
         let wsg = tape.push_param(self.w_step_g, &self.params[self.w_step_g]);
         let bsg = tape.push_param(self.b_step_g, &self.params[self.b_step_g]);
 
@@ -575,27 +607,32 @@ impl PhisharpModel {
         let mut z_t = causal_seed;
         states.push(z_t);
 
-        for _step in 1..target_len {
+        for step in 1..target_len {
             let u_prev = tape.rms_norm(z_t, g_step, 1e-5);
 
             // Causal transition proposal
-            let z_lin = tape.matmul(u_prev, causal_op);
-            let z_lin = tape.add_row_bias(z_lin, b_proj);
-            let h_cause = tape.tanh(z_lin);
+            let z_lin1 = tape.matmul(u_prev, causal_op);
+            let z_lin2 = tape.add_row_bias(z_lin1, b_proj);
+            let h_cause = tape.tanh(z_lin2);
 
             // Referential memory consultation
             let q_step = tape.matmul(u_prev, wpq);
-            let mem_scores = tape.matmul_t(q_step, mem_keys);
-            let mem_scores = tape.scale(mem_scores, inv_sqrt_d);
+            let mem_scores1 = tape.matmul_t(q_step, mem_keys);
+            let mem_scores = tape.scale(mem_scores1, inv_sqrt_d);
             let mem_attn = tape.row_softmax(mem_scores);
             let h_mem = tape.matmul(mem_attn, mem_vals);
 
-            let proposal = tape.add(h_cause, h_mem);
+            // S_256-invariant causal phase drive
+            let clk_in = tape.push_const(Self::causal_clock_features(step));
+            let h_clk = tape.matmul(clk_in, wclk);
+
+            let prop1 = tape.add(h_cause, h_mem);
+            let proposal = tape.add(prop1, h_clk);
 
             // Learned persistence vs. transition gate
-            let g_lin = tape.matmul(u_prev, wsg);
-            let g_lin = tape.add_row_bias(g_lin, bsg);
-            let gate = tape.sigmoid(g_lin);
+            let g_lin1 = tape.matmul(u_prev, wsg);
+            let g_lin2 = tape.add_row_bias(g_lin1, bsg);
+            let gate = tape.sigmoid(g_lin2);
             let keep = tape.sub(ones, gate);
 
             let kept_part = tape.mul(keep, u_prev);
@@ -643,8 +680,8 @@ impl PhisharpModel {
         let steps = self.config.refl_steps.max(2);
         for _k in 1..steps {
             w_prev = w_curr;
-            let self_rel_bias = tape.matmul_t(w_curr, w_curr);
-            let self_rel_bias = tape.scale(self_rel_bias, inv_sqrt_d);
+            let self_rel1 = tape.matmul_t(w_curr, w_curr);
+            let self_rel_bias = tape.scale(self_rel1, inv_sqrt_d);
             let (w_next, m_next) = self.reflexive_step(tape, w_curr, m_curr, self_rel_bias, w);
             w_curr = w_next;
             m_curr = m_next;
@@ -696,8 +733,8 @@ impl PhisharpModel {
 
         let max_steps = self.config.refl_steps.max(2);
         for _k in 1..max_steps {
-            let self_rel_bias = tape.matmul_t(w_curr, w_curr);
-            let self_rel_bias = tape.scale(self_rel_bias, inv_sqrt_d);
+            let self_rel1 = tape.matmul_t(w_curr, w_curr);
+            let self_rel_bias = tape.scale(self_rel1, inv_sqrt_d);
             let (w_next, m_next) =
                 self.reflexive_step(&mut tape, w_curr, m_curr, self_rel_bias, w);
             executed_steps += 1;
