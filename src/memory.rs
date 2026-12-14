@@ -225,7 +225,7 @@ impl MemoryParams {
         let scale = (1.0 / (d_model as f32)).sqrt();
 
         let m0 = params.len();
-        params.push(Param::new(Tensor::orthogonal(init_rows, d_model, 0.75, rng)));
+        params.push(Param::new(Tensor::orthogonal(init_rows, d_model, 0.85, rng)));
 
         let w_key = params.len();
         params.push(Param::new(Tensor::orthogonal(d_model, d_model, scale, rng)));
@@ -237,21 +237,21 @@ impl MemoryParams {
         params.push(Param::new(Tensor::zeros(1, d_model)));
 
         let w_gate = params.len();
-        params.push(Param::new(Tensor::randn(d_model, d_model, scale * 0.5, rng)));
+        params.push(Param::new(Tensor::randn(d_model, d_model, scale * 0.4, rng)));
 
         let b_gate = params.len();
+        // Moderate conservative gate bias so orthogonal memory slots retain structure smoothly
         params.push(Param::new(Tensor::from_vec(
             1,
             d_model,
-            vec![-0.5; d_model],
+            vec![-1.2; d_model],
         )));
 
         let w_cap_gate = params.len();
         params.push(Param::new(Tensor::randn(d_model, 1, scale * 0.25, rng)));
 
         let b_cap_gate = params.len();
-        // Initial bias +2.2 -> sigmoid(2.2) ~= 0.90 so initial capacity tracks orthogonal rank closely
-        params.push(Param::new(Tensor::from_vec(1, 1, vec![2.2])));
+        params.push(Param::new(Tensor::from_vec(1, 1, vec![2.4])));
 
         Self {
             m0,
@@ -282,7 +282,6 @@ impl MemoryParams {
             return (0, 0.0);
         }
 
-        // Compute Gram matrix G = M * M^T of shape (R, R)
         let gram = m.matmul_t(m);
         let mut trace = 0.0f32;
         let mut frob_sq = 0.0f32;
@@ -300,7 +299,6 @@ impl MemoryParams {
             1.0
         };
 
-        // Neural capacity gate over row-averaged memory state
         let w_cg = &params[self.w_cap_gate].value;
         let b_cg = params[self.b_cap_gate].value.get(0, 0);
         let mut mean_row = vec![0.0f32; d];
@@ -349,13 +347,12 @@ impl MemoryParams {
             return self.wrap_with_capacity(params, m);
         }
 
-        // Compute typical row norm of existing memory so newly allocated rows match substrate scale
         let mut mean_norm = 0.0f32;
         for r in 0..m.rows {
             let n_sq: f32 = m.row(r).iter().map(|v| v * v).sum();
             mean_norm += n_sq.sqrt();
         }
-        let target_norm = (mean_norm / (m.rows.max(1) as f32)).max(0.5);
+        let target_norm = (mean_norm / (m.rows.max(1) as f32)).max(0.75);
 
         for w_idx in 0..workspace.rows {
             if m.rows >= max_rows {
@@ -367,7 +364,6 @@ impl MemoryParams {
                 continue;
             }
 
-            // Modified Gram-Schmidt orthogonal projection against all existing rows of M
             let mut residual: Vec<f32> = cand.to_vec();
             for r in 0..m.rows {
                 let basis = m.row(r);
@@ -409,8 +405,9 @@ impl MemoryParams {
         tape.slice_rows(m_node, 0, w)
     }
 
-    /// Differentiable online associative matrix memory update M -> M' in R^{R x D}
-    /// driven by the workspace state W in R^{w x D}.
+    /// Differentiable slot-addressed online associative matrix memory update M -> M' in R^{R x D}
+    /// with orthogonal decorrelation so distinct memory slots remain linearly independent
+    /// and preserve/expand the effective rank r_eff(M).
     pub fn update_online(
         &self,
         tape: &mut Tape,
@@ -429,26 +426,45 @@ impl MemoryParams {
         let wg = tape.push_param(self.w_gate, &params[self.w_gate]);
         let bg = tape.push_param(self.b_gate, &params[self.b_gate]);
 
-        let k = tape.matmul(workspace, wk);
+        let k = tape.matmul(workspace, wk); // (w, D)
         let v_lin = tape.matmul(workspace, wv);
         let v_biased = tape.add_row_bias(v_lin, bv);
-        let v = tape.tanh(v_biased);
+        let v = tape.tanh(v_biased); // (w, D)
 
         let g_lin = tape.matmul(workspace, wg);
         let g_biased = tape.add_row_bias(g_lin, bg);
-        let beta = tape.sigmoid(g_biased);
+        let beta = tape.sigmoid(g_biased); // (w, D)
 
+        // Slot-addressed write attention: each memory slot s attends to matching workspace keys k
         let inv_sqrt_d = 1.0 / (d_model as f32).sqrt();
-        let scores = tape.matmul_t(k, m_active);
-        let scaled_scores = tape.scale(scores, inv_sqrt_d);
-        let attn = tape.row_softmax(scaled_scores);
-        let bound_values = tape.matmul(attn, v);
+        let slot_scores = tape.matmul_t(m_active, k); // (w_mem, w_ws)
+        let scaled_scores = tape.scale(slot_scores, inv_sqrt_d);
+        let slot_attn = tape.row_softmax(scaled_scores); // (w_mem, w_ws)
+        let slot_updates = tape.matmul(slot_attn, v); // (w_mem, D)
 
+        // Gated delta-rule interpolation
         let ones = tape.push_const(Tensor::ones(w, d_model));
         let keep_gate = tape.sub(ones, beta);
         let kept = tape.mul(keep_gate, m_active);
-        let written = tape.mul(beta, bound_values);
-        let m_active_next = tape.add(kept, written);
+        let written = tape.mul(beta, slot_updates);
+        let m_cand = tape.add(kept, written);
+
+        // Soft orthogonal repulsion across active memory rows:
+        // M_next = M_cand - (0.20 / w) * (M_cand * M_cand^T - I_w) * M_cand
+        let m_active_next = if w > 1 {
+            let mut eye_data = vec![0.0f32; w * w];
+            for i in 0..w {
+                eye_data[i * w + i] = 0.75;
+            }
+            let target_gram = tape.push_const(Tensor::from_vec(w, w, eye_data));
+            let gram = tape.matmul_t(m_cand, m_cand); // (w, w)
+            let overlap = tape.sub(gram, target_gram);
+            let repulsion = tape.matmul(overlap, m_cand); // (w, D)
+            let scaled_rep = tape.scale(repulsion, 0.20 / (w as f32));
+            tape.sub(m_cand, scaled_rep)
+        } else {
+            m_cand
+        };
 
         if w == m_rows {
             m_active_next
