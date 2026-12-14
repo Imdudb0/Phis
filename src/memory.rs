@@ -329,10 +329,10 @@ impl MemoryParams {
         }
     }
 
-    /// Dynamically allocates new unit-norm orthonormal rows in M when workspace vectors exhibit
+    /// Dynamically allocates new orthogonal rows in M when workspace vectors exhibit
     /// structural novelty orthogonal to the current span of M (up to `max_rows`).
-    /// Because every row of M maintains exact unit L2 norm 1.0, each added orthonormal row
-    /// strictly increases r_eff(M) by ~1.0 and expands the calculated capacity W_cap(M).
+    /// Because Gram-Schmidt extracts the exact orthogonal complement, each added row
+    /// strictly increases r_eff(M) and expands the calculated capacity W_cap(M).
     pub fn grow_on_novelty(
         &self,
         params: &[Param],
@@ -346,6 +346,13 @@ impl MemoryParams {
         if m.rows >= max_rows || m.rows >= d {
             return self.wrap_with_capacity(params, m);
         }
+
+        let mut mean_norm = 0.0f32;
+        for r in 0..m.rows {
+            let n_sq: f32 = m.row(r).iter().map(|v| v * v).sum();
+            mean_norm += n_sq.sqrt();
+        }
+        let target_norm = (mean_norm / (m.rows.max(1) as f32)).max(0.85);
 
         for w_idx in 0..workspace.rows {
             if m.rows >= max_rows || m.rows >= d {
@@ -376,7 +383,7 @@ impl MemoryParams {
 
             let res_norm: f32 = residual.iter().map(|v| v * v).sum::<f32>().sqrt();
             if res_norm / cand_norm > novelty_threshold {
-                let scale = 1.0 / res_norm;
+                let scale = target_norm / res_norm;
                 for v in &mut residual {
                     *v *= scale;
                 }
@@ -402,8 +409,8 @@ impl MemoryParams {
     }
 
     /// Differentiable slot-addressed online associative matrix memory update M -> M' in R^{R x D}
-    /// with Stiefel orthogonal repulsion and exact unit-L2 row normalization (`rms_norm` with
-    /// `gamma = 1 / sqrt(D)`), ensuring uniform unit row norms across the entire matrix M.
+    /// with unit-norm Stiefel orthogonal repulsion so distinct memory slots remain orthonormal
+    /// and preserve/expand the effective rank r_eff(M).
     pub fn update_online(
         &self,
         tape: &mut Tape,
@@ -445,8 +452,8 @@ impl MemoryParams {
         let written = tape.mul(beta, slot_updates);
         let m_cand = tape.add(kept, written);
 
-        // Stiefel orthogonal attraction toward unit Gram matrix I_w
-        let m_orth = if w > 1 {
+        // Unit-Stiefel orthogonal attraction: M_next = M_cand - (0.25 / w) * (M_cand M_cand^T - I_w) M_cand
+        let m_active_next = if w > 1 {
             let mut eye_data = vec![0.0f32; w * w];
             for i in 0..w {
                 eye_data[i * w + i] = 1.0;
@@ -455,15 +462,11 @@ impl MemoryParams {
             let gram = tape.matmul_t(m_cand, m_cand);
             let overlap = tape.sub(gram, target_gram);
             let repulsion = tape.matmul(overlap, m_cand);
-            let scaled_rep = tape.scale(repulsion, 0.35 / (w as f32));
+            let scaled_rep = tape.scale(repulsion, 0.25 / (w as f32));
             tape.sub(m_cand, scaled_rep)
         } else {
             m_cand
         };
-
-        // Exact unit-L2 row normalization: rms_norm(x, 1 / sqrt(D)) == x / ||x||_2
-        let unit_gamma = tape.push_const(Tensor::from_vec(1, d_model, vec![inv_sqrt_d; d_model]));
-        let m_active_next = tape.rms_norm(m_orth, unit_gamma, 1e-6);
 
         if w == m_rows {
             m_active_next
