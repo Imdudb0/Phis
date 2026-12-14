@@ -532,12 +532,16 @@ impl PhisharpModel {
         let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
         let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
 
-        let a_p1 = tape.rms_norm(tape.matmul(traj_a, w_mq1), gm1, 1e-5);
-        let b_p1 = tape.rms_norm(tape.matmul(traj_b, w_mq1), gm1, 1e-5);
+        let a_m1 = tape.matmul(traj_a, w_mq1);
+        let a_p1 = tape.rms_norm(a_m1, gm1, 1e-5);
+        let b_m1 = tape.matmul(traj_b, w_mq1);
+        let b_p1 = tape.rms_norm(b_m1, gm1, 1e-5);
         let sim1 = tape.matmul_t(a_p1, b_p1);
 
-        let a_p2 = tape.rms_norm(tape.matmul(traj_a, w_mq2), gm2, 1e-5);
-        let b_p2 = tape.rms_norm(tape.matmul(traj_b, w_mq2), gm2, 1e-5);
+        let a_m2 = tape.matmul(traj_a, w_mq2);
+        let a_p2 = tape.rms_norm(a_m2, gm2, 1e-5);
+        let b_m2 = tape.matmul(traj_b, w_mq2);
+        let b_p2 = tape.rms_norm(b_m2, gm2, 1e-5);
         let sim2 = tape.matmul_t(a_p2, b_p2);
 
         let sim_sum = tape.add(sim1, sim2);
@@ -547,11 +551,9 @@ impl PhisharpModel {
 
     /// Decoupled Causal-Phase Rollout + Referential Matrix-Memory Equivalence Readout:
     /// 1. Phase trajectory s_0 = c_0, s_t = (1 - g_t) * u_{t-1} + g_t * tanh(u_{t-1} C + b)
-    ///    advances deterministically without collapsing when two steps share an equivalence class
-    ///    (e.g., t=0 and t=2 in ABACABAC keep distinct phases s_0 != s_2).
+    ///    advances deterministically without collapsing when two steps share an equivalence class.
     /// 2. Referential memory readout E = softmax(Q(S) K(M)^T / sqrt(D)) V(M) + S W_skip
-    ///    maps each causal phase onto its stored relational role in M so distinct phases
-    ///    (s_0 and s_2) can share the same equivalence class while maintaining distinct transitions.
+    ///    maps each causal phase onto its stored relational role in M.
     fn rollout_referential_states(
         &self,
         tape: &mut Tape,
