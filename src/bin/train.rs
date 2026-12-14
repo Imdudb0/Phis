@@ -1,9 +1,3 @@
-//! train — apprend la procédure d'abduire, rien d'autre.
-//!
-//! Les deux réseaux s'entraînent sur des effets synthétiques dont la genèse est connue ;
-//! aucun octet ne passe par eux. La capacité de la mémoire (longueur × largeur), c'est-à-dire
-//! ce que l'agent abduit d'un coup, est fixée ici et vit dans le fichier du modèle.
-
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -45,6 +39,7 @@ struct Options {
     memory: Memory,
     cfg: Config,
     eval: usize,
+    ood: usize,
     every: usize,
 }
 
@@ -61,7 +56,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
     let mut out = PathBuf::from("out/sharp.phis");
     let (mut length, mut width) = (16usize, 24usize);
     let (mut max_h, mut max_w): (Option<usize>, Option<usize>) = (None, None);
-    let (mut eval, mut every) = (200usize, None::<usize>);
+    let (mut eval, mut every, mut ood) = (200usize, None::<usize>, 100usize);
 
     let mut it = args.iter();
     while let Some(flag) = it.next() {
@@ -78,6 +73,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
             "--max-h" => max_h = Some(number(name, value)?),
             "--max-w" => max_w = Some(number(name, value)?),
             "--eval" => eval = number(name, value)?,
+            "--ood" => ood = number(name, value)?,
             "--every" => every = Some(number(name, value)?),
             _ => return Err(format!("option inconnue : {name}")),
         }
@@ -103,7 +99,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
     if every == 0 {
         return Err("--every doit être positif".into());
     }
-    Ok(Options { out, memory, cfg, eval, every })
+    Ok(Options { out, memory, cfg, eval, ood, every })
 }
 
 fn run(o: &Options) -> Result<(), String> {
@@ -136,6 +132,20 @@ fn run(o: &Options) -> Result<(), String> {
     println!("modèle écrit : {}", o.out.display());
     if o.eval > 0 {
         println!("après l'apprentissage\n{}", learn::evaluate(&model, o.eval, cfg, test));
+    }
+    if o.ood > 0 {
+        let big = Config {
+            min_h: cfg.max_h + 1,
+            min_w: cfg.max_w + 1,
+            max_h: cfg.max_h * 2,
+            max_w: cfg.max_w * 2,
+            ..cfg.clone()
+        };
+        println!(
+            "hors distribution : grilles de {} × {} à {} × {}\n{}",
+            big.min_h, big.min_w, big.max_h, big.max_w,
+            learn::evaluate(&model, o.ood, &big, test)
+        );
     }
     Ok(())
 }
