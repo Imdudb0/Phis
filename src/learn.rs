@@ -3,7 +3,7 @@ use std::fmt;
 
 use crate::Model;
 use crate::conclude::{self, CON_IN, Field, SEED, UNKNOWN};
-+use crate::explain::{Mold, explain, explain_under};
+use crate::explain::{Mold, explain, explain_under};
 use crate::memory::{ABSENT, Grid};
 use crate::net::{Mlp, Rng, Trace, softmax};
 use crate::observe::{self, Cand, MAX_HYP, OBS_IN, Scan, State, tally};
