@@ -243,14 +243,14 @@ impl MemoryParams {
         params.push(Param::new(Tensor::from_vec(
             1,
             d_model,
-            vec![-1.5; d_model],
+            vec![-1.6; d_model],
         )));
 
         let w_cap_gate = params.len();
         params.push(Param::new(Tensor::randn(d_model, 1, scale * 0.2, rng)));
 
         let b_cap_gate = params.len();
-        params.push(Param::new(Tensor::from_vec(1, 1, vec![2.5])));
+        params.push(Param::new(Tensor::from_vec(1, 1, vec![2.6])));
 
         Self {
             m0,
@@ -329,10 +329,10 @@ impl MemoryParams {
         }
     }
 
-    /// Dynamically allocates new orthogonal rows in M when workspace vectors exhibit
+    /// Dynamically allocates new unit-orthonormal rows in M when workspace vectors exhibit
     /// structural novelty orthogonal to the current span of M (up to `max_rows`).
-    /// Because Gram-Schmidt extracts the exact orthogonal complement, each added row
-    /// strictly increases r_eff(M) and expands the calculated capacity W_cap(M).
+    /// Because each added row has unit norm and is orthogonalized via two-pass Gram-Schmidt,
+    /// every allocated row strictly increases r_eff(M) and expands W_cap(M).
     pub fn grow_on_novelty(
         &self,
         params: &[Param],
@@ -347,13 +347,6 @@ impl MemoryParams {
             return self.wrap_with_capacity(params, m);
         }
 
-        let mut mean_norm = 0.0f32;
-        for r in 0..m.rows {
-            let n_sq: f32 = m.row(r).iter().map(|v| v * v).sum();
-            mean_norm += n_sq.sqrt();
-        }
-        let target_norm = (mean_norm / (m.rows.max(1) as f32)).max(0.85);
-
         for w_idx in 0..workspace.rows {
             if m.rows >= max_rows || m.rows >= d {
                 break;
@@ -364,7 +357,6 @@ impl MemoryParams {
                 continue;
             }
 
-            // Two-pass Modified Gram-Schmidt for numerical orthogonality against all rows of M
             let mut residual: Vec<f32> = cand.to_vec();
             for _pass in 0..2 {
                 for r in 0..m.rows {
@@ -383,7 +375,7 @@ impl MemoryParams {
 
             let res_norm: f32 = residual.iter().map(|v| v * v).sum::<f32>().sqrt();
             if res_norm / cand_norm > novelty_threshold {
-                let scale = target_norm / res_norm;
+                let scale = 1.0 / res_norm;
                 for v in &mut residual {
                     *v *= scale;
                 }
@@ -409,8 +401,8 @@ impl MemoryParams {
     }
 
     /// Differentiable slot-addressed online associative matrix memory update M -> M' in R^{R x D}
-    /// with unit-norm Stiefel orthogonal repulsion so distinct memory slots remain orthonormal
-    /// and preserve/expand the effective rank r_eff(M).
+    /// followed by Stiefel orthogonal repulsion and unit-L2 row normalization so every active
+    /// memory slot remains unit-norm and mutually orthogonal, preserving r_eff(M).
     pub fn update_online(
         &self,
         tape: &mut Tape,
@@ -438,22 +430,20 @@ impl MemoryParams {
         let g_biased = tape.add_row_bias(g_lin, bg);
         let beta = tape.sigmoid(g_biased);
 
-        // Slot-addressed write attention
         let inv_sqrt_d = 1.0 / (d_model as f32).sqrt();
         let slot_scores = tape.matmul_t(m_active, k);
         let scaled_scores = tape.scale(slot_scores, inv_sqrt_d);
         let slot_attn = tape.row_softmax(scaled_scores);
         let slot_updates = tape.matmul(slot_attn, v);
 
-        // Gated delta-rule interpolation
         let ones = tape.push_const(Tensor::ones(w, d_model));
         let keep_gate = tape.sub(ones, beta);
         let kept = tape.mul(keep_gate, m_active);
         let written = tape.mul(beta, slot_updates);
         let m_cand = tape.add(kept, written);
 
-        // Unit-Stiefel orthogonal attraction: M_next = M_cand - (0.25 / w) * (M_cand M_cand^T - I_w) M_cand
-        let m_active_next = if w > 1 {
+        // Stiefel orthogonal repulsion + unit-L2 row normalization
+        let m_ortho = if w > 1 {
             let mut eye_data = vec![0.0f32; w * w];
             for i in 0..w {
                 eye_data[i * w + i] = 1.0;
@@ -462,11 +452,12 @@ impl MemoryParams {
             let gram = tape.matmul_t(m_cand, m_cand);
             let overlap = tape.sub(gram, target_gram);
             let repulsion = tape.matmul(overlap, m_cand);
-            let scaled_rep = tape.scale(repulsion, 0.25 / (w as f32));
+            let scaled_rep = tape.scale(repulsion, 0.35 / (w as f32));
             tape.sub(m_cand, scaled_rep)
         } else {
             m_cand
         };
+        let m_active_next = tape.row_l2_normalize(m_ortho, 1e-6);
 
         if w == m_rows {
             m_active_next
