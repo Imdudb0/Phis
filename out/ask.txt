@@ -33,9 +33,9 @@
     [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:1655:8
+    [1m[94m--> [0msrc/abductor.rs:1649:8
      [1m[94m|[0m
-[1m[94m1655[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m1649[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, `BceWithLogitsLoss`, and `L1Loss` are never constructed[0m
@@ -93,27 +93,27 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
 [phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  400/2000 | loss=0.2447 | mold_acc=95.01% | mold_F1=85.46% | r_eff(M)=8.39
-[phisharp:train] step  800/2000 | loss=0.3709 | mold_acc=89.10% | mold_F1=76.70% | r_eff(M)=8.82
-[phisharp:train] step 1200/2000 | loss=0.3222 | mold_acc=92.05% | mold_F1=85.47% | r_eff(M)=9.22
-[phisharp:train] step 1600/2000 | loss=0.3327 | mold_acc=89.98% | mold_F1=84.69% | r_eff(M)=8.91
-[phisharp:train] step 2000/2000 | loss=0.3171 | mold_acc=90.58% | mold_F1=84.63% | r_eff(M)=8.77
+[phisharp:train] step  400/2000 | loss=0.3190 | mold_acc=92.04% | mold_F1=82.19% | r_eff(M)=8.63
+[phisharp:train] step  800/2000 | loss=0.4124 | mold_acc=88.09% | mold_F1=74.60% | r_eff(M)=8.75
+[phisharp:train] step 1200/2000 | loss=0.3146 | mold_acc=91.87% | mold_F1=86.53% | r_eff(M)=8.59
+[phisharp:train] step 1600/2000 | loss=0.3702 | mold_acc=89.56% | mold_F1=82.34% | r_eff(M)=8.47
+[phisharp:train] step 2000/2000 | loss=0.3473 | mold_acc=91.16% | mold_F1=82.29% | r_eff(M)=8.40
 [phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 14 lignes (r_eff=13.84, substrat=19x32)
+Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 14 lignes (r_eff=14.07, substrat=19x32)
 Classes S_256    : 3 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=14 (r_eff=13.84) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
-[MAINTIEN] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=14 (r_eff=13.84) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=EXPLICATION
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=14 (r_eff=14.07) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[MAINTIEN] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=14 (r_eff=14.07) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=EXPLICATION
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
 Statut           : EXPLICATION CAUSALE VALIDÉE (le Moule régénère intégralement l'effet perçu)
-Passes réflexives: 7 (delta point fixe = 0.002705) | Révisions de conjecture : 0
-Opérateur C      : forme (32x32), ||C||_F=10.4618, tr(C)=-6.5487, max|C|=0.8975, ||c_0||=5.8092
-Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0139
+Passes réflexives: 6 (delta point fixe = 0.004534) | Révisions de conjecture : 0
+Opérateur C      : forme (32x32), ||C||_F=11.7216, tr(C)=-3.0423, max|C|=0.9423, ||c_0||=5.7236
+Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0364
