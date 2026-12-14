@@ -3,14 +3,13 @@
 use crate::autograd::{NodeId, Param, Tape};
 use crate::tensor::{Rng, Tensor, sigmoid};
 
-/// Number of content-free structural features per position (invariant under S_256).
+/// Number of content-free structural features per position (strictly invariant under S_256).
 pub const NODE_REL_DIM: usize = 8;
-
-/// Number of content-free pairwise relational features per pair (i, j) (invariant under S_256).
+/// Number of content-free pairwise relational features per pair (i, j) (strictly invariant under S_256).
 pub const PAIR_REL_DIM: usize = 10;
 
 /// Applies a random bijection pi in S_256 to a byte slice.
-/// Used to verify and enforce strict content-free permutation equivariance.
+/// Used to verify and enforce strict content-free permutation invariance.
 pub fn permute_bytes(bytes: &[u8], rng: &mut Rng) -> Vec<u8> {
     let mut table: [u8; 256] = core::array::from_fn(|i| i as u8);
     rng.shuffle(&mut table);
@@ -18,11 +17,12 @@ pub fn permute_bytes(bytes: &[u8], rng: &mut Rng) -> Vec<u8> {
 }
 
 /// Purely relational, content-free representation of a byte window of length `w <= W_cap(M)`.
-/// Strictly invariant under every value permutation pi in S_256.
+/// Strictly invariant under every value permutation pi in S_256: no byte identity ever enters
+/// any tensor; every coordinate is a pure function of the equality partition `bytes[i] == bytes[j]`.
 #[derive(Clone, Debug)]
 pub struct RelationalPerception {
     pub width: usize,
-    /// Binary equivalence incidence matrix R_ij = 1[x_i == x_j] of shape (w, w).
+    /// Binary equivalence incidence matrix R_ij = I[x_i == x_j] of shape (w, w).
     pub incidence: Tensor,
     /// Per-position relational features of shape (w, NODE_REL_DIM).
     pub node_features: Tensor,
@@ -40,7 +40,6 @@ impl RelationalPerception {
             w <= w_cap,
             "Perception width ({w}) exceeds literal matrix memory capacity ({w_cap})"
         );
-
         let inv_w = 1.0 / (w as f32);
         let inv_cap = 1.0 / (w_cap.max(1) as f32);
 
@@ -54,7 +53,7 @@ impl RelationalPerception {
             }
         }
 
-        // 2. First-appearance equivalence class ranks (0, 1, 2, ...), invariant under S_256
+        // 2. First-appearance equivalence class ranks (0, 1, 2, ...), strictly invariant under S_256
         let mut class_rank = vec![0usize; w];
         let mut seen_bytes: Vec<u8> = Vec::with_capacity(w);
         let mut is_first_occurrence = vec![false; w];
@@ -89,18 +88,19 @@ impl RelationalPerception {
 
         // 4. Per-position structural features (w, NODE_REL_DIM)
         let mut node_features = Tensor::zeros(w, NODE_REL_DIM);
+        let mut current_run = 0usize;
         for i in 0..w {
+            if i > 0 && bytes[i] == bytes[i - 1] {
+                current_run += 1;
+            } else {
+                current_run = 1;
+            }
             let mut multiplicity = 0.0f32;
             for j in 0..w {
                 multiplicity += incidence.get(i, j);
             }
             let prev_dist = prev_same[i].map(|p| (i - p) as f32 * inv_w).unwrap_or(0.0);
             let next_dist = next_same[i].map(|n| (n - i) as f32 * inv_w).unwrap_or(0.0);
-            let immediate_repeat = if i > 0 && bytes[i] == bytes[i - 1] {
-                1.0
-            } else {
-                0.0
-            };
             let stride2_repeat = if i > 1 && bytes[i] == bytes[i - 2] {
                 1.0
             } else {
@@ -114,11 +114,13 @@ impl RelationalPerception {
             row[3] = if is_first_occurrence[i] { 1.0 } else { 0.0 };
             row[4] = prev_dist;
             row[5] = next_dist;
-            row[6] = immediate_repeat;
+            row[6] = (current_run as f32) * inv_w;
             row[7] = stride2_repeat;
         }
 
-        // 5. Pairwise relational features (w * w, PAIR_REL_DIM)
+        // 5. Pairwise relational & geometric features (w * w, PAIR_REL_DIM)
+        // Includes both shift-equivariant offset (j - i) and reflection-equivariant sum (i + j)
+        // without injecting hardcoded harmonic frequencies.
         let mut pair_features = Tensor::zeros(w * w, PAIR_REL_DIM);
         for i in 0..w {
             for j in 0..w {
@@ -138,8 +140,7 @@ impl RelationalPerception {
                 let causal_dir = if j < i { 1.0 } else { 0.0 };
                 let causal_adj = if j + 1 == i { 1.0 } else { 0.0 };
                 let delta = (j as f32) - (i as f32);
-                let rel_offset = delta * inv_cap;
-                let phase = delta * (std::f32::consts::PI * 0.25);
+                let anti_diag = ((i + j) as f32) * inv_w;
 
                 let row = pair_features.row_mut(i * w + j);
                 row[0] = r_ij;
@@ -149,9 +150,9 @@ impl RelationalPerception {
                 row[4] = succ_eq;
                 row[5] = causal_dir;
                 row[6] = causal_adj;
-                row[7] = rel_offset;
-                row[8] = phase.sin();
-                row[9] = phase.cos();
+                row[7] = delta * inv_cap;
+                row[8] = anti_diag;
+                row[9] = delta * inv_w;
             }
         }
 
@@ -181,16 +182,16 @@ impl RelationalPerception {
 
 /// Live dynamic state of the Online Matrix Memory M in R^{R(t) x D}.
 ///
-/// The agent's literal single-shot perception capacity W_cap(M) is calculated directly
-/// from the effective orthogonal rank (participation ratio) of M modulated by its
-/// learned neural capacity gate, and grows dynamically as M discovers new orthogonal roles.
+/// The literal single-shot perception capacity W_cap(M) is computed directly from the
+/// incoherent frame slot count r_eff(M) modulated by its neural capacity readout gate,
+/// scaling dynamically up to `max_mem_rows` without being artificially capped at `d_model`.
 #[derive(Clone, Debug)]
 pub struct DynamicMatrixMemory {
     /// Current matrix substrate M in R^{R x D}, where R grows dynamically as novel roles appear.
     pub matrix: Tensor,
-    /// Calculated literal perception capacity W_cap(M) in [2, R].
+    /// Calculated literal perception capacity W_cap(M) in [min(2, R), R].
     pub literal_capacity: usize,
-    /// Continuous effective orthogonal rank r_eff(M) = (tr(M M^T))^2 / ||M M^T||_F^2.
+    /// Continuous effective incoherent slot count r_eff(M) in [1.0, R].
     pub effective_rank: f32,
 }
 
@@ -223,35 +224,26 @@ impl MemoryParams {
         rng: &mut Rng,
     ) -> Self {
         let scale = (1.0 / (d_model as f32)).sqrt();
-
         let m0 = params.len();
         params.push(Param::new(Tensor::orthogonal(init_rows, d_model, 1.0, rng)));
-
         let w_key = params.len();
         params.push(Param::new(Tensor::orthogonal(d_model, d_model, scale, rng)));
-
         let w_val = params.len();
         params.push(Param::new(Tensor::orthogonal(d_model, d_model, scale, rng)));
-
         let b_val = params.len();
         params.push(Param::new(Tensor::zeros(1, d_model)));
-
         let w_gate = params.len();
         params.push(Param::new(Tensor::randn(d_model, d_model, scale * 0.4, rng)));
-
         let b_gate = params.len();
         params.push(Param::new(Tensor::from_vec(
             1,
             d_model,
-            vec![-1.6; d_model],
+            vec![-1.75; d_model],
         )));
-
         let w_cap_gate = params.len();
         params.push(Param::new(Tensor::randn(d_model, 1, scale * 0.2, rng)));
-
         let b_cap_gate = params.len();
-        params.push(Param::new(Tensor::from_vec(1, 1, vec![2.6])));
-
+        params.push(Param::new(Tensor::from_vec(1, 1, vec![3.0])));
         Self {
             m0,
             w_key,
@@ -270,33 +262,43 @@ impl MemoryParams {
         self.wrap_with_capacity(params, m)
     }
 
-    /// Calculates the literal single-shot perception capacity W_cap(M) directly from M:
-    ///   r_eff(M) = (sum_i ||M_i||^2)^2 / sum_{i,j} <M_i, M_j>^2
+    /// Calculates the literal single-shot perception capacity W_cap(M) directly from M
+    /// via Welch-excess frame incoherence:
+    ///   welch_floor = 1 / D
+    ///   redundancy(M) = (1 / R) * sum_{i != j} max(0, cos^2(M_i, M_j) - welch_floor)
+    ///   r_eff(M) = R / (1 + redundancy(M))
     ///   mod_factor(M) = 0.5 + 0.5 * sigmoid(mean_row(M) * W_cap + b_cap) in [0.5, 1.0]
-    ///   W_cap(M) = clamp(round(r_eff(M) * mod_factor(M)), 2, M.rows)
+    ///   W_cap(M) = clamp(round(r_eff(M) * mod_factor(M)), min(2, R), R)
+    ///
+    /// Properties:
+    /// - Equals R exactly when rows are orthonormal (R <= D).
+    /// - Scales all the way up to `max_mem_rows` (e.g. 128 > D) when rows form a spread spherical frame.
+    /// - Drops toward 1.0 if rows collapse into colinear duplicates.
     pub fn calculate_capacity(&self, params: &[Param], m: &Tensor) -> (usize, f32) {
         let r = m.rows;
         let d = m.cols;
         if r == 0 {
             return (0, 0.0);
         }
-
         let gram = m.matmul_t(m);
-        let mut trace = 0.0f32;
-        let mut frob_sq = 0.0f32;
+        let welch_floor = 1.0 / (d.max(1) as f32);
+        let mut excess_coherence = 0.0f32;
         for i in 0..r {
-            trace += gram.get(i, i);
+            let ni = gram.get(i, i).max(1e-8);
             for j in 0..r {
-                let g = gram.get(i, j);
-                frob_sq += g * g;
+                if i == j {
+                    continue;
+                }
+                let nj = gram.get(j, j).max(1e-8);
+                let g_ij = gram.get(i, j);
+                let cos_sq = (g_ij * g_ij) / (ni * nj);
+                if cos_sq > welch_floor {
+                    excess_coherence += cos_sq - welch_floor;
+                }
             }
         }
-
-        let effective_rank = if frob_sq > 1e-12 {
-            (trace * trace) / frob_sq
-        } else {
-            1.0
-        };
+        let redundancy = excess_coherence / (r as f32);
+        let effective_rank = (r as f32) / (1.0 + redundancy);
 
         let w_cg = &params[self.w_cap_gate].value;
         let b_cg = params[self.b_cap_gate].value.get(0, 0);
@@ -313,7 +315,6 @@ impl MemoryParams {
             gate_logit += mean_row[c] * w_cg.get(c, 0);
         }
         let mod_factor = 0.5 + 0.5 * sigmoid(gate_logit);
-
         let raw_cap = (effective_rank * mod_factor).round() as usize;
         let min_cap = 2.min(r);
         let literal_cap = raw_cap.clamp(min_cap, r);
@@ -329,10 +330,11 @@ impl MemoryParams {
         }
     }
 
-    /// Dynamically allocates new unit-orthonormal rows in M when workspace vectors exhibit
-    /// structural novelty orthogonal to the current span of M (up to `max_rows`).
-    /// Because each added row has unit norm and is orthogonalized via two-pass Gram-Schmidt,
-    /// every allocated row strictly increases r_eff(M) and expands W_cap(M).
+    /// Dynamically allocates new unit-norm slots in M when workspace vectors exhibit
+    /// structural novelty relative to existing slots (up to `max_rows`, even when `max_rows > D`):
+    /// - For `M.rows < D`: extracts exact orthogonal residual via two-pass Modified Gram-Schmidt.
+    /// - For `D <= M.rows < max_rows`: checks spherical frame coherence `max_r |<M_r, u>| < 1 - novelty_threshold`
+    ///   and performs two-step angular repulsion from existing slots before L2 normalization.
     pub fn grow_on_novelty(
         &self,
         params: &[Param],
@@ -343,12 +345,12 @@ impl MemoryParams {
     ) -> DynamicMatrixMemory {
         let mut m = mem.matrix.clone();
         let d = m.cols;
-        if m.rows >= max_rows || m.rows >= d {
+        if m.rows >= max_rows || d == 0 {
             return self.wrap_with_capacity(params, m);
         }
 
         for w_idx in 0..workspace.rows {
-            if m.rows >= max_rows || m.rows >= d {
+            if m.rows >= max_rows {
                 break;
             }
             let cand = workspace.row(w_idx);
@@ -357,33 +359,78 @@ impl MemoryParams {
                 continue;
             }
 
-            let mut residual: Vec<f32> = cand.to_vec();
-            for _pass in 0..2 {
+            if m.rows < d {
+                // Orthogonal subspace regime (R < D)
+                let mut residual: Vec<f32> = cand.to_vec();
+                for _pass in 0..2 {
+                    for r in 0..m.rows {
+                        let basis = m.row(r);
+                        let b_norm_sq: f32 = basis.iter().map(|v| v * v).sum();
+                        if b_norm_sq < 1e-8 {
+                            continue;
+                        }
+                        let dot: f32 = residual.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
+                        let coeff = dot / b_norm_sq;
+                        for c in 0..d {
+                            residual[c] -= coeff * basis[c];
+                        }
+                    }
+                }
+                let res_norm: f32 = residual.iter().map(|v| v * v).sum::<f32>().sqrt();
+                if res_norm / cand_norm > novelty_threshold {
+                    let scale = 1.0 / res_norm;
+                    for v in &mut residual {
+                        *v *= scale;
+                    }
+                    let new_rows = m.rows + 1;
+                    let mut next_data = Vec::with_capacity(new_rows * d);
+                    next_data.extend_from_slice(&m.data);
+                    next_data.extend_from_slice(&residual);
+                    m = Tensor::from_vec(new_rows, d, next_data);
+                }
+            } else {
+                // Spherical frame regime (D <= R < max_rows)
+                let inv_cand = 1.0 / cand_norm;
+                let mut unit_cand: Vec<f32> = cand.iter().map(|&v| v * inv_cand).collect();
+                let mut max_abs_cos = 0.0f32;
                 for r in 0..m.rows {
                     let basis = m.row(r);
-                    let b_norm_sq: f32 = basis.iter().map(|v| v * v).sum();
-                    if b_norm_sq < 1e-8 {
-                        continue;
-                    }
-                    let dot: f32 = residual.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
-                    let coeff = dot / b_norm_sq;
-                    for c in 0..d {
-                        residual[c] -= coeff * basis[c];
-                    }
+                    let dot: f32 = unit_cand.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
+                    max_abs_cos = max_abs_cos.max(dot.abs());
                 }
-            }
-
-            let res_norm: f32 = residual.iter().map(|v| v * v).sum::<f32>().sqrt();
-            if res_norm / cand_norm > novelty_threshold {
-                let scale = 1.0 / res_norm;
-                for v in &mut residual {
-                    *v *= scale;
+                let max_allowed_cos = (1.0 - novelty_threshold).max(1.0 / (d as f32).sqrt());
+                if max_abs_cos < max_allowed_cos {
+                    // Two-step Welch frame repulsion to minimize cross-slot coherence
+                    let step = 0.25 / (m.rows as f32);
+                    for _pass in 0..2 {
+                        let mut grad = vec![0.0f32; d];
+                        for r in 0..m.rows {
+                            let basis = m.row(r);
+                            let dot: f32 =
+                                unit_cand.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
+                            for c in 0..d {
+                                grad[c] += dot * basis[c];
+                            }
+                        }
+                        for c in 0..d {
+                            unit_cand[c] -= step * grad[c];
+                        }
+                        let norm = unit_cand
+                            .iter()
+                            .map(|v| v * v)
+                            .sum::<f32>()
+                            .sqrt()
+                            .max(1e-8);
+                        for v in &mut unit_cand {
+                            *v /= norm;
+                        }
+                    }
+                    let new_rows = m.rows + 1;
+                    let mut next_data = Vec::with_capacity(new_rows * d);
+                    next_data.extend_from_slice(&m.data);
+                    next_data.extend_from_slice(&unit_cand);
+                    m = Tensor::from_vec(new_rows, d, next_data);
                 }
-                let new_rows = m.rows + 1;
-                let mut next_data = Vec::with_capacity(new_rows * d);
-                next_data.extend_from_slice(&m.data);
-                next_data.extend_from_slice(&residual);
-                m = Tensor::from_vec(new_rows, d, next_data);
             }
         }
 
@@ -401,8 +448,8 @@ impl MemoryParams {
     }
 
     /// Differentiable slot-addressed online associative matrix memory update M -> M' in R^{R x D}
-    /// followed by Stiefel orthogonal repulsion and unit-L2 row normalization so every active
-    /// memory slot remains unit-norm and mutually orthogonal, preserving r_eff(M).
+    /// with sharp slot routing (temperature 4.0 / sqrt(D)), Stiefel orthogonal repulsion, and
+    /// exact unit-L2 row normalization so distinct positions never collapse slots into colinearity.
     pub fn update_online(
         &self,
         tape: &mut Tape,
@@ -430,20 +477,22 @@ impl MemoryParams {
         let g_biased = tape.add_row_bias(g_lin, bg);
         let beta = tape.sigmoid(g_biased);
 
+        // Temperature-sharpened slot addressing to prevent cross-slot smearing on acyclic inputs
         let inv_sqrt_d = 1.0 / (d_model as f32).sqrt();
         let slot_scores = tape.matmul_t(m_active, k);
-        let scaled_scores = tape.scale(slot_scores, inv_sqrt_d);
+        let scaled_scores = tape.scale(slot_scores, 4.0 * inv_sqrt_d);
         let slot_attn = tape.row_softmax(scaled_scores);
         let slot_updates = tape.matmul(slot_attn, v);
 
+        // Gated delta-rule interpolation
         let ones = tape.push_const(Tensor::ones(w, d_model));
         let keep_gate = tape.sub(ones, beta);
         let kept = tape.mul(keep_gate, m_active);
         let written = tape.mul(beta, slot_updates);
         let m_cand = tape.add(kept, written);
 
-        // Stiefel orthogonal repulsion + unit-L2 row normalization
-        let m_ortho = if w > 1 {
+        // Stiefel orthogonal attraction toward unit Gram matrix I_w
+        let m_orth = if w > 1 {
             let mut eye_data = vec![0.0f32; w * w];
             for i in 0..w {
                 eye_data[i * w + i] = 1.0;
@@ -452,12 +501,15 @@ impl MemoryParams {
             let gram = tape.matmul_t(m_cand, m_cand);
             let overlap = tape.sub(gram, target_gram);
             let repulsion = tape.matmul(overlap, m_cand);
-            let scaled_rep = tape.scale(repulsion, 0.35 / (w as f32));
+            let scaled_rep = tape.scale(repulsion, 0.50 / (w as f32));
             tape.sub(m_cand, scaled_rep)
         } else {
             m_cand
         };
-        let m_active_next = tape.row_l2_normalize(m_ortho, 1e-6);
+
+        // Exact unit-L2 row normalization: rms_norm(x, 1 / sqrt(D)) == x / ||x||_2
+        let unit_gamma = tape.push_const(Tensor::from_vec(1, d_model, vec![inv_sqrt_d; d_model]));
+        let m_active_next = tape.rms_norm(m_orth, unit_gamma, 1e-6);
 
         if w == m_rows {
             m_active_next
