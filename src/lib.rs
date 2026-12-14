@@ -1,8 +1,3 @@
-//! Phisharp — moteur d'abduction générale.
-//! « Le sens est abductif par sa genèse, causal par ses effets. »
-//!
-//! effet -> observer des hypothèses -> tirer la conclusion -> Moule -> retenir ou réviser
-
 pub mod conclude;
 pub mod conjecture;
 pub mod explain;
@@ -21,7 +16,7 @@ use memory::Memory;
 use net::{Mlp, Rng, bad, read_u32};
 
 const MAGIC: &[u8; 4] = b"PHIS";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 /// L'agent : une mémoire matricielle et deux réseaux.
 pub struct Model {
@@ -35,7 +30,7 @@ impl Model {
         let mut rng = Rng::new(seed);
         Self {
             memory,
-            observer: Mlp::new(&[observe::OBS_IN, 24, 16, 1], &mut rng),
+            observer: Mlp::new(&[observe::OBS_IN, 32, 16, 1], &mut rng),
             concluder: Mlp::new(&[conclude::CON_IN, 32, 16, 1], &mut rng),
         }
     }
