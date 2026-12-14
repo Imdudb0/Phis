@@ -33,9 +33,9 @@
     [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:1655:8
+    [1m[94m--> [0msrc/abductor.rs:1649:8
      [1m[94m|[0m
-[1m[94m1655[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m1649[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, `BceWithLogitsLoss`, and `L1Loss` are never constructed[0m
@@ -93,8 +93,15 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp ask benchmark --model out/sharp.phis --trials 12`
+[phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
+[phisharp:train] step  400/2000 | loss=0.3190 | mold_acc=92.04% | mold_F1=82.19% | r_eff(M)=8.63
+[phisharp:train] step  800/2000 | loss=0.4124 | mold_acc=88.09% | mold_F1=74.60% | r_eff(M)=8.75
+[phisharp:train] step 1200/2000 | loss=0.3146 | mold_acc=91.87% | mold_F1=86.53% | r_eff(M)=8.59
+[phisharp:train] step 1600/2000 | loss=0.3702 | mold_acc=89.56% | mold_F1=82.34% | r_eff(M)=8.47
+[phisharp:train] step 2000/2000 | loss=0.3473 | mold_acc=91.16% | mold_F1=82.29% | r_eff(M)=8.40
+[phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: BENCHMARK CAUSAL (9 FAMILLES) & INVARIANCE S_256 ===
 Modèle           : out/sharp.phis
 Substrat initial : 10x32 (max 128 lignes) | W_cap(M_0) = 10 (r_eff = 10.00) | Seuil Moule = 85%
@@ -103,17 +110,17 @@ Protocole        : 12 essais/famille (108 essais au total), longueurs L in [10..
 --- ÉVALUATION PAR FAMILLE CAUSALE (CONTENU BROUILLÉ PAR pi in S_256) ---
 Famille causale            | Précision | F1 rel.  | BCE    | Validés | Extrap. 0-rév | Rév. moy | W_cap fin | rho(C)
 ---------------------------+-----------+----------+--------+---------+---------------+----------+-----------+--------
-1. Périodique stricte      |   88.17% |  80.37% | 0.2515 |   7/12  |       5/12    |     0.42 |      14.8 |  4.386
-2. Alternance ordre 2      |   98.09% |  97.78% | 0.0421 |  12/12  |      10/12    |     0.00 |      14.2 |  5.243
-3. Régimes par blocs       |   87.17% |  79.93% | 0.2719 |   6/12  |       4/12    |     0.67 |      16.5 |  3.428
-4. Symétrie miroir         |   66.02% |  42.46% | 0.6409 |   1/12  |       0/12    |     0.92 |      18.4 |  3.233
-5. Récurrence modulaire    |   86.47% |  72.53% | 0.2998 |   6/12  |       6/12    |     0.33 |      15.3 |  4.378
-6. Thue-Morse / Subst.     |   94.69% |  93.18% | 0.1824 |  12/12  |       9/12    |     0.17 |      16.2 |  3.270
-7. Double flux entrelacé   |   92.04% |  82.73% | 0.1821 |   8/12  |       3/12    |     0.50 |      15.1 |  5.847
-8. Constante (1 classe)    |  100.00% | 100.00% | 0.0007 |  12/12  |      11/12    |     0.00 |      14.0 |  9.894
-9. Acyclique (distincts)   |   97.01% | 100.00% | 0.1072 |  12/12  |      12/12    |     0.00 |      13.0 |  6.172
+1. Périodique stricte      |   87.95% |  80.47% | 0.2706 |   7/12  |       5/12    |     0.42 |      14.5 |  5.088
+2. Alternance ordre 2      |   97.63% |  97.21% | 0.0521 |  12/12  |      10/12    |     0.00 |      12.7 |  5.729
+3. Régimes par blocs       |   86.46% |  73.22% | 0.2817 |   5/12  |       4/12    |     0.75 |      16.5 |  3.770
+4. Symétrie miroir         |   72.03% |  53.88% | 0.6214 |   2/12  |       0/12    |     0.92 |      16.2 |  3.943
+5. Récurrence modulaire    |   80.90% |  60.98% | 0.3971 |   5/12  |       5/12    |     0.50 |      15.5 |  4.388
+6. Thue-Morse / Subst.     |   94.32% |  91.00% | 0.1459 |  11/12  |       9/12    |     0.17 |      15.2 |  3.717
+7. Double flux entrelacé   |   86.09% |  67.96% | 0.3191 |   6/12  |       1/12    |     0.75 |      15.2 |  4.774
+8. Constante (1 classe)    |  100.00% | 100.00% | 0.0005 |  12/12  |      11/12    |     0.00 |      14.0 |  4.443
+9. Acyclique (distincts)   |   97.47% | 100.00% | 0.1069 |  12/12  |      12/12    |     0.00 |      12.0 |  4.910
 ---------------------------+-----------+----------+--------+---------+---------------+----------+-----------+--------
-MOYENNE GLOBALE (9 fam.)   |   89.96% |  83.22% | 0.2198 |   70.4% |               |          |           |
+MOYENNE GLOBALE (9 fam.)   |   89.20% |  80.52% | 0.2439 |   66.7% |               |          |           |
 
 --- AUDIT D'INVARIANCE STRICTE SOUS PERMUTATION BIJECTIVE pi in S_256 ---
 Famille causale            | max|Delta C| | max|Delta c0| | max|Delta M| | max|Delta R_hat| | Statut S_256
