@@ -6,7 +6,7 @@ use std::path::Path;
 use crate::abductor::{ModelConfig, PhisharpModel};
 use crate::tensor::Tensor;
 
-const MAGIC: &[u8; 10] = b"PHISHARP\x01\x00";
+const MAGIC: &[u8; 10] = b"PHISHARP\x02\x00";
 
 /// Deterministic 64-bit FNV-1a checksum for model binary integrity verification.
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -30,8 +30,9 @@ pub fn save_model(path: &Path, model: &PhisharpModel) -> Result<(), String> {
     let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
     buf.extend_from_slice(MAGIC);
 
-    // Header: ModelConfig
-    write_u32(&mut buf, model.config.w_cap as u32);
+    // Header: ModelConfig (5 x u32 + 2 x f32 = 28 bytes)
+    write_u32(&mut buf, model.config.initial_mem_rows as u32);
+    write_u32(&mut buf, model.config.max_mem_rows as u32);
     write_u32(&mut buf, model.config.d_model as u32);
     write_u32(&mut buf, model.config.d_hidden as u32);
     write_u32(&mut buf, model.config.refl_steps as u32);
@@ -64,7 +65,7 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
         return Err("Corrupted .phis file: truncated header".to_string());
     }
     if &bytes[..MAGIC.len()] != MAGIC {
-        return Err("Invalid .phis file: unrecognized magic header".to_string());
+        return Err("Invalid .phis file: unrecognized magic header or version".to_string());
     }
 
     let payload_len = bytes.len() - 8;
@@ -81,7 +82,8 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
     }
 
     let mut cursor = MAGIC.len();
-    let w_cap = read_u32(&bytes, &mut cursor)? as usize;
+    let initial_mem_rows = read_u32(&bytes, &mut cursor)? as usize;
+    let max_mem_rows = read_u32(&bytes, &mut cursor)? as usize;
     let d_model = read_u32(&bytes, &mut cursor)? as usize;
     let d_hidden = read_u32(&bytes, &mut cursor)? as usize;
     let refl_steps = read_u32(&bytes, &mut cursor)? as usize;
@@ -89,7 +91,8 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
     let mold_threshold = read_f32(&bytes, &mut cursor)?;
 
     let config = ModelConfig {
-        w_cap,
+        initial_mem_rows,
+        max_mem_rows,
         d_model,
         d_hidden,
         refl_steps,
