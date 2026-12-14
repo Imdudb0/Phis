@@ -91,6 +91,7 @@ struct Options {
     memory: Memory,
     cfg: Config,
     eval: usize,
+    ood: usize,
     every: usize,
 }
 fn number<T: FromStr>(flag: &str, value: &OsStr) -> Result<T, String> {
@@ -105,7 +106,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
     let mut out = PathBuf::from("out/sharp.phis");
     let (mut length, mut width) = (16usize, 24usize);
     let (mut max_h, mut max_w): (Option<usize>, Option<usize>) = (None, None);
-    let (mut eval, mut every) = (200usize, None::<usize>);
+    let (mut eval, mut every, mut ood) = (200usize, None::<usize>, 100usize);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let name = flag.to_str().ok_or("option illisible")?;
@@ -121,6 +122,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
             "--max-h" => max_h = Some(number(name, value)?),
             "--max-w" => max_w = Some(number(name, value)?),
             "--eval" => eval = number(name, value)?,
+            "--ood" => ood = number(name, value)?,
             "--every" => every = Some(number(name, value)?),
             _ => return Err(format!("option inconnue : {name}")),
         }
@@ -145,7 +147,7 @@ fn parse(args: &[OsString]) -> Result<Options, String> {
     if every == 0 {
         return Err("--every doit être positif".into());
     }
-    Ok(Options { out, memory, cfg, eval, every })
+    Ok(Options { out, memory, cfg, eval, ood, every })
 }
 fn run(o: &Options) -> Result<(), String> {
     let cfg = &o.cfg;
@@ -172,6 +174,20 @@ fn run(o: &Options) -> Result<(), String> {
     println!("modèle écrit : {}", o.out.display());
     if o.eval > 0 {
         println!("après l'apprentissage\n{}", learn::evaluate(&model, o.eval, cfg, test));
+    }
+    if o.ood > 0 {
+        let big = Config {
+            min_h: cfg.max_h + 1,
+            min_w: cfg.max_w + 1,
+            max_h: cfg.max_h * 2,
+            max_w: cfg.max_w * 2,
+            ..cfg.clone()
+        };
+        println!(
+            "hors distribution : grilles de {} × {} à {} × {}\n{}",
+            big.min_h, big.min_w, big.max_h, big.max_w,
+            learn::evaluate(&model, o.ood, &big, test)
+        );
     }
     Ok(())
 }
@@ -204,9 +220,12 @@ File: ./src/conclude.rs
 ========================================
 use crate::memory::{ABSENT, Grid};
 use crate::net::{Mlp, Trace};
-use crate::observe::census;
+use crate::observe::collision;
 use crate::relation::{Reach, Relation};
-pub const CON_IN: usize = 23;
+const SIDE: i32 = 2;
+const WINDOW: usize = ((2 * SIDE + 1) * (2 * SIDE + 1) - 1) as usize;
+const TAPS: usize = WINDOW;
+pub const CON_IN: usize = 23 + TAPS;
 pub const SEED: u8 = 0;
 pub const UNKNOWN: u8 = u8::MAX;
 pub const PASSES: usize = 3;
@@ -214,15 +233,16 @@ pub struct Field<'a> {
     pub grid: &'a Grid,
     pub rels: &'a [Relation],
     ev: Vec<Vec<i8>>,
-    lift: Vec<f32>,
+    rate: Vec<f32>,
     cover: Vec<f32>,
+    collide: f32,
 }
 impl<'a> Field<'a> {
     pub fn new(grid: &'a Grid, rels: &'a [Relation], reach: Reach) -> Self {
-        let cen = census(grid.cells().map(|c| c.2));
-        let total = cen.n.max(1) as f64;
+        let total = grid.count().max(1) as f64;
+        let collide = collision(grid.cells().map(|c| c.2)) as f32;
         let mut ev = Vec::with_capacity(rels.len());
-        let mut lift = Vec::with_capacity(rels.len());
+        let mut rate = Vec::with_capacity(rels.len());
         let mut cover = Vec::with_capacity(rels.len());
         for rel in rels {
             let mut e = vec![0i8; grid.area()];
@@ -244,32 +264,40 @@ impl<'a> Field<'a> {
                     -1
                 };
             }
-            let ratio = f64::from(agree) / f64::from(support.max(1));
-            lift.push(((ratio - cen.chance) / (1.0 - cen.chance + 1e-6)).clamp(-1.0, 1.0) as f32);
+            rate.push((f64::from(agree) / f64::from(support.max(1))) as f32);
             cover.push((f64::from(agree) / total) as f32);
             ev.push(e);
         }
-        Self { grid, rels, ev, lift, cover }
+        Self { grid, rels, ev, rate, cover, collide }
     }
     pub fn at(&self, i: usize, prior: &[u8], second: bool) -> Vec<(usize, [f32; CON_IN])> {
         let g = self.grid;
         let k = self.rels.len();
-        let live: Vec<usize> = (0..k).filter(|&j| self.ev[j][i] != 0).collect();
+        let live: Vec<usize> = (0..k).filter(|&j| self.ev[j][i] > 0).collect();
         if live.is_empty() {
             return Vec::new();
         }
         let (h, w) = (g.h as i32, g.w as i32);
         let (r, c) = ((i / g.w) as i32, (i % g.w) as i32);
         let mut local = vec![(0.0f32, 0.0f32); k];
+        let mut taps = vec![0.0f32; k * TAPS];
         for (j, slot) in local.iter_mut().enumerate() {
-            let (mut reached, mut equal) = (0u32, 0u32);
-            for dr in -2..=2 {
-                for dc in -2..=2 {
-                    let (rr, cc) = (r + dr, c + dc);
-                    if (dr == 0 && dc == 0) || rr < 0 || cc < 0 || rr >= h || cc >= w {
+            let (mut reached, mut equal, mut t) = (0u32, 0u32, 0usize);
+            for dr in -SIDE..=SIDE {
+                for dc in -SIDE..=SIDE {
+                    if dr == 0 && dc == 0 {
                         continue;
                     }
-                    let e = self.ev[j][g.index(rr, cc)];
+                    let (rr, cc) = (r + dr, c + dc);
+                    let e = if rr < 0 || cc < 0 || rr >= h || cc >= w {
+                        0
+                    } else {
+                        self.ev[j][g.index(rr, cc)]
+                    };
+                    if TAPS > 0 {
+                        taps[j * TAPS + t] = f32::from(e);
+                    }
+                    t += 1;
                     if e != 0 {
                         reached += 1;
                         equal += u32::from(e > 0);
@@ -277,7 +305,7 @@ impl<'a> Field<'a> {
                 }
             }
             if reached > 0 {
-                *slot = (equal as f32 / reached as f32, reached as f32 / 24.0);
+                *slot = (equal as f32 / reached as f32, reached as f32 / WINDOW as f32);
             }
         }
         let (mut seen, mut seeds) = (0u32, 0u32);
@@ -310,10 +338,9 @@ impl<'a> Field<'a> {
             }
         }
         let share = |n: u32| if seen > 0 { n as f32 / seen as f32 } else { 0.0 };
-        let equal_here = live.iter().filter(|&&j| self.ev[j][i] > 0).count();
         let mut out = Vec::with_capacity(live.len());
         for &j in &live {
-            let rivals = equal_here - usize::from(self.ev[j][i] > 0);
+            let rivals = live.len() - 1;
             let rival_agree = (0..k)
                 .filter(|&o| o != j)
                 .map(|o| local[o].0)
@@ -321,10 +348,10 @@ impl<'a> Field<'a> {
             let margin = if k > 1 { local[j].0 - rival_agree } else { 0.0 };
             let q = self.rels[j].apply((r, c));
             let head = [
-                if self.ev[j][i] > 0 { 1.0 } else { 0.0 },
                 local[j].0,
                 local[j].1,
-                self.lift[j],
+                self.rate[j],
+                self.collide,
                 self.cover[j],
                 rivals as f32 / (k.max(2) - 1) as f32,
                 margin,
@@ -342,6 +369,9 @@ impl<'a> Field<'a> {
                 *slot = v;
             }
             x[15 + usize::from(self.rels[j].o)] = 1.0;
+            if TAPS > 0 {
+                x[23..23 + TAPS].copy_from_slice(&taps[j * TAPS..(j + 1) * TAPS]);
+            }
             out.push((j, x));
         }
         out
@@ -1039,7 +1069,7 @@ use std::cmp::Reverse;
 use std::fmt;
 use crate::Model;
 use crate::conclude::{self, CON_IN, Field, SEED, UNKNOWN};
-use crate::explain::explain;
+use crate::explain::{Mold, explain, explain_under};
 use crate::memory::{ABSENT, Grid};
 use crate::net::{Mlp, Rng, Trace, softmax};
 use crate::observe::{self, Cand, MAX_HYP, OBS_IN, Scan, State, tally};
@@ -1057,10 +1087,12 @@ pub struct Config {
     pub seed: u64,
     pub max_h: usize,
     pub max_w: usize,
+    pub min_h: usize,
+    pub min_w: usize,
 }
 impl Default for Config {
     fn default() -> Self {
-        Self { rounds: 1500, batch: 8, lr: 2e-3, seed: 1, max_h: 14, max_w: 20 }
+        Self { rounds: 1500, batch: 8, lr: 2e-3, seed: 1, max_h: 14, max_w: 20, min_h: 4, min_w: 6 }
     }
 }
 pub struct Sample {
@@ -1164,8 +1196,8 @@ fn regions(rng: &mut Rng, h: usize, w: usize, k: usize) -> Vec<u8> {
 }
 impl Sample {
     pub fn draw(rng: &mut Rng, cfg: &Config) -> Sample {
-        let h = rng.range(4, cfg.max_h as i32) as usize;
-        let w = rng.range(6, cfg.max_w as i32) as usize;
+        let h = rng.range(cfg.min_h as i32, cfg.max_h as i32) as usize;
+        let w = rng.range(cfg.min_w as i32, cfg.max_w as i32) as usize;
         let ragged = rng.chance(0.25);
         let lens: Vec<usize> =
             (0..h).map(|_| if ragged { w - rng.below(w / 3 + 1) } else { w }).collect();
@@ -1492,8 +1524,11 @@ pub struct Score {
     pub spurious: usize,
     pub cells: usize,
     pub right: usize,
+    pub seeds: usize,
+    pub repaired: usize,
     pub holds: usize,
     pub saved: f64,
+    pub oracle: f64,
 }
 pub fn evaluate(model: &Model, samples: usize, cfg: &Config, seed: u64) -> Score {
     let mut rng = Rng::new(seed);
@@ -1511,11 +1546,17 @@ pub fn evaluate(model: &Model, samples: usize, cfg: &Config, seed: u64) -> Score
             let i = s.grid.index(r, c);
             sc.cells += 1;
             sc.right += usize::from(guess[i] == s.cause[i]);
+            sc.seeds += usize::from(s.cause[i] == SEED);
         }
+        sc.repaired += Mold::project(&s.grid, &s.rels, &guess, s.reach).refuted.len();
         let e = explain(model, &s.grid, s.reach);
         sc.holds += usize::from(e.holds(&s.grid));
         if e.raw > 0.0 {
             sc.saved += (e.raw - e.bits) / e.raw;
+        }
+        let o = explain_under(model, &s.grid, s.reach, &s.rels);
+        if o.raw > 0.0 {
+            sc.oracle += (o.raw - o.bits) / o.raw;
         }
     }
     sc
@@ -1534,16 +1575,19 @@ impl fmt::Display for Score {
         )?;
         writeln!(
             f,
-            "  causes justes sous les vraies hypothèses : {}/{} ({:.1} %)",
+            "  causes justes sous les vraies hypothèses : {}/{} ({:.1} %) · « toujours graine » : {:.1} % · réparées par le Moule : {}",
             self.right,
             self.cells,
-            pct(self.right, self.cells)
+            pct(self.right, self.cells),
+            pct(self.seeds, self.cells),
+            self.repaired
         )?;
         writeln!(f, "  Moules qui régénèrent l'effet : {}/{}", self.holds, self.samples)?;
         write!(
             f,
-            "  économie moyenne de description : {:.1} %",
-            100.0 * self.saved / self.samples.max(1) as f64
+            "  économie moyenne de description : {:.1} % (sous les vraies hypothèses : {:.1} %)",
+            100.0 * self.saved / self.samples.max(1) as f64,
+            100.0 * self.oracle / self.samples.max(1) as f64
         )
     }
 }
@@ -1567,7 +1611,7 @@ use std::path::Path;
 use memory::Memory;
 use net::{Mlp, Rng, bad, read_u32};
 const MAGIC: &[u8; 4] = b"PHIS";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 pub struct Model {
     pub memory: Memory,
     pub observer: Mlp,
@@ -1578,7 +1622,7 @@ impl Model {
         let mut rng = Rng::new(seed);
         Self {
             memory,
-            observer: Mlp::new(&[observe::OBS_IN, 24, 16, 1], &mut rng),
+            observer: Mlp::new(&[observe::OBS_IN, 32, 16, 1], &mut rng),
             concluder: Mlp::new(&[conclude::CON_IN, 32, 16, 1], &mut rng),
         }
     }
@@ -1959,34 +2003,25 @@ use std::collections::BTreeMap;
 use crate::memory::{ABSENT, Grid};
 use crate::net::{Mlp, Trace};
 use crate::relation::{Reach, Relation};
-pub const OBS_IN: usize = 22;
+pub const NEAR: i32 = 2;
+const RING: usize = ((2 * NEAR + 1) * (2 * NEAR + 1) - 1) as usize;
+const HEAD: usize = 11;
+pub const OBS_IN: usize = HEAD + 11 + RING;
 pub const MAX_HYP: usize = 12;
 const POOL: usize = 64;
 const PROBE: usize = 2048;
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Census {
-    pub n: usize,
-    pub distinct: usize,
-    pub chance: f64,
-    pub entropy: f64,
-}
-pub fn census(values: impl Iterator<Item = u16>) -> Census {
-    let mut count: BTreeMap<u16, usize> = BTreeMap::new();
-    let mut n = 0usize;
+pub fn collision(values: impl Iterator<Item = u16>) -> f64 {
+    let mut count: BTreeMap<u16, u64> = BTreeMap::new();
+    let mut n = 0u64;
     for v in values {
         *count.entry(v).or_insert(0) += 1;
         n += 1;
     }
     if n == 0 {
-        return Census::default();
+        return 0.0;
     }
-    let (mut chance, mut entropy) = (0.0f64, 0.0f64);
-    for &k in count.values() {
-        let f = k as f64 / n as f64;
-        chance += f * f;
-        entropy -= f * f.log2();
-    }
-    Census { n, distinct: count.len(), chance, entropy }
+    let same: u64 = count.values().map(|&k| k * k).sum();
+    same as f64 / (n * n) as f64
 }
 pub type Cells = Vec<(i32, i32, u16)>;
 #[derive(Clone, Copy, Debug)]
@@ -2026,12 +2061,42 @@ impl State {
         self.taken += 1;
     }
 }
+struct Plane {
+    tr0: i32,
+    tc0: i32,
+    rows: i32,
+    cols: i32,
+    cell: Vec<(u32, u32)>,
+}
+impl Plane {
+    fn new(tr: (i32, i32), tc: (i32, i32)) -> Self {
+        let rows = (tr.1 - tr.0 + 1).max(0);
+        let cols = (tc.1 - tc.0 + 1).max(0);
+        Self { tr0: tr.0, tc0: tc.0, rows, cols, cell: vec![(0, 0); (rows * cols) as usize] }
+    }
+    fn slot(&self, tr: i32, tc: i32) -> Option<usize> {
+        let (a, b) = (tr - self.tr0, tc - self.tc0);
+        (a >= 0 && b >= 0 && a < self.rows && b < self.cols).then(|| (a * self.cols + b) as usize)
+    }
+    fn put(&mut self, tr: i32, tc: i32, v: (u32, u32)) {
+        if let Some(k) = self.slot(tr, tc) {
+            self.cell[k] = v;
+        }
+    }
+    fn at(&self, tr: i32, tc: i32) -> (u32, u32) {
+        self.slot(tr, tc).map_or((0, 0), |k| self.cell[k])
+    }
+}
 pub struct Scan {
     pub h: usize,
     pub w: usize,
-    pub census: Census,
+    pub n: usize,
+    pub collide: f64,
+    pub null: f64,
+    pub spread: f64,
     pub cells: Cells,
     pub cands: Vec<Cand>,
+    planes: Vec<Plane>,
 }
 fn sampled(i: usize, step: u64) -> bool {
     step == 1 || ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) % step == 0
@@ -2057,18 +2122,21 @@ pub fn tally(cells: &[(i32, i32, u16)], grid: &Grid, reach: Reach, rel: Relation
 impl Scan {
     pub fn new(grid: &Grid, reach: Reach) -> Self {
         let cells: Cells = grid.cells().collect();
-        let cen = census(cells.iter().map(|c| c.2));
-        let step = cells.len().div_ceil(PROBE).max(1) as u64;
+        let n = cells.len();
+        let collide = collision(cells.iter().map(|c| c.2));
+        let step = n.div_ceil(PROBE).max(1) as u64;
         let probe: Cells = cells
             .iter()
             .enumerate()
             .filter(|&(i, _)| sampled(i, step))
             .map(|(_, &cell)| cell)
             .collect();
-        let scale = cells.len() as f64 / probe.len().max(1) as f64;
+        let scale = n as f64 / probe.len().max(1) as f64;
         let (h, w) = (grid.h as i32, grid.w as i32);
         let mut cands = Vec::new();
-        if cells.len() >= 2 {
+        let mut planes = Vec::new();
+        let (mut sum_s, mut sum_a, mut sum_sq) = (0.0f64, 0.0f64, 0.0f64);
+        if n >= 2 {
             for o in 0..8u8 {
                 let turn = |p: (i32, i32)| Relation { o, tr: 0, tc: 0 }.apply(p);
                 let (mut r0, mut r1, mut c0, mut c1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
@@ -2083,6 +2151,7 @@ impl Scan {
                     tc_lo = tc_lo.max(-reach.c);
                     tc_hi = tc_hi.min(reach.c);
                 }
+                let mut plane = Plane::new((tr_lo, tr_hi), (tc_lo, tc_hi));
                 for tr in tr_lo..=tr_hi {
                     for tc in tc_lo..=tc_hi {
                         if o == 0 && tr == 0 && tc >= 0 {
@@ -2090,18 +2159,26 @@ impl Scan {
                         }
                         let rel = Relation { o, tr, tc };
                         let (support, agree) = tally(&probe, grid, reach, rel);
+                        if support == 0 {
+                            continue;
+                        }
+                        let (s, a) = (f64::from(support) * scale, f64::from(agree) * scale);
+                        sum_s += s;
+                        sum_a += a;
+                        sum_sq += a * a / s;
+                        let (si, ai) = (s.round() as u32, a.round() as u32);
+                        plane.put(tr, tc, (si, ai));
                         if agree > 0 {
-                            cands.push(Cand {
-                                rel,
-                                support: (f64::from(support) * scale).round() as u32,
-                                agree: (f64::from(agree) * scale).round() as u32,
-                            });
+                            cands.push(Cand { rel, support: si, agree: ai });
                         }
                     }
                 }
+                planes.push(plane);
             }
         }
-        Self { h: grid.h, w: grid.w, census: cen, cells, cands }
+        let null = if sum_s > 0.0 { sum_a / sum_s } else { 0.0 };
+        let spread = if sum_s > 0.0 { (sum_sq / sum_s - null * null).max(0.0).sqrt() } else { 0.0 };
+        Self { h: grid.h, w: grid.w, n, collide, null, spread, cells, cands, planes }
     }
     pub fn explained(&self, grid: &Grid, reach: Reach, rel: Relation) -> Vec<u32> {
         let mut set = Vec::new();
@@ -2114,15 +2191,9 @@ impl Scan {
         set
     }
     pub fn features(&self, c: &Cand, gain: usize, st: &State) -> [f32; OBS_IN] {
-        let n = self.census.n.max(1) as f64;
+        let n = self.n.max(1) as f64;
         let (s, a, g) = (f64::from(c.support), f64::from(c.agree), gain as f64);
-        let chance = self.census.chance;
         let ratio = a / s.max(1.0);
-        let lift = ((ratio - chance) / (1.0 - chance + 1e-6)).clamp(-1.0, 1.0);
-        let z = (a - s * chance) / (s * chance * (1.0 - chance) + 1.0).sqrt();
-        let unit = self.census.entropy + 0.25;
-        let price = 3.0 + ((2 * self.h + 1) as f64).log2() + ((2 * self.w + 1) as f64).log2();
-        let saving = ((g * unit - price) / (n * unit)).clamp(-1.0, 1.0);
         let mid = ((self.h as i32 - 1) / 2, (self.w as i32 - 1) / 2);
         let far = c.rel.apply(mid);
         let span_r = f64::from((mid.0 - far.0).abs()) / self.h.max(1) as f64;
@@ -2130,14 +2201,13 @@ impl Scan {
         let head = [
             s / n,
             ratio,
-            lift,
-            (z / 10.0).tanh(),
+            self.null,
+            self.collide,
+            (4.0 * self.spread).min(2.0),
             a / n,
             g / n,
             g / a.max(1.0),
-            saving,
-            n.ln() / 12.0,
-            self.census.entropy / 8.0,
+            n.ln() / 8.0,
             span_r.min(2.0),
             span_c.min(2.0),
         ];
@@ -2145,9 +2215,26 @@ impl Scan {
         for (slot, v) in x.iter_mut().zip(head) {
             *slot = v as f32;
         }
-        x[12 + usize::from(c.rel.o)] = 1.0;
-        x[20] = (st.taken as f64 / 8.0) as f32;
-        x[21] = (st.explained as f64 / n) as f32;
+        x[HEAD + usize::from(c.rel.o)] = 1.0;
+        x[HEAD + 8] = (st.taken as f64 / 8.0) as f32;
+        x[HEAD + 9] = (st.explained as f64 / n) as f32;
+        if let Some(plane) = self.planes.get(usize::from(c.rel.o)) {
+            let (mut k, mut seen) = (HEAD + 11, 0u32);
+            for dr in -NEAR..=NEAR {
+                for dc in -NEAR..=NEAR {
+                    if dr == 0 && dc == 0 {
+                        continue;
+                    }
+                    let (ns, na) = plane.at(c.rel.tr + dr, c.rel.tc + dc);
+                    if ns > 0 {
+                        x[k] = (f64::from(na) / f64::from(ns) - ratio) as f32;
+                        seen += 1;
+                    }
+                    k += 1;
+                }
+            }
+            x[HEAD + 10] = seen as f32 / RING as f32;
+        }
         x
     }
 }
@@ -2295,6 +2382,76 @@ impl fmt::Display for Relation {
             _ => write!(f, "quart de tour inverse (t = {}, {})", self.tr, self.tc),
         }
     }
+}
+
+
+
+========================================
+File: ./tests/blind.rs
+========================================
+use phisharp::Model;
+use phisharp::conjecture::abduce;
+use phisharp::explain::conclude_with;
+use phisharp::learn::{Config, Sample};
+use phisharp::memory::{Memory, Perception};
+use phisharp::net::Rng;
+fn model(seed: u64) -> Model {
+    Model::new(Memory::new(16, 24).unwrap(), seed)
+}
+fn effect(rng: &mut Rng, rows: usize, cols: usize) -> Vec<u8> {
+    let alpha = 2 + rng.below(12);
+    let mut grid: Vec<Vec<u8>> = Vec::new();
+    for r in 0..rows {
+        let mut row = Vec::with_capacity(cols);
+        for c in 0..cols {
+            let copy = r > 0 && c > 0 && rng.chance(0.75);
+            row.push(if copy { grid[r - 1][c - 1] } else { 65 + rng.below(alpha) as u8 });
+        }
+        grid.push(row);
+    }
+    grid.join(&b'\n')
+}
+fn bijection(rng: &mut Rng) -> [u8; 256] {
+    let mut rest: Vec<u8> = (0..=255u8).filter(|&b| b != b'\n').collect();
+    for i in (1..rest.len()).rev() {
+        rest.swap(i, rng.below(i + 1));
+    }
+    let mut perm = [b'\n'; 256];
+    let mut next = rest.into_iter();
+    for b in (0..=255u8).filter(|&b| b != b'\n') {
+        perm[usize::from(b)] = next.next().unwrap();
+    }
+    perm
+}
+#[test]
+fn explanation_is_blind_to_byte_values() {
+    let model = model(5);
+    let mut rng = Rng::new(42);
+    for (rows, cols) in [(8, 12), (14, 20), (16, 24), (30, 40), (40, 70), (9, 90)] {
+        for _ in 0..3 {
+            let a = effect(&mut rng, rows, cols);
+            let perm = bijection(&mut rng);
+            let b: Vec<u8> = a.iter().map(|&x| perm[usize::from(x)]).collect();
+            let told = abduce(&model, &Perception::read(&a)).to_string();
+            let permuted = abduce(&model, &Perception::read(&b)).to_string();
+            assert_eq!(told, permuted, "{rows} × {cols}");
+        }
+    }
+}
+#[test]
+fn no_cause_is_ever_refuted() {
+    let model = model(11);
+    let cfg = Config::default();
+    let mut rng = Rng::new(3);
+    let mut caused = 0;
+    for _ in 0..60 {
+        let s = Sample::draw(&mut rng, &cfg);
+        let mold = conclude_with(&model, &s.grid, s.reach, &s.rels);
+        assert!(mold.refuted.is_empty());
+        assert!(mold.matches(&s.grid));
+        caused += mold.uses.iter().sum::<u32>();
+    }
+    assert!(caused > 0, "le test ne doit pas passer à vide");
 }
 
 
