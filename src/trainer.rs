@@ -22,13 +22,13 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 900,
+            steps: 1200,
             batch_size: 4,
-            lr: 4e-3,
+            lr: 4.5e-3,
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             seed: 0x5048_4953_4841_5250,
-            log_every: 180,
+            log_every: 240,
         }
     }
 }
@@ -42,16 +42,16 @@ impl ProceduralLaw {
     /// Generates an abstract causal effect sequence of length `len` according to a randomly
     /// parameterized generative mechanism, then applies a fresh S_256 value permutation.
     fn sample_effect(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let family = rng.next_usize(11);
+        let family = rng.next_usize(12);
         let raw = match family {
-            0 | 1 => Self::periodic_law(len, rng),
-            2 | 3 => Self::block_run_law(len, rng),
-            4 => Self::mirror_symmetry_law(len, rng),
-            5 => Self::modular_recurrence_law(len, rng),
-            6 => Self::recursive_substitution_law(len, rng),
-            7 => Self::interleaved_dual_law(len, rng),
-            8 => Self::composed_law(len, rng),
-            9 => Self::constant_law(len),
+            0 | 1 | 2 => Self::periodic_law(len, rng),
+            3 | 4 => Self::block_run_law(len, rng),
+            5 => Self::mirror_symmetry_law(len, rng),
+            6 => Self::modular_recurrence_law(len, rng),
+            7 => Self::recursive_substitution_law(len, rng),
+            8 => Self::interleaved_dual_law(len, rng),
+            9 => Self::composed_law(len, rng),
+            10 => Self::constant_law(len),
             _ => Self::acyclic_distinct_law(len),
         };
         permute_bytes(&raw, rng)
@@ -202,7 +202,8 @@ impl ProceduralLaw {
 }
 
 /// Builds a training memory substrate of shape `(req_rows, d_model)` anchored on `m0`
-/// and extended via two-pass modified Gram-Schmidt orthonormal rows whenever `req_rows > m0.rows`.
+/// and extended via two-pass modified Gram-Schmidt unit-norm orthonormal rows whenever
+/// `req_rows > m0.rows`.
 fn build_training_memory(m0: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor {
     let d = m0.cols;
     let rows = req_rows.max(m0.rows).min(d);
@@ -268,7 +269,7 @@ fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
 /// Trains a `PhisharpModel` purely on the procedural mechanics of abduction:
 /// 1. Observing relational hypotheses from S_256-scrambled effects;
 /// 2. Reflexively refining hypotheses on hypotheses toward a fixed point;
-/// 3. Preserving orthonormal rank r_eff(M) of the online matrix memory;
+/// 3. Preserving unit-norm orthonormal rank r_eff(M) of the online matrix memory;
 /// 4. Distilling a generative causal operator C whose referential Mold regenerates
 ///    both the observed window and its causal continuation.
 pub fn train_procedural_abductor(
@@ -281,7 +282,7 @@ pub fn train_procedural_abductor(
     let mut rng = Rng::from_seed(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
     let mut tape = Tape::new();
 
-    let max_train_w = 24
+    let max_train_w = 20
         .min(model_cfg.max_mem_rows)
         .min(model_cfg.d_model)
         .max(model_cfg.initial_mem_rows);
@@ -320,8 +321,8 @@ pub fn train_procedural_abductor(
             };
             let effect = ProceduralLaw::sample_effect(target_len, &mut rng);
 
-            // Alternate between full auto-explanation (w == target_len, ~65%) and
-            // prefix-to-expanded-effect abduction (w < target_len, ~35%)
+            // Alternate between full auto-explanation (w == target_len, ~67%) and
+            // prefix-to-expanded-effect abduction (w < target_len, ~33%)
             let obs_w = if target_len > min_w && ((step + b_idx) % 3 == 0) {
                 let low = ((target_len * 2) / 3).max(min_w);
                 low + rng.next_usize(target_len - low + 1)
@@ -369,7 +370,7 @@ pub fn train_procedural_abductor(
             let align_wbce_s = tape.scale(align_wbce, 0.65);
             let align_dice_s = tape.scale(align_dice, 0.35);
             let align_raw = tape.add(align_wbce_s, align_dice_s);
-            let align_loss = tape.scale(align_raw, 0.30);
+            let align_loss = tape.scale(align_raw, 0.35);
 
             // 3. Reflexive workspace stabilization loss ||W^(K) - W^(K-1)||_F^2
             let ws_diff = tape.sub(trace.workspace_final, trace.workspace_prev);
