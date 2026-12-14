@@ -1,44 +1,44 @@
 [1m[33mwarning[0m[1m: field `calculated_capacity` is never read[0m
-  [1m[94m--> [0msrc/abductor.rs:54:9
+  [1m[94m--> [0msrc/abductor.rs:61:9
    [1m[94m|[0m
-[1m[94m46[0m [1m[94m|[0m pub struct AbductiveConclusion {
+[1m[94m53[0m [1m[94m|[0m pub struct AbductiveConclusion {
    [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m54[0m [1m[94m|[0m     pub calculated_capacity: usize,
+[1m[94m61[0m [1m[94m|[0m     pub calculated_capacity: usize,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `AbductiveConclusion` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 [1m[33mwarning[0m[1m: fields `mold_probs` and `mold_logits` are never read[0m
-  [1m[94m--> [0msrc/abductor.rs:71:9
+  [1m[94m--> [0msrc/abductor.rs:78:9
    [1m[94m|[0m
-[1m[94m69[0m [1m[94m|[0m pub struct MoldReport {
+[1m[94m76[0m [1m[94m|[0m pub struct MoldReport {
    [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
-[1m[94m70[0m [1m[94m|[0m     /// Regenerated symmetric relational probability matrix R_hat in [0, 1]^{L x L}.
-[1m[94m71[0m [1m[94m|[0m     pub mold_probs: Tensor,
+[1m[94m77[0m [1m[94m|[0m     /// Regenerated symmetric relational probability matrix R_hat in [0, 1]^{L x L}.
+[1m[94m78[0m [1m[94m|[0m     pub mold_probs: Tensor,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
-[1m[94m72[0m [1m[94m|[0m     /// Pre-sigmoid relational logits of shape (L, L).
-[1m[94m73[0m [1m[94m|[0m     pub mold_logits: Tensor,
+[1m[94m79[0m [1m[94m|[0m     /// Pre-sigmoid relational logits of shape (L, L).
+[1m[94m80[0m [1m[94m|[0m     pub mold_logits: Tensor,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: field `causal_seed` is never read[0m
-  [1m[94m--> [0msrc/abductor.rs:91:9
+  [1m[94m--> [0msrc/abductor.rs:98:9
    [1m[94m|[0m
-[1m[94m86[0m [1m[94m|[0m pub struct AbductionTrace {
+[1m[94m93[0m [1m[94m|[0m pub struct AbductionTrace {
    [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m91[0m [1m[94m|[0m     pub causal_seed: NodeId,
+[1m[94m98[0m [1m[94m|[0m     pub causal_seed: NodeId,
    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-   [1m[94m--> [0msrc/abductor.rs:908:8
+   [1m[94m--> [0msrc/abductor.rs:945:8
     [1m[94m|[0m
-[1m[94m908[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m945[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, `BceWithLogitsLoss`, and `L1Loss` are never constructed[0m
@@ -87,27 +87,27 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 7 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
 [phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  180/900 | loss=0.8127 | mold_acc=65.62% | mold_F1=44.49% | r_eff(M)=5.26
-[phisharp:train] step  360/900 | loss=0.6704 | mold_acc=74.24% | mold_F1=49.97% | r_eff(M)=5.45
-[phisharp:train] step  540/900 | loss=0.6758 | mold_acc=74.83% | mold_F1=47.77% | r_eff(M)=5.51
-[phisharp:train] step  720/900 | loss=0.5475 | mold_acc=82.25% | mold_F1=58.09% | r_eff(M)=5.39
-[phisharp:train] step  900/900 | loss=0.5743 | mold_acc=80.32% | mold_F1=58.73% | r_eff(M)=5.45
+[phisharp:train] step  240/1200 | loss=0.6234 | mold_acc=78.66% | mold_F1=63.07% | r_eff(M)=6.07
+[phisharp:train] step  480/1200 | loss=0.5946 | mold_acc=81.43% | mold_F1=62.28% | r_eff(M)=5.97
+[phisharp:train] step  720/1200 | loss=0.5091 | mold_acc=84.02% | mold_F1=65.68% | r_eff(M)=6.66
+[phisharp:train] step  960/1200 | loss=0.4777 | mold_acc=85.62% | mold_F1=69.08% | r_eff(M)=6.43
+[phisharp:train] step 1200/1200 | loss=0.4603 | mold_acc=87.31% | mold_F1=69.56% | r_eff(M)=6.27
 [phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 9 lignes (r_eff=8.91, substrat=17x32)
+Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 13 lignes (r_eff=13.01, substrat=24x32)
 Classes S_256    : 3 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)= 9 (r_eff=9.30) | Moule acc=68.00% F1=22.22% | régénère=NON | statut=CONJECTURE
-[RÉVISION] effet[0.. 12] (fenêtre 3..12) | W_cap(M)= 9 (r_eff=8.91) | Moule acc=69.44% F1=0.00% | régénère=NON | statut=CONJECTURE
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=12 (r_eff=11.96) | Moule acc=82.00% F1=57.14% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=13 (r_eff=13.01) | Moule acc=59.72% F1=17.14% | régénère=NON | statut=CONJECTURE
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
-Statut           : CONJECTURE (capacité calculée W_cap(M)=9 < largeur réelle=12; l'effet dépasse la fenêtre littérale)
-Passes réflexives: 3 (delta point fixe = 0.082284) | Révisions de conjecture : 1
-Opérateur C      : forme (32x32), ||C||_F=24.7090, tr(C)=17.1672, max|C|=0.9999, ||c_0||=5.9624
-Moule final      : précision relationnelle=69.44%, F1=0.00%, BCE=0.6198
+Statut           : CONJECTURE (le Moule n'atteint pas encore le seuil de régénération relationnelle)
+Passes réflexives: 3 (delta point fixe = 0.159188) | Révisions de conjecture : 1
+Opérateur C      : forme (32x32), ||C||_F=13.2811, tr(C)=-3.2338, max|C|=0.9866, ||c_0||=5.8428
+Moule final      : précision relationnelle=59.72%, F1=17.14%, BCE=0.6791
