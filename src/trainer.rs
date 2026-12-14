@@ -22,74 +22,60 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 3000,
+            steps: 900,
             batch_size: 4,
-            lr: 4.5e-3,
+            lr: 4e-3,
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             seed: 0x5048_4953_4841_5250,
-            log_every: 300,
+            log_every: 180,
         }
     }
 }
 
 /// Abstract, content-free causal process synthesized on the fly.
-/// Every generated sequence is scrambled by an independent random bijection pi in S_256
-/// so the agent can never rely on byte identity or literal memorization.
+/// Values are subsequently scrambled by an independent random bijection pi in S_256
+/// so the agent can never rely on byte identity or pattern matching.
 struct ProceduralLaw;
 
 impl ProceduralLaw {
-    /// Samples an abstract causal effect of length `len` from diverse generative families,
-    /// then applies a fresh S_256 permutation.
+    /// Generates an abstract causal effect sequence of length `len` according to a randomly
+    /// parameterized generative mechanism, then applies a fresh S_256 value permutation.
     fn sample_effect(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let family = rng.next_usize(14);
+        let family = rng.next_usize(11);
         let raw = match family {
-            0 | 1 | 2 | 3 => Self::periodic_law(len, rng),
-            4 | 5 => Self::order2_alternating_law(len, rng),
-            6 | 7 => Self::block_run_law(len, rng),
-            8 => Self::mirror_symmetry_law(len, rng),
-            9 => Self::modular_recurrence_law(len, rng),
-            10 => Self::recursive_substitution_law(len, rng),
-            11 => Self::interleaved_dual_law(len, rng),
-            12 => Self::constant_law(len),
+            0 | 1 => Self::periodic_law(len, rng),
+            2 | 3 => Self::block_run_law(len, rng),
+            4 => Self::mirror_symmetry_law(len, rng),
+            5 => Self::modular_recurrence_law(len, rng),
+            6 => Self::recursive_substitution_law(len, rng),
+            7 => Self::interleaved_dual_law(len, rng),
+            8 => Self::composed_law(len, rng),
+            9 => Self::constant_law(len),
             _ => Self::acyclic_distinct_law(len),
         };
         permute_bytes(&raw, rng)
     }
 
-    /// Family 0: Strict periodic cycle of period p in [2, min(6, len/2)] with random phase.
+    /// Family 0: Periodic causal cycle of arbitrary period p in [1, len/2] and phase offset.
     fn periodic_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let max_p = (len / 2).clamp(2, 6);
-        let period = 2 + rng.next_usize(max_p - 1);
-        let alphabet = period.min(5).max(2);
+        let max_p = (len / 2).max(1);
+        let period = 1 + rng.next_usize(max_p);
+        let alphabet = period.min(8).max(2);
         let mut motif: Vec<u8> = (0..period)
             .map(|_| rng.next_usize(alphabet) as u8)
             .collect();
-        if motif.iter().all(|&x| x == motif[0]) {
-            motif[1] = (motif[0] + 1) % (alphabet as u8);
+        if period >= 2 && motif.iter().all(|&x| x == motif[0]) {
+            motif[1] = motif[0].wrapping_add(1);
         }
         let phase = rng.next_usize(period);
         (0..len).map(|i| motif[(i + phase) % period]).collect()
     }
 
-    /// Family 1: Non-Markovian order-2 alternating motifs (e.g., A B A C A B A C)
-    /// where the same state transitions to distinct successors depending on causal context.
-    fn order2_alternating_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let variant = rng.next_usize(3);
-        let motif: &[u8] = match variant {
-            0 => &[0, 1, 0, 2],       // A B A C
-            1 => &[0, 0, 1, 0, 0, 2], // A A B A A C
-            _ => &[0, 1, 2, 1],       // A B C B
-        };
-        let phase = rng.next_usize(motif.len());
-        (0..len).map(|i| motif[(i + phase) % motif.len()]).collect()
-    }
-
-    /// Family 2: Piecewise constant causal regimes with structured run lengths.
+    /// Family 1: Piecewise constant causal regimes with structured run lengths.
     fn block_run_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let max_run = (len / 3).clamp(2, 5);
-        let run_len = 2 + rng.next_usize(max_run - 1);
-        let alphabet = 2 + rng.next_usize(3);
+        let run_len = 2 + rng.next_usize(((len / 3).max(2)).min(6));
+        let alphabet = 2 + rng.next_usize(4);
         let step = 1 + rng.next_usize(alphabet - 1);
         let mut state = rng.next_usize(alphabet);
         let mut out = Vec::with_capacity(len);
@@ -105,10 +91,10 @@ impl ProceduralLaw {
         out
     }
 
-    /// Family 3: Palindromic / mirror symmetry around an internal causal axis.
+    /// Family 2: Palindromic / mirror symmetry around an internal causal axis.
     fn mirror_symmetry_law(len: usize, rng: &mut Rng) -> Vec<u8> {
         let half = len.div_ceil(2);
-        let alphabet = 2 + rng.next_usize(4);
+        let alphabet = 2 + rng.next_usize(5);
         let left: Vec<u8> = (0..half)
             .map(|_| rng.next_usize(alphabet) as u8)
             .collect();
@@ -120,9 +106,9 @@ impl ProceduralLaw {
         out
     }
 
-    /// Family 4: Second-order modular recurrence automaton.
+    /// Family 3: First- or second-order modular recurrence automaton.
     fn modular_recurrence_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let m = 2 + rng.next_usize(4);
+        let m = 2 + rng.next_usize(5);
         let a = 1 + rng.next_usize(m - 1);
         let b = rng.next_usize(m);
         let c = rng.next_usize(m);
@@ -142,7 +128,7 @@ impl ProceduralLaw {
         out
     }
 
-    /// Family 5: Self-similar substitution morphism (Thue-Morse / Fibonacci style).
+    /// Family 4: Self-similar substitution morphism (Lindenmayer / Thue-Morse style).
     fn recursive_substitution_law(len: usize, rng: &mut Rng) -> Vec<u8> {
         let variant = rng.next_usize(3);
         let mut seq = vec![0u8];
@@ -176,7 +162,7 @@ impl ProceduralLaw {
         seq
     }
 
-    /// Family 6: Two independent causal sub-processes interleaved by parity.
+    /// Family 5: Two independent causal sub-processes interleaved by parity/stride.
     fn interleaved_dual_law(len: usize, rng: &mut Rng) -> Vec<u8> {
         let half = len.div_ceil(2);
         let stream_a = Self::periodic_law(half, rng);
@@ -184,12 +170,23 @@ impl ProceduralLaw {
         let mut out = Vec::with_capacity(len);
         for i in 0..len {
             if i % 2 == 0 {
-                out.push((stream_a[i / 2] % 3) * 2);
+                out.push((stream_a[i / 2] % 4) * 2);
             } else {
-                out.push((stream_b[i / 2] % 3) * 2 + 1);
+                out.push((stream_b[i / 2] % 4) * 2 + 1);
             }
         }
         out
+    }
+
+    /// Family 6: Hierarchical composition of a block carrier with a periodic modulator.
+    fn composed_law(len: usize, rng: &mut Rng) -> Vec<u8> {
+        let outer = Self::block_run_law(len, rng);
+        let inner = Self::periodic_law(len, rng);
+        outer
+            .iter()
+            .zip(inner.iter())
+            .map(|(&a, &b)| (a % 3) * 3 + (b % 3))
+            .collect()
     }
 
     /// Family 7: Single-class invariant persistence (all-equal relational incidence).
@@ -197,25 +194,26 @@ impl ProceduralLaw {
         vec![0u8; len]
     }
 
-    /// Family 8: Strictly acyclic / all-distinct relational structure (zero off-diagonal links).
+    /// Family 8: Strictly acyclic / all-distinct relational structure (zero off-diagonal links),
+    /// teaching the Mold projector not to hallucinate false equivalences on non-repeating effects.
     fn acyclic_distinct_law(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i & 0xFF) as u8).collect()
     }
 }
 
-/// Ensures a memory substrate has at least `req_rows` unit-norm orthonormal rows by extending
-/// `base_m` via two-pass modified Gram-Schmidt whenever `req_rows > base_m.rows`.
-fn pad_orthonormal_rows(base_m: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor {
-    let d = base_m.cols;
-    let rows = req_rows.max(base_m.rows).min(d);
-    if rows <= base_m.rows {
-        return base_m.clone();
+/// Builds a training memory substrate of shape `(req_rows, d_model)` anchored on `m0`
+/// and extended via two-pass modified Gram-Schmidt orthonormal rows whenever `req_rows > m0.rows`.
+fn build_training_memory(m0: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor {
+    let d = m0.cols;
+    let rows = req_rows.max(m0.rows).min(d);
+    if rows <= m0.rows {
+        return m0.clone();
     }
 
     let mut data = Vec::with_capacity(rows * d);
-    data.extend_from_slice(&base_m.data);
+    data.extend_from_slice(&m0.data);
 
-    for r in base_m.rows..rows {
+    for r in m0.rows..rows {
         let mut vec: Vec<f32> = (0..d).map(|_| rng.next_normal()).collect();
         for _pass in 0..2 {
             for prev in 0..r {
@@ -242,8 +240,8 @@ fn pad_orthonormal_rows(base_m: &Tensor, req_rows: usize, rng: &mut Rng) -> Tens
     Tensor::from_vec(rows, d, data)
 }
 
-/// Computes tempered square-root positive class weight for off-diagonal entries of `R(E)`,
-/// balancing recall and precision alongside Soft-Dice loss.
+/// Computes tempered square-root class weight for off-diagonal entries of `R(E)`,
+/// preventing false-positive bias when combined with Soft-Dice loss.
 fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
     let n = inc.rows;
     let mut pos = 0.0f32;
@@ -263,15 +261,16 @@ fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
     if pos < 1.0 {
         1.0
     } else {
-        (neg / pos).sqrt().clamp(1.0, 2.2)
+        (neg / pos).sqrt().clamp(1.0, 2.5)
     }
 }
 
-/// Trains a `PhisharpModel` purely on the procedural mechanics of abduction using a 3-stage
-/// horizon curriculum and genuine multi-pass streaming memory evolution:
-/// - Stage 1 (0..30%): short horizons (4..8) to lock in S_256 equivalence subspace & transitions;
-/// - Stage 2 (30..65%): medium horizons (6..14) including prefix-to-continuation extrapolation;
-/// - Stage 3 (65..100%): full horizons (6..20) with organic `grow_on_novelty` revision passes.
+/// Trains a `PhisharpModel` purely on the procedural mechanics of abduction:
+/// 1. Observing relational hypotheses from S_256-scrambled effects;
+/// 2. Reflexively refining hypotheses on hypotheses toward a fixed point;
+/// 3. Preserving orthonormal rank r_eff(M) of the online matrix memory;
+/// 4. Distilling a generative causal operator C whose referential Mold regenerates
+///    both the observed window and its causal continuation.
 pub fn train_procedural_abductor(
     model_cfg: ModelConfig,
     train_cfg: TrainConfig,
@@ -282,17 +281,14 @@ pub fn train_procedural_abductor(
     let mut rng = Rng::from_seed(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
     let mut tape = Tape::new();
 
-    let hard_max_w = 20
+    let max_train_w = 24
         .min(model_cfg.max_mem_rows)
         .min(model_cfg.d_model)
         .max(model_cfg.initial_mem_rows);
-    let min_w = 4.min(hard_max_w);
+    let min_w = 4.min(max_train_w);
     let batch_size = train_cfg.batch_size.max(1);
     let inv_batch = 1.0 / (batch_size as f32);
     let warmup_steps = (train_cfg.steps / 15).max(1);
-
-    let stage1_end = (train_cfg.steps * 3) / 10;
-    let stage2_end = (train_cfg.steps * 13) / 20;
 
     let mut ema_loss = 0.0f32;
     let mut ema_acc = 0.0f32;
@@ -310,15 +306,6 @@ pub fn train_procedural_abductor(
             train_cfg.lr * (0.08 + 0.92 * cosine)
         };
 
-        // Progressive horizon curriculum bounds
-        let (cur_min_w, cur_max_w) = if step <= stage1_end {
-            (min_w, 8.min(hard_max_w).max(min_w))
-        } else if step <= stage2_end {
-            (6.min(hard_max_w), 14.min(hard_max_w).max(min_w))
-        } else {
-            (6.min(hard_max_w), hard_max_w)
-        };
-
         model.zero_grad();
         let mut batch_loss = 0.0f32;
         let mut batch_acc = 0.0f32;
@@ -326,39 +313,27 @@ pub fn train_procedural_abductor(
         let mut batch_rank = 0.0f32;
 
         for b_idx in 0..batch_size {
-            let target_len = if cur_max_w > cur_min_w {
-                cur_min_w + rng.next_usize(cur_max_w - cur_min_w + 1)
+            let target_len = if max_train_w > min_w {
+                min_w + rng.next_usize(max_train_w - min_w + 1)
             } else {
-                cur_max_w
+                max_train_w
             };
             let effect = ProceduralLaw::sample_effect(target_len, &mut rng);
 
-            // Alternate between full auto-explanation (w == target_len, ~67%) and
-            // prefix-to-expanded-effect abduction (w < target_len, ~33%)
-            let obs_w = if target_len > cur_min_w && ((step + b_idx) % 3 == 0) {
-                let low = ((target_len * 2) / 3).max(cur_min_w);
+            // Alternate between full auto-explanation (w == target_len, ~65%) and
+            // prefix-to-expanded-effect abduction (w < target_len, ~35%)
+            let obs_w = if target_len > min_w && ((step + b_idx) % 3 == 0) {
+                let low = ((target_len * 2) / 3).max(min_w);
                 low + rng.next_usize(target_len - low + 1)
             } else {
                 target_len
             };
 
-            // On 40% of samples with obs_w >= 8 (once past stage 1), simulate an authentic
-            // prior streaming pass so M undergoes real online slot updates + grow_on_novelty,
-            // matching the exact memory geometry encountered during a conjecture REVISION pass.
-            let m_init = if step > stage1_end && obs_w >= 8 && ((step + b_idx) % 5 < 2) {
-                let mut live_mem = model.spawn_memory();
-                let prefix_w = ((obs_w * 3) / 4)
-                    .max(min_w)
-                    .min(live_mem.literal_capacity)
-                    .min(obs_w - 1);
-                if prefix_w >= 2 && prefix_w <= live_mem.literal_capacity {
-                    let _ = model.abduce_with_memory(&effect[..prefix_w], &mut live_mem, true);
-                }
-                pad_orthonormal_rows(&live_mem.matrix, obs_w, &mut rng)
-            } else {
-                pad_orthonormal_rows(&model.params[model.mem.m0].value, obs_w, &mut rng)
-            };
-
+            let m_init = build_training_memory(
+                &model.params[model.mem.m0].value,
+                obs_w,
+                &mut rng,
+            );
             let (calc_cap, _) = model.calculate_memory_capacity(&m_init);
             let norm_cap = calc_cap.max(obs_w);
 
@@ -370,16 +345,16 @@ pub fn train_procedural_abductor(
             tape.clear();
             let trace = model.forward_trace(&mut tape, &perc, &m_init, target_len);
 
-            // 1. Primary Mold regeneration loss (balanced weighted BCE + off-diagonal Soft-Dice)
+            // 1. Primary Mold regeneration loss (tempered weighted BCE + off-diagonal Soft-Dice)
             let wbce_loss = tape.weighted_bce_with_logits_loss(
                 trace.mold_logits,
                 target_inc.clone(),
                 pos_weight,
-                0.03,
+                0.05,
             );
             let dice_loss = tape.offdiag_dice_loss(trace.mold_logits, target_inc.clone());
-            let wbce_scaled = tape.scale(wbce_loss, 0.55);
-            let dice_scaled = tape.scale(dice_loss, 0.45);
+            let wbce_scaled = tape.scale(wbce_loss, 0.65);
+            let dice_scaled = tape.scale(dice_loss, 0.35);
             let mold_loss = tape.add(wbce_scaled, dice_scaled);
 
             // 2. Direct O(1)-depth cross-alignment between rolled-out causal prefix Z[0..w]
@@ -388,13 +363,13 @@ pub fn train_procedural_abductor(
                 trace.ws_align_logits,
                 perc.incidence.clone(),
                 prefix_pos_weight,
-                0.03,
+                0.05,
             );
             let align_dice = tape.offdiag_dice_loss(trace.ws_align_logits, perc.incidence.clone());
-            let align_wbce_s = tape.scale(align_wbce, 0.55);
-            let align_dice_s = tape.scale(align_dice, 0.45);
+            let align_wbce_s = tape.scale(align_wbce, 0.65);
+            let align_dice_s = tape.scale(align_dice, 0.35);
             let align_raw = tape.add(align_wbce_s, align_dice_s);
-            let align_loss = tape.scale(align_raw, 0.35);
+            let align_loss = tape.scale(align_raw, 0.30);
 
             // 3. Reflexive workspace stabilization loss ||W^(K) - W^(K-1)||_F^2
             let ws_diff = tape.sub(trace.workspace_final, trace.workspace_prev);
@@ -403,7 +378,7 @@ pub fn train_procedural_abductor(
 
             // 4. Causal operator conditioning regularization
             let op_reg = tape.mean_sq_norm(trace.causal_operator);
-            let scaled_reg = tape.scale(op_reg, 0.003);
+            let scaled_reg = tape.scale(op_reg, 0.004);
 
             let primary_plus_align = tape.add(mold_loss, align_loss);
             let aux_loss = tape.add(scaled_refl, scaled_reg);
