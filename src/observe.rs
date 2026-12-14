@@ -1,96 +1,61 @@
-//! L'observateur : de la mémoire aux hypothèses.
-//!
-//! Il énumère les hypothèses élémentaires (les isométries du treillis) et lit, pour chacune,
-//! ce que la mémoire en dit : des égalités et des positions, jamais une valeur. Un réseau
-//! décide de la retenir ou non compte tenu de ce qui l'est déjà, et l'observateur s'arrête
-//! quand plus rien ne mérite de l'être.
-
+//! Perception : le réseau ne voit que le tenseur d'égalité E[p,q] = [x_p = x_q] et la géométrie.
+//! E n'est jamais stocké : `tally`, `Scan` et `Field` en sont des restrictions (une relation, une cellule).
+//! Entrées : comptes bruts (support, accords, gain), taux moyen et dispersion des accords sur toute la
+//! famille de relations (normalisation d'instance, sans paramètre), taux de collision (la moyenne de E)
+//! et corrélogramme local, c'est-à-dire les taux d'accord des relations voisines.
+//! Ni test de signification, ni entropie, ni coût de description : le réseau les reconstruit ou s'en passe.
 use std::collections::BTreeMap;
-
 use crate::memory::{ABSENT, Grid};
 use crate::net::{Mlp, Trace};
 use crate::relation::{Reach, Relation};
-
-/// Taille de l'entrée de l'observateur.
-pub const OBS_IN: usize = 22;
-/// Hypothèses retenues au plus pour une perception.
+/// Demi-côté du corrélogramme : les relations voisines à ±NEAR en translation.
+pub const NEAR: i32 = 2;
+const RING: usize = ((2 * NEAR + 1) * (2 * NEAR + 1) - 1) as usize;
+const HEAD: usize = 11;
+pub const OBS_IN: usize = HEAD + 11 + RING;
 pub const MAX_HYP: usize = 12;
-/// Hypothèses mises en lice après le premier tri.
 const POOL: usize = 64;
-/// Cellules sondées au plus pendant le premier balayage.
 const PROBE: usize = 2048;
-
-/// Ce qu'on peut dire d'un ensemble de valeurs sans en nommer une seule.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Census {
-    pub n: usize,
-    pub distinct: usize,
-    /// Probabilité que deux cellules tirées au hasard soient égales.
-    pub chance: f64,
-    /// Entropie, en bits par cellule.
-    pub entropy: f64,
-}
-
-pub fn census(values: impl Iterator<Item = u16>) -> Census {
-    let mut count: BTreeMap<u16, usize> = BTreeMap::new();
-    let mut n = 0usize;
+pub fn collision(values: impl Iterator<Item = u16>) -> f64 {
+    let mut count: BTreeMap<u16, u64> = BTreeMap::new();
+    let mut n = 0u64;
     for v in values {
         *count.entry(v).or_insert(0) += 1;
         n += 1;
     }
     if n == 0 {
-        return Census::default();
+        return 0.0;
     }
-    let (mut chance, mut entropy) = (0.0f64, 0.0f64);
-    for &k in count.values() {
-        let f = k as f64 / n as f64;
-        chance += f * f;
-        entropy -= f * f.log2();
-    }
-    Census { n, distinct: count.len(), chance, entropy }
+    let same: u64 = count.values().map(|&k| k * k).sum();
+    same as f64 / (n * n) as f64
 }
-
-/// Les cellules présentes : (ligne, colonne, valeur), dans l'ordre de lecture.
 pub type Cells = Vec<(i32, i32, u16)>;
-
-/// Une hypothèse candidate et ce que la mémoire en dit.
 #[derive(Clone, Copy, Debug)]
 pub struct Cand {
     pub rel: Relation,
-    /// Cellules dont la cause existe en mémoire.
     pub support: u32,
-    /// Parmi elles, celles qui portent la valeur de leur cause.
     pub agree: u32,
 }
-
-/// Une hypothèse retenue.
 #[derive(Clone, Copy, Debug)]
 pub struct Hypothesis {
     pub rel: Relation,
     pub support: u32,
     pub agree: u32,
-    /// Cellules qu'elle a été la première à expliquer.
     pub gain: u32,
 }
-
-/// Ce que l'observateur a déjà retenu.
 #[derive(Clone, Debug)]
 pub struct State {
     pub covered: Vec<bool>,
     pub explained: usize,
     pub taken: usize,
 }
-
 impl State {
     pub fn new(n: usize) -> Self {
         Self { covered: vec![false; n], explained: 0, taken: 0 }
     }
-
-    /// Cellules de `set` que rien n'explique encore.
     pub fn gain(&self, set: &[u32]) -> usize {
         set.iter().filter(|&&i| !self.covered[i as usize]).count()
     }
-
     pub fn take(&mut self, set: &[u32]) {
         for &i in set {
             let slot = &mut self.covered[i as usize];
@@ -102,21 +67,46 @@ impl State {
         self.taken += 1;
     }
 }
-
-/// Le premier balayage : toutes les hypothèses élémentaires, évaluées sur un sondage.
+struct Plane {
+    tr0: i32,
+    tc0: i32,
+    rows: i32,
+    cols: i32,
+    cell: Vec<(u32, u32)>,
+}
+impl Plane {
+    fn new(tr: (i32, i32), tc: (i32, i32)) -> Self {
+        let rows = (tr.1 - tr.0 + 1).max(0);
+        let cols = (tc.1 - tc.0 + 1).max(0);
+        Self { tr0: tr.0, tc0: tc.0, rows, cols, cell: vec![(0, 0); (rows * cols) as usize] }
+    }
+    fn slot(&self, tr: i32, tc: i32) -> Option<usize> {
+        let (a, b) = (tr - self.tr0, tc - self.tc0);
+        (a >= 0 && b >= 0 && a < self.rows && b < self.cols).then(|| (a * self.cols + b) as usize)
+    }
+    fn put(&mut self, tr: i32, tc: i32, v: (u32, u32)) {
+        if let Some(k) = self.slot(tr, tc) {
+            self.cell[k] = v;
+        }
+    }
+    fn at(&self, tr: i32, tc: i32) -> (u32, u32) {
+        self.slot(tr, tc).map_or((0, 0), |k| self.cell[k])
+    }
+}
 pub struct Scan {
     pub h: usize,
     pub w: usize,
-    pub census: Census,
+    pub n: usize,
+    pub collide: f64,
+    pub null: f64,
+    pub spread: f64,
     pub cells: Cells,
     pub cands: Vec<Cand>,
+    planes: Vec<Plane>,
 }
-
 fn sampled(i: usize, step: u64) -> bool {
     step == 1 || ((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) % step == 0
 }
-
-/// (soutien, accord) d'une relation sur les cellules données.
 pub fn tally(cells: &[(i32, i32, u16)], grid: &Grid, reach: Reach, rel: Relation) -> (u32, u32) {
     let (mut support, mut agree) = (0, 0);
     for &(r, c, x) in cells {
@@ -135,24 +125,25 @@ pub fn tally(cells: &[(i32, i32, u16)], grid: &Grid, reach: Reach, rel: Relation
     }
     (support, agree)
 }
-
 impl Scan {
     pub fn new(grid: &Grid, reach: Reach) -> Self {
         let cells: Cells = grid.cells().collect();
-        let cen = census(cells.iter().map(|c| c.2));
-        let step = cells.len().div_ceil(PROBE).max(1) as u64;
+        let n = cells.len();
+        let collide = collision(cells.iter().map(|c| c.2));
+        let step = n.div_ceil(PROBE).max(1) as u64;
         let probe: Cells = cells
             .iter()
             .enumerate()
             .filter(|&(i, _)| sampled(i, step))
             .map(|(_, &cell)| cell)
             .collect();
-        let scale = cells.len() as f64 / probe.len().max(1) as f64;
+        let scale = n as f64 / probe.len().max(1) as f64;
         let (h, w) = (grid.h as i32, grid.w as i32);
         let mut cands = Vec::new();
-        if cells.len() >= 2 {
+        let mut planes = Vec::new();
+        let (mut sum_s, mut sum_a, mut sum_sq) = (0.0f64, 0.0f64, 0.0f64);
+        if n >= 2 {
             for o in 0..8u8 {
-                // Les translations utiles : celles qui laissent au moins une cellule en mémoire.
                 let turn = |p: (i32, i32)| Relation { o, tr: 0, tc: 0 }.apply(p);
                 let (mut r0, mut r1, mut c0, mut c1) = (i32::MAX, i32::MIN, i32::MAX, i32::MIN);
                 for p in [turn((0, 0)), turn((h - 1, 0)), turn((0, w - 1)), turn((h - 1, w - 1))] {
@@ -161,12 +152,12 @@ impl Scan {
                 let (mut tr_lo, mut tr_hi) = (-r1, h - 1 - r0);
                 let (mut tc_lo, mut tc_hi) = (-c1, w - 1 - c0);
                 if o == 0 {
-                    // translation pure : la distance est la translation elle-même
                     tr_lo = tr_lo.max(-reach.r);
                     tr_hi = tr_hi.min(0);
                     tc_lo = tc_lo.max(-reach.c);
                     tc_hi = tc_hi.min(reach.c);
                 }
+                let mut plane = Plane::new((tr_lo, tr_hi), (tc_lo, tc_hi));
                 for tr in tr_lo..=tr_hi {
                     for tc in tc_lo..=tc_hi {
                         if o == 0 && tr == 0 && tc >= 0 {
@@ -174,22 +165,27 @@ impl Scan {
                         }
                         let rel = Relation { o, tr, tc };
                         let (support, agree) = tally(&probe, grid, reach, rel);
+                        if support == 0 {
+                            continue;
+                        }
+                        let (s, a) = (f64::from(support) * scale, f64::from(agree) * scale);
+                        sum_s += s;
+                        sum_a += a;
+                        sum_sq += a * a / s;
+                        let (si, ai) = (s.round() as u32, a.round() as u32);
+                        plane.put(tr, tc, (si, ai));
                         if agree > 0 {
-                            cands.push(Cand {
-                                rel,
-                                support: (f64::from(support) * scale).round() as u32,
-                                agree: (f64::from(agree) * scale).round() as u32,
-                            });
+                            cands.push(Cand { rel, support: si, agree: ai });
                         }
                     }
                 }
+                planes.push(plane);
             }
         }
-        Self { h: grid.h, w: grid.w, census: cen, cells, cands }
+        let null = if sum_s > 0.0 { sum_a / sum_s } else { 0.0 };
+        let spread = if sum_s > 0.0 { (sum_sq / sum_s - null * null).max(0.0).sqrt() } else { 0.0 };
+        Self { h: grid.h, w: grid.w, n, collide, null, spread, cells, cands, planes }
     }
-
-    /// Les cellules (indices dans `cells`) que la relation explique : sa cause existe
-    /// et porte la même valeur.
     pub fn explained(&self, grid: &Grid, reach: Reach, rel: Relation) -> Vec<u32> {
         let mut set = Vec::new();
         for (i, &(r, c, x)) in self.cells.iter().enumerate() {
@@ -200,19 +196,10 @@ impl Scan {
         }
         set
     }
-
-    /// L'entrée de l'observateur : rien que des rapports, des égalités et des positions.
     pub fn features(&self, c: &Cand, gain: usize, st: &State) -> [f32; OBS_IN] {
-        let n = self.census.n.max(1) as f64;
+        let n = self.n.max(1) as f64;
         let (s, a, g) = (f64::from(c.support), f64::from(c.agree), gain as f64);
-        let chance = self.census.chance;
         let ratio = a / s.max(1.0);
-        let lift = ((ratio - chance) / (1.0 - chance + 1e-6)).clamp(-1.0, 1.0);
-        let z = (a - s * chance) / (s * chance * (1.0 - chance) + 1.0).sqrt();
-        // économie en bits : ce que le gain épargne moins le prix de l'hypothèse
-        let unit = self.census.entropy + 0.25;
-        let price = 3.0 + ((2 * self.h + 1) as f64).log2() + ((2 * self.w + 1) as f64).log2();
-        let saving = ((g * unit - price) / (n * unit)).clamp(-1.0, 1.0);
         let mid = ((self.h as i32 - 1) / 2, (self.w as i32 - 1) / 2);
         let far = c.rel.apply(mid);
         let span_r = f64::from((mid.0 - far.0).abs()) / self.h.max(1) as f64;
@@ -220,14 +207,13 @@ impl Scan {
         let head = [
             s / n,
             ratio,
-            lift,
-            (z / 10.0).tanh(),
+            self.null,
+            self.collide,
+            (4.0 * self.spread).min(2.0),
             a / n,
             g / n,
             g / a.max(1.0),
-            saving,
-            n.ln() / 12.0,
-            self.census.entropy / 8.0,
+            n.ln() / 8.0,
             span_r.min(2.0),
             span_c.min(2.0),
         ];
@@ -235,19 +221,32 @@ impl Scan {
         for (slot, v) in x.iter_mut().zip(head) {
             *slot = v as f32;
         }
-        x[12 + usize::from(c.rel.o)] = 1.0;
-        x[20] = (st.taken as f64 / 8.0) as f32;
-        x[21] = (st.explained as f64 / n) as f32;
+        x[HEAD + usize::from(c.rel.o)] = 1.0;
+        x[HEAD + 8] = (st.taken as f64 / 8.0) as f32;
+        x[HEAD + 9] = (st.explained as f64 / n) as f32;
+        if let Some(plane) = self.planes.get(usize::from(c.rel.o)) {
+            let (mut k, mut seen) = (HEAD + 11, 0u32);
+            for dr in -NEAR..=NEAR {
+                for dc in -NEAR..=NEAR {
+                    if dr == 0 && dc == 0 {
+                        continue;
+                    }
+                    let (ns, na) = plane.at(c.rel.tr + dr, c.rel.tc + dc);
+                    if ns > 0 {
+                        x[k] = (f64::from(na) / f64::from(ns) - ratio) as f32;
+                        seen += 1;
+                    }
+                    k += 1;
+                }
+            }
+            x[HEAD + 10] = seen as f32 / RING as f32;
+        }
         x
     }
 }
-
-/// Observer : retenir des hypothèses, puis s'arrêter.
 pub fn observe(net: &Mlp, grid: &Grid, reach: Reach) -> Vec<Hypothesis> {
     let scan = Scan::new(grid, reach);
     let mut trace = Trace::default();
-
-    // Premier tri : chaque hypothèse est jugée seule, devant une mémoire sans explication.
     let blank = State::new(scan.cells.len());
     let mut ranked: Vec<(f32, usize)> = Vec::with_capacity(scan.cands.len());
     for (i, c) in scan.cands.iter().enumerate() {
@@ -256,8 +255,6 @@ pub fn observe(net: &Mlp, grid: &Grid, reach: Reach) -> Vec<Hypothesis> {
     }
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     ranked.truncate(POOL);
-
-    // Les finalistes sont relus exactement ; leurs cellules expliquées servent au gain marginal.
     let pool: Vec<(Cand, Vec<u32>)> = ranked
         .iter()
         .map(|&(_, i)| {
@@ -267,7 +264,6 @@ pub fn observe(net: &Mlp, grid: &Grid, reach: Reach) -> Vec<Hypothesis> {
         })
         .filter(|(c, _)| c.agree > 0)
         .collect();
-
     let mut state = State::new(scan.cells.len());
     let mut used = vec![false; pool.len()];
     let mut kept = Vec::new();
