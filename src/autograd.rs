@@ -2,6 +2,104 @@
 
 use crate::tensor::{Tensor, sigmoid, silu};
 
+trait TensorOpsExt {
+    fn fill(&mut self, val: f32);
+    fn add(&self, other: &Tensor) -> Tensor;
+    fn sub(&self, other: &Tensor) -> Tensor;
+    fn hadamard(&self, other: &Tensor) -> Tensor;
+    fn add_row_bias(&self, bias: &Tensor) -> Tensor;
+    fn map<F: FnMut(f32) -> f32>(&self, f: F) -> Tensor;
+    fn slice_rows(&self, start: usize, end: usize) -> Tensor;
+    fn concat_cols(&self, other: &Tensor) -> Tensor;
+    fn add_assign(&mut self, other: &Tensor);
+}
+
+impl TensorOpsExt for Tensor {
+    fn fill(&mut self, val: f32) {
+        self.data.fill(val);
+    }
+
+    fn add(&self, other: &Tensor) -> Tensor {
+        assert_eq!((self.rows, self.cols), (other.rows, other.cols));
+        let data = self
+            .data
+            .iter()
+            .zip(&other.data)
+            .map(|(&a, &b)| a + b)
+            .collect();
+        Tensor::from_vec(self.rows, self.cols, data)
+    }
+
+    fn sub(&self, other: &Tensor) -> Tensor {
+        assert_eq!((self.rows, self.cols), (other.rows, other.cols));
+        let data = self
+            .data
+            .iter()
+            .zip(&other.data)
+            .map(|(&a, &b)| a - b)
+            .collect();
+        Tensor::from_vec(self.rows, self.cols, data)
+    }
+
+    fn hadamard(&self, other: &Tensor) -> Tensor {
+        assert_eq!((self.rows, self.cols), (other.rows, other.cols));
+        let data = self
+            .data
+            .iter()
+            .zip(&other.data)
+            .map(|(&a, &b)| a * b)
+            .collect();
+        Tensor::from_vec(self.rows, self.cols, data)
+    }
+
+    fn add_row_bias(&self, bias: &Tensor) -> Tensor {
+        assert_eq!(bias.rows, 1);
+        assert_eq!(self.cols, bias.cols);
+        let mut out = Tensor::zeros(self.rows, self.cols);
+        for r in 0..self.rows {
+            let src = self.row(r);
+            let dst = out.row_mut(r);
+            for c in 0..self.cols {
+                dst[c] = src[c] + bias.data[c];
+            }
+        }
+        out
+    }
+
+    fn map<F: FnMut(f32) -> f32>(&self, mut f: F) -> Tensor {
+        let data = self.data.iter().map(|&v| f(v)).collect();
+        Tensor::from_vec(self.rows, self.cols, data)
+    }
+
+    fn slice_rows(&self, start: usize, end: usize) -> Tensor {
+        assert!(start <= end && end <= self.rows);
+        let new_rows = end - start;
+        let data = self.data[start * self.cols..end * self.cols].to_vec();
+        Tensor::from_vec(new_rows, self.cols, data)
+    }
+
+    fn concat_cols(&self, other: &Tensor) -> Tensor {
+        assert_eq!(self.rows, other.rows);
+        let new_cols = self.cols + other.cols;
+        let mut out = Tensor::zeros(self.rows, new_cols);
+        for r in 0..self.rows {
+            let src_a = self.row(r);
+            let src_b = other.row(r);
+            let dst = out.row_mut(r);
+            dst[..self.cols].copy_from_slice(src_a);
+            dst[self.cols..].copy_from_slice(src_b);
+        }
+        out
+    }
+
+    fn add_assign(&mut self, other: &Tensor) {
+        assert_eq!((self.rows, self.cols), (other.rows, other.cols));
+        for (a, &b) in self.data.iter_mut().zip(&other.data) {
+            *a += b;
+        }
+    }
+}
+
 /// A differentiable parameter tensor paired with its accumulated gradient.
 #[derive(Clone, Debug)]
 pub struct Param {
