@@ -6,11 +6,8 @@ use crate::memory::{
 };
 use crate::tensor::{Rng, Tensor, sigmoid};
 
-/// Dimension of the S_256-invariant causal phase oscillator fed into the rollout state.
-const CLOCK_DIM: usize = 8;
-
 /// Subspace dimension for the relational equivalence readout (strictly smaller than d_model
-/// so the nullspace carries causal phase/history without colliding distinct transitions).
+/// so the orthogonal complement carries causal phase/history without colliding transitions).
 const EQUIV_DIM: usize = 12;
 
 /// Architectural configuration of the Phisharp abductive agent.
@@ -51,11 +48,11 @@ impl Default for ModelConfig {
 /// Abduced causal explanation (Conclusion) together with its online matrix memory reference.
 #[derive(Clone, Debug)]
 pub struct AbductiveConclusion {
-    /// Generative causal operator C in R^{D x D} expressing the cause of the perceived effect.
+    /// Generative causal operator C in R^{D x D} expressing the directed cause of the effect.
     pub operator: Tensor,
     /// Initial causal state c_0 in R^{1 x D}.
     pub seed: Tensor,
-    /// Snapshot of the dynamic online matrix memory M in R^{R x D} bound during abduction.
+    /// Snapshot of the stabilized online matrix memory M^{(K)} bound during abduction.
     pub memory_snapshot: Tensor,
     /// Literal perception capacity W_cap(M) calculated from the matrix memory at abduction time.
     pub calculated_capacity: usize,
@@ -142,10 +139,12 @@ pub struct PhisharpModel {
     pub w_ff3: usize,
     pub b_ff3: usize,
 
-    // Causal Conclusion Synthesizer (distills C in R^{D x D} and c_0 in R^{1 x D})
+    // Directed Causal Conclusion Synthesizer (distills C in R^{D x D} and c_0 in R^{1 x D})
     pub gamma_cause: usize,
-    pub w_cause_u: usize,
-    pub w_cause_v: usize,
+    pub w_cause_u1: usize,
+    pub w_cause_v1: usize,
+    pub w_cause_u2: usize,
+    pub w_cause_v2: usize,
     pub w_cause_glob: usize,
     pub b_cause: usize,
     pub w_seed_pool: usize,
@@ -153,13 +152,12 @@ pub struct PhisharpModel {
     pub b_seed_q: usize,
     pub gamma_seed: usize,
 
-    // Phase-Coupled Gated Referential Mold Projector with Subspace Equivalence Readout
+    // Autonomous Referential Mold Projector with Subspace Equivalence Readout
     pub gamma_step: usize,
     pub w_proj_b: usize,
     pub w_proj_q: usize,
     pub w_proj_k: usize,
     pub w_proj_v: usize,
-    pub w_clock: usize,
     pub w_step_g: usize,
     pub b_step_g: usize,
     pub w_mold_q1: usize,
@@ -181,7 +179,6 @@ impl PhisharpModel {
         let s_pair = (1.0 / (PAIR_REL_DIM as f32)).sqrt();
         let s_d = (1.0 / (d as f32)).sqrt();
         let s_h = (1.0 / (h as f32)).sqrt();
-        let s_clk = (1.0 / (CLOCK_DIM as f32)).sqrt();
 
         let mem = MemoryParams::register(&mut params, config.initial_mem_rows, d, &mut rng);
 
@@ -218,10 +215,12 @@ impl PhisharpModel {
         let w_ff3 = push_param(&mut params, Tensor::randn(h, d, s_h * 0.7, &mut rng));
         let b_ff3 = push_param(&mut params, Tensor::zeros(1, d));
 
-        // Conclusion synthesizer
+        // Directed Causal Conclusion Synthesizer (lag-1 and lag-2 causal transitions)
         let gamma_cause = push_param(&mut params, Tensor::ones(1, d));
-        let w_cause_u = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_u1 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_v1 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_u2 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.8, &mut rng));
+        let w_cause_v2 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.8, &mut rng));
         let w_cause_glob = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
         let b_cause = push_param(&mut params, Tensor::zeros(d, d));
         let w_seed_pool = push_param(&mut params, Tensor::randn(d, 1, s_d, &mut rng));
@@ -229,15 +228,14 @@ impl PhisharpModel {
         let b_seed_q = push_param(&mut params, Tensor::zeros(1, d));
         let gamma_seed = push_param(&mut params, Tensor::ones(1, d));
 
-        // Phase-Coupled Gated Referential Mold Projector with Subspace Equivalence Readout
+        // Autonomous Referential Mold Projector with Subspace Equivalence Readout
         let gamma_step = push_param(&mut params, Tensor::ones(1, d));
         let w_proj_b = push_param(&mut params, Tensor::zeros(1, d));
         let w_proj_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_clock = push_param(&mut params, Tensor::randn(CLOCK_DIM, d, s_clk * 0.6, &mut rng));
         let w_step_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
-        let b_step_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.4; d]));
+        let b_step_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.5; d]));
         let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
         let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
         let gamma_mold1 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.45; eq_dim]));
@@ -276,8 +274,10 @@ impl PhisharpModel {
             w_ff3,
             b_ff3,
             gamma_cause,
-            w_cause_u,
-            w_cause_v,
+            w_cause_u1,
+            w_cause_v1,
+            w_cause_u2,
+            w_cause_v2,
             w_cause_glob,
             b_cause,
             w_seed_pool,
@@ -289,7 +289,6 @@ impl PhisharpModel {
             w_proj_q,
             w_proj_k,
             w_proj_v,
-            w_clock,
             w_step_g,
             b_step_g,
             w_mold_q1,
@@ -456,8 +455,8 @@ impl PhisharpModel {
         (w_next, m_next)
     }
 
-    /// Distills the generative causal operator C in R^{D x D} and initial causal state c_0 in R^{1 x D}
-    /// from the stabilized reflexive workspace W^(K) and online matrix memory M^(K).
+    /// Distills the directed generative causal operator C in R^{D x D} and initial causal state
+    /// c_0 in R^{1 x D} from directed lag-1 (t -> t+1) and lag-2 (t -> t+2) transitions in W^(K).
     fn synthesize_conclusion(
         &self,
         tape: &mut Tape,
@@ -472,26 +471,54 @@ impl PhisharpModel {
         let gc = tape.push_param(self.gamma_cause, &self.params[self.gamma_cause]);
         let w_norm = tape.rms_norm(workspace, gc, 1e-5);
 
-        let wcu = tape.push_param(self.w_cause_u, &self.params[self.w_cause_u]);
-        let wcv = tape.push_param(self.w_cause_v, &self.params[self.w_cause_v]);
+        let wcu1 = tape.push_param(self.w_cause_u1, &self.params[self.w_cause_u1]);
+        let wcv1 = tape.push_param(self.w_cause_v1, &self.params[self.w_cause_v1]);
+        let wcu2 = tape.push_param(self.w_cause_u2, &self.params[self.w_cause_u2]);
+        let wcv2 = tape.push_param(self.w_cause_v2, &self.params[self.w_cause_v2]);
         let wcg = tape.push_param(self.w_cause_glob, &self.params[self.w_cause_glob]);
         let bc = tape.push_param(self.b_cause, &self.params[self.b_cause]);
 
-        let u = tape.matmul(w_norm, wcu);
-        let v = tape.matmul(w_norm, wcv);
-        let u_t = tape.transpose(u);
-        let outer_acc = tape.matmul(u_t, v);
-        let outer_mean = tape.scale(outer_acc, inv_w);
+        // Directed lag-1 transition operator: sum_{t=0}^{w-2} u1[t]^T v1[t+1] / (w - 1)
+        let trans1 = if w >= 2 {
+            let u1 = tape.matmul(w_norm, wcu1);
+            let v1 = tape.matmul(w_norm, wcv1);
+            let u1_prev = tape.slice_rows(u1, 0, w - 1);
+            let v1_next = tape.slice_rows(v1, 1, w);
+            let u1_t = tape.transpose(u1_prev);
+            let acc1 = tape.matmul(u1_t, v1_next);
+            tape.scale(acc1, 1.0 / ((w - 1) as f32))
+        } else {
+            let u1 = tape.matmul(w_norm, wcu1);
+            let v1 = tape.matmul(w_norm, wcv1);
+            let u1_t = tape.transpose(u1);
+            tape.matmul(u1_t, v1)
+        };
 
+        // Directed lag-2 transition operator: sum_{t=0}^{w-3} u2[t]^T v2[t+2] / (w - 2)
+        let trans_sum = if w >= 3 {
+            let u2 = tape.matmul(w_norm, wcu2);
+            let v2 = tape.matmul(w_norm, wcv2);
+            let u2_prev = tape.slice_rows(u2, 0, w - 2);
+            let v2_next = tape.slice_rows(v2, 2, w);
+            let u2_t = tape.transpose(u2_prev);
+            let acc2 = tape.matmul(u2_t, v2_next);
+            let trans2 = tape.scale(acc2, 1.0 / ((w - 2) as f32));
+            tape.add(trans1, trans2)
+        } else {
+            trans1
+        };
+
+        // Global regime summary
         let ones_row = tape.push_const(Tensor::from_vec(1, w, vec![inv_w; w]));
         let w_mean = tape.matmul(ones_row, w_norm);
         let glob_vec = tape.matmul(w_mean, wcg);
         let glob_outer = tape.outer_product(glob_vec, glob_vec);
 
-        let c_raw1 = tape.add(outer_mean, glob_outer);
+        let c_raw1 = tape.add(trans_sum, glob_outer);
         let c_raw = tape.add(c_raw1, bc);
         let causal_op = tape.tanh(c_raw);
 
+        // Initial causal seed c_0 anchored on position 0 and memory lookup
         let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
         let pool_logits = tape.matmul(w_norm, wsp);
         let pool_logits_t = tape.transpose(pool_logits);
@@ -554,29 +581,10 @@ impl PhisharpModel {
         tape.add_row_bias_2d(scaled_sim, b_m, cols_b)
     }
 
-    /// Generates the S_256-invariant ordinal causal clock feature vector at rollout step `t`.
-    fn causal_clock_features(t: usize) -> Tensor {
-        let tf = t as f32;
-        let pi = std::f32::consts::PI;
-        let data = vec![
-            (tf * pi * 0.5).sin(),
-            (tf * pi * 0.5).cos(),
-            (tf * pi / 3.0).sin(),
-            (tf * pi / 3.0).cos(),
-            (tf * pi * 0.25).sin(),
-            (tf * pi * 0.25).cos(),
-            (tf * pi / 6.0).sin(),
-            (tf / 24.0).tanh(),
-        ];
-        Tensor::from_vec(1, CLOCK_DIM, data)
-    }
-
-    /// Referentially projects a Conclusion (C, c_0) onto the online Matrix Memory M
-    /// using a phase-coupled gated state-space law:
+    /// Autonomous referential projection of a Conclusion (C, c_0) onto the Matrix Memory M:
     ///   u_{t-1} = RmsNorm(z_{t-1})
-    ///   z_t = (1 - g_t) * u_{t-1} + g_t * (tanh(u_{t-1} C + b) + MemRead(u_{t-1}, M) + Clock(t))
-    /// The clock drive keeps z_t distinct across steps (resolving A->B vs A->C collisions),
-    /// while the subspace readout W_eq collapses identical equivalence classes onto the same ray.
+    ///   z_t = (1 - g_t) * u_{t-1} + g_t * (tanh(u_{t-1} C + b) + MemRead(u_{t-1}, M))
+    /// Driven purely by the abduced causal operator C and referential lookups on M (no fixed clock).
     fn rollout_trajectory(
         &self,
         tape: &mut Tape,
@@ -595,7 +603,6 @@ impl PhisharpModel {
         let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
         let wpk = tape.push_param(self.w_proj_k, &self.params[self.w_proj_k]);
         let wpv = tape.push_param(self.w_proj_v, &self.params[self.w_proj_v]);
-        let wclk = tape.push_param(self.w_clock, &self.params[self.w_clock]);
         let wsg = tape.push_param(self.w_step_g, &self.params[self.w_step_g]);
         let bsg = tape.push_param(self.b_step_g, &self.params[self.b_step_g]);
 
@@ -607,27 +614,22 @@ impl PhisharpModel {
         let mut z_t = causal_seed;
         states.push(z_t);
 
-        for step in 1..target_len {
+        for _step in 1..target_len {
             let u_prev = tape.rms_norm(z_t, g_step, 1e-5);
 
-            // Causal transition proposal
+            // Directed causal transition proposal via operator C
             let z_lin1 = tape.matmul(u_prev, causal_op);
             let z_lin2 = tape.add_row_bias(z_lin1, b_proj);
             let h_cause = tape.tanh(z_lin2);
 
-            // Referential memory consultation
+            // Referential lookup on Matrix Memory M
             let q_step = tape.matmul(u_prev, wpq);
             let mem_scores1 = tape.matmul_t(q_step, mem_keys);
             let mem_scores = tape.scale(mem_scores1, inv_sqrt_d);
             let mem_attn = tape.row_softmax(mem_scores);
             let h_mem = tape.matmul(mem_attn, mem_vals);
 
-            // S_256-invariant causal phase drive
-            let clk_in = tape.push_const(Self::causal_clock_features(step));
-            let h_clk = tape.matmul(clk_in, wclk);
-
-            let prop1 = tape.add(h_cause, h_mem);
-            let proposal = tape.add(prop1, h_clk);
+            let proposal = tape.add(h_cause, h_mem);
 
             // Learned persistence vs. transition gate
             let g_lin1 = tape.matmul(u_prev, wsg);
@@ -747,10 +749,11 @@ impl PhisharpModel {
         }
 
         let (causal_op, causal_seed) = self.synthesize_conclusion(&mut tape, w_curr, m_curr, w);
+        let m_final_tensor = tape.tensor(m_curr).clone();
 
         let updated_mem = self
             .mem
-            .wrap_with_capacity(&self.params, tape.tensor(m_curr).clone());
+            .wrap_with_capacity(&self.params, m_final_tensor.clone());
         let grown_mem = self.mem.grow_on_novelty(
             &self.params,
             &updated_mem,
@@ -763,7 +766,7 @@ impl PhisharpModel {
         AbductiveConclusion {
             operator: tape.tensor(causal_op).clone(),
             seed: tape.tensor(causal_seed).clone(),
-            memory_snapshot: mem.matrix.clone(),
+            memory_snapshot: m_final_tensor,
             calculated_capacity: mem.literal_capacity,
             effective_memory_rank: mem.effective_rank,
             active_width: w,
