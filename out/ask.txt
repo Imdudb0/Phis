@@ -1,41 +1,41 @@
 [1m[33mwarning[0m[1m: field `calculated_capacity` is never read[0m
-   [1m[94m--> [0msrc/abductor.rs:100:9
+   [1m[94m--> [0msrc/abductor.rs:103:9
     [1m[94m|[0m
-[1m[94m 92[0m [1m[94m|[0m pub struct AbductiveConclusion {
+[1m[94m 95[0m [1m[94m|[0m pub struct AbductiveConclusion {
     [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m100[0m [1m[94m|[0m     pub calculated_capacity: usize,
+[1m[94m103[0m [1m[94m|[0m     pub calculated_capacity: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `AbductiveConclusion` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
     [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 [1m[33mwarning[0m[1m: field `mold_logits` is never read[0m
-   [1m[94m--> [0msrc/abductor.rs:283:9
+   [1m[94m--> [0msrc/abductor.rs:286:9
     [1m[94m|[0m
-[1m[94m279[0m [1m[94m|[0m pub struct MoldReport {
+[1m[94m282[0m [1m[94m|[0m pub struct MoldReport {
     [1m[94m|[0m            [1m[94m----------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m283[0m [1m[94m|[0m     pub mold_logits: Tensor,
+[1m[94m286[0m [1m[94m|[0m     pub mold_logits: Tensor,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: field `causal_seed` is never read[0m
-   [1m[94m--> [0msrc/abductor.rs:301:9
+   [1m[94m--> [0msrc/abductor.rs:304:9
     [1m[94m|[0m
-[1m[94m296[0m [1m[94m|[0m pub struct AbductionTrace {
+[1m[94m299[0m [1m[94m|[0m pub struct AbductionTrace {
     [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m301[0m [1m[94m|[0m     pub causal_seed: NodeId,
+[1m[94m304[0m [1m[94m|[0m     pub causal_seed: NodeId,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:1649:8
+    [1m[94m--> [0msrc/abductor.rs:1755:8
      [1m[94m|[0m
-[1m[94m1649[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m1755[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, `BceWithLogitsLoss`, and `L1Loss` are never constructed[0m
@@ -93,27 +93,82 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
-[1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.06s
+[1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff --verbose-matrix`
 [phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  400/2000 | loss=0.3190 | mold_acc=92.04% | mold_F1=82.19% | r_eff(M)=8.63
-[phisharp:train] step  800/2000 | loss=0.4124 | mold_acc=88.09% | mold_F1=74.60% | r_eff(M)=8.75
-[phisharp:train] step 1200/2000 | loss=0.3146 | mold_acc=91.87% | mold_F1=86.53% | r_eff(M)=8.59
-[phisharp:train] step 1600/2000 | loss=0.3702 | mold_acc=89.56% | mold_F1=82.34% | r_eff(M)=8.47
-[phisharp:train] step 2000/2000 | loss=0.3473 | mold_acc=91.16% | mold_F1=82.29% | r_eff(M)=8.40
+[phisharp:train] step  400/2000 | loss=0.2176 | mold_acc=96.31% | mold_F1=89.86% | r_eff(M)=8.68
+[phisharp:train] step  800/2000 | loss=0.2939 | mold_acc=92.53% | mold_F1=82.91% | r_eff(M)=8.85
+[phisharp:train] step 1200/2000 | loss=0.2184 | mold_acc=95.38% | mold_F1=87.41% | r_eff(M)=8.83
+[phisharp:train] step 1600/2000 | loss=0.2485 | mold_acc=93.95% | mold_F1=87.73% | r_eff(M)=8.39
+[phisharp:train] step 2000/2000 | loss=0.2057 | mold_acc=95.30% | mold_F1=91.45% | r_eff(M)=8.38
 [phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 14 lignes (r_eff=14.07, substrat=19x32)
+Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 12 lignes (r_eff=12.49, substrat=18x32)
 Classes S_256    : 3 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=14 (r_eff=14.07) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
-[MAINTIEN] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=14 (r_eff=14.07) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=EXPLICATION
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=12 (r_eff=12.49) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[MAINTIEN] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=12 (r_eff=12.49) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=EXPLICATION
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
 Statut           : EXPLICATION CAUSALE VALIDÉE (le Moule régénère intégralement l'effet perçu)
-Passes réflexives: 6 (delta point fixe = 0.004534) | Révisions de conjecture : 0
-Opérateur C      : forme (32x32), ||C||_F=11.7216, tr(C)=-3.0423, max|C|=0.9423, ||c_0||=5.7236
-Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0364
+Passes réflexives: 7 (delta point fixe = 0.002556) | Révisions de conjecture : 0
+Opérateur C      : forme (32x32), ||C||_F=9.6759, tr(C)=-2.8251, max|C|=0.9677, ||c_0||=5.7363
+Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0109
+
+--- SPECTRE DE L'OPÉRATEUR CAUSAL C (32x32) ---
+Rayon spectral rho(C) : 3.0567 | Norme ||C||_2 = sigma_1 : 6.9251 | Cond(C) : 12539.46
+Rang spectral effectif: 2.89 | Énergie top-4 : 90.2% | Énergie top-8 : 97.6% | Somme Re(lambda) : -2.8251
+Mode | Valeur propre lambda_k           | |lambda_k| | Angle (rad) | Période T_k   | Singulière sigma_k
+-----+----------------------------------+------------+-------------+---------------+-------------------
+ #1  |   -0.9742 +   2.8973i |     3.0567 |      1.8952 |       3.32 pas |     6.9251
+ #2  |   -0.9742 -   2.8973i |     3.0567 |     -1.8952 |       3.32 pas |     5.0723
+ #3  |    1.1874 +   0.0000i |     1.1874 |      0.0000 |    apériodique |     2.4828
+ #4  |   -0.1672 +   1.0533i |     1.0665 |      1.7282 |       3.64 pas |     2.1525
+ #5  |   -0.1672 -   1.0533i |     1.0665 |     -1.7282 |       3.64 pas |     1.6800
+ #6  |   -0.8871 +   0.1711i |     0.9035 |      2.9511 |       2.13 pas |     1.3520
+ #7  |   -0.8871 -   0.1711i |     0.9035 |     -2.9511 |       2.13 pas |     1.1940
+ #8  |    0.0737 +   0.4986i |     0.5040 |      1.4240 |       4.41 pas |     0.9278
+ #9  |    0.0737 -   0.4986i |     0.5040 |     -1.4240 |       4.41 pas |     0.7903
+ #10 |    0.4187 +   0.0000i |     0.4187 |      0.0000 |    apériodique |     0.7133
+ #11 |   -0.3233 +   0.0000i |     0.3233 |      3.1416 |    2.00 (alt) |     0.6251
+ #12 |   -0.0935 +   0.2927i |     0.3072 |      1.8801 |       3.34 pas |     0.4149
+ #13 |   -0.0935 -   0.2927i |     0.3072 |     -1.8801 |       3.34 pas |     0.3884
+ #14 |    0.2056 +   0.0000i |     0.2056 |      0.0000 |    apériodique |     0.3038
+ #15 |    0.0791 +   0.1518i |     0.1711 |      1.0906 |       5.76 pas |     0.2872
+ #16 |    0.0791 -   0.1518i |     0.1711 |     -1.0906 |       5.76 pas |     0.2501
+ #17 |   -0.1694 +   0.0000i |     0.1694 |      3.1416 |    2.00 (alt) |     0.2320
+ #18 |   -0.1037 +   0.0643i |     0.1220 |      2.5868 |       2.43 pas |     0.1861
+ #19 |   -0.1037 -   0.0643i |     0.1220 |     -2.5868 |       2.43 pas |     0.1014
+ #20 |   -0.0551 +   0.1086i |     0.1218 |      2.0405 |       3.08 pas |     0.0905
+ #21 |   -0.0551 -   0.1086i |     0.1218 |     -2.0405 |       3.08 pas |     0.0648
+ #22 |    0.0436 +   0.0340i |     0.0553 |      0.6627 |       9.48 pas |     0.0482
+ #23 |    0.0436 -   0.0340i |     0.0553 |     -0.6627 |       9.48 pas |     0.0417
+ #24 |    0.0515 +   0.0000i |     0.0515 |      0.0000 |    apériodique |     0.0345
+ #25 |    0.0252 +   0.0383i |     0.0459 |      0.9879 |       6.36 pas |     0.0277
+ #26 |    0.0252 -   0.0383i |     0.0459 |     -0.9879 |       6.36 pas |     0.0196
+ #27 |   -0.0435 +   0.0000i |     0.0435 |      3.1416 |    2.00 (alt) |     0.0194
+ #28 |   -0.0137 +   0.0264i |     0.0297 |      2.0494 |       3.07 pas |     0.0156
+ #29 |   -0.0137 -   0.0264i |     0.0297 |     -2.0494 |       3.07 pas |     0.0101
+ #30 |   -0.0023 +   0.0133i |     0.0135 |      1.7450 |       3.60 pas |     0.0062
+ #31 |   -0.0023 -   0.0133i |     0.0135 |     -1.7450 |       3.60 pas |     0.0049
+ #32 |   -0.0017 +   0.0000i |     0.0017 |      3.1416 |    2.00 (alt) |     0.0006
+
+--- MATRICE D'INCIDENCE RÉGÉNÉRÉE R_hat (12x12) ---
+Légende binaire vs R(E) : [1]=vrai positif  [.]=vrai négatif  [+]=faux positif  [-]=faux négatif
+i\j |   0    1    2    3    4    5    6    7    8    9   10   11  | Binaire vs R(E)
+----+-------------------------------------------------------------+----------------
+  0 | 1.00 0.00 0.01 1.00 0.00 0.00 0.99 0.00 0.00 0.99 0.00 0.00 | 1 . . 1 . . 1 . . 1 . .
+  1 | 0.00 1.00 0.01 0.00 1.00 0.00 0.00 0.99 0.01 0.00 0.99 0.03 | . 1 . . 1 . . 1 . . 1 .
+  2 | 0.01 0.01 0.97 0.00 0.00 0.87 0.00 0.01 0.97 0.00 0.00 0.88 | . . 1 . . 1 . . 1 . . 1
+  3 | 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 | 1 . . 1 . . 1 . . 1 . .
+  4 | 0.00 1.00 0.00 0.00 1.00 0.00 0.00 0.99 0.00 0.00 1.00 0.01 | . 1 . . 1 . . 1 . . 1 .
+  5 | 0.00 0.00 0.87 0.00 0.00 0.99 0.00 0.00 0.94 0.00 0.00 0.96 | . . 1 . . 1 . . 1 . . 1
+  6 | 0.99 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 0.99 0.01 0.00 | 1 . . 1 . . 1 . . 1 . .
+  7 | 0.00 0.99 0.01 0.00 0.99 0.00 0.00 1.00 0.01 0.00 0.99 0.09 | . 1 . . 1 . . 1 . . 1 .
+  8 | 0.00 0.01 0.97 0.00 0.00 0.94 0.00 0.01 0.99 0.00 0.00 0.96 | . . 1 . . 1 . . 1 . . 1
+  9 | 0.99 0.00 0.00 1.00 0.00 0.00 0.99 0.00 0.00 1.00 0.00 0.00 | 1 . . 1 . . 1 . . 1 . .
+ 10 | 0.00 0.99 0.00 0.00 1.00 0.00 0.01 0.99 0.00 0.00 1.00 0.01 | . 1 . . 1 . . 1 . . 1 .
+ 11 | 0.00 0.03 0.88 0.00 0.01 0.96 0.00 0.09 0.96 0.00 0.01 0.99 | . . 1 . . 1 . . 1 . . 1
