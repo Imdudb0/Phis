@@ -22,13 +22,13 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 900,
+            steps: 1100,
             batch_size: 4,
             lr: 4e-3,
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             seed: 0x5048_4953_4841_5250,
-            log_every: 180,
+            log_every: 220,
         }
     }
 }
@@ -240,8 +240,7 @@ fn build_training_memory(m0: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor 
     Tensor::from_vec(rows, d, data)
 }
 
-/// Computes tempered square-root class weight for off-diagonal entries of `R(E)`,
-/// preventing false-positive bias when combined with Soft-Dice loss.
+/// Computes tempered square-root class weight for off-diagonal entries of `R(E)`.
 fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
     let n = inc.rows;
     let mut pos = 0.0f32;
@@ -268,7 +267,7 @@ fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
 /// Trains a `PhisharpModel` purely on the procedural mechanics of abduction:
 /// 1. Observing relational hypotheses from S_256-scrambled effects;
 /// 2. Reflexively refining hypotheses on hypotheses toward a fixed point;
-/// 3. Preserving orthonormal rank r_eff(M) of the online matrix memory;
+/// 3. Preserving unit-orthonormal rank r_eff(M) of the online matrix memory;
 /// 4. Distilling a generative causal operator C whose referential Mold regenerates
 ///    both the observed window and its causal continuation.
 pub fn train_procedural_abductor(
@@ -296,7 +295,6 @@ pub fn train_procedural_abductor(
     let mut ema_rank = 0.0f32;
 
     for step in 1..=train_cfg.steps {
-        // Linear warmup followed by cosine learning rate schedule
         optimizer.lr = if step <= warmup_steps {
             train_cfg.lr * (step as f32) / (warmup_steps as f32)
         } else {
@@ -320,8 +318,6 @@ pub fn train_procedural_abductor(
             };
             let effect = ProceduralLaw::sample_effect(target_len, &mut rng);
 
-            // Alternate between full auto-explanation (w == target_len, ~65%) and
-            // prefix-to-expanded-effect abduction (w < target_len, ~35%)
             let obs_w = if target_len > min_w && ((step + b_idx) % 3 == 0) {
                 let low = ((target_len * 2) / 3).max(min_w);
                 low + rng.next_usize(target_len - low + 1)
@@ -357,7 +353,7 @@ pub fn train_procedural_abductor(
             let dice_scaled = tape.scale(dice_loss, 0.35);
             let mold_loss = tape.add(wbce_scaled, dice_scaled);
 
-            // 2. Direct O(1)-depth cross-alignment between rolled-out causal prefix Z[0..w]
+            // 2. Direct O(1)-depth cross-alignment between referential readout prefix E[0..w]
             //    and the stabilized reflexive workspace W^(K)[0..w]
             let align_wbce = tape.weighted_bce_with_logits_loss(
                 trace.ws_align_logits,
