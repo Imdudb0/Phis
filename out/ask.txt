@@ -1,4 +1,4 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/ask --model out/sharp.phis --file perceived.eff`
 perception  : 3 lignes de 9 octets au plus, 30 octets
 mémoire     : 16 × 24, 1 prise(s)
