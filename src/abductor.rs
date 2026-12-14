@@ -95,7 +95,7 @@ pub struct AbductionTrace {
     pub causal_seed: NodeId,
     pub mold_logits: NodeId,
     pub mold_probs: NodeId,
-    /// Cross-alignment logits between rolled-out causal prefix Z[0..w] and workspace W^(K)[0..w].
+    /// Cross-alignment logits between rolled-out causal trajectory Z[0..w] and workspace W^(K)[0..w].
     pub ws_align_logits: NodeId,
 }
 
@@ -161,6 +161,8 @@ pub struct PhisharpModel {
     pub w_h0: usize,
     pub b_h0: usize,
     pub w_zh: usize,
+    pub wh_g: usize,
+    pub bh_g: usize,
     pub b_proj: usize,
     pub w_proj_q: usize,
     pub w_proj_k: usize,
@@ -179,7 +181,7 @@ pub struct PhisharpModel {
 impl PhisharpModel {
     pub fn new(config: ModelConfig, seed: u64) -> Self {
         let mut rng = Rng::from_seed(seed);
-        let mut params = Vec::with_capacity(72);
+        let mut params = Vec::with_capacity(76);
 
         let d = config.d_model;
         let h = config.d_hidden;
@@ -224,7 +226,7 @@ impl PhisharpModel {
         let w_ff3 = push_param(&mut params, Tensor::randn(h, d, s_h * 0.7, &mut rng));
         let b_ff3 = push_param(&mut params, Tensor::zeros(1, d));
 
-        // Input-determined Directed Causal Conclusion Synthesizer (no static D x D bias!)
+        // Input-determined Directed Causal Conclusion Synthesizer (no static D x D bias)
         let gamma_cause = push_param(&mut params, Tensor::ones(1, d));
         let gamma_cu1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.2; d]));
         let gamma_cv1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.2; d]));
@@ -246,11 +248,12 @@ impl PhisharpModel {
         let w_h0 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let b_h0 = push_param(&mut params, Tensor::zeros(1, d));
         let w_zh = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.8, &mut rng));
+        let wh_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
+        let bh_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.7; d]));
         let b_proj = push_param(&mut params, Tensor::zeros(1, d));
         let w_proj_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        // Learnable inverse-temperature scales on RMS-normalized memory queries & keys
         let gamma_mem_q = push_param(&mut params, Tensor::from_vec(1, d, vec![2.4; d]));
         let gamma_mem_k = push_param(&mut params, Tensor::from_vec(1, d, vec![2.4; d]));
         let w_step_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
@@ -311,6 +314,8 @@ impl PhisharpModel {
             w_h0,
             b_h0,
             w_zh,
+            wh_g,
+            bh_g,
             b_proj,
             w_proj_q,
             w_proj_k,
@@ -622,8 +627,7 @@ impl PhisharpModel {
 
     /// Coupled State-Context referential projection of a Conclusion (C, c_0) onto Matrix Memory M:
     /// - `z_t` in R^{1 x D} tracks the observable effect state (initialized at `c_0`);
-    /// - `h_t` in R^{1 x D} tracks the causal context/momentum (initialized at `tanh(c_0 W_h0 + b_h0)`),
-    ///   resolving non-Markovian order-2 transitions (`A->B` vs `A->C`, `AAABBB`, etc.);
+    /// - `h_t` in R^{1 x D} tracks the causal context with gated residual highway driven by `C`;
     /// - Sharp associative lookups on M use RMS-normalized queries and keys (`gamma_mem_q`, `gamma_mem_k`).
     fn rollout_trajectory(
         &self,
@@ -643,7 +647,9 @@ impl PhisharpModel {
         let wh0 = tape.push_param(self.w_h0, &self.params[self.w_h0]);
         let bh0 = tape.push_param(self.b_h0, &self.params[self.b_h0]);
         let wzh = tape.push_param(self.w_zh, &self.params[self.w_zh]);
-        let b_proj = tape.push_param(self.w_proj_b, &self.params[self.w_proj_b]);
+        let whg = tape.push_param(self.wh_g, &self.params[self.wh_g]);
+        let bhg = tape.push_param(self.bh_g, &self.params[self.bh_g]);
+        let b_proj = tape.push_param(self.b_proj, &self.params[self.b_proj]);
         let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
         let wpk = tape.push_param(self.w_proj_k, &self.params[self.w_proj_k]);
         let wpv = tape.push_param(self.w_proj_v, &self.params[self.w_proj_v]);
@@ -669,11 +675,19 @@ impl PhisharpModel {
             let u_z = tape.rms_norm(z_t, gz, 1e-5);
             let u_h = tape.rms_norm(h_t, gh, 1e-5);
 
-            // 1. Evolve causal context state h_t via abduced operator C + observable feedback
+            // 1. Gated residual causal context evolution driven by operator C
             let h_cause_lin = tape.matmul(u_h, causal_op);
             let z_to_h = tape.matmul(u_z, wzh);
             let h_pre = tape.add(h_cause_lin, z_to_h);
-            h_t = tape.tanh(h_pre);
+            let h_cand = tape.tanh(h_pre);
+
+            let hg_lin1 = tape.matmul(u_h, whg);
+            let hg_lin2 = tape.add_row_bias(hg_lin1, bhg);
+            let h_gate = tape.sigmoid(hg_lin2);
+            let h_keep = tape.sub(ones, h_gate);
+            let h_kept = tape.mul(h_keep, u_h);
+            let h_next_part = tape.mul(h_gate, h_cand);
+            h_t = tape.add(h_kept, h_next_part);
 
             let u_h_next = tape.rms_norm(h_t, gh, 1e-5);
 
@@ -692,7 +706,7 @@ impl PhisharpModel {
 
             let proposal = tape.add(prop_cause, prop_mem);
 
-            // 4. Learned persistence vs. transition gate
+            // 4. Learned persistence vs. transition gate on observable state z_t
             let g_lin1 = tape.matmul(u_h_next, wsg);
             let g_lin2 = tape.add_row_bias(g_lin1, bsg);
             let gate = tape.sigmoid(g_lin2);
