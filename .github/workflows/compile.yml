@@ -27,10 +27,10 @@ jobs:
 
       - name: Run Phisharp
         run: |
-          RUST_BACKTRACE=1 cargo run --release --bin train -- --rounds 10000 --eval 5000 > out/train.txt 2>&1
+          #RUST_BACKTRACE=1 cargo run --release --bin train -- --rounds 10000 --eval 5000 > out/train.txt 2>&1
           #cargo run --release -- test > out/self_test.txt 2>&1
-          #printf 'abcabcabc\nabcabcabc\nabcabcabc\n' > perceived.eff
-          #cargo run --release --bin ask -- --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
+          printf 'abcabcabc\nabcabcabc\nabcabcabc\n' > perceived.eff
+          cargo run --release --bin ask -- --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
           #cargo run --release > out/output.txt 2>&1
         env:
           RUSTFLAGS: "-C target-cpu=native"
