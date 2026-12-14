@@ -22,13 +22,13 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 1800,
+            steps: 2000,
             batch_size: 4,
-            lr: 4.0e-3,
+            lr: 4.2e-3,
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             seed: 0x5048_4953_4841_5250,
-            log_every: 300,
+            log_every: 400,
         }
     }
 }
@@ -39,11 +39,11 @@ impl Default for TrainConfig {
 struct ProceduralLaw;
 
 impl ProceduralLaw {
-    /// Samples an abstract causal effect of length `len` balanced across all 9 generative
-    /// families, returning `(scrambled_effect, is_prefix_deterministic)`.
-    fn sample_effect(len: usize, rng: &mut Rng) -> (Vec<u8>, bool) {
-        let family = rng.next_usize(9);
-        let (raw, prefix_det) = match family {
+    /// Synthesizes an abstract causal effect of length `len` for a specific family index `0..9`,
+    /// scrambled by an independent random bijection pi in S_256.
+    /// Returns `(scrambled_effect, is_prefix_deterministic)`.
+    fn sample_family(family: usize, len: usize, rng: &mut Rng) -> (Vec<u8>, bool) {
+        let (raw, prefix_det) = match family % 9 {
             0 => (Self::periodic_law(len, rng), true),
             1 => (Self::order2_alternating_law(len, rng), true),
             2 => (Self::block_run_law(len, rng), true),
@@ -288,15 +288,16 @@ fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
     if pos < 1.0 {
         1.0
     } else {
-        (neg / pos).sqrt().clamp(1.0, 2.2)
+        (neg / pos).sqrt().clamp(1.0, 2.0)
     }
 }
 
 /// Trains a `PhisharpModel` purely on the procedural mechanics of abduction using a 3-stage
-/// horizon curriculum and genuine multi-pass streaming memory evolution:
-/// - Stage 1 (0..30%): short horizons (4..8) to lock in S_256 equivalence subspaces & transitions;
-/// - Stage 2 (30..65%): medium horizons (6..14) including conjecture revision passes;
-/// - Stage 3 (65..100%): full horizons (6..20) with organic `grow_on_novelty` streaming passes.
+/// horizon curriculum, stratified 9-family sampling, and genuine multi-pass streaming memory
+/// evolution:
+/// - Stage 1 (0..25%): short horizons (4..8) to lock in S_256 equivalence subspaces & transitions;
+/// - Stage 2 (25..60%): medium horizons (6..14) including conjecture revision passes;
+/// - Stage 3 (60..100%): full horizons (6..20) with organic `grow_on_novelty` streaming passes.
 pub fn train_procedural_abductor(
     model_cfg: ModelConfig,
     train_cfg: TrainConfig,
@@ -313,9 +314,14 @@ pub fn train_procedural_abductor(
     let min_w = 4.min(hard_max_w);
     let batch_size = train_cfg.batch_size.max(1);
     let inv_batch = 1.0 / (batch_size as f32);
-    let warmup_steps = (train_cfg.steps / 15).max(1);
-    let stage1_end = (train_cfg.steps * 3) / 10;
-    let stage2_end = (train_cfg.steps * 13) / 20;
+    let warmup_steps = (train_cfg.steps / 16).max(1);
+    let stage1_end = train_cfg.steps / 4;
+    let stage2_end = (train_cfg.steps * 3) / 5;
+
+    // Stratified deck guaranteeing exact 1/9 balanced exposure across all 9 causal families
+    let mut family_deck: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    rng.shuffle(&mut family_deck);
+    let mut deck_cursor = 0usize;
 
     let mut ema_loss = 0.0f32;
     let mut ema_acc = 0.0f32;
@@ -349,17 +355,24 @@ pub fn train_procedural_abductor(
         let mut batch_rank = 0.0f32;
 
         for b_idx in 0..batch_size {
+            if deck_cursor >= family_deck.len() {
+                rng.shuffle(&mut family_deck);
+                deck_cursor = 0;
+            }
+            let family = family_deck[deck_cursor];
+            deck_cursor += 1;
+
             let target_len = if cur_max_w > cur_min_w {
                 cur_min_w + rng.next_usize(cur_max_w - cur_min_w + 1)
             } else {
                 cur_max_w
             };
-            let (effect, prefix_det) = ProceduralLaw::sample_effect(target_len, &mut rng);
+            let (effect, prefix_det) = ProceduralLaw::sample_family(family, target_len, &mut rng);
 
-            // Auto-explanation on full observed effect (80%) and wide-horizon conjecture
-            // verification on prefix-deterministic laws (20%)
-            let obs_w = if prefix_det && target_len > cur_min_w && ((step + b_idx) % 5 == 0) {
-                let low = ((target_len * 3) / 4).max(cur_min_w);
+            // Auto-explanation on full observed effect (65%) and prefix-to-full extrapolation
+            // verification on prefix-deterministic laws (35%)
+            let obs_w = if prefix_det && target_len > cur_min_w && ((step + b_idx) % 3 == 0) {
+                let low = ((target_len * 2) / 3).max(cur_min_w);
                 low + rng.next_usize(target_len - low + 1)
             } else {
                 target_len
@@ -397,12 +410,12 @@ pub fn train_procedural_abductor(
             tape.clear();
             let trace = model.forward_trace(&mut tape, &perc, &m_init, target_len);
 
-            // 1. Primary Mold regeneration loss (balanced weighted BCE + off-diagonal Soft-Dice)
+            // 1. Primary Mold regeneration loss (exact zero-smoothing weighted BCE + off-diagonal Soft-Dice)
             let wbce_loss = tape.weighted_bce_with_logits_loss(
                 trace.mold_logits,
                 target_inc.clone(),
                 pos_weight,
-                0.03,
+                0.0,
             );
             let dice_loss = tape.offdiag_dice_loss(trace.mold_logits, target_inc.clone());
             let wbce_scaled = tape.scale(wbce_loss, 0.55);
@@ -415,7 +428,7 @@ pub fn train_procedural_abductor(
                 trace.ws_align_logits,
                 perc.incidence.clone(),
                 prefix_pos_weight,
-                0.03,
+                0.0,
             );
             let align_dice = tape.offdiag_dice_loss(trace.ws_align_logits, perc.incidence.clone());
             let align_wbce_s = tape.scale(align_wbce, 0.55);
@@ -426,11 +439,11 @@ pub fn train_procedural_abductor(
             // 3. Reflexive workspace fixed-point contraction loss ||W^(K) - W^(K-1)||_F^2
             let ws_diff = tape.sub(trace.workspace_final, trace.workspace_prev);
             let refl_loss = tape.mean_sq_norm(ws_diff);
-            let scaled_refl = tape.scale(refl_loss, 0.08);
+            let scaled_refl = tape.scale(refl_loss, 0.10);
 
             // 4. Causal operator conditioning regularization
             let op_reg = tape.mean_sq_norm(trace.causal_operator);
-            let scaled_reg = tape.scale(op_reg, 0.003);
+            let scaled_reg = tape.scale(op_reg, 0.002);
 
             let primary_plus_align = tape.add(mold_loss, align_loss);
             let aux_loss = tape.add(scaled_refl, scaled_reg);
