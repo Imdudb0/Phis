@@ -488,10 +488,10 @@ impl PhisharpModel {
         let gamma_mem_k = push_param(&mut params, Tensor::from_vec(1, d, vec![2.4; d]));
         let w_step_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
         let b_step_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.6; d]));
-        // Initialized negative (-2.5) so directional laws have near-zero backward leakage,
-        // while symmetric C (||c0*C - c0*C^T|| ~ 0) opens the mirror involution gate.
-        let w_sym_gate = push_param(&mut params, Tensor::from_vec(d, 1, vec![-1.2; d]));
-        let b_sym_gate = push_param(&mut params, Tensor::from_vec(1, 1, vec![-2.5]));
+        // Driven directly by causal_seed with b_sym_gate = -2.2 so directional laws stay unpolluted
+        // while mirror-symmetric conclusions receive clean gradients to open the involution gate.
+        let w_sym_gate = push_param(&mut params, Tensor::randn(d, 1, s_d * 0.25, &mut rng));
+        let b_sym_gate = push_param(&mut params, Tensor::from_vec(1, 1, vec![-2.2]));
         let gamma_traj_out = push_param(&mut params, Tensor::ones(1, d));
         let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
         let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
@@ -802,10 +802,10 @@ impl PhisharpModel {
         let wcg = tape.push_param(self.w_cause_glob, &self.params[self.w_cause_glob]);
 
         // 1. Directed lag-1 transition operator (t -> t+1)
-        let u1_raw = tape.matmul(w_norm, wcu1);
-        let u1 = tape.rms_norm(u1_raw, gcu1, 1e-5);
-        let v1_raw = tape.matmul(w_norm, wcv1);
-        let v1 = tape.rms_norm(v1_raw, gcv1, 1e-5);
+        let u1_lin = tape.matmul(w_norm, wcu1);
+        let u1 = tape.rms_norm(u1_lin, gcu1, 1e-5);
+        let v1_lin = tape.matmul(w_norm, wcv1);
+        let v1 = tape.rms_norm(v1_lin, gcv1, 1e-5);
         let trans1 = if w >= 2 {
             let u1_prev = tape.slice_rows(u1, 0, w - 1);
             let v1_next = tape.slice_rows(v1, 1, w);
@@ -820,10 +820,10 @@ impl PhisharpModel {
 
         // 2. Directed lag-2 transition operator (t -> t+2)
         let trans12 = if w >= 3 {
-            let u2_raw = tape.matmul(w_norm, wcu2);
-            let u2 = tape.rms_norm(u2_raw, gcu2, 1e-5);
-            let v2_raw = tape.matmul(w_norm, wcv2);
-            let v2 = tape.rms_norm(v2_raw, gcv2, 1e-5);
+            let u2_lin = tape.matmul(w_norm, wcu2);
+            let u2 = tape.rms_norm(u2_lin, gcu2, 1e-5);
+            let v2_lin = tape.matmul(w_norm, wcv2);
+            let v2 = tape.rms_norm(v2_lin, gcv2, 1e-5);
             let u2_prev = tape.slice_rows(u2, 0, w - 2);
             let v2_next = tape.slice_rows(v2, 2, w);
             let u2_t = tape.transpose(u2_prev);
@@ -836,27 +836,27 @@ impl PhisharpModel {
 
         // 3. Directed lag-3 transition operator (t -> t+3)
         let trans_local = if w >= 4 {
-            let u3_raw = tape.matmul(w_norm, wcu3);
-            let u3 = tape.rms_norm(u3_raw, gcu3, 1e-5);
-            let v3_raw = tape.matmul(w_norm, wcv3);
-            let v3 = tape.rms_norm(v3_raw, gcv3, 1e-5);
+            let u3_lin = tape.matmul(w_norm, wcu3);
+            let u3 = tape.rms_norm(u3_lin, gcu3, 1e-5);
+            let v3_lin = tape.matmul(w_norm, wcv3);
+            let v3 = tape.rms_norm(v3_lin, gcv3, 1e-5);
             let u3_prev = tape.slice_rows(u3, 0, w - 3);
-        let v3_next = tape.slice_rows(v3, 3, w);
-        let u3_t = tape.transpose(u3_prev);
-        let acc3 = tape.matmul(u3_t, v3_next);
-        let trans3 = tape.scale(acc3, inv_sqrt_d / ((w - 3) as f32));
-        tape.add(trans12, trans3)
+            let v3_next = tape.slice_rows(v3, 3, w);
+            let u3_t = tape.transpose(u3_prev);
+            let acc3 = tape.matmul(u3_t, v3_next);
+            let trans3 = tape.scale(acc3, inv_sqrt_d / ((w - 3) as f32));
+            tape.add(trans12, trans3)
         } else {
             trans12
         };
 
         // 4. Non-local associative transition distillation across all workspace positions
-        let qa_raw = tape.matmul(w_norm, wcqa);
-        let qa = tape.rms_norm(qa_raw, gcqa, 1e-5);
-        let ka_raw = tape.matmul(w_norm, wcka);
-        let ka = tape.rms_norm(ka_raw, gcka, 1e-5);
-        let va_raw = tape.matmul(w_norm, wcva);
-        let va = tape.rms_norm(va_raw, gcva, 1e-5);
+        let qa_lin = tape.matmul(w_norm, wcqa);
+        let qa = tape.rms_norm(qa_lin, gcqa, 1e-5);
+        let ka_lin = tape.matmul(w_norm, wcka);
+        let ka = tape.rms_norm(ka_lin, gcka, 1e-5);
+        let va_lin = tape.matmul(w_norm, wcva);
+        let va = tape.rms_norm(va_lin, gcva, 1e-5);
         let assoc_scores1 = tape.matmul_t(qa, ka);
         let assoc_scores = tape.scale(assoc_scores1, inv_sqrt_d);
         let assoc_attn = tape.row_softmax(assoc_scores);
@@ -866,22 +866,22 @@ impl PhisharpModel {
         let trans_assoc = tape.scale(assoc_acc, inv_sqrt_d * inv_w);
         let trans_all = tape.add(trans_local, trans_assoc);
 
-    // 5. Global regime summary
-    let ones_row = tape.push_const(Tensor::from_vec(1, w, vec![inv_w; w]));
-    let w_mean = tape.matmul(ones_row, w_norm);
-    let glob_vec = tape.matmul(w_mean, wcg);
-    let glob_outer_raw = tape.outer_product(glob_vec, glob_vec);
-    let glob_outer = tape.scale(glob_outer_raw, inv_sqrt_d);
+        // 5. Global regime summary
+        let ones_row = tape.push_const(Tensor::from_vec(1, w, vec![inv_w; w]));
+        let w_mean = tape.matmul(ones_row, w_norm);
+        let glob_vec = tape.matmul(w_mean, wcg);
+        let glob_outer_raw = tape.outer_product(glob_vec, glob_vec);
+        let glob_outer = tape.scale(glob_outer_raw, inv_sqrt_d);
 
-    let c_raw = tape.add(trans_all, glob_outer);
-    let causal_op = tape.tanh(c_raw);
+        let c_raw = tape.add(trans_all, glob_outer);
+        let causal_op = tape.tanh(c_raw);
 
-    // Initial causal seed c_0 anchored on position 0, pooled workspace, and memory lookup
-    let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
-    let pool_logits = tape.matmul(w_norm, wsp);
-    let pool_logits_t = tape.transpose(pool_logits);
-    let pool_weights = tape.row_softmax(pool_logits_t);
-    let w_pooled = tape.matmul(pool_weights, w_norm);
+        // Initial causal seed c_0 anchored on position 0, pooled workspace, and memory lookup
+        let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
+        let pool_logits = tape.matmul(w_norm, wsp);
+        let pool_logits_t = tape.transpose(pool_logits);
+        let pool_weights = tape.row_softmax(pool_logits_t);
+        let w_pooled = tape.matmul(pool_weights, w_norm);
         let w_first = tape.slice_rows(w_norm, 0, 1);
         let seed_base = tape.add(w_first, w_pooled);
 
@@ -921,23 +921,23 @@ impl PhisharpModel {
         let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
         let gm3 = tape.push_param(self.gamma_mold3, &self.params[self.gamma_mold3]);
         let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
-        
-        let tm = tape.matmul(traj_a, w_mq1);
-        let a_p1 = tape.rms_norm(tm, gm1, 1e-5);
-        let tm_ = tape.matmul(traj_b, w_mq1);
-        let b_p1 = tape.rms_norm(tm_, gm1, 1e-5);
+
+        let a_lin1 = tape.matmul(traj_a, w_mq1);
+        let a_p1 = tape.rms_norm(a_lin1, gm1, 1e-5);
+        let b_lin1 = tape.matmul(traj_b, w_mq1);
+        let b_p1 = tape.rms_norm(b_lin1, gm1, 1e-5);
         let sim1 = tape.matmul_t(a_p1, b_p1);
 
-        let tpm = tape.matmul(traj_a, w_mq2);
-        let a_p2 = tape.rms_norm(tpm, gm2, 1e-5);
-        let tpm_ = tape.matmul(traj_b, w_mq2);
-        let b_p2 = tape.rms_norm(tpm_, gm2, 1e-5);
+        let a_lin2 = tape.matmul(traj_a, w_mq2);
+        let a_p2 = tape.rms_norm(a_lin2, gm2, 1e-5);
+        let b_lin2 = tape.matmul(traj_b, w_mq2);
+        let b_p2 = tape.rms_norm(b_lin2, gm2, 1e-5);
         let sim2 = tape.matmul_t(a_p2, b_p2);
 
-        let tpml = tape.matmul(traj_a, w_mq3);
-        let a_p3 = tape.rms_norm(tpml, gm3, 1e-5);
-        let tpml_ = tape.matmul(traj_b, w_mq3);
-        let b_p3 = tape.rms_norm(tpml_, gm3, 1e-5);
+        let a_lin3 = tape.matmul(traj_a, w_mq3);
+        let a_p3 = tape.rms_norm(a_lin3, gm3, 1e-5);
+        let b_lin3 = tape.matmul(traj_b, w_mq3);
+        let b_p3 = tape.rms_norm(b_lin3, gm3, 1e-5);
         let sim3 = tape.matmul_t(a_p3, b_p3);
 
         let sim_12 = tape.add(sim1, sim2);
@@ -950,9 +950,8 @@ impl PhisharpModel {
     /// - Scales `C` by `1 / sqrt(D)` inside the recurrent step so `tanh` operates in its
     ///   non-saturating oscillatory regime (`rho(C / sqrt(D)) ~ 1.0`), preserving phase/run counters.
     /// - Applies convex involution closure `z_tilde[t] = (1 - alpha/2) * z[t] + (alpha/2) * z[L-1-t]`
-    ///   gated by the operator symmetry `c_0 * C - c_0 * C^T`, so directional laws (`alpha -> 0`)
-    ///   have zero backward contamination while symmetric laws (`alpha -> 1`) satisfy
-    ///   `z_tilde[t] == z_tilde[L-1-t]` algebraically.
+    ///   driven cleanly by `causal_seed` so directional laws (`alpha -> 0`) remain unpolluted while
+    ///   mirror-symmetric laws (`alpha -> 1`) satisfy `z_tilde[t] == z_tilde[L-1-t]` algebraically.
     fn rollout_trajectory(
         &self,
         tape: &mut Tape,
@@ -1038,15 +1037,10 @@ impl PhisharpModel {
             fwd_states.push(z_t);
         }
 
-        // Conclusion-intrinsic mirror involution gate: detects C == C^T via (c_0 C - c_0 C^T)^2
-        let causal_op_t = tape.transpose(causal_op);
-        let c_fwd1 = tape.matmul(causal_seed, causal_op);
-        let c_bwd1 = tape.matmul(causal_seed, causal_op_t);
-        let sym_diff = tape.sub(c_fwd1, c_bwd1);
-        let sym_sq = tape.mul(sym_diff, sym_diff);
+        // Conclusion-intrinsic mirror involution gate driven cleanly by causal_seed
         let w_sg = tape.push_param(self.w_sym_gate, &self.params[self.w_sym_gate]);
         let b_sg = tape.push_param(self.b_sym_gate, &self.params[self.b_sym_gate]);
-        let sym_logit1 = tape.matmul(sym_sq, w_sg);
+        let sym_logit1 = tape.matmul(causal_seed, w_sg);
         let sym_logit = tape.add_row_bias(sym_logit1, b_sg);
         let sym_alpha = tape.sigmoid(sym_logit);
         let half_alpha = tape.scale(sym_alpha, 0.5);
