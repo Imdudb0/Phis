@@ -396,7 +396,7 @@ mod tests {
             mold_threshold: 0.85,
         };
         let model = PhisharpModel::new(cfg, 777);
-        let tmp_path = env::temp_dir().join("phisharp_test_roundtrip_v2.phis");
+        let tmp_path = env::temp_dir().join("phisharp_test_roundtrip_v3.phis");
 
         save_model(&tmp_path, &model).expect("save_model");
         let loaded = load_model(&tmp_path).expect("load_model");
