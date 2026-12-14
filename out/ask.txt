@@ -1,117 +1,120 @@
 [1m[33mwarning[0m[1m: field `calculated_capacity` is never read[0m
-  [1m[94m--> [0msrc/abductor.rs:54:9
-   [1m[94m|[0m
-[1m[94m46[0m [1m[94m|[0m pub struct AbductiveConclusion {
-   [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfield in this struct[0m
+   [1m[94m--> [0msrc/abductor.rs:100:9
+    [1m[94m|[0m
+[1m[94m 92[0m [1m[94m|[0m pub struct AbductiveConclusion {
+    [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m54[0m [1m[94m|[0m     pub calculated_capacity: usize,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `AbductiveConclusion` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
-   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+[1m[94m100[0m [1m[94m|[0m     pub calculated_capacity: usize,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `AbductiveConclusion` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m[1m: fields `mold_probs` and `mold_logits` are never read[0m
-  [1m[94m--> [0msrc/abductor.rs:71:9
-   [1m[94m|[0m
-[1m[94m69[0m [1m[94m|[0m pub struct MoldReport {
-   [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
-[1m[94m70[0m [1m[94m|[0m     /// Regenerated symmetric relational probability matrix R_hat in [0, 1]^{L x L}.
-[1m[94m71[0m [1m[94m|[0m     pub mold_probs: Tensor,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
-[1m[94m72[0m [1m[94m|[0m     /// Pre-sigmoid relational logits of shape (L, L).
-[1m[94m73[0m [1m[94m|[0m     pub mold_logits: Tensor,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+[1m[33mwarning[0m[1m: field `mold_logits` is never read[0m
+   [1m[94m--> [0msrc/abductor.rs:283:9
+    [1m[94m|[0m
+[1m[94m279[0m [1m[94m|[0m pub struct MoldReport {
+    [1m[94m|[0m            [1m[94m----------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m283[0m [1m[94m|[0m     pub mold_logits: Tensor,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: field `causal_seed` is never read[0m
-  [1m[94m--> [0msrc/abductor.rs:91:9
-   [1m[94m|[0m
-[1m[94m86[0m [1m[94m|[0m pub struct AbductionTrace {
-   [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
+   [1m[94m--> [0msrc/abductor.rs:301:9
+    [1m[94m|[0m
+[1m[94m296[0m [1m[94m|[0m pub struct AbductionTrace {
+    [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m91[0m [1m[94m|[0m     pub causal_seed: NodeId,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+[1m[94m301[0m [1m[94m|[0m     pub causal_seed: NodeId,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-   [1m[94m--> [0msrc/abductor.rs:933:8
-    [1m[94m|[0m
-[1m[94m933[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
-    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
+    [1m[94m--> [0msrc/abductor.rs:1671:8
+     [1m[94m|[0m
+[1m[94m1671[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
-[1m[33mwarning[0m[1m: field `eps` is never read[0m
-   [1m[94m--> [0msrc/autograd.rs:142:9
+[1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, `BceWithLogitsLoss`, and `L1Loss` are never constructed[0m
+   [1m[94m--> [0msrc/autograd.rs:98:5
     [1m[94m|[0m
-[1m[94m139[0m [1m[94m|[0m     RmsNorm {
-    [1m[94m|[0m     [1m[94m-------[0m [1m[94mfield in this variant[0m
+[1m[94m 77[0m [1m[94m|[0m enum Op {
+    [1m[94m|[0m      [1m[94m--[0m [1m[94mvariants in this enum[0m
 [1m[94m...[0m
-[1m[94m142[0m [1m[94m|[0m         eps: f32,
-    [1m[94m|[0m         [1m[33m^^^[0m
-    [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `Op` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+[1m[94m 98[0m [1m[94m|[0m     SliceCols {
+    [1m[94m|[0m     [1m[33m^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m109[0m [1m[94m|[0m     MseLoss {
+    [1m[94m|[0m     [1m[33m^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m113[0m [1m[94m|[0m     BceWithLogitsLoss {
+    [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m129[0m [1m[94m|[0m     L1Loss {
+    [1m[94m|[0m     [1m[33m^^^^^^[0m
 
-[1m[33mwarning[0m[1m: variant `BceWithLogits` is never constructed[0m
-   [1m[94m--> [0msrc/autograd.rs:159:5
+[1m[33mwarning[0m[1m: methods `push_var`, `slice_cols`, `mse_loss`, `bce_with_logits_loss`, and `l1_loss` are never used[0m
+   [1m[94m--> [0msrc/autograd.rs:173:12
     [1m[94m|[0m
-[1m[94m124[0m [1m[94m|[0m enum Op {
-    [1m[94m|[0m      [1m[94m--[0m [1m[94mvariant in this enum[0m
+[1m[94m150[0m [1m[94m|[0m impl Tape {
+    [1m[94m|[0m [1m[94m---------[0m [1m[94mmethods in this implementation[0m
 [1m[94m...[0m
-[1m[94m159[0m [1m[94m|[0m     BceWithLogits {
-    [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^[0m
-    [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `Op` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
-
-[1m[33mwarning[0m[1m: method `bce_with_logits_loss` is never used[0m
-   [1m[94m--> [0msrc/autograd.rs:407:12
-    [1m[94m|[0m
-[1m[94m190[0m [1m[94m|[0m impl Tape {
-    [1m[94m|[0m [1m[94m---------[0m [1m[94mmethod in this implementation[0m
-[1m[94m...[0m
-[1m[94m407[0m [1m[94m|[0m     pub fn bce_with_logits_loss(&mut self, logits_id: NodeId, target: Tensor) -> NodeId {
-    [1m[94m|[0m            [1m[33m^^^^^^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: methods `t_matmul` and `add_inplace` are never used[0m
-   [1m[94m--> [0msrc/tensor.rs:211:12
-    [1m[94m|[0m
-[1m[94m 71[0m [1m[94m|[0m impl Tensor {
-    [1m[94m|[0m [1m[94m-----------[0m [1m[94mmethods in this implementation[0m
-[1m[94m...[0m
-[1m[94m211[0m [1m[94m|[0m     pub fn t_matmul(&self, rhs: &Self) -> Self {
+[1m[94m173[0m [1m[94m|[0m     pub fn push_var(&mut self, val: Tensor) -> NodeId {
     [1m[94m|[0m            [1m[33m^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m234[0m [1m[94m|[0m     pub fn add_inplace(&mut self, other: &Self) {
+[1m[94m365[0m [1m[94m|[0m     pub fn slice_cols(&mut self, x: NodeId, c_start: usize, c_end: usize) -> NodeId {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m398[0m [1m[94m|[0m     pub fn mse_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
+    [1m[94m|[0m            [1m[33m^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m416[0m [1m[94m|[0m     pub fn bce_with_logits_loss(&mut self, logits: NodeId, target: Tensor) -> NodeId {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m517[0m [1m[94m|[0m     pub fn l1_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
+    [1m[94m|[0m            [1m[33m^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: method `sub_inplace` is never used[0m
+   [1m[94m--> [0msrc/tensor.rs:257:12
+    [1m[94m|[0m
+[1m[94m 71[0m [1m[94m|[0m impl Tensor {
+    [1m[94m|[0m [1m[94m-----------[0m [1m[94mmethod in this implementation[0m
+[1m[94m...[0m
+[1m[94m257[0m [1m[94m|[0m     pub fn sub_inplace(&mut self, other: &Self) {
     [1m[94m|[0m            [1m[33m^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: function `cosine_similarity` is never used[0m
-   [1m[94m--> [0msrc/tensor.rs:270:8
+   [1m[94m--> [0msrc/tensor.rs:293:8
     [1m[94m|[0m
-[1m[94m270[0m [1m[94m|[0m pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+[1m[94m293[0m [1m[94m|[0m pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 9 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
 [phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  220/1100 | loss=0.8049 | mold_acc=65.19% | mold_F1=43.96% | r_eff(M)=5.48
-[phisharp:train] step  440/1100 | loss=0.7118 | mold_acc=70.07% | mold_F1=38.32% | r_eff(M)=5.75
-[phisharp:train] step  660/1100 | loss=0.6727 | mold_acc=72.92% | mold_F1=41.30% | r_eff(M)=5.67
-[phisharp:train] step  880/1100 | loss=0.6088 | mold_acc=75.08% | mold_F1=54.55% | r_eff(M)=5.97
-[phisharp:train] step 1100/1100 | loss=0.5826 | mold_acc=75.76% | mold_F1=57.36% | r_eff(M)=5.92
+[phisharp:train] step  300/1800 | loss=0.7820 | mold_acc=74.19% | mold_F1=48.20% | r_eff(M)=8.53
+[phisharp:train] step  600/1800 | loss=0.6842 | mold_acc=72.10% | mold_F1=58.25% | r_eff(M)=8.39
+[phisharp:train] step  900/1800 | loss=0.5571 | mold_acc=78.12% | mold_F1=68.71% | r_eff(M)=8.31
+[phisharp:train] step 1200/1800 | loss=0.5305 | mold_acc=81.08% | mold_F1=69.69% | r_eff(M)=9.01
+[phisharp:train] step 1500/1800 | loss=0.5020 | mold_acc=83.10% | mold_F1=68.09% | r_eff(M)=9.04
+[phisharp:train] step 1800/1800 | loss=0.4994 | mold_acc=84.14% | mold_F1=69.37% | r_eff(M)=8.90
 [phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 8 lignes (r_eff=8.29, substrat=18x32)
+Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 13 lignes (r_eff=13.13, substrat=18x32)
 Classes S_256    : 3 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)= 9 (r_eff=8.92) | Moule acc=67.00% F1=0.00% | régénère=NON | statut=CONJECTURE
-[RÉVISION] effet[0.. 12] (fenêtre 3..12) | W_cap(M)= 8 (r_eff=8.29) | Moule acc=67.36% F1=0.00% | régénère=NON | statut=CONJECTURE
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=13 (r_eff=13.03) | Moule acc=57.00% F1=16.00% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=13 (r_eff=13.13) | Moule acc=68.75% F1=9.09% | régénère=NON | statut=CONJECTURE
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
-Statut           : CONJECTURE (capacité calculée W_cap(M)=8 < largeur réelle=12; l'effet dépasse la fenêtre littérale)
-Passes réflexives: 3 (delta point fixe = 0.145208) | Révisions de conjecture : 1
-Opérateur C      : forme (32x32), ||C||_F=21.9048, tr(C)=16.3073, max|C|=0.9983, ||c_0||=5.9646
-Moule final      : précision relationnelle=67.36%, F1=0.00%, BCE=0.6288
+Statut           : CONJECTURE (le Moule n'atteint pas encore le seuil de régénération relationnelle)
+Passes réflexives: 5 (delta point fixe = 0.116118) | Révisions de conjecture : 1
+Opérateur C      : forme (32x32), ||C||_F=12.4602, tr(C)=-10.0662, max|C|=0.9258, ||c_0||=5.6263
+Moule final      : précision relationnelle=68.75%, F1=9.09%, BCE=0.6285
