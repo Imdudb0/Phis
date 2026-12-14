@@ -1,41 +1,41 @@
 [1m[33mwarning[0m[1m: field `calculated_capacity` is never read[0m
-   [1m[94m--> [0msrc/abductor.rs:100:9
+   [1m[94m--> [0msrc/abductor.rs:103:9
     [1m[94m|[0m
-[1m[94m 92[0m [1m[94m|[0m pub struct AbductiveConclusion {
+[1m[94m 95[0m [1m[94m|[0m pub struct AbductiveConclusion {
     [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m100[0m [1m[94m|[0m     pub calculated_capacity: usize,
+[1m[94m103[0m [1m[94m|[0m     pub calculated_capacity: usize,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `AbductiveConclusion` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
     [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
 [1m[33mwarning[0m[1m: field `mold_logits` is never read[0m
-   [1m[94m--> [0msrc/abductor.rs:283:9
+   [1m[94m--> [0msrc/abductor.rs:286:9
     [1m[94m|[0m
-[1m[94m279[0m [1m[94m|[0m pub struct MoldReport {
+[1m[94m282[0m [1m[94m|[0m pub struct MoldReport {
     [1m[94m|[0m            [1m[94m----------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m283[0m [1m[94m|[0m     pub mold_logits: Tensor,
+[1m[94m286[0m [1m[94m|[0m     pub mold_logits: Tensor,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: field `causal_seed` is never read[0m
-   [1m[94m--> [0msrc/abductor.rs:301:9
+   [1m[94m--> [0msrc/abductor.rs:304:9
     [1m[94m|[0m
-[1m[94m296[0m [1m[94m|[0m pub struct AbductionTrace {
+[1m[94m299[0m [1m[94m|[0m pub struct AbductionTrace {
     [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m301[0m [1m[94m|[0m     pub causal_seed: NodeId,
+[1m[94m304[0m [1m[94m|[0m     pub causal_seed: NodeId,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:1649:8
+    [1m[94m--> [0msrc/abductor.rs:1755:8
      [1m[94m|[0m
-[1m[94m1649[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m1755[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, `BceWithLogitsLoss`, and `L1Loss` are never constructed[0m
@@ -93,7 +93,7 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp ask benchmark --model out/sharp.phis --trials 12`
 === PHISHARP :: BENCHMARK CAUSAL (9 FAMILLES) & INVARIANCE S_256 ===
 Modèle           : out/sharp.phis
@@ -103,17 +103,17 @@ Protocole        : 12 essais/famille (108 essais au total), longueurs L in [10..
 --- ÉVALUATION PAR FAMILLE CAUSALE (CONTENU BROUILLÉ PAR pi in S_256) ---
 Famille causale            | Précision | F1 rel.  | BCE    | Validés | Extrap. 0-rév | Rév. moy | W_cap fin | rho(C)
 ---------------------------+-----------+----------+--------+---------+---------------+----------+-----------+--------
-1. Périodique stricte      |   87.95% |  80.47% | 0.2706 |   7/12  |       5/12    |     0.42 |      14.5 |  5.088
-2. Alternance ordre 2      |   97.63% |  97.21% | 0.0521 |  12/12  |      10/12    |     0.00 |      12.7 |  5.729
-3. Régimes par blocs       |   86.46% |  73.22% | 0.2817 |   5/12  |       4/12    |     0.75 |      16.5 |  3.770
-4. Symétrie miroir         |   72.03% |  53.88% | 0.6214 |   2/12  |       0/12    |     0.92 |      16.2 |  3.943
-5. Récurrence modulaire    |   80.90% |  60.98% | 0.3971 |   5/12  |       5/12    |     0.50 |      15.5 |  4.388
-6. Thue-Morse / Subst.     |   94.32% |  91.00% | 0.1459 |  11/12  |       9/12    |     0.17 |      15.2 |  3.717
-7. Double flux entrelacé   |   86.09% |  67.96% | 0.3191 |   6/12  |       1/12    |     0.75 |      15.2 |  4.774
-8. Constante (1 classe)    |  100.00% | 100.00% | 0.0005 |  12/12  |      11/12    |     0.00 |      14.0 |  4.443
-9. Acyclique (distincts)   |   97.47% | 100.00% | 0.1069 |  12/12  |      12/12    |     0.00 |      12.0 |  4.910
+1. Périodique stricte      |   98.59% |  97.50% | 0.0449 |  12/12  |      10/12    |     0.00 |      12.8 |  3.103
+2. Alternance ordre 2      |   99.27% |  99.21% | 0.0172 |  12/12  |      10/12    |     0.00 |      12.2 |  3.395
+3. Régimes par blocs       |   92.19% |  85.19% | 0.1869 |   9/12  |       7/12    |     0.50 |      14.4 |  2.292
+4. Symétrie miroir         |   73.18% |  56.13% | 0.6447 |   2/12  |       1/12    |     0.83 |      15.2 |  2.209
+5. Récurrence modulaire    |   88.26% |  78.51% | 0.2788 |   8/12  |       7/12    |     0.25 |      13.7 |  3.122
+6. Thue-Morse / Subst.     |   99.90% |  99.83% | 0.0106 |  12/12  |      11/12    |     0.00 |      13.7 |  3.128
+7. Double flux entrelacé   |   93.60% |  86.46% | 0.1998 |  11/12  |       7/12    |     0.08 |      13.7 |  2.315
+8. Constante (1 classe)    |  100.00% | 100.00% | 0.0011 |  12/12  |      11/12    |     0.00 |      13.0 |  4.025
+9. Acyclique (distincts)   |   98.84% | 100.00% | 0.0706 |  12/12  |      12/12    |     0.00 |      13.0 |  3.930
 ---------------------------+-----------+----------+--------+---------+---------------+----------+-----------+--------
-MOYENNE GLOBALE (9 fam.)   |   89.20% |  80.52% | 0.2439 |   66.7% |               |          |           |
+MOYENNE GLOBALE (9 fam.)   |   93.76% |  89.20% | 0.1616 |   83.3% |               |          |           |
 
 --- AUDIT D'INVARIANCE STRICTE SOUS PERMUTATION BIJECTIVE pi in S_256 ---
 Famille causale            | max|Delta C| | max|Delta c0| | max|Delta M| | max|Delta R_hat| | Statut S_256
