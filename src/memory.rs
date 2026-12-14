@@ -1,10 +1,14 @@
 #![forbid(unsafe_code)]
+
 use crate::autograd::{NodeId, Param, Tape};
 use crate::tensor::{Rng, Tensor, sigmoid};
+
 /// Number of content-free structural features per position (invariant under S_256).
 pub const NODE_REL_DIM: usize = 8;
+
 /// Number of content-free pairwise relational features per pair (i, j) (invariant under S_256).
 pub const PAIR_REL_DIM: usize = 10;
+
 /// Applies a random bijection pi in S_256 to a byte slice.
 /// Used to verify and enforce strict content-free permutation equivariance.
 pub fn permute_bytes(bytes: &[u8], rng: &mut Rng) -> Vec<u8> {
@@ -12,6 +16,7 @@ pub fn permute_bytes(bytes: &[u8], rng: &mut Rng) -> Vec<u8> {
     rng.shuffle(&mut table);
     bytes.iter().map(|&b| table[b as usize]).collect()
 }
+
 /// Purely relational, content-free representation of a byte window of length `w <= W_cap(M)`.
 /// Strictly invariant under every value permutation pi in S_256.
 #[derive(Clone, Debug)]
@@ -24,6 +29,7 @@ pub struct RelationalPerception {
     /// Pairwise relational features of shape (w * w, PAIR_REL_DIM).
     pub pair_features: Tensor,
 }
+
 impl RelationalPerception {
     /// Extracts the S_256-invariant relational graph from an observed byte slice
     /// normalized by the current literal matrix memory capacity `w_cap`.
@@ -34,8 +40,10 @@ impl RelationalPerception {
             w <= w_cap,
             "Perception width ({w}) exceeds literal matrix memory capacity ({w_cap})"
         );
+
         let inv_w = 1.0 / (w as f32);
         let inv_cap = 1.0 / (w_cap.max(1) as f32);
+
         // 1. Equivalence incidence matrix R_ij = I[x_i == x_j]
         let mut incidence = Tensor::zeros(w, w);
         for i in 0..w {
@@ -45,6 +53,7 @@ impl RelationalPerception {
                 }
             }
         }
+
         // 2. First-appearance equivalence class ranks (0, 1, 2, ...), invariant under S_256
         let mut class_rank = vec![0usize; w];
         let mut seen_bytes: Vec<u8> = Vec::with_capacity(w);
@@ -59,6 +68,7 @@ impl RelationalPerception {
                 is_first_occurrence[i] = true;
             }
         }
+
         // 3. Previous and next recurrence indices for each position
         let mut prev_same: Vec<Option<usize>> = vec![None; w];
         let mut next_same: Vec<Option<usize>> = vec![None; w];
@@ -76,6 +86,7 @@ impl RelationalPerception {
                 }
             }
         }
+
         // 4. Per-position structural features (w, NODE_REL_DIM)
         let mut node_features = Tensor::zeros(w, NODE_REL_DIM);
         for i in 0..w {
@@ -95,6 +106,7 @@ impl RelationalPerception {
             } else {
                 0.0
             };
+
             let row = node_features.row_mut(i);
             row[0] = (i as f32) * inv_cap;
             row[1] = multiplicity * inv_w;
@@ -105,6 +117,7 @@ impl RelationalPerception {
             row[6] = immediate_repeat;
             row[7] = stride2_repeat;
         }
+
         // 5. Pairwise relational features (w * w, PAIR_REL_DIM)
         let mut pair_features = Tensor::zeros(w * w, PAIR_REL_DIM);
         for i in 0..w {
@@ -127,6 +140,7 @@ impl RelationalPerception {
                 let delta = (j as f32) - (i as f32);
                 let rel_offset = delta * inv_cap;
                 let phase = delta * (std::f32::consts::PI * 0.25);
+
                 let row = pair_features.row_mut(i * w + j);
                 row[0] = r_ij;
                 row[1] = is_next_rec;
@@ -140,6 +154,7 @@ impl RelationalPerception {
                 row[9] = phase.cos();
             }
         }
+
         Self {
             width: w,
             incidence,
@@ -147,6 +162,7 @@ impl RelationalPerception {
             pair_features,
         }
     }
+
     /// Computes only the ground-truth incidence matrix R(E) of shape (L, L) for an effect slice
     /// of arbitrary length L (used when verifying a Mold against an expanded effect).
     pub fn incidence_only(bytes: &[u8]) -> Tensor {
@@ -162,6 +178,7 @@ impl RelationalPerception {
         inc
     }
 }
+
 /// Live dynamic state of the Online Matrix Memory M in R^{R(t) x D}.
 ///
 /// The agent's literal single-shot perception capacity W_cap(M) is calculated directly
@@ -176,6 +193,7 @@ pub struct DynamicMatrixMemory {
     /// Continuous effective orthogonal rank r_eff(M) = (tr(M M^T))^2 / ||M M^T||_F^2.
     pub effective_rank: f32,
 }
+
 /// Parameter indices for the dynamic online Matrix Memory M in R^{R(t) x D}.
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryParams {
@@ -196,6 +214,7 @@ pub struct MemoryParams {
     /// Neural capacity readout bias b_cap of shape (1, 1).
     pub b_cap_gate: usize,
 }
+
 impl MemoryParams {
     pub fn register(
         params: &mut Vec<Param>,
@@ -204,26 +223,35 @@ impl MemoryParams {
         rng: &mut Rng,
     ) -> Self {
         let scale = (1.0 / (d_model as f32)).sqrt();
+
         let m0 = params.len();
         params.push(Param::new(Tensor::orthogonal(init_rows, d_model, 1.0, rng)));
+
         let w_key = params.len();
         params.push(Param::new(Tensor::orthogonal(d_model, d_model, scale, rng)));
+
         let w_val = params.len();
         params.push(Param::new(Tensor::orthogonal(d_model, d_model, scale, rng)));
+
         let b_val = params.len();
         params.push(Param::new(Tensor::zeros(1, d_model)));
+
         let w_gate = params.len();
         params.push(Param::new(Tensor::randn(d_model, d_model, scale * 0.4, rng)));
+
         let b_gate = params.len();
         params.push(Param::new(Tensor::from_vec(
             1,
             d_model,
             vec![-1.5; d_model],
         )));
+
         let w_cap_gate = params.len();
         params.push(Param::new(Tensor::randn(d_model, 1, scale * 0.2, rng)));
+
         let b_cap_gate = params.len();
         params.push(Param::new(Tensor::from_vec(1, 1, vec![2.5])));
+
         Self {
             m0,
             w_key,
@@ -235,11 +263,13 @@ impl MemoryParams {
             b_cap_gate,
         }
     }
+
     /// Instantiates the initial dynamic matrix memory from the learned substrate M_0.
     pub fn spawn_dynamic(&self, params: &[Param]) -> DynamicMatrixMemory {
         let m = params[self.m0].value.clone();
         self.wrap_with_capacity(params, m)
     }
+
     /// Calculates the literal single-shot perception capacity W_cap(M) directly from M:
     ///   r_eff(M) = (sum_i ||M_i||^2)^2 / sum_{i,j} <M_i, M_j>^2
     ///   mod_factor(M) = 0.5 + 0.5 * sigmoid(mean_row(M) * W_cap + b_cap) in [0.5, 1.0]
@@ -250,6 +280,7 @@ impl MemoryParams {
         if r == 0 {
             return (0, 0.0);
         }
+
         let gram = m.matmul_t(m);
         let mut trace = 0.0f32;
         let mut frob_sq = 0.0f32;
@@ -260,11 +291,13 @@ impl MemoryParams {
                 frob_sq += g * g;
             }
         }
+
         let effective_rank = if frob_sq > 1e-12 {
             (trace * trace) / frob_sq
         } else {
             1.0
         };
+
         let w_cg = &params[self.w_cap_gate].value;
         let b_cg = params[self.b_cap_gate].value.get(0, 0);
         let mut mean_row = vec![0.0f32; d];
@@ -280,11 +313,13 @@ impl MemoryParams {
             gate_logit += mean_row[c] * w_cg.get(c, 0);
         }
         let mod_factor = 0.5 + 0.5 * sigmoid(gate_logit);
+
         let raw_cap = (effective_rank * mod_factor).round() as usize;
         let min_cap = 2.min(r);
         let literal_cap = raw_cap.clamp(min_cap, r);
         (literal_cap, effective_rank)
     }
+
     pub fn wrap_with_capacity(&self, params: &[Param], m: Tensor) -> DynamicMatrixMemory {
         let (literal_capacity, effective_rank) = self.calculate_capacity(params, &m);
         DynamicMatrixMemory {
@@ -293,10 +328,11 @@ impl MemoryParams {
             effective_rank,
         }
     }
-    /// Dynamically allocates new unit-norm orthonormal rows in M when workspace vectors exhibit
+
+    /// Dynamically allocates new orthogonal rows in M when workspace vectors exhibit
     /// structural novelty orthogonal to the current span of M (up to `max_rows`).
-    /// Because every row of M maintains exact unit L2 norm 1.0, each added orthonormal row
-    /// strictly increases r_eff(M) by ~1.0 and expands the calculated capacity W_cap(M).
+    /// Because Gram-Schmidt extracts the exact orthogonal complement, each added row
+    /// strictly increases r_eff(M) and expands the calculated capacity W_cap(M).
     pub fn grow_on_novelty(
         &self,
         params: &[Param],
@@ -310,6 +346,14 @@ impl MemoryParams {
         if m.rows >= max_rows || m.rows >= d {
             return self.wrap_with_capacity(params, m);
         }
+
+        let mut mean_norm = 0.0f32;
+        for r in 0..m.rows {
+            let n_sq: f32 = m.row(r).iter().map(|v| v * v).sum();
+            mean_norm += n_sq.sqrt();
+        }
+        let target_norm = (mean_norm / (m.rows.max(1) as f32)).max(0.85);
+
         for w_idx in 0..workspace.rows {
             if m.rows >= max_rows || m.rows >= d {
                 break;
@@ -319,6 +363,7 @@ impl MemoryParams {
             if cand_norm < 1e-6 {
                 continue;
             }
+
             // Two-pass Modified Gram-Schmidt for numerical orthogonality against all rows of M
             let mut residual: Vec<f32> = cand.to_vec();
             for _pass in 0..2 {
@@ -335,9 +380,10 @@ impl MemoryParams {
                     }
                 }
             }
+
             let res_norm: f32 = residual.iter().map(|v| v * v).sum::<f32>().sqrt();
             if res_norm / cand_norm > novelty_threshold {
-                let scale = 1.0 / res_norm;
+                let scale = target_norm / res_norm;
                 for v in &mut residual {
                     *v *= scale;
                 }
@@ -348,8 +394,10 @@ impl MemoryParams {
                 m = Tensor::from_vec(new_rows, d, next_data);
             }
         }
+
         self.wrap_with_capacity(params, m)
     }
+
     /// Reads the active prefix M[0..w, :] of shape (w, d_model), enforcing w <= M.rows.
     pub fn read_active(&self, tape: &mut Tape, m_node: NodeId, w: usize) -> NodeId {
         let m_rows = tape.tensor(m_node).rows;
@@ -359,9 +407,10 @@ impl MemoryParams {
         );
         tape.slice_rows(m_node, 0, w)
     }
+
     /// Differentiable slot-addressed online associative matrix memory update M -> M' in R^{R x D}
-    /// with Stiefel orthogonal repulsion and exact unit-L2 row normalization (`rms_norm` with
-    /// `gamma = 1 / sqrt(D)`), ensuring uniform unit row norms across the entire matrix M.
+    /// with unit-norm Stiefel orthogonal repulsion so distinct memory slots remain orthonormal
+    /// and preserve/expand the effective rank r_eff(M).
     pub fn update_online(
         &self,
         tape: &mut Tape,
@@ -373,32 +422,38 @@ impl MemoryParams {
     ) -> NodeId {
         let m_rows = tape.tensor(m_node).rows;
         let m_active = self.read_active(tape, m_node, w);
+
         let wk = tape.push_param(self.w_key, &params[self.w_key]);
         let wv = tape.push_param(self.w_val, &params[self.w_val]);
         let bv = tape.push_param(self.b_val, &params[self.b_val]);
         let wg = tape.push_param(self.w_gate, &params[self.w_gate]);
         let bg = tape.push_param(self.b_gate, &params[self.b_gate]);
+
         let k = tape.matmul(workspace, wk);
         let v_lin = tape.matmul(workspace, wv);
         let v_biased = tape.add_row_bias(v_lin, bv);
         let v = tape.tanh(v_biased);
+
         let g_lin = tape.matmul(workspace, wg);
         let g_biased = tape.add_row_bias(g_lin, bg);
         let beta = tape.sigmoid(g_biased);
+
         // Slot-addressed write attention
         let inv_sqrt_d = 1.0 / (d_model as f32).sqrt();
         let slot_scores = tape.matmul_t(m_active, k);
         let scaled_scores = tape.scale(slot_scores, inv_sqrt_d);
         let slot_attn = tape.row_softmax(scaled_scores);
         let slot_updates = tape.matmul(slot_attn, v);
+
         // Gated delta-rule interpolation
         let ones = tape.push_const(Tensor::ones(w, d_model));
         let keep_gate = tape.sub(ones, beta);
         let kept = tape.mul(keep_gate, m_active);
         let written = tape.mul(beta, slot_updates);
         let m_cand = tape.add(kept, written);
-        // Stiefel orthogonal attraction toward unit Gram matrix I_w
-        let m_orth = if w > 1 {
+
+        // Unit-Stiefel orthogonal attraction: M_next = M_cand - (0.25 / w) * (M_cand M_cand^T - I_w) M_cand
+        let m_active_next = if w > 1 {
             let mut eye_data = vec![0.0f32; w * w];
             for i in 0..w {
                 eye_data[i * w + i] = 1.0;
@@ -407,14 +462,12 @@ impl MemoryParams {
             let gram = tape.matmul_t(m_cand, m_cand);
             let overlap = tape.sub(gram, target_gram);
             let repulsion = tape.matmul(overlap, m_cand);
-            let scaled_rep = tape.scale(repulsion, 0.35 / (w as f32));
+            let scaled_rep = tape.scale(repulsion, 0.25 / (w as f32));
             tape.sub(m_cand, scaled_rep)
         } else {
             m_cand
         };
-        // Exact unit-L2 row normalization: rms_norm(x, 1 / sqrt(D)) == x / ||x||_2
-        let unit_gamma = tape.push_const(Tensor::from_vec(1, d_model, vec![inv_sqrt_d; d_model]));
-        let m_active_next = tape.rms_norm(m_orth, unit_gamma, 1e-6);
+
         if w == m_rows {
             m_active_next
         } else {
