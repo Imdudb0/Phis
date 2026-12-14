@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 use crate::autograd::{NodeId, Param, Tape};
-use crate::tensor::{Rng, Tensor};
+use crate::tensor::{Rng, Tensor, sigmoid};
 
 /// Number of content-free structural features per position (invariant under S_256).
 pub const NODE_REL_DIM: usize = 8;
@@ -17,7 +17,7 @@ pub fn permute_bytes(bytes: &[u8], rng: &mut Rng) -> Vec<u8> {
     bytes.iter().map(|&b| table[b as usize]).collect()
 }
 
-/// Purely relational, content-free representation of a byte window of length `w <= w_cap`.
+/// Purely relational, content-free representation of a byte window of length `w <= W_cap(M)`.
 /// Strictly invariant under every value permutation pi in S_256.
 #[derive(Clone, Debug)]
 pub struct RelationalPerception {
@@ -31,7 +31,8 @@ pub struct RelationalPerception {
 }
 
 impl RelationalPerception {
-    /// Extracts the S_256-invariant relational graph from an observed byte slice.
+    /// Extracts the S_256-invariant relational graph from an observed byte slice
+    /// normalized by the current literal matrix memory capacity `w_cap`.
     pub fn from_bytes(bytes: &[u8], w_cap: usize) -> Self {
         let w = bytes.len();
         assert!(w > 0, "Perception window must be non-empty");
@@ -41,7 +42,7 @@ impl RelationalPerception {
         );
 
         let inv_w = 1.0 / (w as f32);
-        let inv_cap = 1.0 / (w_cap as f32);
+        let inv_cap = 1.0 / (w_cap.max(1) as f32);
 
         // 1. Equivalence incidence matrix R_ij = I[x_i == x_j]
         let mut incidence = Tensor::zeros(w, w);
@@ -178,10 +179,25 @@ impl RelationalPerception {
     }
 }
 
-/// Parameter indices for the online Matrix Memory M in R^{W_cap x D}.
+/// Live dynamic state of the Online Matrix Memory M in R^{R(t) x D}.
+///
+/// The agent's literal single-shot perception capacity W_cap(M) is calculated directly
+/// from the effective orthogonal rank (participation ratio) of M modulated by its
+/// learned neural capacity gate, and grows or contracts dynamically as M evolves online.
+#[derive(Clone, Debug)]
+pub struct DynamicMatrixMemory {
+    /// Current matrix substrate M in R^{R x D}, where R grows dynamically as novel roles appear.
+    pub matrix: Tensor,
+    /// Calculated literal perception capacity W_cap(M) in [2, R].
+    pub literal_capacity: usize,
+    /// Continuous effective orthogonal rank r_eff(M) = (tr(M M^T))^2 / ||M M^T||_F^2.
+    pub effective_rank: f32,
+}
+
+/// Parameter indices for the dynamic online Matrix Memory M in R^{R(t) x D}.
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryParams {
-    /// Initial orthogonal substrate M_0 of shape (w_cap, d_model).
+    /// Initial orthogonal substrate M_0 of shape (init_rows, d_model).
     pub m0: usize,
     /// Key projection W_k of shape (d_model, d_model).
     pub w_key: usize,
@@ -193,14 +209,23 @@ pub struct MemoryParams {
     pub w_gate: usize,
     /// Write gate bias b_g of shape (1, d_model).
     pub b_gate: usize,
+    /// Neural capacity readout vector W_cap of shape (d_model, 1).
+    pub w_cap_gate: usize,
+    /// Neural capacity readout bias b_cap of shape (1, 1).
+    pub b_cap_gate: usize,
 }
 
 impl MemoryParams {
-    pub fn register(params: &mut Vec<Param>, w_cap: usize, d_model: usize, rng: &mut Rng) -> Self {
+    pub fn register(
+        params: &mut Vec<Param>,
+        init_rows: usize,
+        d_model: usize,
+        rng: &mut Rng,
+    ) -> Self {
         let scale = (1.0 / (d_model as f32)).sqrt();
 
         let m0 = params.len();
-        params.push(Param::new(Tensor::orthogonal(w_cap, d_model, 0.5, rng)));
+        params.push(Param::new(Tensor::orthogonal(init_rows, d_model, 0.75, rng)));
 
         let w_key = params.len();
         params.push(Param::new(Tensor::orthogonal(d_model, d_model, scale, rng)));
@@ -215,12 +240,18 @@ impl MemoryParams {
         params.push(Param::new(Tensor::randn(d_model, d_model, scale * 0.5, rng)));
 
         let b_gate = params.len();
-        // Initialize gate bias slightly negative so memory updates smoothly without overwriting substrate
         params.push(Param::new(Tensor::from_vec(
             1,
             d_model,
             vec![-0.5; d_model],
         )));
+
+        let w_cap_gate = params.len();
+        params.push(Param::new(Tensor::randn(d_model, 1, scale * 0.25, rng)));
+
+        let b_cap_gate = params.len();
+        // Initial bias +2.2 -> sigmoid(2.2) ~= 0.90 so initial capacity tracks orthogonal rank closely
+        params.push(Param::new(Tensor::from_vec(1, 1, vec![2.2])));
 
         Self {
             m0,
@@ -229,31 +260,156 @@ impl MemoryParams {
             b_val,
             w_gate,
             b_gate,
+            w_cap_gate,
+            b_cap_gate,
         }
     }
 
-    /// Initializes the matrix memory M in R^{W_cap x D} on the computation tape.
-    pub fn init_memory(&self, tape: &mut Tape, params: &[Param]) -> NodeId {
-        tape.push_param(self.m0, &params[self.m0])
+    /// Instantiates the initial dynamic matrix memory from the learned substrate M_0.
+    pub fn spawn_dynamic(&self, params: &[Param]) -> DynamicMatrixMemory {
+        let m = params[self.m0].value.clone();
+        self.wrap_with_capacity(params, m)
     }
 
-    /// Reads the active prefix M[0..w, :] of shape (w, d_model).
-    /// Literally enforces the capacity bound w <= w_cap.
-    pub fn read_active(
+    /// Calculates the literal single-shot perception capacity W_cap(M) directly from M:
+    ///   r_eff(M) = (sum_i ||M_i||^2)^2 / sum_{i,j} <M_i, M_j>^2
+    ///   alpha(M) = sigmoid(mean_row(M) * W_cap + b_cap)
+    ///   W_cap(M) = clamp(round(r_eff(M) * alpha(M)), 2, M.rows)
+    pub fn calculate_capacity(&self, params: &[Param], m: &Tensor) -> (usize, f32) {
+        let r = m.rows;
+        let d = m.cols;
+        if r == 0 {
+            return (0, 0.0);
+        }
+
+        // Compute Gram matrix G = M * M^T of shape (R, R)
+        let gram = m.matmul_t(m);
+        let mut trace = 0.0f32;
+        let mut frob_sq = 0.0f32;
+        for i in 0..r {
+            trace += gram.get(i, i);
+            for j in 0..r {
+                let g = gram.get(i, j);
+                frob_sq += g * g;
+            }
+        }
+
+        let effective_rank = if frob_sq > 1e-12 {
+            (trace * trace) / frob_sq
+        } else {
+            1.0
+        };
+
+        // Neural capacity gate over row-averaged memory state
+        let w_cg = &params[self.w_cap_gate].value;
+        let b_cg = params[self.b_cap_gate].value.get(0, 0);
+        let mut mean_row = vec![0.0f32; d];
+        let inv_r = 1.0 / (r as f32);
+        for row_idx in 0..r {
+            let row = m.row(row_idx);
+            for c in 0..d {
+                mean_row[c] += row[c] * inv_r;
+            }
+        }
+        let mut gate_logit = b_cg;
+        for c in 0..d {
+            gate_logit += mean_row[c] * w_cg.get(c, 0);
+        }
+        let alpha = sigmoid(gate_logit);
+
+        let raw_cap = (effective_rank * alpha).round() as usize;
+        let min_cap = 2.min(r);
+        let literal_cap = raw_cap.clamp(min_cap, r);
+        (literal_cap, effective_rank)
+    }
+
+    pub fn wrap_with_capacity(&self, params: &[Param], m: Tensor) -> DynamicMatrixMemory {
+        let (literal_capacity, effective_rank) = self.calculate_capacity(params, &m);
+        DynamicMatrixMemory {
+            matrix: m,
+            literal_capacity,
+            effective_rank,
+        }
+    }
+
+    /// Dynamically allocates new orthogonal rows in M when workspace vectors exhibit
+    /// structural novelty orthogonal to the current span of M (up to `max_rows`).
+    /// This causes the agent's calculated capacity W_cap(M) to expand dynamically online.
+    pub fn grow_on_novelty(
         &self,
-        tape: &mut Tape,
-        m_node: NodeId,
-        w: usize,
-        w_cap: usize,
-    ) -> NodeId {
+        params: &[Param],
+        mem: &DynamicMatrixMemory,
+        workspace: &Tensor,
+        max_rows: usize,
+        novelty_threshold: f32,
+    ) -> DynamicMatrixMemory {
+        let mut m = mem.matrix.clone();
+        let d = m.cols;
+        if m.rows >= max_rows {
+            return self.wrap_with_capacity(params, m);
+        }
+
+        // Compute typical row norm of existing memory so newly allocated rows match substrate scale
+        let mut mean_norm = 0.0f32;
+        for r in 0..m.rows {
+            let n_sq: f32 = m.row(r).iter().map(|v| v * v).sum();
+            mean_norm += n_sq.sqrt();
+        }
+        let target_norm = (mean_norm / (m.rows.max(1) as f32)).max(0.5);
+
+        for w_idx in 0..workspace.rows {
+            if m.rows >= max_rows {
+                break;
+            }
+            let cand = workspace.row(w_idx);
+            let cand_norm: f32 = cand.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if cand_norm < 1e-6 {
+                continue;
+            }
+
+            // Modified Gram-Schmidt orthogonal projection against all existing rows of M
+            let mut residual: Vec<f32> = cand.to_vec();
+            for r in 0..m.rows {
+                let basis = m.row(r);
+                let b_norm_sq: f32 = basis.iter().map(|v| v * v).sum();
+                if b_norm_sq < 1e-8 {
+                    continue;
+                }
+                let dot: f32 = residual.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
+                let coeff = dot / b_norm_sq;
+                for c in 0..d {
+                    residual[c] -= coeff * basis[c];
+                }
+            }
+
+            let res_norm: f32 = residual.iter().map(|v| v * v).sum::<f32>().sqrt();
+            if res_norm / cand_norm > novelty_threshold {
+                let scale = target_norm / res_norm;
+                for v in &mut residual {
+                    *v *= scale;
+                }
+                let new_rows = m.rows + 1;
+                let mut next_data = Vec::with_capacity(new_rows * d);
+                next_data.extend_from_slice(&m.data);
+                next_data.extend_from_slice(&residual);
+                m = Tensor::from_vec(new_rows, d, next_data);
+            }
+        }
+
+        self.wrap_with_capacity(params, m)
+    }
+
+    /// Reads the active prefix M[0..w, :] of shape (w, d_model), enforcing w <= M.rows.
+    pub fn read_active(&self, tape: &mut Tape, m_node: NodeId, w: usize) -> NodeId {
+        let m_rows = tape.tensor(m_node).rows;
         assert!(
-            w > 0 && w <= w_cap,
-            "Active window ({w}) must satisfy 1 <= w <= w_cap ({w_cap})"
+            w > 0 && w <= m_rows,
+            "Active window ({w}) must satisfy 1 <= w <= memory rows ({m_rows})"
         );
         tape.slice_rows(m_node, 0, w)
     }
 
-    /// Performs a differentiable online associative matrix memory update M -> M' in R^{W_cap x D}
+    /// Differentiable online associative matrix memory update M -> M' in R^{R x D}
     /// driven by the workspace state W in R^{w x D}.
     pub fn update_online(
         &self,
@@ -262,10 +418,10 @@ impl MemoryParams {
         m_node: NodeId,
         workspace: NodeId,
         w: usize,
-        w_cap: usize,
         d_model: usize,
     ) -> NodeId {
-        let m_active = self.read_active(tape, m_node, w, w_cap);
+        let m_rows = tape.tensor(m_node).rows;
+        let m_active = self.read_active(tape, m_node, w);
 
         let wk = tape.push_param(self.w_key, &params[self.w_key]);
         let wv = tape.push_param(self.w_val, &params[self.w_val]);
@@ -273,7 +429,6 @@ impl MemoryParams {
         let wg = tape.push_param(self.w_gate, &params[self.w_gate]);
         let bg = tape.push_param(self.b_gate, &params[self.b_gate]);
 
-        // Keys K (w, D), Values V (w, D), Write gates Beta (w, D)
         let k = tape.matmul(workspace, wk);
         let v_lin = tape.matmul(workspace, wv);
         let v_biased = tape.add_row_bias(v_lin, bv);
@@ -283,25 +438,22 @@ impl MemoryParams {
         let g_biased = tape.add_row_bias(g_lin, bg);
         let beta = tape.sigmoid(g_biased);
 
-        // Content-addressed associative slot binding: A = softmax(K * M_active^T / sqrt(D))
         let inv_sqrt_d = 1.0 / (d_model as f32).sqrt();
         let scores = tape.matmul_t(k, m_active);
         let scaled_scores = tape.scale(scores, inv_sqrt_d);
         let attn = tape.row_softmax(scaled_scores);
         let bound_values = tape.matmul(attn, v);
 
-        // Gated delta-rule interpolation: M_active' = (1 - beta) * M_active + beta * bound_values
         let ones = tape.push_const(Tensor::ones(w, d_model));
         let keep_gate = tape.sub(ones, beta);
         let kept = tape.mul(keep_gate, m_active);
         let written = tape.mul(beta, bound_values);
         let m_active_next = tape.add(kept, written);
 
-        if w == w_cap {
+        if w == m_rows {
             m_active_next
         } else {
-            // Reassemble (w_cap, D) via transpose -> concat_cols -> transpose
-            let m_tail = tape.slice_rows(m_node, w, w_cap);
+            let m_tail = tape.slice_rows(m_node, w, m_rows);
             let head_t = tape.transpose(m_active_next);
             let tail_t = tape.transpose(m_tail);
             let full_t = tape.concat_cols(head_t, tail_t);
