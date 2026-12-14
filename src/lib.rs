@@ -11,6 +11,7 @@ pub mod memory;
 pub mod net;
 pub mod observe;
 pub mod relation;
+pub mod blind;
 
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
