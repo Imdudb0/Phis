@@ -1,8 +1,12 @@
 #![forbid(unsafe_code)]
+
 use std::fmt::Write as _;
+
 use crate::abductor::{AbductiveConclusion, MoldReport, PhisharpModel};
+use crate::engine::{ConjectureTransition, StreamingAbductionEngine};
 use crate::memory::permute_bytes;
 use crate::tensor::{Rng, Tensor};
+
 /// Enumeration of the 9 abstract, content-free causal generative families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CausalFamily {
@@ -16,6 +20,7 @@ pub enum CausalFamily {
     ConstantInvariant,
     AcyclicDistinct,
 }
+
 impl CausalFamily {
     pub const ALL: [CausalFamily; 9] = [
         CausalFamily::Periodic,
@@ -28,6 +33,7 @@ impl CausalFamily {
         CausalFamily::ConstantInvariant,
         CausalFamily::AcyclicDistinct,
     ];
+
     pub fn label(self) -> &'static str {
         match self {
             CausalFamily::Periodic => "1. Périodique stricte",
@@ -41,6 +47,7 @@ impl CausalFamily {
             CausalFamily::AcyclicDistinct => "9. Acyclique (distincts)",
         }
     }
+
     /// Generates a raw sequence of length `len` for this causal family, then scrambles
     /// all byte identities via an independent random bijection pi in S_256.
     pub fn sample_scrambled(self, len: usize, rng: &mut Rng) -> Vec<u8> {
@@ -58,6 +65,7 @@ impl CausalFamily {
         permute_bytes(&raw, rng)
     }
 }
+
 /// Configuration for the multi-family abductive benchmark and S_256 invariance audit.
 #[derive(Clone, Copy, Debug)]
 pub struct BenchmarkConfig {
@@ -72,6 +80,7 @@ pub struct BenchmarkConfig {
     /// If true, returns an error if any family fails minimum regeneration rate.
     pub strict: bool,
 }
+
 impl Default for BenchmarkConfig {
     fn default() -> Self {
         Self {
@@ -83,6 +92,7 @@ impl Default for BenchmarkConfig {
         }
     }
 }
+
 /// Aggregated benchmark metrics for a single causal family.
 #[derive(Clone, Debug)]
 pub struct FamilyBenchmarkStats {
@@ -102,6 +112,7 @@ pub struct FamilyBenchmarkStats {
     pub s256_max_delta_mold: f32,
     pub s256_strictly_invariant: bool,
 }
+
 /// Complete report across all 9 causal families and S_256 invariance checks.
 #[derive(Clone, Debug)]
 pub struct BenchmarkReport {
@@ -113,42 +124,37 @@ pub struct BenchmarkReport {
     pub s256_global_max_delta: f32,
     pub s256_all_passed: bool,
 }
+
 struct StreamingRunOutcome {
     conclusion: AbductiveConclusion,
     report: MoldReport,
+    final_capacity: usize,
     revisions: usize,
     extrapolated_without_revision: bool,
 }
-/// Runs the full streaming abduction + conjecture verification/revision protocol on `effect`.
+
+/// Runs the exact `StreamingAbductionEngine` progressive protocol on `effect` so benchmark
+/// behavior and CLI `ask` execution are 100% identical.
 fn run_streaming_abduction(model: &PhisharpModel, effect: &[u8]) -> StreamingRunOutcome {
-    let mut mem = model.spawn_memory();
-    let total_len = effect.len();
-    let init_w = total_len.min(mem.literal_capacity).max(1);
-    let init_is_conjecture = init_w < total_len;
-    let mut conclusion = model.abduce_with_memory(&effect[..init_w], &mut mem, init_is_conjecture);
-    let mut report = model.verify_conclusion(&conclusion, effect);
-    let extrapolated_without_revision = init_w < total_len && report.regenerates_effect;
-    let mut revisions = 0usize;
-    while !report.regenerates_effect
-        && conclusion.active_width < total_len
-        && conclusion.active_width < mem.literal_capacity
-    {
-        let next_w = total_len.min(mem.literal_capacity);
-        if next_w <= conclusion.active_width {
-            break;
-        }
-        revisions += 1;
-        let still_conjecture = next_w < total_len;
-        conclusion = model.abduce_with_memory(&effect[..next_w], &mut mem, still_conjecture);
-        report = model.verify_conclusion(&conclusion, effect);
-    }
+    let outcome = StreamingAbductionEngine::process_progressive_effect(model, effect)
+        .expect("Benchmark effect slice must be non-empty");
+    let revisions = outcome
+        .history
+        .iter()
+        .filter(|e| e.transition == ConjectureTransition::RevisedConjecture)
+        .count();
+    let initial_exceeded = outcome.initial_memory_capacity < outcome.total_perceived_len;
+    let extrapolated_without_revision =
+        initial_exceeded && revisions == 0 && outcome.final_mold_report.regenerates_effect;
     StreamingRunOutcome {
-        conclusion,
-        report,
+        conclusion: outcome.conclusion,
+        report: outcome.final_mold_report,
+        final_capacity: outcome.final_memory_capacity,
         revisions,
         extrapolated_without_revision,
     }
 }
+
 /// Evaluates `model` across all 9 causal families and checks strict invariance under
 /// independent S_256 byte permutations on every trial.
 pub fn evaluate_model_benchmark(
@@ -159,6 +165,7 @@ pub fn evaluate_model_benchmark(
     let trials = cfg.trials_per_family.max(1);
     let min_l = cfg.min_len.max(4);
     let max_l = cfg.max_len.max(min_l);
+
     let mut family_stats = Vec::with_capacity(CausalFamily::ALL.len());
     let mut sum_acc = 0.0f32;
     let mut sum_f1 = 0.0f32;
@@ -167,6 +174,7 @@ pub fn evaluate_model_benchmark(
     let mut total_trials = 0usize;
     let mut global_max_delta = 0.0f32;
     let mut all_s256_ok = true;
+
     for &family in &CausalFamily::ALL {
         let mut f_acc = 0.0f32;
         let mut f_f1 = 0.0f32;
@@ -181,6 +189,7 @@ pub fn evaluate_model_benchmark(
         let mut max_dm = 0.0f32;
         let mut max_dr = 0.0f32;
         let mut discrete_match = true;
+
         for _ in 0..trials {
             let len = if max_l > min_l {
                 min_l + rng.next_usize(max_l - min_l + 1)
@@ -189,9 +198,11 @@ pub fn evaluate_model_benchmark(
             };
             let effect_a = family.sample_scrambled(len, &mut rng);
             let out_a = run_streaming_abduction(model, &effect_a);
+
             // Apply an independent random bijection pi in S_256 and verify exact invariance
             let effect_b = permute_bytes(&effect_a, &mut rng);
             let out_b = run_streaming_abduction(model, &effect_b);
+
             let dc = max_abs_diff(&out_a.conclusion.operator, &out_b.conclusion.operator);
             let ds = max_abs_diff(&out_a.conclusion.seed, &out_b.conclusion.seed);
             let dm = max_abs_diff(
@@ -203,12 +214,14 @@ pub fn evaluate_model_benchmark(
             max_ds = max_ds.max(ds);
             max_dm = max_dm.max(dm);
             max_dr = max_dr.max(dr);
-            if out_a.conclusion.calculated_capacity != out_b.conclusion.calculated_capacity
+
+            if out_a.final_capacity != out_b.final_capacity
                 || out_a.conclusion.reflexive_steps != out_b.conclusion.reflexive_steps
                 || out_a.revisions != out_b.revisions
             {
                 discrete_match = false;
             }
+
             f_acc += out_a.report.relational_accuracy;
             f_f1 += out_a.report.relational_f1;
             f_bce += out_a.report.bce_loss;
@@ -219,24 +232,28 @@ pub fn evaluate_model_benchmark(
                 f_zero_rev_extrap += 1;
             }
             f_revisions += out_a.revisions;
-            f_cap_sum += out_a.conclusion.calculated_capacity as f32;
+            f_cap_sum += out_a.final_capacity as f32;
             f_rho_sum += out_a.conclusion.spectrum().spectral_radius;
         }
+
         let family_max_delta = max_dc.max(max_ds).max(max_dm).max(max_dr);
         let s256_ok = discrete_match && family_max_delta <= 1e-5;
         if !s256_ok {
             all_s256_ok = false;
         }
         global_max_delta = global_max_delta.max(family_max_delta);
+
         let inv_t = 1.0 / (trials as f32);
         let mean_accuracy = f_acc * inv_t;
         let mean_f1 = f_f1 * inv_t;
         let mean_bce = f_bce * inv_t;
+
         sum_acc += f_acc;
         sum_f1 += f_f1;
         sum_bce += f_bce;
         total_validated += f_validated;
         total_trials += trials;
+
         family_stats.push(FamilyBenchmarkStats {
             family,
             trials,
@@ -255,6 +272,7 @@ pub fn evaluate_model_benchmark(
             s256_strictly_invariant: s256_ok,
         });
     }
+
     let inv_total = 1.0 / (total_trials.max(1) as f32);
     BenchmarkReport {
         families: family_stats,
@@ -266,6 +284,7 @@ pub fn evaluate_model_benchmark(
         s256_all_passed: all_s256_ok,
     }
 }
+
 /// Formats the complete multi-family benchmark and S_256 invariance report for CLI display.
 pub fn format_benchmark_report(
     model_path: &str,
@@ -283,9 +302,10 @@ pub fn format_benchmark_report(
     let _ = writeln!(out, "Modèle           : {model_path}");
     let _ = writeln!(
         out,
-        "Substrat initial : {}x{} | W_cap(M_0) = {} (r_eff = {:.2}) | Seuil Moule = {:.0}%",
+        "Substrat initial : {}x{} (max {} lignes) | W_cap(M_0) = {} (r_eff = {:.2}) | Seuil Moule = {:.0}%",
         model.config.initial_mem_rows,
         model.config.d_model,
+        model.config.max_mem_rows,
         init_cap,
         init_rank,
         model.config.mold_threshold * 100.0
@@ -382,6 +402,7 @@ pub fn format_benchmark_report(
     );
     out
 }
+
 fn max_abs_diff(a: &Tensor, b: &Tensor) -> f32 {
     if a.rows != b.rows || a.cols != b.cols || a.data.len() != b.data.len() {
         return f32::INFINITY;
@@ -395,6 +416,7 @@ fn max_abs_diff(a: &Tensor, b: &Tensor) -> f32 {
     }
     max_d
 }
+
 fn gen_periodic(len: usize, rng: &mut Rng) -> Vec<u8> {
     let max_p = (len / 2).clamp(2, 6);
     let period = 2 + rng.next_usize(max_p - 1);
@@ -408,6 +430,7 @@ fn gen_periodic(len: usize, rng: &mut Rng) -> Vec<u8> {
     let phase = rng.next_usize(period);
     (0..len).map(|i| motif[(i + phase) % period]).collect()
 }
+
 fn gen_order2_alternating(len: usize, rng: &mut Rng) -> Vec<u8> {
     let variant = rng.next_usize(3);
     let motif: &[u8] = match variant {
@@ -418,6 +441,7 @@ fn gen_order2_alternating(len: usize, rng: &mut Rng) -> Vec<u8> {
     let phase = rng.next_usize(motif.len());
     (0..len).map(|i| motif[(i + phase) % motif.len()]).collect()
 }
+
 fn gen_block_run(len: usize, rng: &mut Rng) -> Vec<u8> {
     let max_run = (len / 3).clamp(2, 5);
     let run_len = 2 + rng.next_usize(max_run - 1);
@@ -436,6 +460,7 @@ fn gen_block_run(len: usize, rng: &mut Rng) -> Vec<u8> {
     }
     out
 }
+
 fn gen_mirror_symmetry(len: usize, rng: &mut Rng) -> Vec<u8> {
     let half = len.div_ceil(2);
     let alphabet = 2 + rng.next_usize(4);
@@ -452,6 +477,7 @@ fn gen_mirror_symmetry(len: usize, rng: &mut Rng) -> Vec<u8> {
     }
     out
 }
+
 fn gen_modular_recurrence(len: usize, rng: &mut Rng) -> Vec<u8> {
     let m = 2 + rng.next_usize(4);
     let a = 1 + rng.next_usize(m - 1);
@@ -472,6 +498,7 @@ fn gen_modular_recurrence(len: usize, rng: &mut Rng) -> Vec<u8> {
     }
     out
 }
+
 fn gen_recursive_substitution(len: usize, rng: &mut Rng) -> Vec<u8> {
     let variant = rng.next_usize(3);
     let mut seq = vec![0u8];
@@ -504,6 +531,7 @@ fn gen_recursive_substitution(len: usize, rng: &mut Rng) -> Vec<u8> {
     seq.truncate(len);
     seq
 }
+
 fn gen_interleaved_dual(len: usize, rng: &mut Rng) -> Vec<u8> {
     let half = len.div_ceil(2);
     let stream_a = gen_periodic(half, rng);
@@ -518,10 +546,12 @@ fn gen_interleaved_dual(len: usize, rng: &mut Rng) -> Vec<u8> {
     }
     out
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::abductor::ModelConfig;
+
     #[test]
     fn test_benchmark_all_nine_families_and_s256_invariance() {
         let model = PhisharpModel::new(ModelConfig::default(), 0x1234_5678_9ABC_DEF0);
