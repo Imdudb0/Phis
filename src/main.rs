@@ -2,7 +2,6 @@
 
 mod abductor;
 mod autograd;
-mod benchmark;
 mod codec;
 mod engine;
 mod memory;
@@ -23,15 +22,9 @@ use crate::trainer::{TrainConfig, train_procedural_abductor};
 struct CliArgs {
     model_path: PathBuf,
     file_path: PathBuf,
-    verbose_matrix: bool, 
 }
 
-enum CliMode {
-    Abduce(CliArgs),
-    Benchmark(Vec<String>),
-}
-
-fn parse_cli() -> Result<CliMode, String> {
+fn parse_cli() -> Result<CliArgs, String> {
     let args: Vec<String> = env::args().collect();
     if args.is_empty() {
         return Err(usage());
@@ -43,7 +36,7 @@ fn parse_cli() -> Result<CliMode, String> {
         .map(|s| s == "ask")
         .unwrap_or(false);
 
-    let start_idx = if invoked_as_ask {
+    let mut idx = if invoked_as_ask {
         1
     } else if args.len() >= 2 && args[1] == "ask" {
         2
@@ -51,14 +44,8 @@ fn parse_cli() -> Result<CliMode, String> {
         return Err(usage());
     };
 
-    if start_idx < args.len() && args[start_idx] == "benchmark" {
-        return Ok(CliMode::Benchmark(args[start_idx + 1..].to_vec()));
-    }
-
-    let mut idx = start_idx;
     let mut model_path: Option<PathBuf> = None;
     let mut file_path: Option<PathBuf> = None;
-    let mut verbose_matrix = false;
 
     while idx < args.len() {
         match args[idx].as_str() {
@@ -76,7 +63,6 @@ fn parse_cli() -> Result<CliMode, String> {
                 }
                 file_path = Some(PathBuf::from(&args[idx]));
             }
-            "--verbose-matrix" => verbose_matrix = true,
             other => {
                 return Err(format!("Unexpected argument `{other}`.\n{}", usage()));
             }
@@ -85,22 +71,16 @@ fn parse_cli() -> Result<CliMode, String> {
     }
 
     match (model_path, file_path) {
-        (Some(m), Some(f)) => Ok(CliMode::Abduce(CliArgs {
+        (Some(m), Some(f)) => Ok(CliArgs {
             model_path: m,
             file_path: f,
-            verbose_matrix,
-        })),
+        }),
         _ => Err(usage()),
     }
 }
 
 fn usage() -> String {
-    concat!(
-        "Usage:\n",
-        "  ask --model <path> --file <path> [--verbose-matrix]\n",
-        "  ask benchmark [--model <path>] [--trials N] [--min-len N]\n",
-        "                [--max-len N] [--seed N] [--strict]"
-    ).to_string()
+    "Usage: ask --model out/sharp.phis --file perceived.eff".to_string()
 }
 
 fn summarize_operator(op: &Tensor) -> (f32, f32, f32) {
@@ -119,130 +99,42 @@ fn summarize_operator(op: &Tensor) -> (f32, f32, f32) {
     (op.frobenius_norm(), trace, max_abs)
 }
 
-fn cmd_benchmark(args: &[String]) -> Result<(), String> {
-    let mut model_path = String::from("out/sharp.phis");
-    let mut cfg = benchmark::BenchmarkConfig::default();
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--model" => {
-                i += 1;
-                model_path = args
-                    .get(i)
-                    .ok_or_else(|| "Option --model requiert un chemin de fichier".to_string())?
-                    .clone();
-            }
-            "--trials" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "Option --trials requiert un entier".to_string())?;
-                cfg.trials_per_family = raw
-                    .parse::<usize>()
-                    .map_err(|_| format!("Valeur --trials invalide: {raw}"))?;
-            }
-            "--min-len" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "Option --min-len requiert un entier".to_string())?;
-                cfg.min_len = raw
-                    .parse::<usize>()
-                    .map_err(|_| format!("Valeur --min-len invalide: {raw}"))?;
-            }
-            "--max-len" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "Option --max-len requiert un entier".to_string())?;
-                cfg.max_len = raw
-                    .parse::<usize>()
-                    .map_err(|_| format!("Valeur --max-len invalide: {raw}"))?;
-            }
-            "--seed" => {
-                i += 1;
-                let raw = args
-                    .get(i)
-                    .ok_or_else(|| "Option --seed requiert un entier u64".to_string())?;
-                cfg.seed = raw
-                    .parse::<u64>()
-                    .map_err(|_| format!("Valeur --seed invalide: {raw}"))?;
-            }
-            "--strict" => cfg.strict = true,
-            other => return Err(format!("Argument inconnu pour benchmark: {other}")),
+fn main() {
+    let cli = match parse_cli() {
+        Ok(c) => c,
+        Err(msg) => {
+            eprintln!("{msg}");
+            process::exit(1);
         }
-        i += 1;
-    }
+    };
 
-    let model = load_or_train_model(Path::new(&model_path))?;
-    let report = benchmark::evaluate_model_benchmark(&model, cfg);
-    print!(
-        "{}",
-        benchmark::format_benchmark_report(&model_path, &model, cfg, &report)
-    );
-
-    if !report.s256_all_passed {
-        return Err(format!(
-            "Échec de l'invariance stricte S_256 (écart max = {:.3e})",
-            report.s256_global_max_delta
-        ));
-    }
-    if cfg.strict && report.global_validated_ratio < 0.75 {
-        return Err(format!(
-            "Mode --strict : taux global de validation insuffisant ({:.1}% < 75.0%)",
-            report.global_validated_ratio * 100.0
-        ));
-    }
-    Ok(())
-}
-
-fn load_or_train_model(path: &Path) -> Result<crate::abductor::PhisharpModel, String> {
-    if path.exists() {
-        load_model(path)
+    let model = if cli.model_path.exists() {
+        match load_model(&cli.model_path) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("[phisharp:error] {e}");
+                process::exit(1);
+            }
+        }
     } else {
         eprintln!(
             "[phisharp:init] Model `{}` not found. Training pure abduction procedure (S_256 content-free)...",
-            path.display()
+            cli.model_path.display()
         );
         let trained = train_procedural_abductor(
             ModelConfig::default(),
             TrainConfig::default(),
             true,
         );
-        save_model(path, &trained)?;
-        eprintln!(
-            "[phisharp:init] Saved abductive model to `{}`.",
-            path.display()
-        );
-        Ok(trained)
-    }
-}
-    
-fn main() {
-    match parse_cli() {
-        Ok(CliMode::Benchmark(bench_args)) => {
-            if let Err(msg) = cmd_benchmark(&bench_args) {
-                eprintln!("{msg}");
-                process::exit(1);
-            }
-            return; 
-        }
-        Ok(CliMode::Abduce(cli)) => run_abduction(cli),
-        Err(msg) => {
-            eprintln!("{msg}");
-            process::exit(1);
-        }
-    }
-}
-
-fn run_abduction(cli: CliArgs) {
-    let model = match load_or_train_model(&cli.model_path) {
-        Ok(m) => m,
-        Err(e) => {
+        if let Err(e) = save_model(&cli.model_path, &trained) {
             eprintln!("[phisharp:error] {e}");
             process::exit(1);
         }
+        eprintln!(
+            "[phisharp:init] Saved abductive model to `{}`.",
+            cli.model_path.display()
+        );
+        trained
     };
 
     let perceived_bytes = match fs::read(&cli.file_path) {
@@ -353,14 +245,6 @@ fn run_abduction(cli: CliArgs) {
         outcome.final_mold_report.relational_f1 * 100.0,
         outcome.final_mold_report.bce_loss
     );
-    if cli.verbose_matrix {
-        print!(
-            "{}",
-            outcome
-                .conclusion
-                .format_verbose_matrix(&outcome.final_mold_report, &perceived_bytes)
-        );
-    }
 }
 
 #[cfg(test)]
