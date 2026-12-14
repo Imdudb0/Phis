@@ -22,13 +22,13 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 450,
+            steps: 900,
             batch_size: 4,
-            lr: 4e-3,
+            lr: 4.5e-3,
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             seed: 0x5048_4953_4841_5250,
-            log_every: 90,
+            log_every: 180,
         }
     }
 }
@@ -42,15 +42,16 @@ impl ProceduralLaw {
     /// Generates an abstract causal effect sequence of length `len` according to a randomly
     /// parameterized generative mechanism, then applies a fresh S_256 value permutation.
     fn sample_effect(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let family = rng.next_usize(7);
+        let family = rng.next_usize(10);
         let raw = match family {
-            0 => Self::periodic_law(len, rng),
-            1 => Self::block_run_law(len, rng),
-            2 => Self::mirror_symmetry_law(len, rng),
-            3 => Self::modular_recurrence_law(len, rng),
-            4 => Self::recursive_substitution_law(len, rng),
-            5 => Self::interleaved_dual_law(len, rng),
-            _ => Self::composed_law(len, rng),
+            0 | 1 => Self::periodic_law(len, rng),
+            2 | 3 => Self::block_run_law(len, rng),
+            4 => Self::mirror_symmetry_law(len, rng),
+            5 => Self::modular_recurrence_law(len, rng),
+            6 => Self::recursive_substitution_law(len, rng),
+            7 => Self::interleaved_dual_law(len, rng),
+            8 => Self::composed_law(len, rng),
+            _ => Self::acyclic_distinct_law(len),
         };
         permute_bytes(&raw, rng)
     }
@@ -59,8 +60,9 @@ impl ProceduralLaw {
     fn periodic_law(len: usize, rng: &mut Rng) -> Vec<u8> {
         let max_p = (len / 2).max(1);
         let period = 1 + rng.next_usize(max_p);
+        let alphabet = period.min(8).max(2);
         let mut motif: Vec<u8> = (0..period)
-            .map(|_| rng.next_usize(period.min(8).max(2)) as u8)
+            .map(|_| rng.next_usize(alphabet) as u8)
             .collect();
         if period >= 2 && motif.iter().all(|&x| x == motif[0]) {
             motif[1] = motif[0].wrapping_add(1);
@@ -185,6 +187,12 @@ impl ProceduralLaw {
             .map(|(&a, &b)| (a % 3) * 3 + (b % 3))
             .collect()
     }
+
+    /// Family 7: Strictly acyclic / all-distinct relational structure (zero off-diagonal links),
+    /// teaching the Mold projector not to hallucinate false equivalences on non-repeating effects.
+    fn acyclic_distinct_law(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i & 0xFF) as u8).collect()
+    }
 }
 
 /// Builds a training memory substrate of shape `(req_rows, d_model)` anchored on `m0`
@@ -214,7 +222,7 @@ fn build_training_memory(m0: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor 
             }
         }
         let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-        let scale = 0.75 / norm;
+        let scale = 0.85 / norm;
         for v in &mut vec {
             *v *= scale;
         }
@@ -244,14 +252,15 @@ fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
     if pos < 1.0 {
         1.0
     } else {
-        (neg / pos).clamp(1.0, 6.0)
+        (neg / pos).clamp(1.0, 5.0)
     }
 }
 
 /// Trains a `PhisharpModel` purely on the procedural mechanics of abduction:
 /// 1. Observing relational hypotheses from S_256-scrambled effects;
 /// 2. Reflexively refining hypotheses on hypotheses toward a fixed point;
-/// 3. Distilling a generative causal operator C whose referential Mold regenerates
+/// 3. Preserving orthogonal rank r_eff(M) of the online matrix memory;
+/// 4. Distilling a generative causal operator C whose referential Mold regenerates
 ///    both the observed window and its causal continuation (balanced BCE + off-diagonal Dice).
 pub fn train_procedural_abductor(
     model_cfg: ModelConfig,
@@ -263,25 +272,33 @@ pub fn train_procedural_abductor(
     let mut rng = Rng::from_seed(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
     let mut tape = Tape::new();
 
-    let max_train_w = 20.min(model_cfg.max_mem_rows).max(model_cfg.initial_mem_rows);
+    let max_train_w = 24.min(model_cfg.max_mem_rows).max(model_cfg.initial_mem_rows);
     let min_w = 4.min(max_train_w);
     let batch_size = train_cfg.batch_size.max(1);
     let inv_batch = 1.0 / (batch_size as f32);
+    let warmup_steps = (train_cfg.steps / 15).max(1);
 
     let mut ema_loss = 0.0f32;
     let mut ema_acc = 0.0f32;
     let mut ema_f1 = 0.0f32;
+    let mut ema_rank = 0.0f32;
 
     for step in 1..=train_cfg.steps {
-        // Cosine learning rate schedule
-        let progress = (step as f32) / (train_cfg.steps as f32);
-        let cosine = 0.5 * (1.0 + (std::f32::consts::PI * progress).cos());
-        optimizer.lr = train_cfg.lr * (0.1 + 0.9 * cosine);
+        // Linear warmup followed by cosine learning rate schedule
+        optimizer.lr = if step <= warmup_steps {
+            train_cfg.lr * (step as f32) / (warmup_steps as f32)
+        } else {
+            let progress = ((step - warmup_steps) as f32)
+                / ((train_cfg.steps - warmup_steps).max(1) as f32);
+            let cosine = 0.5 * (1.0 + (std::f32::consts::PI * progress).cos());
+            train_cfg.lr * (0.08 + 0.92 * cosine)
+        };
 
         model.zero_grad();
         let mut batch_loss = 0.0f32;
         let mut batch_acc = 0.0f32;
         let mut batch_f1 = 0.0f32;
+        let mut batch_rank = 0.0f32;
 
         for b_idx in 0..batch_size {
             let target_len = if max_train_w > min_w {
@@ -291,9 +308,9 @@ pub fn train_procedural_abductor(
             };
             let effect = ProceduralLaw::sample_effect(target_len, &mut rng);
 
-            // Alternate between full auto-explanation (w == target_len) and
-            // prefix-to-expanded-effect abduction (w < target_len)
-            let obs_w = if target_len > min_w && ((step + b_idx) % 2 == 0) {
+            // Alternate between full auto-explanation (w == target_len, ~60%) and
+            // prefix-to-expanded-effect abduction (w < target_len, ~40%)
+            let obs_w = if target_len > min_w && ((step + b_idx) % 5 < 2) {
                 let low = ((target_len * 2) / 3).max(min_w);
                 low + rng.next_usize(target_len - low + 1)
             } else {
@@ -320,7 +337,7 @@ pub fn train_procedural_abductor(
                 trace.mold_logits,
                 target_inc.clone(),
                 pos_weight,
-                0.25,
+                0.20,
             );
             let dice_loss = tape.offdiag_dice_loss(trace.mold_logits, target_inc.clone());
             let wbce_scaled = tape.scale(wbce_loss, 0.55);
@@ -334,13 +351,14 @@ pub fn train_procedural_abductor(
             // 3. Causal operator conditioning regularization
             let op_reg = tape.mean_sq_norm(trace.causal_operator);
 
-            let scaled_refl = tape.scale(refl_loss, 0.04);
-            let scaled_reg = tape.scale(op_reg, 0.005);
+            let scaled_refl = tape.scale(refl_loss, 0.03);
+            let scaled_reg = tape.scale(op_reg, 0.004);
             let aux_loss = tape.add(scaled_refl, scaled_reg);
             let sample_loss = tape.add(mold_loss, aux_loss);
             let normalized_loss = tape.scale(sample_loss, inv_batch);
 
             let raw_loss_val = tape.tensor(sample_loss).data[0];
+            let (_, r_eff_final) = model.calculate_memory_capacity(tape.tensor(trace.memory_final));
             let report = evaluate_mold(
                 tape.tensor(trace.mold_logits),
                 tape.tensor(trace.mold_probs),
@@ -351,6 +369,7 @@ pub fn train_procedural_abductor(
             batch_loss += raw_loss_val * inv_batch;
             batch_acc += report.relational_accuracy * inv_batch;
             batch_f1 += report.relational_f1 * inv_batch;
+            batch_rank += r_eff_final * inv_batch;
 
             let mut params_slice = model.params_mut();
             tape.backward(normalized_loss, &mut params_slice);
@@ -365,15 +384,17 @@ pub fn train_procedural_abductor(
             ema_loss = batch_loss;
             ema_acc = batch_acc;
             ema_f1 = batch_f1;
+            ema_rank = batch_rank;
         } else {
             ema_loss = 0.94 * ema_loss + 0.06 * batch_loss;
             ema_acc = 0.94 * ema_acc + 0.06 * batch_acc;
             ema_f1 = 0.94 * ema_f1 + 0.06 * batch_f1;
+            ema_rank = 0.94 * ema_rank + 0.06 * batch_rank;
         }
 
         if verbose && (step % train_cfg.log_every == 0 || step == train_cfg.steps) {
             eprintln!(
-                "[phisharp:train] step {step:>4}/{} | loss={ema_loss:.4} | mold_acc={:.2}% | mold_F1={:.2}%",
+                "[phisharp:train] step {step:>4}/{} | loss={ema_loss:.4} | mold_acc={:.2}% | mold_F1={:.2}% | r_eff(M)={ema_rank:.2}",
                 train_cfg.steps,
                 ema_acc * 100.0,
                 ema_f1 * 100.0
