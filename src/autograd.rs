@@ -1,8 +1,11 @@
 #![forbid(unsafe_code)]
+
 use crate::tensor::{Tensor, sigmoid, silu};
+
 /// Index into the dynamic computation tape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeId(pub usize);
+
 /// Learnable parameter tensor with accumulated gradients and AdamW moments.
 #[derive(Clone, Debug)]
 pub struct Param {
@@ -11,6 +14,7 @@ pub struct Param {
     pub m: Tensor,
     pub v: Tensor,
 }
+
 impl Param {
     pub fn new(value: Tensor) -> Self {
         let rows = value.rows;
@@ -22,10 +26,12 @@ impl Param {
             v: Tensor::zeros(rows, cols),
         }
     }
+
     pub fn zero_grad(&mut self) {
         self.grad.data.fill(0.0);
     }
 }
+
 /// AdamW optimizer operating directly over a slice of mutable parameters.
 pub struct AdamW {
     pub lr: f32,
@@ -35,6 +41,7 @@ pub struct AdamW {
     pub weight_decay: f32,
     pub step_count: u64,
 }
+
 impl AdamW {
     pub fn new(lr: f32, weight_decay: f32) -> Self {
         Self {
@@ -46,6 +53,7 @@ impl AdamW {
             step_count: 0,
         }
     }
+
     pub fn step(&mut self, params: &mut [&mut Param], max_grad_norm: f32) {
         self.step_count += 1;
         let mut total_sq = 0.0f32;
@@ -58,8 +66,10 @@ impl AdamW {
         } else {
             1.0
         };
+
         let b1_corr = 1.0 - self.beta1.powi(self.step_count as i32);
         let b2_corr = 1.0 - self.beta2.powi(self.step_count as i32);
+
         for p in params.iter_mut() {
             let n = p.value.data.len();
             for i in 0..n {
@@ -74,6 +84,7 @@ impl AdamW {
         }
     }
 }
+
 enum Op {
     Leaf,
     ParamLeaf(usize),
@@ -132,33 +143,40 @@ enum Op {
     },
     MeanSqNorm(NodeId),
 }
+
 struct Node {
     val: Tensor,
     grad: Tensor,
     op: Op,
     requires_grad: bool,
 }
+
 /// Reverse-mode automatic differentiation tape.
 pub struct Tape {
     nodes: Vec<Node>,
 }
+
 impl Default for Tape {
     fn default() -> Self {
         Self::new()
     }
 }
+
 impl Tape {
     pub fn new() -> Self {
         Self {
             nodes: Vec::with_capacity(512),
         }
     }
+
     pub fn clear(&mut self) {
         self.nodes.clear();
     }
+
     pub fn tensor(&self, id: NodeId) -> &Tensor {
         &self.nodes[id.0].val
     }
+
     pub fn push_const(&mut self, val: Tensor) -> NodeId {
         let grad = Tensor::zeros(val.rows, val.cols);
         let id = NodeId(self.nodes.len());
@@ -170,6 +188,7 @@ impl Tape {
         });
         id
     }
+
     pub fn push_var(&mut self, val: Tensor) -> NodeId {
         let grad = Tensor::zeros(val.rows, val.cols);
         let id = NodeId(self.nodes.len());
@@ -181,6 +200,7 @@ impl Tape {
         });
         id
     }
+
     pub fn push_param(&mut self, param_idx: usize, p: &Param) -> NodeId {
         let grad = Tensor::zeros(p.value.rows, p.value.cols);
         let id = NodeId(self.nodes.len());
@@ -192,6 +212,7 @@ impl Tape {
         });
         id
     }
+
     fn push_op(&mut self, val: Tensor, op: Op, requires_grad: bool) -> NodeId {
         let grad = Tensor::zeros(val.rows, val.cols);
         let id = NodeId(self.nodes.len());
@@ -203,6 +224,7 @@ impl Tape {
         });
         id
     }
+
     pub fn add(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let ta = &self.nodes[a.0].val;
         let tb = &self.nodes[b.0].val;
@@ -212,6 +234,7 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::Add(a, b), req)
     }
+
     /// Adds a (1 x C) bias row vector to every row of an (R x C) tensor.
     pub fn add_row_bias(&mut self, x: NodeId, bias: NodeId) -> NodeId {
         let tx = &self.nodes[x.0].val;
@@ -228,6 +251,7 @@ impl Tape {
         let req = self.nodes[x.0].requires_grad || self.nodes[bias.0].requires_grad;
         self.push_op(out, Op::AddRowBias(x, bias), req)
     }
+
     pub fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let ta = &self.nodes[a.0].val;
         let tb = &self.nodes[b.0].val;
@@ -242,6 +266,7 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::Sub(a, b), req)
     }
+
     pub fn mul(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let ta = &self.nodes[a.0].val;
         let tb = &self.nodes[b.0].val;
@@ -256,27 +281,32 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::Mul(a, b), req)
     }
+
     pub fn scale(&mut self, a: NodeId, factor: f32) -> NodeId {
         let out = self.nodes[a.0].val.scale(factor);
         let req = self.nodes[a.0].requires_grad;
         self.push_op(out, Op::Scale(a, factor), req)
     }
+
     pub fn matmul(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let out = self.nodes[a.0].val.matmul(&self.nodes[b.0].val);
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::MatMul(a, b), req)
     }
+
     /// Computes A * B^T
     pub fn matmul_t(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let out = self.nodes[a.0].val.matmul_t(&self.nodes[b.0].val);
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::MatMulT(a, b), req)
     }
+
     pub fn transpose(&mut self, a: NodeId) -> NodeId {
         let out = self.nodes[a.0].val.transpose();
         let req = self.nodes[a.0].requires_grad;
         self.push_op(out, Op::Transpose(a), req)
     }
+
     pub fn silu(&mut self, a: NodeId) -> NodeId {
         let ta = &self.nodes[a.0].val;
         let data = ta.data.iter().map(|&v| silu(v)).collect();
@@ -284,6 +314,7 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad;
         self.push_op(out, Op::SiLU(a), req)
     }
+
     pub fn tanh(&mut self, a: NodeId) -> NodeId {
         let ta = &self.nodes[a.0].val;
         let data = ta.data.iter().map(|&v| v.tanh()).collect();
@@ -291,6 +322,7 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad;
         self.push_op(out, Op::Tanh(a), req)
     }
+
     pub fn sigmoid(&mut self, a: NodeId) -> NodeId {
         let ta = &self.nodes[a.0].val;
         let data = ta.data.iter().map(|&v| sigmoid(v)).collect();
@@ -298,6 +330,7 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad;
         self.push_op(out, Op::Sigmoid(a), req)
     }
+
     pub fn row_softmax(&mut self, a: NodeId) -> NodeId {
         let ta = &self.nodes[a.0].val;
         let mut out = Tensor::zeros(ta.rows, ta.cols);
@@ -319,6 +352,7 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad;
         self.push_op(out, Op::RowSoftmax(a), req)
     }
+
     pub fn rms_norm(&mut self, x: NodeId, gamma: NodeId, eps: f32) -> NodeId {
         let tx = &self.nodes[x.0].val;
         let tg = &self.nodes[gamma.0].val;
@@ -348,6 +382,7 @@ impl Tape {
             req,
         )
     }
+
     pub fn concat_cols(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let ta = &self.nodes[a.0].val;
         let tb = &self.nodes[b.0].val;
@@ -362,6 +397,7 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::ConcatCols(a, b), req)
     }
+
     pub fn slice_cols(&mut self, x: NodeId, c_start: usize, c_end: usize) -> NodeId {
         let tx = &self.nodes[x.0].val;
         assert!(c_start <= c_end && c_end <= tx.cols);
@@ -374,6 +410,7 @@ impl Tape {
         let req = self.nodes[x.0].requires_grad;
         self.push_op(out, Op::SliceCols { x, c_start, c_end }, req)
     }
+
     pub fn slice_rows(&mut self, x: NodeId, r_start: usize, r_end: usize) -> NodeId {
         let tx = &self.nodes[x.0].val;
         assert!(r_start <= r_end && r_end <= tx.rows);
@@ -385,6 +422,7 @@ impl Tape {
         let req = self.nodes[x.0].requires_grad;
         self.push_op(out, Op::SliceRows { x, r_start, r_end }, req)
     }
+
     /// Outer product of two row vectors (1 x D1) and (1 x D2) -> (D1 x D2).
     pub fn outer_product(&mut self, u: NodeId, v: NodeId) -> NodeId {
         let tu = &self.nodes[u.0].val;
@@ -395,6 +433,7 @@ impl Tape {
         let req = self.nodes[u.0].requires_grad || self.nodes[v.0].requires_grad;
         self.push_op(out, Op::OuterProduct(u, v), req)
     }
+
     pub fn mse_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
         let tp = &self.nodes[pred.0].val;
         assert_eq!((tp.rows, tp.cols), (target.rows, target.cols));
@@ -413,6 +452,7 @@ impl Tape {
             req,
         )
     }
+
     pub fn bce_with_logits_loss(&mut self, logits: NodeId, target: Tensor) -> NodeId {
         let tz = &self.nodes[logits.0].val;
         assert_eq!((tz.rows, tz.cols), (target.rows, target.cols));
@@ -431,6 +471,7 @@ impl Tape {
             req,
         )
     }
+
     /// Class-balanced Binary Cross-Entropy with logits over square relational matrices (L x L).
     /// Upweights positive off-diagonal equivalence links and downweights trivial diagonal entries.
     pub fn weighted_bce_with_logits_loss(
@@ -447,6 +488,7 @@ impl Tape {
         let mut weights = Vec::with_capacity(n * n);
         let mut weight_sum = 0.0f32;
         let mut loss_sum = 0.0f32;
+
         for i in 0..n {
             for j in 0..n {
                 let idx = i * n + j;
@@ -462,6 +504,7 @@ impl Tape {
                 weights.push(w);
             }
         }
+
         let norm_sum = weight_sum.max(1e-8);
         let loss = loss_sum / norm_sum;
         let req = self.nodes[logits.0].requires_grad;
@@ -476,6 +519,7 @@ impl Tape {
             req,
         )
     }
+
     /// Differentiable Soft-Dice loss directly optimizing off-diagonal relational F1 score.
     pub fn offdiag_dice_loss(&mut self, logits: NodeId, target: Tensor) -> NodeId {
         let tz = &self.nodes[logits.0].val;
@@ -483,9 +527,11 @@ impl Tape {
         assert_eq!(tz.rows, tz.cols);
         let n = tz.rows;
         let eps = 1e-4f32;
+
         let mut dot_pt = 0.0f32;
         let mut sum_p = 0.0f32;
         let mut sum_t = 0.0f32;
+
         for i in 0..n {
             for j in 0..n {
                 if i == j {
@@ -499,10 +545,12 @@ impl Tape {
                 sum_t += t;
             }
         }
+
         let inter = 2.0 * dot_pt + eps;
         let union = sum_p + sum_t + eps;
         let loss = 1.0 - (inter / union);
         let req = self.nodes[logits.0].requires_grad;
+
         self.push_op(
             Tensor::from_vec(1, 1, vec![loss]),
             Op::OffDiagDiceLoss {
@@ -514,6 +562,7 @@ impl Tape {
             req,
         )
     }
+
     pub fn l1_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
         let tp = &self.nodes[pred.0].val;
         assert_eq!((tp.rows, tp.cols), (target.rows, target.cols));
@@ -532,6 +581,7 @@ impl Tape {
             req,
         )
     }
+
     pub fn mean_sq_norm(&mut self, x: NodeId) -> NodeId {
         let tx = &self.nodes[x.0].val;
         let n = tx.data.len() as f32;
@@ -539,10 +589,12 @@ impl Tape {
         let req = self.nodes[x.0].requires_grad;
         self.push_op(Tensor::from_vec(1, 1, vec![loss]), Op::MeanSqNorm(x), req)
     }
+
     /// Executes reverse-mode backpropagation from a scalar loss node and accumulates into `params`.
     pub fn backward(&mut self, loss_id: NodeId, params: &mut [&mut Param]) {
         assert_eq!(self.nodes[loss_id.0].val.data.len(), 1);
         self.nodes[loss_id.0].grad.data[0] = 1.0;
+
         for idx in (0..=loss_id.0).rev() {
             if !self.nodes[idx].requires_grad {
                 continue;
@@ -551,6 +603,7 @@ impl Tape {
             if grad_out.data.iter().all(|&g| g == 0.0) {
                 continue;
             }
+
             match &self.nodes[idx].op {
                 Op::Leaf => {}
                 Op::ParamLeaf(p_idx) => {
@@ -722,6 +775,7 @@ impl Tape {
                     let tg = self.nodes[gamma.0].val.clone();
                     let cols = tx.cols;
                     let inv_d = 1.0 / (cols as f32);
+
                     if self.nodes[gamma.0].requires_grad {
                         let gg = &mut self.nodes[gamma.0].grad.data;
                         for r in 0..tx.rows {
