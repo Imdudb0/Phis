@@ -24,7 +24,7 @@ impl Default for TrainConfig {
         Self {
             steps: 900,
             batch_size: 4,
-            lr: 4.5e-3,
+            lr: 4e-3,
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             seed: 0x5048_4953_4841_5250,
@@ -42,7 +42,7 @@ impl ProceduralLaw {
     /// Generates an abstract causal effect sequence of length `len` according to a randomly
     /// parameterized generative mechanism, then applies a fresh S_256 value permutation.
     fn sample_effect(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let family = rng.next_usize(10);
+        let family = rng.next_usize(11);
         let raw = match family {
             0 | 1 => Self::periodic_law(len, rng),
             2 | 3 => Self::block_run_law(len, rng),
@@ -51,6 +51,7 @@ impl ProceduralLaw {
             6 => Self::recursive_substitution_law(len, rng),
             7 => Self::interleaved_dual_law(len, rng),
             8 => Self::composed_law(len, rng),
+            9 => Self::constant_law(len),
             _ => Self::acyclic_distinct_law(len),
         };
         permute_bytes(&raw, rng)
@@ -188,7 +189,12 @@ impl ProceduralLaw {
             .collect()
     }
 
-    /// Family 7: Strictly acyclic / all-distinct relational structure (zero off-diagonal links),
+    /// Family 7: Single-class invariant persistence (all-equal relational incidence).
+    fn constant_law(len: usize) -> Vec<u8> {
+        vec![0u8; len]
+    }
+
+    /// Family 8: Strictly acyclic / all-distinct relational structure (zero off-diagonal links),
     /// teaching the Mold projector not to hallucinate false equivalences on non-repeating effects.
     fn acyclic_distinct_law(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i & 0xFF) as u8).collect()
@@ -196,11 +202,11 @@ impl ProceduralLaw {
 }
 
 /// Builds a training memory substrate of shape `(req_rows, d_model)` anchored on `m0`
-/// and extended via modified Gram-Schmidt orthogonal rows whenever `req_rows > m0.rows`.
+/// and extended via two-pass modified Gram-Schmidt orthonormal rows whenever `req_rows > m0.rows`.
 fn build_training_memory(m0: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor {
     let d = m0.cols;
-    let rows = req_rows.max(m0.rows);
-    if rows == m0.rows {
+    let rows = req_rows.max(m0.rows).min(d);
+    if rows <= m0.rows {
         return m0.clone();
     }
 
@@ -209,20 +215,22 @@ fn build_training_memory(m0: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor 
 
     for r in m0.rows..rows {
         let mut vec: Vec<f32> = (0..d).map(|_| rng.next_normal()).collect();
-        for prev in 0..r {
-            let basis = &data[prev * d..(prev + 1) * d];
-            let b_norm_sq: f32 = basis.iter().map(|v| v * v).sum();
-            if b_norm_sq < 1e-8 {
-                continue;
-            }
-            let dot: f32 = vec.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
-            let coeff = dot / b_norm_sq;
-            for c in 0..d {
-                vec[c] -= coeff * basis[c];
+        for _pass in 0..2 {
+            for prev in 0..r {
+                let basis = &data[prev * d..(prev + 1) * d];
+                let b_norm_sq: f32 = basis.iter().map(|v| v * v).sum();
+                if b_norm_sq < 1e-8 {
+                    continue;
+                }
+                let dot: f32 = vec.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
+                let coeff = dot / b_norm_sq;
+                for c in 0..d {
+                    vec[c] -= coeff * basis[c];
+                }
             }
         }
         let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-        let scale = 0.85 / norm;
+        let scale = 1.0 / norm;
         for v in &mut vec {
             *v *= scale;
         }
@@ -232,7 +240,8 @@ fn build_training_memory(m0: &Tensor, req_rows: usize, rng: &mut Rng) -> Tensor 
     Tensor::from_vec(rows, d, data)
 }
 
-/// Computes positive class weight for off-diagonal entries of an incidence matrix `R(E)`.
+/// Computes tempered square-root class weight for off-diagonal entries of `R(E)`,
+/// preventing false-positive bias when combined with Soft-Dice loss.
 fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
     let n = inc.rows;
     let mut pos = 0.0f32;
@@ -252,16 +261,16 @@ fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
     if pos < 1.0 {
         1.0
     } else {
-        (neg / pos).clamp(1.0, 5.0)
+        (neg / pos).sqrt().clamp(1.0, 2.5)
     }
 }
 
 /// Trains a `PhisharpModel` purely on the procedural mechanics of abduction:
 /// 1. Observing relational hypotheses from S_256-scrambled effects;
 /// 2. Reflexively refining hypotheses on hypotheses toward a fixed point;
-/// 3. Preserving orthogonal rank r_eff(M) of the online matrix memory;
+/// 3. Preserving orthonormal rank r_eff(M) of the online matrix memory;
 /// 4. Distilling a generative causal operator C whose referential Mold regenerates
-///    both the observed window and its causal continuation (balanced BCE + off-diagonal Dice).
+///    both the observed window and its causal continuation.
 pub fn train_procedural_abductor(
     model_cfg: ModelConfig,
     train_cfg: TrainConfig,
@@ -272,7 +281,10 @@ pub fn train_procedural_abductor(
     let mut rng = Rng::from_seed(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
     let mut tape = Tape::new();
 
-    let max_train_w = 24.min(model_cfg.max_mem_rows).max(model_cfg.initial_mem_rows);
+    let max_train_w = 24
+        .min(model_cfg.max_mem_rows)
+        .min(model_cfg.d_model)
+        .max(model_cfg.initial_mem_rows);
     let min_w = 4.min(max_train_w);
     let batch_size = train_cfg.batch_size.max(1);
     let inv_batch = 1.0 / (batch_size as f32);
@@ -308,9 +320,9 @@ pub fn train_procedural_abductor(
             };
             let effect = ProceduralLaw::sample_effect(target_len, &mut rng);
 
-            // Alternate between full auto-explanation (w == target_len, ~60%) and
-            // prefix-to-expanded-effect abduction (w < target_len, ~40%)
-            let obs_w = if target_len > min_w && ((step + b_idx) % 5 < 2) {
+            // Alternate between full auto-explanation (w == target_len, ~65%) and
+            // prefix-to-expanded-effect abduction (w < target_len, ~35%)
+            let obs_w = if target_len > min_w && ((step + b_idx) % 3 == 0) {
                 let low = ((target_len * 2) / 3).max(min_w);
                 low + rng.next_usize(target_len - low + 1)
             } else {
@@ -328,33 +340,49 @@ pub fn train_procedural_abductor(
             let perc = RelationalPerception::from_bytes(&effect[..obs_w], norm_cap);
             let target_inc = RelationalPerception::incidence_only(&effect[..target_len]);
             let pos_weight = compute_offdiag_pos_weight(&target_inc);
+            let prefix_pos_weight = compute_offdiag_pos_weight(&perc.incidence);
 
             tape.clear();
             let trace = model.forward_trace(&mut tape, &perc, &m_init, target_len);
 
-            // 1. Class-balanced Mold regeneration loss (weighted BCE + off-diagonal Soft-Dice)
+            // 1. Primary Mold regeneration loss (tempered weighted BCE + off-diagonal Soft-Dice)
             let wbce_loss = tape.weighted_bce_with_logits_loss(
                 trace.mold_logits,
                 target_inc.clone(),
                 pos_weight,
-                0.20,
+                0.05,
             );
             let dice_loss = tape.offdiag_dice_loss(trace.mold_logits, target_inc.clone());
-            let wbce_scaled = tape.scale(wbce_loss, 0.55);
-            let dice_scaled = tape.scale(dice_loss, 0.45);
+            let wbce_scaled = tape.scale(wbce_loss, 0.65);
+            let dice_scaled = tape.scale(dice_loss, 0.35);
             let mold_loss = tape.add(wbce_scaled, dice_scaled);
 
-            // 2. Reflexive workspace stabilization loss ||W^(K) - W^(K-1)||_F^2
+            // 2. Direct O(1)-depth cross-alignment between rolled-out causal prefix Z[0..w]
+            //    and the stabilized reflexive workspace W^(K)[0..w]
+            let align_wbce = tape.weighted_bce_with_logits_loss(
+                trace.ws_align_logits,
+                perc.incidence.clone(),
+                prefix_pos_weight,
+                0.05,
+            );
+            let align_dice = tape.offdiag_dice_loss(trace.ws_align_logits, perc.incidence.clone());
+            let align_wbce_s = tape.scale(align_wbce, 0.65);
+            let align_dice_s = tape.scale(align_dice, 0.35);
+            let align_raw = tape.add(align_wbce_s, align_dice_s);
+            let align_loss = tape.scale(align_raw, 0.30);
+
+            // 3. Reflexive workspace stabilization loss ||W^(K) - W^(K-1)||_F^2
             let ws_diff = tape.sub(trace.workspace_final, trace.workspace_prev);
             let refl_loss = tape.mean_sq_norm(ws_diff);
-
-            // 3. Causal operator conditioning regularization
-            let op_reg = tape.mean_sq_norm(trace.causal_operator);
-
             let scaled_refl = tape.scale(refl_loss, 0.03);
+
+            // 4. Causal operator conditioning regularization
+            let op_reg = tape.mean_sq_norm(trace.causal_operator);
             let scaled_reg = tape.scale(op_reg, 0.004);
+
+            let primary_plus_align = tape.add(mold_loss, align_loss);
             let aux_loss = tape.add(scaled_refl, scaled_reg);
-            let sample_loss = tape.add(mold_loss, aux_loss);
+            let sample_loss = tape.add(primary_plus_align, aux_loss);
             let normalized_loss = tape.scale(sample_loss, inv_batch);
 
             let raw_loss_val = tape.tensor(sample_loss).data[0];
