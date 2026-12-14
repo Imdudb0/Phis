@@ -22,6 +22,7 @@ use crate::trainer::{TrainConfig, train_procedural_abductor};
 struct CliArgs {
     model_path: PathBuf,
     file_path: PathBuf,
+    verbose_matrix: bool, 
 }
 
 fn parse_cli() -> Result<CliArgs, String> {
@@ -48,7 +49,6 @@ fn parse_cli() -> Result<CliArgs, String> {
     let mut file_path: Option<PathBuf> = None;
     let mut verbose_matrix = false;
 
-
     while idx < args.len() {
         match args[idx].as_str() {
             "--model" => {
@@ -72,11 +72,12 @@ fn parse_cli() -> Result<CliArgs, String> {
         }
         idx += 1;
     }
-
+    
     match (model_path, file_path) {
         (Some(m), Some(f)) => Ok(CliArgs {
             model_path: m,
             file_path: f,
+            verbose_matrix,
         }),
         _ => Err(usage()),
     }
@@ -248,8 +249,13 @@ fn main() {
         outcome.final_mold_report.relational_f1 * 100.0,
         outcome.final_mold_report.bce_loss
     );
-    if verbose_matrix {
-        print!("{}", conclusion.format_verbose_matrix(&final_report, &effect));
+    if cli.verbose_matrix {
+        print!(
+            "{}",
+            outcome
+                .conclusion
+                .format_verbose_matrix(&outcome.final_mold_report, &perceived_bytes)
+        );
     }
 }
 
