@@ -30,13 +30,13 @@ pub struct ModelConfig {
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
-            initial_mem_rows: 8,
+            initial_mem_rows: 10,
             max_mem_rows: 128,
             d_model: 32,
             d_hidden: 64,
             refl_steps: 3,
             conv_eps: 1e-3,
-            mold_threshold: 0.90,
+            mold_threshold: 0.88,
         }
     }
 }
@@ -91,6 +91,8 @@ pub struct AbductionTrace {
     pub causal_seed: NodeId,
     pub mold_logits: NodeId,
     pub mold_probs: NodeId,
+    /// Cross-alignment logits between rolled-out causal trajectory Z[0..w] and workspace W^(K)[0..w].
+    pub ws_align_logits: NodeId,
 }
 
 /// Complete 100% connectionist parameter set of Phisharp.
@@ -144,11 +146,14 @@ pub struct PhisharpModel {
     pub b_seed_q: usize,
     pub gamma_seed: usize,
 
-    // Non-contracting Referential Mold Projector with unit-RMS equivalence readout
+    // Gated Referential Mold Projector with unit-RMS equivalence readout
+    pub gamma_step: usize,
     pub w_proj_b: usize,
     pub w_proj_q: usize,
     pub w_proj_k: usize,
     pub w_proj_v: usize,
+    pub w_step_g: usize,
+    pub b_step_g: usize,
     pub w_mold_q1: usize,
     pub w_mold_q2: usize,
     pub gamma_mold1: usize,
@@ -159,7 +164,7 @@ pub struct PhisharpModel {
 impl PhisharpModel {
     pub fn new(config: ModelConfig, seed: u64) -> Self {
         let mut rng = Rng::from_seed(seed);
-        let mut params = Vec::with_capacity(56);
+        let mut params = Vec::with_capacity(64);
 
         let d = config.d_model;
         let h = config.d_hidden;
@@ -214,17 +219,19 @@ impl PhisharpModel {
         let b_seed_q = push_param(&mut params, Tensor::zeros(1, d));
         let gamma_seed = push_param(&mut params, Tensor::ones(1, d));
 
-        // Non-contracting Referential Mold Projector with unit-RMS equivalence readout
+        // Gated Referential Mold Projector
+        let gamma_step = push_param(&mut params, Tensor::ones(1, d));
         let w_proj_b = push_param(&mut params, Tensor::zeros(1, d));
         let w_proj_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_step_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
+        let b_step_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.4; d]));
         let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, d, 1.0, &mut rng));
         let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, d, 1.0, &mut rng));
-        // Gamma initialized to sqrt(6.0) ~= 2.45 so unit-RMS cosine similarity spans [-6, +6] logits
         let gamma_mold1 = push_param(&mut params, Tensor::from_vec(1, d, vec![2.45; d]));
         let gamma_mold2 = push_param(&mut params, Tensor::from_vec(1, d, vec![2.45; d]));
-        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-3.0]));
+        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-2.5]));
 
         Self {
             config,
@@ -266,10 +273,13 @@ impl PhisharpModel {
             w_seed_q,
             b_seed_q,
             gamma_seed,
+            gamma_step,
             w_proj_b,
             w_proj_q,
             w_proj_k,
             w_proj_v,
+            w_step_g,
+            b_step_g,
             w_mold_q1,
             w_mold_q2,
             gamma_mold1,
@@ -370,7 +380,6 @@ impl PhisharpModel {
         let w_norm = tape.rms_norm(workspace, g1, 1e-5);
         let m_active = self.mem.read_active(tape, m_node, w);
 
-        // 1. Relational self-interaction across the workspace
         let wqw = tape.push_param(self.w_qw, &self.params[self.w_qw]);
         let wkw = tape.push_param(self.w_kw, &self.params[self.w_kw]);
         let wvw = tape.push_param(self.w_vw, &self.params[self.w_vw]);
@@ -385,7 +394,6 @@ impl PhisharpModel {
         let self_attn = tape.row_softmax(self_scores);
         let h_self = tape.matmul(self_attn, vw);
 
-        // 2. Referential grounding against online matrix memory M_active
         let wqm = tape.push_param(self.w_qm, &self.params[self.w_qm]);
         let wkm = tape.push_param(self.w_km, &self.params[self.w_km]);
         let wvm = tape.push_param(self.w_vm, &self.params[self.w_vm]);
@@ -399,7 +407,6 @@ impl PhisharpModel {
         let mem_attn = tape.row_softmax(mem_scores);
         let h_mem = tape.matmul(mem_attn, vm);
 
-        // 3. Fuse relational hypotheses with memory references
         let h_cat = tape.concat_cols(h_self, h_mem);
         let w_ao = tape.push_param(self.w_attn_out, &self.params[self.w_attn_out]);
         let b_ao = tape.push_param(self.b_attn_out, &self.params[self.b_attn_out]);
@@ -407,7 +414,6 @@ impl PhisharpModel {
         let delta_attn = tape.add_row_bias(delta_attn, b_ao);
         let w_mid = tape.add(workspace, delta_attn);
 
-        // 4. SwiGLU reflexive hypothesis refinement
         let g2 = tape.push_param(self.gamma_refl2, &self.params[self.gamma_refl2]);
         let w_mid_norm = tape.rms_norm(w_mid, g2, 1e-5);
 
@@ -431,7 +437,6 @@ impl PhisharpModel {
 
         let w_next = tape.add(w_mid, ff_out);
 
-        // 5. Slot-addressed orthogonal online matrix memory update
         let m_next = self
             .mem
             .update_online(tape, &self.params, m_node, w_next, w, d);
@@ -501,10 +506,103 @@ impl PhisharpModel {
         (causal_op, causal_seed)
     }
 
+    /// Computes symmetric dual-head relational equivalence logits between `traj_a` (L1, D)
+    /// and `traj_b` (L2, D) using unit-RMS normalized projections.
+    fn compute_relational_logits(
+        &self,
+        tape: &mut Tape,
+        traj_a: NodeId,
+        traj_b: NodeId,
+        cols_b: usize,
+    ) -> NodeId {
+        let d = self.config.d_model;
+        let inv_d = 1.0 / (d as f32);
+
+        let w_mq1 = tape.push_param(self.w_mold_q1, &self.params[self.w_mold_q1]);
+        let w_mq2 = tape.push_param(self.w_mold_q2, &self.params[self.w_mold_q2]);
+        let gm1 = tape.push_param(self.gamma_mold1, &self.params[self.gamma_mold1]);
+        let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
+        let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
+
+        let a_p1 = tape.rms_norm(tape.matmul(traj_a, w_mq1), gm1, 1e-5);
+        let b_p1 = tape.rms_norm(tape.matmul(traj_b, w_mq1), gm1, 1e-5);
+        let sim1 = tape.matmul_t(a_p1, b_p1);
+
+        let a_p2 = tape.rms_norm(tape.matmul(traj_a, w_mq2), gm2, 1e-5);
+        let b_p2 = tape.rms_norm(tape.matmul(traj_b, w_mq2), gm2, 1e-5);
+        let sim2 = tape.matmul_t(a_p2, b_p2);
+
+        let sim_sum = tape.add(sim1, sim2);
+        let scaled_sim = tape.scale(sim_sum, 0.5 * inv_d);
+        tape.add_row_bias_2d(scaled_sim, b_m, cols_b)
+    }
+
     /// Referentially projects a Conclusion (C, c_0) onto the online Matrix Memory M
-    /// using a non-contracting residual dynamical law and unit-RMS equivalence readout:
-    /// normalizing each step readout y_t = RmsNorm(W_q z_t, gamma) prevents norm growth
-    /// over time from biasing the relational similarity kernel <y_i, y_j> / D.
+    /// using a gated state-space law:
+    ///   u_{t-1} = RmsNorm(z_{t-1})
+    ///   z_t = (1 - g_t) * u_{t-1} + g_t * (tanh(u_{t-1} C + b) + MemRead(u_{t-1}, M))
+    /// Supporting both constant persistence (g_t -> 0) and instantaneous phase jumps (g_t -> 1).
+    fn rollout_trajectory(
+        &self,
+        tape: &mut Tape,
+        causal_op: NodeId,
+        causal_seed: NodeId,
+        m_node: NodeId,
+        active_w: usize,
+        target_len: usize,
+    ) -> NodeId {
+        let d = self.config.d_model;
+        let inv_sqrt_d = 1.0 / (d as f32).sqrt();
+
+        let m_active = self.mem.read_active(tape, m_node, active_w);
+        let g_step = tape.push_param(self.gamma_step, &self.params[self.gamma_step]);
+        let b_proj = tape.push_param(self.w_proj_b, &self.params[self.w_proj_b]);
+        let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
+        let wpk = tape.push_param(self.w_proj_k, &self.params[self.w_proj_k]);
+        let wpv = tape.push_param(self.w_proj_v, &self.params[self.w_proj_v]);
+        let wsg = tape.push_param(self.w_step_g, &self.params[self.w_step_g]);
+        let bsg = tape.push_param(self.b_step_g, &self.params[self.b_step_g]);
+
+        let mem_keys = tape.matmul(m_active, wpk);
+        let mem_vals = tape.matmul(m_active, wpv);
+        let ones = tape.push_const(Tensor::ones(1, d));
+
+        let mut states: Vec<NodeId> = Vec::with_capacity(target_len);
+        let mut z_t = causal_seed;
+        states.push(z_t);
+
+        for _step in 1..target_len {
+            let u_prev = tape.rms_norm(z_t, g_step, 1e-5);
+
+            // Causal transition proposal
+            let z_lin = tape.matmul(u_prev, causal_op);
+            let z_lin = tape.add_row_bias(z_lin, b_proj);
+            let h_cause = tape.tanh(z_lin);
+
+            // Referential memory consultation
+            let q_step = tape.matmul(u_prev, wpq);
+            let mem_scores = tape.matmul_t(q_step, mem_keys);
+            let mem_scores = tape.scale(mem_scores, inv_sqrt_d);
+            let mem_attn = tape.row_softmax(mem_scores);
+            let h_mem = tape.matmul(mem_attn, mem_vals);
+
+            let proposal = tape.add(h_cause, h_mem);
+
+            // Learned persistence vs. transition gate
+            let g_lin = tape.matmul(u_prev, wsg);
+            let g_lin = tape.add_row_bias(g_lin, bsg);
+            let gate = tape.sigmoid(g_lin);
+            let keep = tape.sub(ones, gate);
+
+            let kept_part = tape.mul(keep, u_prev);
+            let next_part = tape.mul(gate, proposal);
+            z_t = tape.add(kept_part, next_part);
+            states.push(z_t);
+        }
+
+        stack_row_vectors(tape, &states)
+    }
+
     pub fn project_mold_on_tape(
         &self,
         tape: &mut Tape,
@@ -514,69 +612,10 @@ impl PhisharpModel {
         active_w: usize,
         target_len: usize,
     ) -> (NodeId, NodeId) {
-        let d = self.config.d_model;
-        let inv_d = 1.0 / (d as f32);
-        let inv_sqrt_d = inv_d.sqrt();
-
-        let m_active = self.mem.read_active(tape, m_node, active_w);
-        let b_proj = tape.push_param(self.w_proj_b, &self.params[self.w_proj_b]);
-        let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
-        let wpk = tape.push_param(self.w_proj_k, &self.params[self.w_proj_k]);
-        let wpv = tape.push_param(self.w_proj_v, &self.params[self.w_proj_v]);
-
-        let mem_keys = tape.matmul(m_active, wpk);
-        let mem_vals = tape.matmul(m_active, wpv);
-
-        let mut states: Vec<NodeId> = Vec::with_capacity(target_len);
-        let mut z_t = causal_seed; // (1, D)
-        states.push(z_t);
-
-        for _step in 1..target_len {
-            let z_scaled = tape.scale(z_t, 0.5);
-            let z_bounded = tape.tanh(z_scaled);
-
-            // Causal transition step: dz_cause = tanh(z_bounded * C + b_proj)
-            let z_lin = tape.matmul(z_bounded, causal_op);
-            let z_lin = tape.add_row_bias(z_lin, b_proj);
-            let dz_cause = tape.tanh(z_lin);
-
-            // Referential memory consultation: dz_mem = softmax(Q(z) K(M)^T / sqrt(D)) V(M)
-            let q_step = tape.matmul(z_bounded, wpq);
-            let mem_scores = tape.matmul_t(q_step, mem_keys);
-            let mem_scores = tape.scale(mem_scores, inv_sqrt_d);
-            let mem_attn = tape.row_softmax(mem_scores);
-            let dz_mem = tape.matmul(mem_attn, mem_vals);
-
-            // Non-contracting residual integration
-            let dz_total = tape.add(dz_cause, dz_mem);
-            let dz_step = tape.scale(dz_total, 0.50);
-            z_t = tape.add(z_t, dz_step);
-            states.push(z_t);
-        }
-
-        let z_traj = stack_row_vectors(tape, &states); // (L, D)
-
-        // Unit-RMS normalized dual-head equivalence readout:
-        // eliminates temporal norm drift so <y_i, y_j> / D measures pure equivalence alignment.
-        let w_mq1 = tape.push_param(self.w_mold_q1, &self.params[self.w_mold_q1]);
-        let w_mq2 = tape.push_param(self.w_mold_q2, &self.params[self.w_mold_q2]);
-        let gm1 = tape.push_param(self.gamma_mold1, &self.params[self.gamma_mold1]);
-        let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
-        let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
-
-        let raw_p1 = tape.matmul(z_traj, w_mq1);
-        let y1 = tape.rms_norm(raw_p1, gm1, 1e-5);
-        let sim1 = tape.matmul_t(y1, y1);
-
-        let raw_p2 = tape.matmul(z_traj, w_mq2);
-        let y2 = tape.rms_norm(raw_p2, gm2, 1e-5);
-        let sim2 = tape.matmul_t(y2, y2);
-
-        let sim_sum = tape.add(sim1, sim2);
-        let scaled_sim = tape.scale(sim_sum, 0.5 * inv_d);
-        let mold_logits = tape.add_row_bias_2d(scaled_sim, b_m, target_len);
+        let z_traj =
+            self.rollout_trajectory(tape, causal_op, causal_seed, m_node, active_w, target_len);
+        let mold_logits = self.compute_relational_logits(tape, z_traj, z_traj, target_len);
         let mold_probs = tape.sigmoid(mold_logits);
-
         (mold_logits, mold_probs)
     }
 
@@ -594,11 +633,9 @@ impl PhisharpModel {
         let m0 = tape.push_const(m_init.clone());
         let (w0, b_rel0) = self.encode_perception(tape, perc, m0);
 
-        // Step k = 1: Observe hypotheses from perception
         let (mut w_curr, mut m_curr) = self.reflexive_step(tape, w0, m0, b_rel0, w);
         let mut w_prev = w0;
 
-        // Steps k = 2..K: Reflexive meta-hypotheses (workspace becomes its own perception)
         let steps = self.config.refl_steps.max(2);
         for _k in 1..steps {
             w_prev = w_curr;
@@ -610,8 +647,14 @@ impl PhisharpModel {
         }
 
         let (causal_op, causal_seed) = self.synthesize_conclusion(tape, w_curr, m_curr, w);
-        let (mold_logits, mold_probs) =
-            self.project_mold_on_tape(tape, causal_op, causal_seed, m_curr, w, target_len);
+        let z_traj =
+            self.rollout_trajectory(tape, causal_op, causal_seed, m_curr, w, target_len);
+        let mold_logits = self.compute_relational_logits(tape, z_traj, z_traj, target_len);
+        let mold_probs = tape.sigmoid(mold_logits);
+
+        // Direct cross-alignment between rolled-out prefix Z[0..w] and reflexive workspace W^(K)
+        let z_prefix = tape.slice_rows(z_traj, 0, w);
+        let ws_align_logits = self.compute_relational_logits(tape, z_prefix, w_curr, w);
 
         AbductionTrace {
             workspace_final: w_curr,
@@ -621,6 +664,7 @@ impl PhisharpModel {
             causal_seed,
             mold_logits,
             mold_probs,
+            ws_align_logits,
         }
     }
 
@@ -642,12 +686,10 @@ impl PhisharpModel {
         let m0 = tape.push_const(mem.matrix.clone());
         let (w0, b_rel0) = self.encode_perception(&mut tape, &perc, m0);
 
-        // Step k = 1: Hypothesis observation
         let (mut w_curr, mut m_curr) = self.reflexive_step(&mut tape, w0, m0, b_rel0, w);
         let mut executed_steps = 1usize;
         let mut delta = relative_frob_diff(tape.tensor(w_curr), tape.tensor(w0));
 
-        // Steps k = 2..K: Reflexive meta-hypotheses on hypotheses
         let max_steps = self.config.refl_steps.max(2);
         for _k in 1..max_steps {
             let self_rel_bias = tape.matmul_t(w_curr, w_curr);
@@ -673,7 +715,7 @@ impl PhisharpModel {
             &updated_mem,
             tape.tensor(w_curr),
             self.config.max_mem_rows,
-            0.35,
+            0.25,
         );
         *mem = grown_mem;
 
