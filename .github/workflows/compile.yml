@@ -29,8 +29,8 @@ jobs:
         run: |
           #RUST_BACKTRACE=1 cargo run --release --bin train -- --rounds 1500 --eval 50 > out/train.txt 2>&1
           #cargo run --release -- test > out/self_test.txt 2>&1
-          cargo run --release -- ask --model out/sharp.phis --file perceived.eff --verbose-matrix > out/ask.txt 2>&1
-          #cargo run --release -- ask benchmark --model out/sharp.phis --trials 12 > out/benchmark.txt 2>&1
+          #cargo run --release -- ask --model out/sharp.phis --file perceived.eff --verbose-matrix > out/ask.txt 2>&1
+          cargo run --release -- ask benchmark --model out/sharp.phis --trials 12 > out/benchmark.txt 2>&1
           #cargo run --release > out/output.txt 2>&1
         env:
           RUSTFLAGS: "-C target-cpu=native"
