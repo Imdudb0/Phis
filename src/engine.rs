@@ -160,7 +160,7 @@ impl<'a> StreamingAbductionEngine<'a> {
                     } else {
                         self.consecutive_inc_failures += 1;
                     }
-                    prev_conc.is_conjecture = must_remain_conjecture;
+                    prev_conc.is_conjecture = must_remain_conjecture || !check_report.regenerates_effect;
                     self.history.push(ConjectureEvent {
                         observed_len: n,
                         window_start: win_start,
