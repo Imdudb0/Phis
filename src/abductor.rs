@@ -1071,7 +1071,8 @@ impl PhisharpModel {
         }
 
         // Smooth maximum (softmax-weighted sum) over anti-diagonal masses
-        let adiag_row = tape.transpose(stack_row_vectors(tape, &adiag_nodes));
+        let sr = stack_row_vectors(tape, &adiag_nodes);
+        let adiag_row = tape.transpose(sr);
         let adiag_temp = tape.scale(adiag_row, 8.0);
         let adiag_weights = tape.row_softmax(adiag_temp);
         let adiag_col = tape.transpose(adiag_row);
