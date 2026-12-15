@@ -1076,14 +1076,14 @@ impl PhisharpModel {
         let adiag_weights = tape.row_softmax(adiag_temp);
         let adiag_col = tape.transpose(adiag_row);
         let max_adiag = tape.matmul(adiag_weights, adiag_col);
-
-        // Concentration = max_adiag / (total_upper + eps): ~1.0 on mirror symmetry, <=0.35 on periodic/blocks
+        
+        // Concentration margin: max_adiag - 0.55 * (total_upper + 0.25) > 0
+        // (> 0 when >= 55% of off-diagonal matches lie on one anti-diagonal, < 0 otherwise)
         let eps_node = tape.push_const(Tensor::from_vec(1, 1, vec![0.25]));
         let denom_node = tape.add(total_upper, eps_node);
-        let conc_raw = tape.div(max_adiag, denom_node);
-        let conc_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.55]));
-        let conc_shift = tape.add(conc_raw, conc_bias);
-        let conc_scale = tape.scale(conc_shift, 18.0);
+        let thresh_mass = tape.scale(denom_node, 0.55);
+        let conc_margin = tape.sub(max_adiag, thresh_mass);
+        let conc_scale = tape.scale(conc_margin, 15.0);
         let conc_gate = tape.sigmoid(conc_scale);
 
         let sym_alpha = tape.mul(has_matches_gate, conc_gate);
