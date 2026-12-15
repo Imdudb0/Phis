@@ -2,6 +2,7 @@
 
 use crate::abductor::{AbductiveConclusion, MoldReport, PhisharpModel};
 use crate::memory::DynamicMatrixMemory;
+use crate::Tensor;
 
 /// Action taken by the streaming abductive engine when perception expands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
