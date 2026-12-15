@@ -7,7 +7,7 @@ use crate::memory::{
 use crate::tensor::{Rng, Tensor, sigmoid};
 
 const EQUIV_DIM: usize = 12;
-const POS_PHASE_DIM: usize = 26;
+const POS_PHASE_DIM: usize = 28;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ComplexF64 {
@@ -307,6 +307,10 @@ pub struct PhisharpModel {
     pub gamma_cv4: usize,
     pub gamma_cu5: usize,
     pub gamma_cv5: usize,
+    pub gamma_cu6: usize,
+    pub gamma_cv6: usize,
+    pub gamma_cu8: usize,
+    pub gamma_cv8: usize,
     pub gamma_cu_inv: usize,
     pub gamma_cv_inv: usize,
     pub gamma_cqa: usize,
@@ -322,6 +326,10 @@ pub struct PhisharpModel {
     pub w_cause_v4: usize,
     pub w_cause_u5: usize,
     pub w_cause_v5: usize,
+    pub w_cause_u6: usize,
+    pub w_cause_v6: usize,
+    pub w_cause_u8: usize,
+    pub w_cause_v8: usize,
     pub w_cause_u_inv: usize,
     pub w_cause_v_inv: usize,
     pub w_cause_qa: usize,
@@ -368,7 +376,7 @@ pub struct PhisharpModel {
 impl PhisharpModel {
     pub fn new(config: ModelConfig, seed: u64) -> Self {
         let mut rng = Rng::from_seed(seed);
-        let mut params = Vec::with_capacity(128);
+        let mut params = Vec::with_capacity(140);
         let d = config.d_model;
         let h = config.d_hidden;
         let eq_dim = EQUIV_DIM.min(d);
@@ -419,6 +427,10 @@ impl PhisharpModel {
         let gamma_cv4 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
         let gamma_cu5 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
         let gamma_cv5 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
+        let gamma_cu6 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.88; d]));
+        let gamma_cv6 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.88; d]));
+        let gamma_cu8 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.85; d]));
+        let gamma_cv8 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.85; d]));
         let gamma_cu_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
         let gamma_cv_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
         let gamma_cqa = push_param(&mut params, Tensor::from_vec(1, d, vec![1.0; d]));
@@ -434,6 +446,10 @@ impl PhisharpModel {
         let w_cause_v4 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_u5 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_v5 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_u6 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
+        let w_cause_v6 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
+        let w_cause_u8 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
+        let w_cause_v8 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
         let w_cause_u_inv = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_v_inv = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_qa = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
@@ -520,6 +536,10 @@ impl PhisharpModel {
             gamma_cv4,
             gamma_cu5,
             gamma_cv5,
+            gamma_cu6,
+            gamma_cv6,
+            gamma_cu8,
+            gamma_cv8,
             gamma_cu_inv,
             gamma_cv_inv,
             gamma_cqa,
@@ -535,6 +555,10 @@ impl PhisharpModel {
             w_cause_v4,
             w_cause_u5,
             w_cause_v5,
+            w_cause_u6,
+            w_cause_v6,
+            w_cause_u8,
+            w_cause_v8,
             w_cause_u_inv,
             w_cause_v_inv,
             w_cause_qa,
@@ -762,7 +786,7 @@ impl PhisharpModel {
         let inv_w = 1.0 / (w as f32);
         let inv_d = 1.0 / (d as f32);
         let inv_sqrt_d = inv_d.sqrt();
-        let lag_scale = 0.72 * inv_sqrt_d;
+        let lag_scale = 0.70 * inv_sqrt_d;
         let gc = tape.push_param(self.gamma_cause, &self.params[self.gamma_cause]);
         let w_norm = tape.rms_norm(workspace, gc, 1e-5);
         let gcu1 = tape.push_param(self.gamma_cu1, &self.params[self.gamma_cu1]);
@@ -784,11 +808,13 @@ impl PhisharpModel {
             let acc1 = tape.matmul(u1_t, v1);
             tape.scale(acc1, lag_scale)
         };
-        let lag_specs: [(usize, usize, usize, usize, usize); 4] = [
+        let lag_specs: [(usize, usize, usize, usize, usize); 6] = [
             (2, self.w_cause_u2, self.w_cause_v2, self.gamma_cu2, self.gamma_cv2),
             (3, self.w_cause_u3, self.w_cause_v3, self.gamma_cu3, self.gamma_cv3),
             (4, self.w_cause_u4, self.w_cause_v4, self.gamma_cu4, self.gamma_cv4),
             (5, self.w_cause_u5, self.w_cause_v5, self.gamma_cu5, self.gamma_cv5),
+            (6, self.w_cause_u6, self.w_cause_v6, self.gamma_cu6, self.gamma_cv6),
+            (8, self.w_cause_u8, self.w_cause_v8, self.gamma_cu8, self.gamma_cv8),
         ];
         for (lag, wu, wv, gu, gv) in lag_specs {
             trans_multi = self.accumulate_lag_operator(
@@ -801,7 +827,7 @@ impl PhisharpModel {
                 wv,
                 gu,
                 gv,
-                lag_scale * 0.92,
+                lag_scale * 0.90,
             );
         }
         let gcu_inv = tape.push_param(self.gamma_cu_inv, &self.params[self.gamma_cu_inv]);
@@ -919,7 +945,7 @@ impl PhisharpModel {
                     let off_sum = tape.sub(total_upper, s_sum);
                     let off_pairs = (upper_pairs.saturating_sub(cnt_s)).max(1) as f32;
                     let mu_off = tape.scale(off_sum, 1.0 / off_pairs);
-                    let weighted_off = tape.scale(mu_off, 0.75);
+                    let weighted_off = tape.scale(mu_off, 0.62);
                     let score_s = tape.sub(mu_s, weighted_off);
                     adiag_scores.push(score_s);
                 }
@@ -929,14 +955,14 @@ impl PhisharpModel {
             } else {
                 let sr = stack_row_vectors(tape, &adiag_scores);
                 let adiag_row = tape.transpose(sr);
-                let adiag_temp = tape.scale(adiag_row, 12.0);
+                let adiag_temp = tape.scale(adiag_row, 14.0);
                 let adiag_weights = tape.row_softmax(adiag_temp);
                 let adiag_col = tape.transpose(adiag_row);
                 let peak_score = tape.matmul(adiag_weights, adiag_col);
-                let thresh_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.45]));
+                let thresh_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.44]));
                 let margin = tape.add(peak_score, thresh_bias);
-                let struct_logit = tape.scale(margin, 16.0);
-                let neural_scaled = tape.scale(neural_sym_logit, 0.35);
+                let struct_logit = tape.scale(margin, 24.0);
+                let neural_scaled = tape.scale(neural_sym_logit, 0.30);
                 tape.add(struct_logit, neural_scaled)
             }
         } else {
@@ -1021,9 +1047,9 @@ impl PhisharpModel {
         let mem_vals = tape.matmul(m_active, wpv);
         let ones = tape.push_const(Tensor::ones(1, d));
         let alpha_row = tape.matmul(sym_alpha, ones);
-        let cause_damp = tape.scale(alpha_row, 0.85);
+        let cause_damp = tape.scale(alpha_row, 0.90);
         let cause_weight = tape.sub(ones, cause_damp);
-        let mem_boost = tape.scale(alpha_row, 0.85);
+        let mem_boost = tape.scale(alpha_row, 0.90);
         let mem_weight = tape.add(ones, mem_boost);
         let mut fwd_states: Vec<NodeId> = Vec::with_capacity(target_len);
         let mut z_t = causal_seed;
@@ -1277,7 +1303,7 @@ fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     let a2 = 2.0 * a1;
     v[4] = a2.sin();
     v[5] = a2.cos();
-    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0];
+    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 16.0];
     for (idx, &p) in periods.iter().enumerate() {
         let angle = two_pi * (step as f32) / p;
         v[6 + 2 * idx] = angle.sin();
