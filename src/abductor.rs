@@ -1,22 +1,14 @@
 #![forbid(unsafe_code)]
-
 use std::fmt::Write as _;
-
 use crate::autograd::{NodeId, Param, Tape};
 use crate::memory::{
     DynamicMatrixMemory, MemoryParams, NODE_REL_DIM, PAIR_REL_DIM, RelationalPerception,
 };
 use crate::tensor::{Rng, Tensor, sigmoid};
 
-/// Subspace dimension for each relational equivalence readout head (strictly smaller than d_model
-/// so the orthogonal complement carries causal phase/history without colliding transitions).
 const EQUIV_DIM: usize = 12;
+const POS_PHASE_DIM: usize = 28;
 
-/// Dimension of the byte-invariant positional phase clock injected into trajectory rollout
-/// (6 horizon-normalized features + 12 absolute integer-period harmonics P in {2, 3, 4, 5, 6, 8}).
-const POS_PHASE_DIM: usize = 18;
-
-/// Complex eigenvalue representation for nonsymmetric causal operator spectral analysis.
 #[derive(Clone, Copy, Debug)]
 pub struct ComplexF64 {
     pub re: f64,
@@ -35,45 +27,26 @@ impl ComplexF64 {
     }
 }
 
-/// Complete spectral decomposition of the directed causal operator C in R^{D x D}.
 #[derive(Clone, Debug)]
 pub struct OperatorSpectrum {
-    /// Complex eigenvalues sorted descending by modulus |lambda_k|.
     pub eigenvalues: Vec<ComplexF64>,
-    /// Singular values sigma_1 >= ... >= sigma_D >= 0.
     pub singular_values: Vec<f64>,
-    /// Spectral radius rho(C) = max_k |lambda_k|.
     pub spectral_radius: f64,
-    /// Operator 2-norm ||C||_2 = sigma_1.
     pub operator_norm_2: f64,
-    /// Effective spectral rank (sum sigma_k^2)^2 / sum sigma_k^4.
     pub effective_spectral_rank: f64,
-    /// Fraction of Frobenius energy captured by top 4 singular modes.
     pub top4_energy_ratio: f64,
-    /// Fraction of Frobenius energy captured by top 8 singular modes.
     pub top8_energy_ratio: f64,
-    /// Sum of real parts of eigenvalues (invariant equal to tr(C)).
     pub eigenvalue_trace_sum: f64,
 }
 
-/// Architectural configuration of the Phisharp abductive agent.
-/// Note: The literal single-shot perception capacity W_cap(M) is NOT hardcoded here;
-/// it is dynamically calculated from the live online Matrix Memory M.
 #[derive(Clone, Copy, Debug)]
 pub struct ModelConfig {
-    /// Initial row count of the online matrix memory substrate M_0.
     pub initial_mem_rows: usize,
-    /// Upper physical row ceiling for dynamic online matrix memory expansion.
     pub max_mem_rows: usize,
-    /// Latent workspace dimension D.
     pub d_model: usize,
-    /// Hidden dimension H of the reflexive neural blocks.
     pub d_hidden: usize,
-    /// Maximum number of reflexive passes K (identical Phi_theta applied at k=1 and k>=2).
     pub refl_steps: usize,
-    /// Fixed-point convergence threshold for reflexive workspace stabilization.
     pub conv_eps: f32,
-    /// Minimum relational fidelity required for a Mold to be accepted as regenerating the effect.
     pub mold_threshold: f32,
 }
 
@@ -91,34 +64,21 @@ impl Default for ModelConfig {
     }
 }
 
-/// Abduced causal explanation (Conclusion) together with its online matrix memory reference.
 #[derive(Clone, Debug)]
 pub struct AbductiveConclusion {
-    /// Generative causal operator C in R^{D x D} expressing the directed cause of the effect.
     pub operator: Tensor,
-    /// Initial causal state c_0 in R^{1 x D}.
     pub seed: Tensor,
-    /// Snapshot of the stabilized online matrix memory M^{(K)} bound during abduction.
     pub memory_snapshot: Tensor,
-    /// Mirror-involution closure gate alpha in [0, 1) distilled from the stabilized workspace W^(K).
     pub involution_gate: f32,
-    /// Literal perception capacity W_cap(M) calculated from the matrix memory at abduction time.
     pub calculated_capacity: usize,
-    /// Effective incoherent slot count r_eff(M) of the matrix memory at abduction time.
     pub effective_memory_rank: f32,
-    /// Perceived effect width w <= W_cap(M) from which this conclusion was abduced.
     pub active_width: usize,
-    /// Number of reflexive passes executed until stabilization.
     pub reflexive_steps: usize,
-    /// Final normalized workspace delta ||W^(K) - W^(K-1)||_F / ||W^(K-1)||_F.
     pub convergence_delta: f32,
-    /// True while perception is incomplete or real effect width > calculated W_cap(M).
     pub is_conjecture: bool,
 }
 
 impl AbductiveConclusion {
-    /// Computes the exact complex eigenvalue spectrum (via Hessenberg + Francis double-shift QR)
-    /// and singular value spectrum (via one-sided Jacobi SVD) of `self.operator`.
     pub fn spectrum(&self) -> OperatorSpectrum {
         let eigenvalues = compute_nonsymmetric_eigenvalues(&self.operator);
         let singular_values = compute_singular_values(&self.operator);
@@ -156,8 +116,6 @@ impl AbductiveConclusion {
         }
     }
 
-    /// Formats the complete spectrum of operator C and the regenerated relational incidence
-    /// matrix R_hat (probabilities + binary comparison against R(E)) for `--verbose-matrix`.
     pub fn format_verbose_matrix(&self, report: &MoldReport, target_effect: &[u8]) -> String {
         let mut out = String::with_capacity(4096);
         let spec = self.spectrum();
@@ -280,24 +238,16 @@ impl AbductiveConclusion {
     }
 }
 
-/// Evaluation of a referentially projected Mold against a target relational effect R(E).
 #[derive(Clone, Debug)]
 pub struct MoldReport {
-    /// Regenerated symmetric relational probability matrix R_hat in [0, 1]^{L x L}.
     pub mold_probs: Tensor,
-    /// Pre-sigmoid relational logits of shape (L, L).
     pub mold_logits: Tensor,
-    /// Exact binary match ratio between (R_hat >= 0.5) and R(E).
     pub relational_accuracy: f32,
-    /// F1 score on off-diagonal equivalence links.
     pub relational_f1: f32,
-    /// Mean binary cross-entropy divergence between R_hat and R(E).
     pub bce_loss: f32,
-    /// True iff the Mold regenerates the effect up to value permutation and relational structure.
     pub regenerates_effect: bool,
 }
 
-/// Differentiable tape handles produced during a forward abductive & mold pass (used by trainer).
 #[derive(Clone, Copy, Debug)]
 pub struct AbductionTrace {
     pub workspace_final: NodeId,
@@ -305,20 +255,17 @@ pub struct AbductionTrace {
     pub memory_final: NodeId,
     pub causal_operator: NodeId,
     pub causal_seed: NodeId,
+    pub sym_alpha_logit: NodeId,
     pub mold_logits: NodeId,
     pub mold_probs: NodeId,
-    /// Cross-alignment logits between rolled-out causal trajectory Z[0..w] and workspace W^(K)[0..w].
     pub ws_align_logits: NodeId,
 }
 
-/// Complete neuro-symbolic parameter set of Phisharp (strictly S_256 invariant).
 #[derive(Clone, Debug)]
 pub struct PhisharpModel {
     pub config: ModelConfig,
     pub params: Vec<Param>,
-    // Online Matrix Memory parameters
     pub mem: MemoryParams,
-    // Content-free relational perception encoder (S_256 invariant -> (W^(0), A^(0)))
     pub w_node1: usize,
     pub b_node1: usize,
     pub w_node2: usize,
@@ -330,7 +277,6 @@ pub struct PhisharpModel {
     pub w_edge_msg: usize,
     pub b_edge_msg: usize,
     pub gamma_init: usize,
-    // Unified Reflexive Abductive Operator Phi_theta (applied identically at k=1 and k>=2)
     pub gamma_refl1: usize,
     pub w_rel_q: usize,
     pub w_rel_k: usize,
@@ -350,7 +296,6 @@ pub struct PhisharpModel {
     pub w_ff3: usize,
     pub b_ff3: usize,
     pub gamma_refl_out: usize,
-    // Multi-Order (Lags 1..5), Involution & Associative Causal Conclusion Synthesizer
     pub gamma_cause: usize,
     pub gamma_cu1: usize,
     pub gamma_cv1: usize,
@@ -362,6 +307,16 @@ pub struct PhisharpModel {
     pub gamma_cv4: usize,
     pub gamma_cu5: usize,
     pub gamma_cv5: usize,
+    pub gamma_cu6: usize,
+    pub gamma_cv6: usize,
+    pub gamma_cu7: usize,
+    pub gamma_cv7: usize,
+    pub gamma_cu8: usize,
+    pub gamma_cv8: usize,
+    pub gamma_cu9: usize,
+    pub gamma_cv9: usize,
+    pub gamma_cu10: usize,
+    pub gamma_cv10: usize,
     pub gamma_cu_inv: usize,
     pub gamma_cv_inv: usize,
     pub gamma_cqa: usize,
@@ -377,6 +332,16 @@ pub struct PhisharpModel {
     pub w_cause_v4: usize,
     pub w_cause_u5: usize,
     pub w_cause_v5: usize,
+    pub w_cause_u6: usize,
+    pub w_cause_v6: usize,
+    pub w_cause_u7: usize,
+    pub w_cause_v7: usize,
+    pub w_cause_u8: usize,
+    pub w_cause_v8: usize,
+    pub w_cause_u9: usize,
+    pub w_cause_v9: usize,
+    pub w_cause_u10: usize,
+    pub w_cause_v10: usize,
     pub w_cause_u_inv: usize,
     pub w_cause_v_inv: usize,
     pub w_cause_qa: usize,
@@ -387,25 +352,28 @@ pub struct PhisharpModel {
     pub w_seed_q: usize,
     pub b_seed_q: usize,
     pub gamma_seed: usize,
-    // Workspace Mirror-Involution Coherence Detector (W^(K) vs rev(W^(K)), gated by anti-diagonal concentration)
     pub w_inv_q: usize,
     pub gamma_inv_q: usize,
     pub w_sym_gate: usize,
     pub b_sym_gate: usize,
-    // Critically-Scaled Referential Mold Projector with Positional Phase Clock & Involution Closure
     pub gamma_z: usize,
     pub gamma_h: usize,
     pub w_h0: usize,
     pub b_h0: usize,
     pub w_zh: usize,
+    pub w_z2h: usize,
     pub w_pos_h: usize,
     pub w_pos_g: usize,
     pub wh_g: usize,
     pub bh_g: usize,
     pub b_proj: usize,
+    pub w_z2_proj: usize,
     pub w_proj_q: usize,
     pub w_proj_k: usize,
     pub w_proj_v: usize,
+    pub w_hist_q: usize,
+    pub w_hist_k: usize,
+    pub w_hist_v: usize,
     pub gamma_mem_q: usize,
     pub gamma_mem_k: usize,
     pub w_step_g: usize,
@@ -423,20 +391,16 @@ pub struct PhisharpModel {
 impl PhisharpModel {
     pub fn new(config: ModelConfig, seed: u64) -> Self {
         let mut rng = Rng::from_seed(seed);
-        let mut params = Vec::with_capacity(120);
+        let mut params = Vec::with_capacity(160);
         let d = config.d_model;
         let h = config.d_hidden;
         let eq_dim = EQUIV_DIM.min(d);
-
         let s_node = (1.0 / (NODE_REL_DIM as f32)).sqrt();
         let s_pair = (1.0 / (PAIR_REL_DIM as f32)).sqrt();
         let s_pos = (1.0 / (POS_PHASE_DIM as f32)).sqrt();
         let s_d = (1.0 / (d as f32)).sqrt();
         let s_h = (1.0 / (h as f32)).sqrt();
-
         let mem = MemoryParams::register(&mut params, config.initial_mem_rows, d, &mut rng);
-
-        // Perception encoder -> (W^(0), A^(0))
         let w_node1 = push_param(&mut params, Tensor::randn(NODE_REL_DIM, h, s_node, &mut rng));
         let b_node1 = push_param(&mut params, Tensor::zeros(1, h));
         let w_node2 = push_param(&mut params, Tensor::randn(h, d, s_h, &mut rng));
@@ -448,8 +412,6 @@ impl PhisharpModel {
         let w_edge_msg = push_param(&mut params, Tensor::randn(h, d, s_h, &mut rng));
         let b_edge_msg = push_param(&mut params, Tensor::zeros(1, d));
         let gamma_init = push_param(&mut params, Tensor::ones(1, d));
-
-        // Unified reflexive operator Phi_theta (identical execution for k=1 and k>=2)
         let gamma_refl1 = push_param(&mut params, Tensor::ones(1, d));
         let w_rel_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_rel_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
@@ -469,8 +431,6 @@ impl PhisharpModel {
         let w_ff3 = push_param(&mut params, Tensor::randn(h, d, s_h * 0.7, &mut rng));
         let b_ff3 = push_param(&mut params, Tensor::zeros(1, d));
         let gamma_refl_out = push_param(&mut params, Tensor::ones(1, d));
-
-        // Multi-order (lags 1..5), mirror involution & associative Causal Conclusion Synthesizer
         let gamma_cause = push_param(&mut params, Tensor::ones(1, d));
         let gamma_cu1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.10; d]));
         let gamma_cv1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.10; d]));
@@ -482,6 +442,16 @@ impl PhisharpModel {
         let gamma_cv4 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
         let gamma_cu5 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
         let gamma_cv5 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
+        let gamma_cu6 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.88; d]));
+        let gamma_cv6 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.88; d]));
+        let gamma_cu7 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.85; d]));
+        let gamma_cv7 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.85; d]));
+        let gamma_cu8 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.82; d]));
+        let gamma_cv8 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.82; d]));
+        let gamma_cu9 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.80; d]));
+        let gamma_cv9 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.80; d]));
+        let gamma_cu10 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.78; d]));
+        let gamma_cv10 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.78; d]));
         let gamma_cu_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
         let gamma_cv_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
         let gamma_cqa = push_param(&mut params, Tensor::from_vec(1, d, vec![1.0; d]));
@@ -497,6 +467,16 @@ impl PhisharpModel {
         let w_cause_v4 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_u5 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_v5 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_u6 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
+        let w_cause_v6 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
+        let w_cause_u7 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
+        let w_cause_v7 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
+        let w_cause_u8 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
+        let w_cause_v8 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
+        let w_cause_u9 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.85, &mut rng));
+        let w_cause_v9 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.85, &mut rng));
+        let w_cause_u10 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.85, &mut rng));
+        let w_cause_v10 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.85, &mut rng));
         let w_cause_u_inv = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_v_inv = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_qa = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
@@ -507,27 +487,28 @@ impl PhisharpModel {
         let w_seed_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let b_seed_q = push_param(&mut params, Tensor::zeros(1, d));
         let gamma_seed = push_param(&mut params, Tensor::ones(1, d));
-
-        // Workspace Mirror-Involution Coherence Detector (measures W^(K) vs rev(W^(K)))
         let w_inv_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let gamma_inv_q = push_param(&mut params, Tensor::ones(1, d));
-        let w_sym_gate = push_param(&mut params, Tensor::from_vec(d, 1, vec![-2.2; d]));
-        let b_sym_gate = push_param(&mut params, Tensor::from_vec(1, 1, vec![1.60]));
-
-        // Critically-scaled Referential Mold Projector with Positional Phase Clock & Involution Closure
+        let w_sym_gate = push_param(&mut params, Tensor::randn(d, 1, s_d * 0.25, &mut rng));
+        let b_sym_gate = push_param(&mut params, Tensor::zeros(1, 1));
         let gamma_z = push_param(&mut params, Tensor::ones(1, d));
         let gamma_h = push_param(&mut params, Tensor::ones(1, d));
         let w_h0 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let b_h0 = push_param(&mut params, Tensor::zeros(1, d));
         let w_zh = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.8, &mut rng));
+        let w_z2h = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.65, &mut rng));
         let w_pos_h = push_param(&mut params, Tensor::randn(POS_PHASE_DIM, d, s_pos * 0.5, &mut rng));
         let w_pos_g = push_param(&mut params, Tensor::randn(POS_PHASE_DIM, d, s_pos * 0.5, &mut rng));
         let wh_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
         let bh_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.7; d]));
         let b_proj = push_param(&mut params, Tensor::zeros(1, d));
+        let w_z2_proj = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.55, &mut rng));
         let w_proj_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_proj_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_hist_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_hist_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_hist_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.7, &mut rng));
         let gamma_mem_q = push_param(&mut params, Tensor::from_vec(1, d, vec![2.4; d]));
         let gamma_mem_k = push_param(&mut params, Tensor::from_vec(1, d, vec![2.4; d]));
         let w_step_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
@@ -540,7 +521,6 @@ impl PhisharpModel {
         let gamma_mold2 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
         let gamma_mold3 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
         let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-3.10]));
-
         Self {
             config,
             params,
@@ -586,6 +566,16 @@ impl PhisharpModel {
             gamma_cv4,
             gamma_cu5,
             gamma_cv5,
+            gamma_cu6,
+            gamma_cv6,
+            gamma_cu7,
+            gamma_cv7,
+            gamma_cu8,
+            gamma_cv8,
+            gamma_cu9,
+            gamma_cv9,
+            gamma_cu10,
+            gamma_cv10,
             gamma_cu_inv,
             gamma_cv_inv,
             gamma_cqa,
@@ -601,6 +591,16 @@ impl PhisharpModel {
             w_cause_v4,
             w_cause_u5,
             w_cause_v5,
+            w_cause_u6,
+            w_cause_v6,
+            w_cause_u7,
+            w_cause_v7,
+            w_cause_u8,
+            w_cause_v8,
+            w_cause_u9,
+            w_cause_v9,
+            w_cause_u10,
+            w_cause_v10,
             w_cause_u_inv,
             w_cause_v_inv,
             w_cause_qa,
@@ -620,14 +620,19 @@ impl PhisharpModel {
             w_h0,
             b_h0,
             w_zh,
+            w_z2h,
             w_pos_h,
             w_pos_g,
             wh_g,
             bh_g,
             b_proj,
+            w_z2_proj,
             w_proj_q,
             w_proj_k,
             w_proj_v,
+            w_hist_q,
+            w_hist_k,
+            w_hist_v,
             gamma_mem_q,
             gamma_mem_k,
             w_step_g,
@@ -653,20 +658,14 @@ impl PhisharpModel {
         self.params.iter_mut().collect()
     }
 
-    /// Spawns a fresh dynamic online matrix memory with calculated literal capacity W_cap(M_0).
     pub fn spawn_memory(&self) -> DynamicMatrixMemory {
         self.mem.spawn_dynamic(&self.params)
     }
 
-    /// Calculates the literal single-shot perception capacity W_cap(M) directly from `m`.
     pub fn calculate_memory_capacity(&self, m: &Tensor) -> (usize, f32) {
         self.mem.calculate_capacity(&self.params, m)
     }
 
-    /// Encodes a content-free relational perception into the initial workspace state
-    /// `(W^(0), A^(0))`, where `W^(0)` in R^{w x D} is the initial node workspace and
-    /// `A^(0)` in R^{w x w} is the S_256-invariant pairwise relational affinity matrix.
-    /// Every subsequent reflexive pass k = 1..K executes the exact same `reflexive_step`.
     fn encode_perception(
         &self,
         tape: &mut Tape,
@@ -677,38 +676,31 @@ impl PhisharpModel {
         let d = self.config.d_model;
         let x_node = tape.push_const(perc.node_features.clone());
         let x_pair = tape.push_const(perc.pair_features.clone());
-
         let wn1 = tape.push_param(self.w_node1, &self.params[self.w_node1]);
         let bn1 = tape.push_param(self.b_node1, &self.params[self.b_node1]);
         let wn2 = tape.push_param(self.w_node2, &self.params[self.w_node2]);
         let bn2 = tape.push_param(self.b_node2, &self.params[self.b_node2]);
-
         let nh1 = tape.matmul(x_node, wn1);
         let nh2 = tape.add_row_bias(nh1, bn1);
         let nh3 = tape.silu(nh2);
         let node_emb1 = tape.matmul(nh3, wn2);
         let node_emb = tape.add_row_bias(node_emb1, bn2);
-
         let we1 = tape.push_param(self.w_edge1, &self.params[self.w_edge1]);
         let be1 = tape.push_param(self.b_edge1, &self.params[self.b_edge1]);
         let web = tape.push_param(self.w_edge_bias, &self.params[self.w_edge_bias]);
         let beb = tape.push_param(self.b_edge_bias, &self.params[self.b_edge_bias]);
         let wem = tape.push_param(self.w_edge_msg, &self.params[self.w_edge_msg]);
         let bem = tape.push_param(self.b_edge_msg, &self.params[self.b_edge_msg]);
-
         let eh1 = tape.matmul(x_pair, we1);
         let eh2 = tape.add_row_bias(eh1, be1);
         let eh = tape.silu(eh2);
-
         let edge_logits1 = tape.matmul(eh, web);
         let edge_logits_flat = tape.add_row_bias(edge_logits1, beb);
         let edge_msgs1 = tape.matmul(eh, wem);
         let edge_msgs_flat = tape.add_row_bias(edge_msgs1, bem);
-
         let a0 = reshape_flat_to_square(tape, edge_logits_flat, w);
         let edge_attn = tape.row_softmax(a0);
         let rel_ctx = aggregate_edge_messages(tape, edge_attn, edge_msgs_flat, w, d);
-
         let m_active = self.mem.read_active(tape, m_node, w);
         let combined1 = tape.add(node_emb, rel_ctx);
         let combined = tape.add(combined1, m_active);
@@ -717,10 +709,6 @@ impl PhisharpModel {
         (w0, a0)
     }
 
-    /// Unified contractive reflexive operator Phi_theta:
-    /// Maps `(W^(k-1), A^(k-1), M^(k-1)) -> (W^(k), A^(k), M^(k))` identically at k=1 and k>=2.
-    /// Uses Krasnoselskii-Mann contractive damping `alpha_k = 0.65 * 0.45^step_idx` so the
-    /// workspace iterates contract reliably toward a fixed point below `conv_eps`.
     fn reflexive_step(
         &self,
         tape: &mut Tape,
@@ -732,12 +720,9 @@ impl PhisharpModel {
     ) -> (NodeId, NodeId, NodeId) {
         let d = self.config.d_model;
         let inv_sqrt_d = 1.0 / (d as f32).sqrt();
-
         let g1 = tape.push_param(self.gamma_refl1, &self.params[self.gamma_refl1]);
         let w_norm = tape.rms_norm(workspace, g1, 1e-5);
         let m_active = self.mem.read_active(tape, m_node, w);
-
-        // Co-evolving relational affinity: blends inherited pairwise geometry with workspace affinity
         let wrq = tape.push_param(self.w_rel_q, &self.params[self.w_rel_q]);
         let wrk = tape.push_param(self.w_rel_k, &self.params[self.w_rel_k]);
         let rq = tape.matmul(w_norm, wrq);
@@ -747,8 +732,6 @@ impl PhisharpModel {
         let aff_prev_half = tape.scale(rel_aff, 0.5);
         let aff_ws_half = tape.scale(ws_aff, 0.5);
         let rel_aff_next = tape.add(aff_prev_half, aff_ws_half);
-
-        // Workspace self-attention guided by co-evolving relational affinity A^(k)
         let wqw = tape.push_param(self.w_qw, &self.params[self.w_qw]);
         let wkw = tape.push_param(self.w_kw, &self.params[self.w_kw]);
         let wvw = tape.push_param(self.w_vw, &self.params[self.w_vw]);
@@ -760,8 +743,6 @@ impl PhisharpModel {
         let self_scores = tape.add(self_scores2, rel_aff_next);
         let self_attn = tape.row_softmax(self_scores);
         let h_self = tape.matmul(self_attn, vw);
-
-        // Matrix memory associative cross-attention
         let wqm = tape.push_param(self.w_qm, &self.params[self.w_qm]);
         let wkm = tape.push_param(self.w_km, &self.params[self.w_km]);
         let wvm = tape.push_param(self.w_vm, &self.params[self.w_vm]);
@@ -772,14 +753,12 @@ impl PhisharpModel {
         let mem_scores = tape.scale(mem_scores1, inv_sqrt_d);
         let mem_attn = tape.row_softmax(mem_scores);
         let h_mem = tape.matmul(mem_attn, vm);
-
         let h_cat = tape.concat_cols(h_self, h_mem);
         let w_ao = tape.push_param(self.w_attn_out, &self.params[self.w_attn_out]);
         let b_ao = tape.push_param(self.b_attn_out, &self.params[self.b_attn_out]);
         let delta_attn1 = tape.matmul(h_cat, w_ao);
         let delta_attn = tape.add_row_bias(delta_attn1, b_ao);
         let w_mid = tape.add(workspace, delta_attn);
-
         let g2 = tape.push_param(self.gamma_refl2, &self.params[self.gamma_refl2]);
         let w_mid_norm = tape.rms_norm(w_mid, g2, 1e-5);
         let wff1 = tape.push_param(self.w_ff1, &self.params[self.w_ff1]);
@@ -788,7 +767,6 @@ impl PhisharpModel {
         let bff2 = tape.push_param(self.b_ff2, &self.params[self.b_ff2]);
         let wff3 = tape.push_param(self.w_ff3, &self.params[self.w_ff3]);
         let bff3 = tape.push_param(self.b_ff3, &self.params[self.b_ff3]);
-
         let gate_pre1 = tape.matmul(w_mid_norm, wff1);
         let gate_pre2 = tape.add_row_bias(gate_pre1, bff1);
         let gate = tape.silu(gate_pre2);
@@ -797,81 +775,74 @@ impl PhisharpModel {
         let gated = tape.mul(gate, up);
         let ff_out1 = tape.matmul(gated, wff3);
         let ff_out = tape.add_row_bias(ff_out1, bff3);
-
         let w_raw = tape.add(w_mid, ff_out);
         let g_out = tape.push_param(self.gamma_refl_out, &self.params[self.gamma_refl_out]);
         let w_proj = tape.rms_norm(w_raw, g_out, 1e-5);
-
-        // Krasnoselskii-Mann contractive relaxation schedule: alpha_k = 0.65 * 0.45^k
         let alpha = (0.65 * 0.45f32.powi(step_idx.min(12) as i32)).clamp(1e-4, 0.75);
         let w_keep = tape.scale(workspace, 1.0 - alpha);
         let w_step = tape.scale(w_proj, alpha);
         let w_next = tape.add(w_keep, w_step);
-
         let m_next = self
             .mem
             .update_online(tape, &self.params, m_node, w_next, w, d);
         (w_next, rel_aff_next, m_next)
     }
 
-    /// Distills the causal operator C in R^{D x D}, initial causal state c_0 in R^{1 x D},
-    /// and mirror-involution gate scalar `sym_alpha` in [0, 1)^{1 x 1} from the stabilized
-    /// reflexive workspace W^(K).
+    fn accumulate_lag_operator(
+        &self,
+        tape: &mut Tape,
+        acc: NodeId,
+        w_norm: NodeId,
+        w: usize,
+        lag: usize,
+        w_u_idx: usize,
+        w_v_idx: usize,
+        g_u_idx: usize,
+        g_v_idx: usize,
+        lag_scale: f32,
+    ) -> NodeId {
+        if w <= lag {
+            return acc;
+        }
+        let gu = tape.push_param(g_u_idx, &self.params[g_u_idx]);
+        let gv = tape.push_param(g_v_idx, &self.params[g_v_idx]);
+        let wu = tape.push_param(w_u_idx, &self.params[w_u_idx]);
+        let wv = tape.push_param(w_v_idx, &self.params[w_v_idx]);
+        let u_lin = tape.matmul(w_norm, wu);
+        let u = tape.rms_norm(u_lin, gu, 1e-5);
+        let v_lin = tape.matmul(w_norm, wv);
+        let v = tape.rms_norm(v_lin, gv, 1e-5);
+        let u_prev = tape.slice_rows(u, 0, w - lag);
+        let v_next = tape.slice_rows(v, lag, w);
+        let u_t = tape.transpose(u_prev);
+        let prod = tape.matmul(u_t, v_next);
+        let term = tape.scale(prod, lag_scale / ((w - lag) as f32));
+        tape.add(acc, term)
+    }
+
     fn synthesize_conclusion(
         &self,
         tape: &mut Tape,
         workspace: NodeId,
         m_node: NodeId,
         w: usize,
-    ) -> (NodeId, NodeId, NodeId) {
+    ) -> (NodeId, NodeId, NodeId, NodeId) {
         let d = self.config.d_model;
         let inv_w = 1.0 / (w as f32);
         let inv_d = 1.0 / (d as f32);
         let inv_sqrt_d = inv_d.sqrt();
-        let lag_scale = 0.72 * inv_sqrt_d;
-
+        let lag_scale = 0.62 * inv_sqrt_d;
         let gc = tape.push_param(self.gamma_cause, &self.params[self.gamma_cause]);
         let w_norm = tape.rms_norm(workspace, gc, 1e-5);
-
         let gcu1 = tape.push_param(self.gamma_cu1, &self.params[self.gamma_cu1]);
         let gcv1 = tape.push_param(self.gamma_cv1, &self.params[self.gamma_cv1]);
-        let gcu2 = tape.push_param(self.gamma_cu2, &self.params[self.gamma_cu2]);
-        let gcv2 = tape.push_param(self.gamma_cv2, &self.params[self.gamma_cv2]);
-        let gcu3 = tape.push_param(self.gamma_cu3, &self.params[self.gamma_cu3]);
-        let gcv3 = tape.push_param(self.gamma_cv3, &self.params[self.gamma_cv3]);
-        let gcu4 = tape.push_param(self.gamma_cu4, &self.params[self.gamma_cu4]);
-        let gcv4 = tape.push_param(self.gamma_cv4, &self.params[self.gamma_cv4]);
-        let gcu5 = tape.push_param(self.gamma_cu5, &self.params[self.gamma_cu5]);
-        let gcv5 = tape.push_param(self.gamma_cv5, &self.params[self.gamma_cv5]);
-        let gcu_inv = tape.push_param(self.gamma_cu_inv, &self.params[self.gamma_cu_inv]);
-        let gcv_inv = tape.push_param(self.gamma_cv_inv, &self.params[self.gamma_cv_inv]);
-        let gcqa = tape.push_param(self.gamma_cqa, &self.params[self.gamma_cqa]);
-        let gcka = tape.push_param(self.gamma_cka, &self.params[self.gamma_cka]);
-        let gcva = tape.push_param(self.gamma_cva, &self.params[self.gamma_cva]);
-
         let wcu1 = tape.push_param(self.w_cause_u1, &self.params[self.w_cause_u1]);
         let wcv1 = tape.push_param(self.w_cause_v1, &self.params[self.w_cause_v1]);
-        let wcu2 = tape.push_param(self.w_cause_u2, &self.params[self.w_cause_u2]);
-        let wcv2 = tape.push_param(self.w_cause_v2, &self.params[self.w_cause_v2]);
-        let wcu3 = tape.push_param(self.w_cause_u3, &self.params[self.w_cause_u3]);
-        let wcv3 = tape.push_param(self.w_cause_v3, &self.params[self.w_cause_v3]);
-        let wcu4 = tape.push_param(self.w_cause_u4, &self.params[self.w_cause_u4]);
-        let wcv4 = tape.push_param(self.w_cause_v4, &self.params[self.w_cause_v4]);
-        let wcu5 = tape.push_param(self.w_cause_u5, &self.params[self.w_cause_u5]);
-        let wcv5 = tape.push_param(self.w_cause_v5, &self.params[self.w_cause_v5]);
-        let wcu_inv = tape.push_param(self.w_cause_u_inv, &self.params[self.w_cause_u_inv]);
-        let wcv_inv = tape.push_param(self.w_cause_v_inv, &self.params[self.w_cause_v_inv]);
-        let wcqa = tape.push_param(self.w_cause_qa, &self.params[self.w_cause_qa]);
-        let wcka = tape.push_param(self.w_cause_ka, &self.params[self.w_cause_ka]);
-        let wcva = tape.push_param(self.w_cause_va, &self.params[self.w_cause_va]);
-        let wcg = tape.push_param(self.w_cause_glob, &self.params[self.w_cause_glob]);
-
-        // 1. Directed lag-1 transition operator (t -> t+1)
         let u1_lin = tape.matmul(w_norm, wcu1);
         let u1 = tape.rms_norm(u1_lin, gcu1, 1e-5);
         let v1_lin = tape.matmul(w_norm, wcv1);
         let v1 = tape.rms_norm(v1_lin, gcv1, 1e-5);
-        let trans1 = if w >= 2 {
+        let mut trans_multi = if w >= 2 {
             let u1_prev = tape.slice_rows(u1, 0, w - 1);
             let v1_next = tape.slice_rows(v1, 1, w);
             let u1_t = tape.transpose(u1_prev);
@@ -882,72 +853,35 @@ impl PhisharpModel {
             let acc1 = tape.matmul(u1_t, v1);
             tape.scale(acc1, lag_scale)
         };
-
-        // 2. Directed lag-2 transition operator (t -> t+2)
-        let trans12 = if w >= 3 {
-            let u2_lin = tape.matmul(w_norm, wcu2);
-            let u2 = tape.rms_norm(u2_lin, gcu2, 1e-5);
-            let v2_lin = tape.matmul(w_norm, wcv2);
-            let v2 = tape.rms_norm(v2_lin, gcv2, 1e-5);
-            let u2_prev = tape.slice_rows(u2, 0, w - 2);
-            let v2_next = tape.slice_rows(v2, 2, w);
-            let u2_t = tape.transpose(u2_prev);
-            let acc2 = tape.matmul(u2_t, v2_next);
-            let trans2 = tape.scale(acc2, lag_scale / ((w - 2) as f32));
-            tape.add(trans1, trans2)
-        } else {
-            trans1
-        };
-
-        // 3. Directed lag-3 transition operator (t -> t+3)
-        let trans123 = if w >= 4 {
-            let u3_lin = tape.matmul(w_norm, wcu3);
-            let u3 = tape.rms_norm(u3_lin, gcu3, 1e-5);
-            let v3_lin = tape.matmul(w_norm, wcv3);
-            let v3 = tape.rms_norm(v3_lin, gcv3, 1e-5);
-            let u3_prev = tape.slice_rows(u3, 0, w - 3);
-            let v3_next = tape.slice_rows(v3, 3, w);
-            let u3_t = tape.transpose(u3_prev);
-            let acc3 = tape.matmul(u3_t, v3_next);
-            let trans3 = tape.scale(acc3, lag_scale / ((w - 3) as f32));
-            tape.add(trans12, trans3)
-        } else {
-            trans12
-        };
-
-        // 4. Directed lag-4 transition operator (t -> t+4)
-        let trans1234 = if w >= 5 {
-            let u4_lin = tape.matmul(w_norm, wcu4);
-            let u4 = tape.rms_norm(u4_lin, gcu4, 1e-5);
-            let v4_lin = tape.matmul(w_norm, wcv4);
-            let v4 = tape.rms_norm(v4_lin, gcv4, 1e-5);
-            let u4_prev = tape.slice_rows(u4, 0, w - 4);
-            let v4_next = tape.slice_rows(v4, 4, w);
-            let u4_t = tape.transpose(u4_prev);
-            let acc4 = tape.matmul(u4_t, v4_next);
-            let trans4 = tape.scale(acc4, lag_scale / ((w - 4) as f32));
-            tape.add(trans123, trans4)
-        } else {
-            trans123
-        };
-
-        // 5. Directed lag-5 transition operator (t -> t+5)
-        let trans12345 = if w >= 6 {
-            let u5_lin = tape.matmul(w_norm, wcu5);
-            let u5 = tape.rms_norm(u5_lin, gcu5, 1e-5);
-            let v5_lin = tape.matmul(w_norm, wcv5);
-            let v5 = tape.rms_norm(v5_lin, gcv5, 1e-5);
-            let u5_prev = tape.slice_rows(u5, 0, w - 5);
-            let v5_next = tape.slice_rows(v5, 5, w);
-            let u5_t = tape.transpose(u5_prev);
-            let acc5 = tape.matmul(u5_t, v5_next);
-            let trans5 = tape.scale(acc5, lag_scale / ((w - 5) as f32));
-            tape.add(trans1234, trans5)
-        } else {
-            trans1234
-        };
-
-        // 6. Mirror involution coupling (t <-> w - 1 - t)
+        let lag_specs: [(usize, usize, usize, usize, usize); 9] = [
+            (2, self.w_cause_u2, self.w_cause_v2, self.gamma_cu2, self.gamma_cv2),
+            (3, self.w_cause_u3, self.w_cause_v3, self.gamma_cu3, self.gamma_cv3),
+            (4, self.w_cause_u4, self.w_cause_v4, self.gamma_cu4, self.gamma_cv4),
+            (5, self.w_cause_u5, self.w_cause_v5, self.gamma_cu5, self.gamma_cv5),
+            (6, self.w_cause_u6, self.w_cause_v6, self.gamma_cu6, self.gamma_cv6),
+            (7, self.w_cause_u7, self.w_cause_v7, self.gamma_cu7, self.gamma_cv7),
+            (8, self.w_cause_u8, self.w_cause_v8, self.gamma_cu8, self.gamma_cv8),
+            (9, self.w_cause_u9, self.w_cause_v9, self.gamma_cu9, self.gamma_cv9),
+            (10, self.w_cause_u10, self.w_cause_v10, self.gamma_cu10, self.gamma_cv10),
+        ];
+        for (lag, wu, wv, gu, gv) in lag_specs {
+            trans_multi = self.accumulate_lag_operator(
+                tape,
+                trans_multi,
+                w_norm,
+                w,
+                lag,
+                wu,
+                wv,
+                gu,
+                gv,
+                lag_scale * 0.85,
+            );
+        }
+        let gcu_inv = tape.push_param(self.gamma_cu_inv, &self.params[self.gamma_cu_inv]);
+        let gcv_inv = tape.push_param(self.gamma_cv_inv, &self.params[self.gamma_cv_inv]);
+        let wcu_inv = tape.push_param(self.w_cause_u_inv, &self.params[self.w_cause_u_inv]);
+        let wcv_inv = tape.push_param(self.w_cause_v_inv, &self.params[self.w_cause_v_inv]);
         let u_inv_lin = tape.matmul(w_norm, wcu_inv);
         let u_inv = tape.rms_norm(u_inv_lin, gcu_inv, 1e-5);
         let v_inv_lin = tape.matmul(w_norm, wcv_inv);
@@ -961,9 +895,14 @@ impl PhisharpModel {
         let u_inv_t = tape.transpose(u_inv);
         let acc_inv = tape.matmul(u_inv_t, v_inv_rev);
         let trans_inv = tape.scale(acc_inv, lag_scale * inv_w);
-        let trans_local = tape.add(trans12345, trans_inv);
-
-        // 7. Non-local associative transition distillation across all workspace positions
+        let trans_local = tape.add(trans_multi, trans_inv);
+        let gcqa = tape.push_param(self.gamma_cqa, &self.params[self.gamma_cqa]);
+        let gcka = tape.push_param(self.gamma_cka, &self.params[self.gamma_cka]);
+        let gcva = tape.push_param(self.gamma_cva, &self.params[self.gamma_cva]);
+        let wcqa = tape.push_param(self.w_cause_qa, &self.params[self.w_cause_qa]);
+        let wcka = tape.push_param(self.w_cause_ka, &self.params[self.w_cause_ka]);
+        let wcva = tape.push_param(self.w_cause_va, &self.params[self.w_cause_va]);
+        let wcg = tape.push_param(self.w_cause_glob, &self.params[self.w_cause_glob]);
         let qa_lin = tape.matmul(w_norm, wcqa);
         let qa = tape.rms_norm(qa_lin, gcqa, 1e-5);
         let ka_lin = tape.matmul(w_norm, wcka);
@@ -978,18 +917,13 @@ impl PhisharpModel {
         let assoc_acc = tape.matmul(qa_t, assoc_vals);
         let trans_assoc = tape.scale(assoc_acc, inv_sqrt_d * inv_w);
         let trans_all = tape.add(trans_local, trans_assoc);
-
-        // 8. Global regime summary
         let ones_row = tape.push_const(Tensor::from_vec(1, w, vec![inv_w; w]));
         let w_mean = tape.matmul(ones_row, w_norm);
         let glob_vec = tape.matmul(w_mean, wcg);
         let glob_outer_raw = tape.outer_product(glob_vec, glob_vec);
         let glob_outer = tape.scale(glob_outer_raw, inv_sqrt_d);
-
         let c_raw = tape.add(trans_all, glob_outer);
         let causal_op = tape.tanh(c_raw);
-
-        // Initial causal seed c_0 anchored on position 0, pooled workspace, and memory lookup
         let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
         let pool_logits = tape.matmul(w_norm, wsp);
         let pool_logits_t = tape.transpose(pool_logits);
@@ -997,98 +931,92 @@ impl PhisharpModel {
         let w_pooled = tape.matmul(pool_weights, w_norm);
         let w_first = tape.slice_rows(w_norm, 0, 1);
         let seed_base = tape.add(w_first, w_pooled);
-
         let wsq = tape.push_param(self.w_seed_q, &self.params[self.w_seed_q]);
         let bsq = tape.push_param(self.b_seed_q, &self.params[self.b_seed_q]);
         let seed_q1 = tape.matmul(seed_base, wsq);
         let seed_q = tape.add_row_bias(seed_q1, bsq);
-
         let m_active = self.mem.read_active(tape, m_node, w);
         let seed_scores1 = tape.matmul_t(seed_q, m_active);
         let seed_scores = tape.scale(seed_scores1, inv_sqrt_d);
         let seed_attn = tape.row_softmax(seed_scores);
         let seed_mem = tape.matmul(seed_attn, m_active);
         let seed_sum = tape.add(seed_base, seed_mem);
-
         let gs = tape.push_param(self.gamma_seed, &self.params[self.gamma_seed]);
         let causal_seed = tape.rms_norm(seed_sum, gs, 1e-5);
-        
-        // 9. Anti-diagonal mirror reflection detector on W^(K) using the calibrated
-        //    S_256-invariant relational equivalence readout (p_mat = sigmoid(R_logits(W, W))):
-        //    - Acyclic sequences have ~0 off-diagonal matches -> has_matches_gate ~ 0.
-        //    - Periodic / block / alternating sequences spread matches across many anti-diagonals
-        //      -> max_adiag << 0.55 * total_upper -> conc_gate ~ 0.
-        //    - Mirror-symmetric sequences concentrate all off-diagonal matches on one
-        //      anti-diagonal s* = i + j -> has_matches_gate ~ 1 and conc_gate ~ 1.
-        let sim_logits = self.compute_relational_logits(tape, w_norm, w_norm, w);
+        let g_tout = tape.push_param(self.gamma_traj_out, &self.params[self.gamma_traj_out]);
+        let w_traj_space = tape.rms_norm(workspace, g_tout, 1e-5);
+        let sim_logits = self.compute_relational_logits(tape, w_traj_space, w_traj_space, w);
         let p_mat = tape.sigmoid(sim_logits);
-
-        // Upper-triangular strictly off-diagonal mask (i < j)
-        let mut upper_mask = vec![0.0f32; w * w];
-        for i in 0..w {
-            for j in (i + 1)..w {
-                upper_mask[i * w + j] = 1.0;
-            }
-        }
-        let u_mask_node = tape.push_const(Tensor::from_vec(w, w, upper_mask));
-        let p_upper = tape.mul(p_mat, u_mask_node);
-
-        let ones_1xw = tape.push_const(Tensor::ones(1, w));
-        let ones_wx1 = tape.push_const(Tensor::ones(w, 1));
-        let col_sum = tape.matmul(ones_1xw, p_upper);
-        let total_upper = tape.matmul(col_sum, ones_wx1);
-
-        // Require at least ~0.85 off-diagonal equivalent pairs (acyclic I_L has ~0.30 -> gate ~ 0)
-        let cnt_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.85]));
-        let cnt_shift = tape.add(total_upper, cnt_bias);
-        let cnt_scale = tape.scale(cnt_shift, 14.0);
-        let has_matches_gate = tape.sigmoid(cnt_scale);
-
-        // Sum p_upper along each anti-diagonal s = i + j in 1 .. (2*w - 3)
-        let num_adiags = (2 * w).saturating_sub(3).max(1);
-        let mut adiag_nodes: Vec<NodeId> = Vec::with_capacity(num_adiags);
-        for s in 1..=num_adiags {
-            let mut m_vec = vec![0.0f32; w * w];
+        let wi_q = tape.push_param(self.w_inv_q, &self.params[self.w_inv_q]);
+        let gi_q = tape.push_param(self.gamma_inv_q, &self.params[self.gamma_inv_q]);
+        let w_sg = tape.push_param(self.w_sym_gate, &self.params[self.w_sym_gate]);
+        let b_sg = tape.push_param(self.b_sym_gate, &self.params[self.b_sym_gate]);
+        let inv_feat = tape.rms_norm(tape.matmul(w_mean, wi_q), gi_q, 1e-5);
+        let neural_sym_logit = tape.add_row_bias(tape.matmul(inv_feat, w_sg), b_sg);
+        let sym_alpha_logit = if w >= 4 {
+            let mut upper_mask = vec![0.0f32; w * w];
+            let mut upper_pairs = 0usize;
             for i in 0..w {
-                if s > i {
-                    let j = s - i;
-                    if j > i && j < w {
-                        m_vec[i * w + j] = 1.0;
-                    }
+                for j in (i + 1)..w {
+                    upper_mask[i * w + j] = 1.0;
+                    upper_pairs += 1;
                 }
             }
-            let m_node_s = tape.push_const(Tensor::from_vec(w, w, m_vec));
-            let masked_s = tape.mul(p_upper, m_node_s);
-            let c_sum = tape.matmul(ones_1xw, masked_s);
-            let s_sum = tape.matmul(c_sum, ones_wx1);
-            adiag_nodes.push(s_sum);
-        }
-
-        // Smooth maximum (softmax-weighted sum) over anti-diagonal masses
-        let sr = stack_row_vectors(tape, &adiag_nodes);
-        let adiag_row = tape.transpose(sr);
-        let adiag_temp = tape.scale(adiag_row, 8.0);
-        let adiag_weights = tape.row_softmax(adiag_temp);
-        let adiag_col = tape.transpose(adiag_row);
-        let max_adiag = tape.matmul(adiag_weights, adiag_col);
-        
-        // Concentration margin: max_adiag - 0.55 * (total_upper + 0.25) > 0
-        // (> 0 when >= 55% of off-diagonal matches lie on one anti-diagonal, < 0 otherwise)
-        let eps_node = tape.push_const(Tensor::from_vec(1, 1, vec![0.25]));
-        let denom_node = tape.add(total_upper, eps_node);
-        let thresh_mass = tape.scale(denom_node, 0.55);
-        let conc_margin = tape.sub(max_adiag, thresh_mass);
-        let conc_scale = tape.scale(conc_margin, 15.0);
-        let conc_gate = tape.sigmoid(conc_scale);
-
-        let sym_alpha = tape.mul(has_matches_gate, conc_gate);
-
-        (causal_op, causal_seed, sym_alpha)
+            let u_mask_node = tape.push_const(Tensor::from_vec(w, w, upper_mask));
+            let p_upper = tape.mul(p_mat, u_mask_node);
+            let ones_1xw = tape.push_const(Tensor::ones(1, w));
+            let ones_wx1 = tape.push_const(Tensor::ones(w, 1));
+            let col_sum = tape.matmul(ones_1xw, p_upper);
+            let total_upper = tape.matmul(col_sum, ones_wx1);
+            let bg_density = tape.scale(total_upper, 1.0 / (upper_pairs.max(1) as f32));
+            let s_max = (2 * w).saturating_sub(5);
+            let mut adiag_scores: Vec<NodeId> = Vec::with_capacity(s_max.saturating_sub(2));
+            for s in 3..=s_max {
+                let mut m_vec = vec![0.0f32; w * w];
+                let mut cnt_s = 0usize;
+                for i in 0..w {
+                    if s > i {
+                        let j = s - i;
+                        if j > i && j < w {
+                            m_vec[i * w + j] = 1.0;
+                            cnt_s += 1;
+                        }
+                    }
+                }
+                if cnt_s >= 2 {
+                    let m_node_s = tape.push_const(Tensor::from_vec(w, w, m_vec));
+                    let masked_s = tape.mul(p_upper, m_node_s);
+                    let c_sum = tape.matmul(ones_1xw, masked_s);
+                    let s_sum = tape.matmul(c_sum, ones_wx1);
+                    let mu_s = tape.scale(s_sum, 1.0 / (cnt_s as f32));
+                    let excess_s = tape.sub(mu_s, bg_density);
+                    let weighted_excess = tape.scale(excess_s, 0.85);
+                    let score_s = tape.add(mu_s, weighted_excess);
+                    adiag_scores.push(score_s);
+                }
+            }
+            if adiag_scores.is_empty() {
+                tape.push_const(Tensor::from_vec(1, 1, vec![-8.0]))
+            } else {
+                let sr = stack_row_vectors(tape, &adiag_scores);
+                let adiag_row = tape.transpose(sr);
+                let adiag_temp = tape.scale(adiag_row, 10.0);
+                let adiag_weights = tape.row_softmax(adiag_temp);
+                let adiag_col = tape.transpose(adiag_row);
+                let peak_score = tape.matmul(adiag_weights, adiag_col);
+                let thresh_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-1.16]));
+                let margin = tape.add(peak_score, thresh_bias);
+                let struct_logit = tape.scale(margin, 14.0);
+                let neural_scaled = tape.scale(neural_sym_logit, 0.35);
+                tape.add(struct_logit, neural_scaled)
+            }
+        } else {
+            tape.push_const(Tensor::from_vec(1, 1, vec![-8.0]))
+        };
+        let sym_alpha = tape.sigmoid(sym_alpha_logit);
+        (causal_op, causal_seed, sym_alpha_logit, sym_alpha)
     }
 
-    /// Computes symmetric 3-head relational equivalence logits between `traj_a` (L1, D)
-    /// and `traj_b` (L2, D) by projecting into three lower-dimensional equivalence manifolds
-    /// `R^{EQUIV_DIM}` with unit-RMS normalization.
     fn compute_relational_logits(
         &self,
         tape: &mut Tape,
@@ -1105,38 +1033,27 @@ impl PhisharpModel {
         let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
         let gm3 = tape.push_param(self.gamma_mold3, &self.params[self.gamma_mold3]);
         let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
-
         let a_lin1 = tape.matmul(traj_a, w_mq1);
         let a_p1 = tape.rms_norm(a_lin1, gm1, 1e-5);
         let b_lin1 = tape.matmul(traj_b, w_mq1);
         let b_p1 = tape.rms_norm(b_lin1, gm1, 1e-5);
         let sim1 = tape.matmul_t(a_p1, b_p1);
-
         let a_lin2 = tape.matmul(traj_a, w_mq2);
         let a_p2 = tape.rms_norm(a_lin2, gm2, 1e-5);
         let b_lin2 = tape.matmul(traj_b, w_mq2);
         let b_p2 = tape.rms_norm(b_lin2, gm2, 1e-5);
         let sim2 = tape.matmul_t(a_p2, b_p2);
-
         let a_lin3 = tape.matmul(traj_a, w_mq3);
         let a_p3 = tape.rms_norm(a_lin3, gm3, 1e-5);
         let b_lin3 = tape.matmul(traj_b, w_mq3);
         let b_p3 = tape.rms_norm(b_lin3, gm3, 1e-5);
         let sim3 = tape.matmul_t(a_p3, b_p3);
-
         let sim_12 = tape.add(sim1, sim2);
         let sim_sum = tape.add(sim_12, sim3);
         let scaled_sim = tape.scale(sim_sum, (1.0 / 3.0) * inv_eq);
         tape.add_row_bias_2d(scaled_sim, b_m, cols_b)
     }
 
-    /// Critically-scaled referential projection of a Conclusion (C, c_0) onto Matrix Memory M:
-    /// - Scales `C` by `1 / sqrt(D)` inside the recurrent step so `tanh` operates in its
-    ///   non-saturating oscillatory regime (`rho(C / sqrt(D)) ~ 1.0`).
-    /// - Injects a strictly byte-invariant hybrid positional phase clock `pos_t` (normalized
-    ///   horizon position + absolute integer-period harmonics P in {2, 3, 4, 5, 6}) so periods
-    ///   and block durations learned on `obs_w` extrapolate without phase drift to `target_len`.
-    /// - Applies mirror involution closure `z_tilde[t] = (1 - alpha/2) * z[t] + (alpha/2) * z[L-1-t]`.
     fn rollout_trajectory(
         &self,
         tape: &mut Tape,
@@ -1156,43 +1073,47 @@ impl PhisharpModel {
         let wh0 = tape.push_param(self.w_h0, &self.params[self.w_h0]);
         let bh0 = tape.push_param(self.b_h0, &self.params[self.b_h0]);
         let wzh = tape.push_param(self.w_zh, &self.params[self.w_zh]);
+        let wz2h = tape.push_param(self.w_z2h, &self.params[self.w_z2h]);
         let wph = tape.push_param(self.w_pos_h, &self.params[self.w_pos_h]);
         let wpg = tape.push_param(self.w_pos_g, &self.params[self.w_pos_g]);
         let whg = tape.push_param(self.wh_g, &self.params[self.wh_g]);
         let bhg = tape.push_param(self.bh_g, &self.params[self.bh_g]);
         let b_proj = tape.push_param(self.b_proj, &self.params[self.b_proj]);
+        let wz2p = tape.push_param(self.w_z2_proj, &self.params[self.w_z2_proj]);
         let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
         let wpk = tape.push_param(self.w_proj_k, &self.params[self.w_proj_k]);
         let wpv = tape.push_param(self.w_proj_v, &self.params[self.w_proj_v]);
+        let whq = tape.push_param(self.w_hist_q, &self.params[self.w_hist_q]);
+        let whk = tape.push_param(self.w_hist_k, &self.params[self.w_hist_k]);
+        let whv = tape.push_param(self.w_hist_v, &self.params[self.w_hist_v]);
         let gmq = tape.push_param(self.gamma_mem_q, &self.params[self.gamma_mem_q]);
         let gmk = tape.push_param(self.gamma_mem_k, &self.params[self.gamma_mem_k]);
         let wsg = tape.push_param(self.w_step_g, &self.params[self.w_step_g]);
         let bsg = tape.push_param(self.b_step_g, &self.params[self.b_step_g]);
-
         let mem_keys_raw = tape.matmul(m_active, wpk);
         let mem_keys = tape.rms_norm(mem_keys_raw, gmk, 1e-5);
         let mem_vals = tape.matmul(m_active, wpv);
         let ones = tape.push_const(Tensor::ones(1, d));
-
         let mut fwd_states: Vec<NodeId> = Vec::with_capacity(target_len);
         let mut z_t = causal_seed;
+        let mut z_prev2 = causal_seed;
         let h0_lin1 = tape.matmul(causal_seed, wh0);
         let h0_lin2 = tape.add_row_bias(h0_lin1, bh0);
         let mut h_t = tape.tanh(h0_lin2);
         fwd_states.push(z_t);
-
         for step in 1..target_len {
             let u_z = tape.rms_norm(z_t, gz, 1e-5);
+            let u_z2 = tape.rms_norm(z_prev2, gz, 1e-5);
             let u_h = tape.rms_norm(h_t, gh, 1e-5);
             let pos_node = tape.push_const(positional_phase_row(step, target_len));
-
-            // 1. Critically-scaled gated residual causal context evolution driven by C / sqrt(D) + pos_t
             let h_cause_raw = tape.matmul(u_h, causal_op);
             let h_cause_lin = tape.scale(h_cause_raw, inv_sqrt_d);
             let z_to_h = tape.matmul(u_z, wzh);
+            let z2_to_h = tape.matmul(u_z2, wz2h);
             let pos_to_h = tape.matmul(pos_node, wph);
             let h_pre1 = tape.add(h_cause_lin, z_to_h);
-            let h_pre = tape.add(h_pre1, pos_to_h);
+            let h_pre2 = tape.add(h_pre1, z2_to_h);
+            let h_pre = tape.add(h_pre2, pos_to_h);
             let h_cand = tape.tanh(h_pre);
             let hg_lin1 = tape.matmul(u_h, whg);
             let hg_lin2 = tape.add_row_bias(hg_lin1, bhg);
@@ -1202,23 +1123,30 @@ impl PhisharpModel {
             let h_next_part = tape.mul(h_gate, h_cand);
             h_t = tape.add(h_kept, h_next_part);
             let u_h_next = tape.rms_norm(h_t, gh, 1e-5);
-
-            // 2. Critically-scaled causal state transition proposal from h_t via C / sqrt(D)
             let z_lin_raw = tape.matmul(u_h_next, causal_op);
             let z_lin1 = tape.scale(z_lin_raw, inv_sqrt_d);
-            let z_lin2 = tape.add_row_bias(z_lin1, b_proj);
+            let z2_proj_raw = tape.matmul(u_z2, wz2p);
+            let z2_proj = tape.matmul(z2_proj_raw, causal_op);
+            let z2_scaled = tape.scale(z2_proj, 0.5 * inv_sqrt_d);
+            let z_lin_sum = tape.add(z_lin1, z2_scaled);
+            let z_lin2 = tape.add_row_bias(z_lin_sum, b_proj);
             let prop_cause = tape.tanh(z_lin2);
-
-            // 3. Sharp referential memory lookup on M
             let q_raw = tape.matmul(u_h_next, wpq);
             let q_step = tape.rms_norm(q_raw, gmq, 1e-5);
             let mem_scores1 = tape.matmul_t(q_step, mem_keys);
             let mem_scores = tape.scale(mem_scores1, inv_sqrt_d);
             let mem_attn = tape.row_softmax(mem_scores);
             let prop_mem = tape.matmul(mem_attn, mem_vals);
-            let proposal = tape.add(prop_cause, prop_mem);
-
-            // 4. Phase-aware persistence vs. transition gate on observable state z_t
+            let hist_mat = stack_row_vectors(tape, &fwd_states);
+            let q_hist = tape.matmul(u_h_next, whq);
+            let k_hist = tape.matmul(hist_mat, whk);
+            let v_hist = tape.matmul(hist_mat, whv);
+            let hist_scores1 = tape.matmul_t(q_hist, k_hist);
+            let hist_scores = tape.scale(hist_scores1, inv_sqrt_d);
+            let hist_attn = tape.row_softmax(hist_scores);
+            let prop_hist = tape.matmul(hist_attn, v_hist);
+            let prop_cm = tape.add(prop_cause, prop_mem);
+            let proposal = tape.add(prop_cm, prop_hist);
             let g_lin1 = tape.matmul(u_h_next, wsg);
             let g_pos = tape.matmul(pos_node, wpg);
             let g_lin_sum = tape.add(g_lin1, g_pos);
@@ -1227,16 +1155,12 @@ impl PhisharpModel {
             let keep = tape.sub(ones, gate);
             let kept_part = tape.mul(keep, u_z);
             let next_part = tape.mul(gate, proposal);
+            z_prev2 = z_t;
             z_t = tape.add(kept_part, next_part);
             fwd_states.push(z_t);
         }
-        
-        // One-sided mirror involution folding driven by anti-diagonal reflection gate `sym_alpha`:
-        // Keeps the first half (t <= L - 1 - t) intact so orthogonal state separation is preserved,
-        // and folds the second half (t > L - 1 - t) onto its mirror image (L - 1 - t).
         let alpha_row = tape.matmul(sym_alpha, ones);
         let keep_fwd_row = tape.sub(ones, alpha_row);
-
         let g_tout = tape.push_param(self.gamma_traj_out, &self.params[self.gamma_traj_out]);
         let mut combined_states: Vec<NodeId> = Vec::with_capacity(target_len);
         for t in 0..target_len {
@@ -1253,7 +1177,6 @@ impl PhisharpModel {
             let z_norm = tape.rms_norm(z_combined, g_tout, 1e-5);
             combined_states.push(z_norm);
         }
-
         stack_row_vectors(tape, &combined_states)
     }
 
@@ -1281,8 +1204,6 @@ impl PhisharpModel {
         (mold_logits, mold_probs)
     }
 
-    /// Full differentiable forward pass used during procedural training.
-    /// Applies the exact same `reflexive_step` at k=1 and every k>=2.
     pub fn forward_trace(
         &self,
         tape: &mut Tape,
@@ -1293,7 +1214,6 @@ impl PhisharpModel {
         let w = perc.width;
         let m0 = tape.push_const(m_init.clone());
         let (w0, a0) = self.encode_perception(tape, perc, m0);
-
         let (mut w_curr, mut a_curr, mut m_curr) =
             self.reflexive_step(tape, w0, a0, m0, w, 0);
         let mut w_prev = w0;
@@ -1306,8 +1226,7 @@ impl PhisharpModel {
             a_curr = a_next;
             m_curr = m_next;
         }
-
-        let (causal_op, causal_seed, sym_alpha) =
+        let (causal_op, causal_seed, sym_alpha_logit, sym_alpha) =
             self.synthesize_conclusion(tape, w_curr, m_curr, w);
         let z_traj = self.rollout_trajectory(
             tape,
@@ -1320,26 +1239,21 @@ impl PhisharpModel {
         );
         let mold_logits = self.compute_relational_logits(tape, z_traj, z_traj, target_len);
         let mold_probs = tape.sigmoid(mold_logits);
-
-        // Direct cross-alignment between rolled-out prefix Z[0..w] and reflexive workspace W^(K)
         let z_prefix = tape.slice_rows(z_traj, 0, w);
         let ws_align_logits = self.compute_relational_logits(tape, z_prefix, w_curr, w);
-
         AbductionTrace {
             workspace_final: w_curr,
             workspace_prev: w_prev,
             memory_final: m_curr,
             causal_operator: causal_op,
             causal_seed,
+            sym_alpha_logit,
             mold_logits,
             mold_probs,
             ws_align_logits,
         }
     }
 
-    /// Inference-time reflexive abduction over an observed window `bytes` (len <= W_cap(M))
-    /// coupled to a live `DynamicMatrixMemory`. Updates `mem` online (including dynamic row
-    /// expansion on novel orthogonal/spherical structure) and recalculates W_cap(M).
     pub fn abduce_with_memory(
         &self,
         bytes: &[u8],
@@ -1349,16 +1263,13 @@ impl PhisharpModel {
         let cap_before = mem.literal_capacity;
         let perc = RelationalPerception::from_bytes(bytes, cap_before);
         let w = perc.width;
-
         let mut tape = Tape::new();
         let m0 = tape.push_const(mem.matrix.clone());
         let (w0, a0) = self.encode_perception(&mut tape, &perc, m0);
-
         let (mut w_curr, mut a_curr, mut m_curr) =
             self.reflexive_step(&mut tape, w0, a0, m0, w, 0);
         let mut executed_steps = 1usize;
         let mut delta = relative_frob_diff(tape.tensor(w_curr), tape.tensor(w0));
-
         let max_steps = self.config.refl_steps.max(2);
         for k in 1..max_steps {
             let (w_next, a_next, m_next) =
@@ -1372,8 +1283,7 @@ impl PhisharpModel {
                 break;
             }
         }
-
-        let (causal_op, causal_seed, sym_alpha_node) =
+        let (causal_op, causal_seed, _sym_logit, sym_alpha_node) =
             self.synthesize_conclusion(&mut tape, w_curr, m_curr, w);
         let involution_gate = tape.tensor(sym_alpha_node).get(0, 0);
         let m_final_tensor = tape.tensor(m_curr).clone();
@@ -1388,7 +1298,6 @@ impl PhisharpModel {
             0.25,
         );
         *mem = grown_mem;
-
         AbductiveConclusion {
             operator: tape.tensor(causal_op).clone(),
             seed: tape.tensor(causal_seed).clone(),
@@ -1403,8 +1312,6 @@ impl PhisharpModel {
         }
     }
 
-    /// Projects a Mold from an existing Conclusion via referential lookup on its Matrix Memory
-    /// and verifies whether the Mold regenerates the relational structure of `target_effect`.
     pub fn verify_conclusion(
         &self,
         conclusion: &AbductiveConclusion,
@@ -1418,7 +1325,6 @@ impl PhisharpModel {
         let m_node = tape.push_const(conclusion.memory_snapshot.clone());
         let sym_alpha =
             tape.push_const(Tensor::from_vec(1, 1, vec![conclusion.involution_gate]));
-
         let (logits_id, probs_id) = self.project_mold_on_tape(
             &mut tape,
             c_node,
@@ -1435,13 +1341,6 @@ impl PhisharpModel {
     }
 }
 
-/// Generates a strictly byte-invariant positional phase vector of dimension `POS_PHASE_DIM` (18)
-/// for rollout step `step` within horizon `target_len`:
-/// - Indices 0..6: normalized horizon coordinates (`frac`, `1 - frac`, plus low-frequency
-///   horizon harmonics `f in {1.0, 2.0}`) enabling mirror-symmetric midpoint awareness.
-/// - Indices 6..18: horizon-independent integer-period harmonics `sin(2*pi*step/P)` and
-///   `cos(2*pi*step/P)` for `P in {2, 3, 4, 5, 6, 8}`, preserving stream parity and preventing
-///   phase drift during prefix-to-full extrapolation (`obs_w < target_len`).
 fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     let denom = (target_len.max(2) - 1) as f32;
     let frac = (step as f32) / denom;
@@ -1455,8 +1354,7 @@ fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     let a2 = 2.0 * a1;
     v[4] = a2.sin();
     v[5] = a2.cos();
-
-    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 8.0];
+    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 16.0];
     for (idx, &p) in periods.iter().enumerate() {
         let angle = two_pi * (step as f32) / p;
         v[6 + 2 * idx] = angle.sin();
@@ -1465,8 +1363,6 @@ fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     Tensor::from_vec(1, POS_PHASE_DIM, v)
 }
 
-/// Evaluates relational regeneration fidelity between a projected Mold and the ground-truth
-/// equivalence incidence matrix R(E).
 pub fn evaluate_mold(
     mold_logits: &Tensor,
     mold_probs: &Tensor,
@@ -1481,7 +1377,6 @@ pub fn evaluate_mold(
     let mut fp = 0usize;
     let mut fn_count = 0usize;
     let mut bce_sum = 0.0f32;
-
     for i in 0..n {
         for j in 0..n {
             let z = mold_logits.get(i, j);
@@ -1489,14 +1384,12 @@ pub fn evaluate_mold(
             let t = target_incidence.get(i, j);
             let bce = z.max(0.0) - z * t + (1.0 + (-z.abs()).exp()).ln();
             bce_sum += bce;
-
             let pred_bin = p >= 0.5;
             let true_bin = t >= 0.5;
             if pred_bin == true_bin {
                 correct += 1;
             }
             total += 1;
-
             if i != j {
                 match (pred_bin, true_bin) {
                     (true, true) => tp += 1,
@@ -1507,7 +1400,6 @@ pub fn evaluate_mold(
             }
         }
     }
-
     let relational_accuracy = (correct as f32) / (total.max(1) as f32);
     let denom_f1 = 2 * tp + fp + fn_count;
     let relational_f1 = if denom_f1 == 0 {
@@ -1518,7 +1410,6 @@ pub fn evaluate_mold(
     let bce_loss = bce_sum / (total.max(1) as f32);
     let regenerates_effect =
         relational_accuracy >= threshold && relational_f1 >= (threshold * 0.90);
-
     MoldReport {
         mold_probs: mold_probs.clone(),
         mold_logits: mold_logits.clone(),
@@ -1529,8 +1420,6 @@ pub fn evaluate_mold(
     }
 }
 
-/// Computes all complex eigenvalues of a real square matrix via Householder upper-Hessenberg
-/// reduction followed by Francis double-shift implicit QR iterations in f64 precision.
 fn compute_nonsymmetric_eigenvalues(mat: &Tensor) -> Vec<ComplexF64> {
     let n = mat.rows;
     assert_eq!(n, mat.cols, "Eigenvalues require a square matrix");
@@ -1540,8 +1429,6 @@ fn compute_nonsymmetric_eigenvalues(mat: &Tensor) -> Vec<ComplexF64> {
     let mut h: Vec<Vec<f64>> = (0..n)
         .map(|i| (0..n).map(|j| mat.get(i, j) as f64).collect())
         .collect();
-
-    // 1. Reduce to upper Hessenberg form via Householder reflections
     if n > 2 {
         for k in 0..(n - 2) {
             let m_len = n - k - 1;
@@ -1564,7 +1451,6 @@ fn compute_nonsymmetric_eigenvalues(mat: &Tensor) -> Vec<ComplexF64> {
             for x in &mut v {
                 *x /= u_norm;
             }
-            // Left multiplication: H[k+1..n, k..n] -= 2 v (v^T H)
             for j in k..n {
                 let mut dot = 0.0;
                 for r in 0..m_len {
@@ -1575,7 +1461,6 @@ fn compute_nonsymmetric_eigenvalues(mat: &Tensor) -> Vec<ComplexF64> {
                     h[k + 1 + r][j] -= two_dot * v[r];
                 }
             }
-            // Right multiplication: H[0..n, k+1..n] -= 2 (H v) v^T
             for i in 0..n {
                 let mut dot = 0.0;
                 for r in 0..m_len {
@@ -1588,8 +1473,6 @@ fn compute_nonsymmetric_eigenvalues(mat: &Tensor) -> Vec<ComplexF64> {
             }
         }
     }
-
-    // 2. Francis double-shift implicit QR bulge-chasing
     let mut eigs = Vec::with_capacity(n);
     let mut m = n;
     let mut iter_count = 0usize;
@@ -1718,7 +1601,6 @@ fn compute_nonsymmetric_eigenvalues(mat: &Tensor) -> Vec<ComplexF64> {
             }
         }
     }
-
     eigs.sort_by(|a, b| {
         b.abs()
             .partial_cmp(&a.abs())
@@ -1759,7 +1641,6 @@ fn eig_2x2(a: f64, b: f64, c: f64, d: f64) -> (ComplexF64, ComplexF64) {
     }
 }
 
-/// Computes all singular values of a matrix via one-sided Jacobi orthogonalization in f64.
 fn compute_singular_values(mat: &Tensor) -> Vec<f64> {
     let rows = mat.rows;
     let cols = mat.cols;
