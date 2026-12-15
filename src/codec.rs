@@ -1,14 +1,11 @@
 #![forbid(unsafe_code)]
-
 use std::fs;
 use std::path::Path;
-
 use crate::abductor::{ModelConfig, PhisharpModel};
 use crate::tensor::Tensor;
 
-const MAGIC: &[u8; 10] = b"PHISHARP\x03\x00";
+const MAGIC: &[u8; 10] = b"PHISHARP\x04\x00";
 
-/// Deterministic 64-bit FNV-1a checksum for model binary integrity verification.
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in bytes {
@@ -18,7 +15,6 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Serializes a `PhisharpModel` into a self-contained binary `.phis` v3 artifact.
 pub fn save_model(path: &Path, model: &PhisharpModel) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -26,10 +22,8 @@ pub fn save_model(path: &Path, model: &PhisharpModel) -> Result<(), String> {
                 .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
         }
     }
-    let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
+    let mut buf: Vec<u8> = Vec::with_capacity(96 * 1024);
     buf.extend_from_slice(MAGIC);
-
-    // Header: ModelConfig (5 x u32 + 2 x f32 = 28 bytes)
     write_u32(&mut buf, model.config.initial_mem_rows as u32);
     write_u32(&mut buf, model.config.max_mem_rows as u32);
     write_u32(&mut buf, model.config.d_model as u32);
@@ -37,8 +31,6 @@ pub fn save_model(path: &Path, model: &PhisharpModel) -> Result<(), String> {
     write_u32(&mut buf, model.config.refl_steps as u32);
     write_f32(&mut buf, model.config.conv_eps);
     write_f32(&mut buf, model.config.mold_threshold);
-
-    // Parameter tensors
     write_u32(&mut buf, model.params.len() as u32);
     for p in &model.params {
         write_u32(&mut buf, p.value.rows as u32);
@@ -47,15 +39,12 @@ pub fn save_model(path: &Path, model: &PhisharpModel) -> Result<(), String> {
             write_f32(&mut buf, val);
         }
     }
-
     let checksum = fnv1a_64(&buf);
     buf.extend_from_slice(&checksum.to_le_bytes());
-
     fs::write(path, &buf)
         .map_err(|e| format!("Failed to write model file {}: {e}", path.display()))
 }
 
-/// Loads and verifies a binary `.phis` v3 model file.
 pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
     let bytes = fs::read(path)
         .map_err(|e| format!("Failed to read model file {}: {e}", path.display()))?;
@@ -64,11 +53,10 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
     }
     if &bytes[..MAGIC.len()] != MAGIC {
         return Err(
-            "Invalid .phis file: unrecognized magic header or incompatible format version (expected v3)"
+            "Invalid .phis file: unrecognized magic header or incompatible format version (expected v4)"
                 .to_string(),
         );
     }
-
     let payload_len = bytes.len() - 8;
     let stored_checksum = u64::from_le_bytes(
         bytes[payload_len..]
@@ -81,7 +69,6 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
             "Corrupted .phis file: checksum mismatch (stored {stored_checksum:#018x}, computed {computed_checksum:#018x})"
         ));
     }
-
     let mut cursor = MAGIC.len();
     let initial_mem_rows = read_u32(&bytes, &mut cursor)? as usize;
     let max_mem_rows = read_u32(&bytes, &mut cursor)? as usize;
@@ -90,7 +77,6 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
     let refl_steps = read_u32(&bytes, &mut cursor)? as usize;
     let conv_eps = read_f32(&bytes, &mut cursor)?;
     let mold_threshold = read_f32(&bytes, &mut cursor)?;
-
     let config = ModelConfig {
         initial_mem_rows,
         max_mem_rows,
@@ -100,7 +86,6 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
         conv_eps,
         mold_threshold,
     };
-
     let mut model = PhisharpModel::new(config, 0);
     let param_count = read_u32(&bytes, &mut cursor)? as usize;
     if param_count != model.params.len() {
@@ -109,7 +94,6 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
             model.params.len()
         ));
     }
-
     for (idx, param) in model.params.iter_mut().enumerate() {
         let rows = read_u32(&bytes, &mut cursor)? as usize;
         let cols = read_u32(&bytes, &mut cursor)? as usize;
@@ -127,11 +111,9 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
         param.value = Tensor::from_vec(rows, cols, data);
         param.zero_grad();
     }
-
     if cursor != payload_len {
         return Err("Corrupted .phis file: trailing unparsed bytes".to_string());
     }
-
     Ok(model)
 }
 
