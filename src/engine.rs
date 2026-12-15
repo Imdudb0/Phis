@@ -85,7 +85,7 @@ impl<'a> StreamingAbductionEngine<'a> {
     pub fn current_capacity(&self) -> usize {
         self.memory.literal_capacity
     }
-
+    
     pub fn push_perception(&mut self, chunk: &[u8], is_final_chunk: bool) {
         self.buffer.extend_from_slice(chunk);
         if is_final_chunk {
@@ -96,21 +96,16 @@ impl<'a> StreamingAbductionEngine<'a> {
             return;
         }
 
-        // Current literal single-shot capacity calculated from M
         let cap_before = self.memory.literal_capacity.max(1);
         let win_start = n.saturating_sub(cap_before);
         let active_slice = &self.buffer[win_start..n];
-        // Verify against the complete expanded effect observed so far
         let full_effect = &self.buffer[..n];
 
         match self.current.take() {
             None => {
-                let mut conc = self.model.abduce_with_memory_at(
-                    active_slice,
-                    &mut self.memory,
-                    true,
-                    win_start,
-                );
+                let mut conc =
+                    self.model
+                        .abduce_with_memory(active_slice, &mut self.memory, true);
                 let cap_after = self.memory.literal_capacity;
                 let report = self.model.verify_conclusion(&conc, full_effect);
 
@@ -118,6 +113,7 @@ impl<'a> StreamingAbductionEngine<'a> {
                 let must_remain_conjecture = !self.eof_reached || capacity_exceeded;
                 conc.is_conjecture = must_remain_conjecture || !report.regenerates_effect;
 
+                self.consecutive_inc_failures = 0;
                 self.history.push(ConjectureEvent {
                     observed_len: n,
                     window_start: win_start,
@@ -143,8 +139,24 @@ impl<'a> StreamingAbductionEngine<'a> {
                 let capacity_exceeded = n > cap_now;
                 let must_remain_conjecture = !self.eof_reached || capacity_exceeded;
 
-                if check_report.regenerates_effect {
-                    // Existing conjecture still explains the widened effect -> retain it
+                let threshold = self.model.config.mold_threshold;
+                let global_ok = check_report.relational_accuracy >= threshold
+                    && check_report.relational_f1 >= (threshold * 0.90);
+                let absorb_isolated_glitch = !check_report.regenerates_effect
+                    && global_ok
+                    && self.consecutive_inc_failures == 0
+                    && is_isolated_singleton_outlier(
+                        &check_report.mold_probs,
+                        full_effect,
+                        self.last_verified_len,
+                    );
+
+                if check_report.regenerates_effect || absorb_isolated_glitch {
+                    if check_report.regenerates_effect {
+                        self.consecutive_inc_failures = 0;
+                    } else {
+                        self.consecutive_inc_failures += 1;
+                    }
                     prev_conc.is_conjecture = must_remain_conjecture;
                     self.history.push(ConjectureEvent {
                         observed_len: n,
@@ -155,18 +167,15 @@ impl<'a> StreamingAbductionEngine<'a> {
                         transition: ConjectureTransition::RetainedConjecture,
                         relational_accuracy: check_report.relational_accuracy,
                         relational_f1: check_report.relational_f1,
-                        mold_regenerates: true,
+                        mold_regenerates: check_report.regenerates_effect,
                         still_conjecture: prev_conc.is_conjecture,
                     });
                     self.current = Some(prev_conc);
                     self.latest_report = Some(check_report);
                 } else {
-                    let mut revised = self.model.abduce_with_memory_at(
-                        active_slice,
-                        &mut self.memory,
-                        true,
-                        win_start,
-                    );
+                    let mut revised =
+                        self.model
+                            .abduce_with_memory(active_slice, &mut self.memory, true);
                     let cap_after = self.memory.literal_capacity;
                     let rev_report = self.model.verify_conclusion(&revised, full_effect);
                     let cap_exceeded_after = n > cap_after;
@@ -174,6 +183,7 @@ impl<'a> StreamingAbductionEngine<'a> {
                     revised.is_conjecture =
                         must_stay_conj_after || !rev_report.regenerates_effect;
 
+                    self.consecutive_inc_failures = 0;
                     self.history.push(ConjectureEvent {
                         observed_len: n,
                         window_start: win_start,
