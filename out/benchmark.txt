@@ -33,9 +33,9 @@
     [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:1780:8
+    [1m[94m--> [0msrc/abductor.rs:1701:8
      [1m[94m|[0m
-[1m[94m1780[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m1701[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, and `L1Loss` are never constructed[0m
@@ -87,7 +87,7 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp ask benchmark --model out/sharp.phis --trials 12`
 === PHISHARP :: BENCHMARK CAUSAL (9 FAMILLES) & INVARIANCE S_256 ===
 Modèle           : out/sharp.phis
@@ -97,17 +97,17 @@ Protocole        : 12 essais/famille (108 essais au total), longueurs L in [10..
 --- ÉVALUATION PAR FAMILLE CAUSALE (CONTENU BROUILLÉ PAR pi in S_256) ---
 Famille causale            | Précision | F1 rel.  | BCE    | Validés | Extrap. 0-rév | Rév. moy | W_cap fin | rho(C)
 ---------------------------+-----------+----------+--------+---------+---------------+----------+-----------+--------
-1. Périodique stricte      |   88.51% |  83.94% | 0.2341 |   9/12  |       7/12    |     0.25 |      12.7 |  2.415
-2. Alternance ordre 2      |   92.05% |  89.71% | 0.2561 |  11/12  |       8/12    |     0.25 |      12.5 |  2.264
-3. Régimes par blocs       |   88.87% |  84.33% | 0.2420 |   9/12  |       7/12    |     0.42 |      14.6 |  2.160
-4. Symétrie miroir         |   74.08% |  56.18% | 0.5634 |   3/12  |       1/12    |     0.92 |      15.4 |  1.664
-5. Récurrence modulaire    |   76.74% |  60.51% | 0.4863 |   4/12  |       4/12    |     0.58 |      14.5 |  2.411
-6. Thue-Morse / Subst.     |   89.58% |  87.80% | 0.3013 |   8/12  |       6/12    |     0.42 |      13.4 |  1.659
-7. Double flux entrelacé   |   87.78% |  70.73% | 0.2603 |   7/12  |       2/12    |     0.50 |      13.8 |  2.274
-8. Constante (1 classe)    |  100.00% | 100.00% | 0.0027 |  12/12  |      11/12    |     0.00 |      14.0 |  4.402
-9. Acyclique (distincts)   |   99.00% | 100.00% | 0.0891 |  12/12  |      12/12    |     0.00 |      12.0 |  5.330
+1. Périodique stricte      |   93.42% |  89.60% | 0.1831 |  10/12  |       7/12    |     0.25 |      14.4 |  2.614
+2. Alternance ordre 2      |   96.80% |  95.91% | 0.0795 |  12/12  |      10/12    |     0.00 |      13.2 |  2.905
+3. Régimes par blocs       |   90.02% |  87.14% | 0.2207 |   9/12  |       7/12    |     0.42 |      14.5 |  1.806
+4. Symétrie miroir         |   74.23% |  59.06% | 0.5544 |   2/12  |       2/12    |     0.75 |      16.2 |  1.772
+5. Récurrence modulaire    |   82.93% |  69.36% | 0.3736 |   6/12  |       5/12    |     0.50 |      15.1 |  2.907
+6. Thue-Morse / Subst.     |   97.01% |  96.05% | 0.0679 |  12/12  |      11/12    |     0.00 |      15.3 |  2.013
+7. Double flux entrelacé   |   89.48% |  80.01% | 0.2452 |   9/12  |       3/12    |     0.42 |      14.4 |  2.654
+8. Constante (1 classe)    |  100.00% | 100.00% | 0.0006 |  12/12  |      11/12    |     0.00 |      12.0 |  8.336
+9. Acyclique (distincts)   |   99.85% |  75.00% | 0.0687 |   9/12  |       9/12    |     0.25 |      13.5 |  4.983
 ---------------------------+-----------+----------+--------+---------+---------------+----------+-----------+--------
-MOYENNE GLOBALE (9 fam.)   |   88.51% |  81.47% | 0.2706 |   69.4% |               |          |           |
+MOYENNE GLOBALE (9 fam.)   |   91.53% |  83.57% | 0.1993 |   75.0% |               |          |           |
 
 --- AUDIT D'INVARIANCE STRICTE SOUS PERMUTATION BIJECTIVE pi in S_256 ---
 Famille causale            | max|Delta C| | max|Delta c0| | max|Delta M| | max|Delta R_hat| | Statut S_256
