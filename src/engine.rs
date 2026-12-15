@@ -85,7 +85,7 @@ impl<'a> StreamingAbductionEngine<'a> {
     pub fn current_capacity(&self) -> usize {
         self.memory.literal_capacity
     }
-    
+
     pub fn push_perception(&mut self, chunk: &[u8], is_final_chunk: bool) {
         self.buffer.extend_from_slice(chunk);
         if is_final_chunk {
@@ -105,10 +105,12 @@ impl<'a> StreamingAbductionEngine<'a> {
 
         match self.current.take() {
             None => {
-                // First perception: observe hypotheses, update M online, and form initial conjecture
-                let mut conc =
-                    self.model
-                        .abduce_with_memory(active_slice, &mut self.memory, true);
+                let mut conc = self.model.abduce_with_memory_at(
+                    active_slice,
+                    &mut self.memory,
+                    true,
+                    win_start,
+                );
                 let cap_after = self.memory.literal_capacity;
                 let report = self.model.verify_conclusion(&conc, full_effect);
 
@@ -132,8 +134,6 @@ impl<'a> StreamingAbductionEngine<'a> {
                 self.latest_report = Some(report);
             }
             Some(mut prev_conc) => {
-                // Effect has expanded: re-verify whether the existing conjecture's Mold
-                // still regenerates both the full widened effect and its newly observed border
                 let check_report = self.model.verify_conclusion_since(
                     &prev_conc,
                     full_effect,
@@ -161,10 +161,12 @@ impl<'a> StreamingAbductionEngine<'a> {
                     self.current = Some(prev_conc);
                     self.latest_report = Some(check_report);
                 } else {
-                    // Mold no longer regenerates the widened effect -> conjecture MUST change!
-                    let mut revised =
-                        self.model
-                            .abduce_with_memory(active_slice, &mut self.memory, true);
+                    let mut revised = self.model.abduce_with_memory_at(
+                        active_slice,
+                        &mut self.memory,
+                        true,
+                        win_start,
+                    );
                     let cap_after = self.memory.literal_capacity;
                     let rev_report = self.model.verify_conclusion(&revised, full_effect);
                     let cap_exceeded_after = n > cap_after;
