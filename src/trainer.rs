@@ -401,13 +401,8 @@ pub fn train_procedural_abductor(
             let prefix_pos_weight = compute_offdiag_pos_weight(&perc.incidence);
             let sym_target_val = has_valid_antidiagonal_symmetry(&perc.incidence);
             let sym_target = Tensor::from_vec(1, 1, vec![sym_target_val]);
-            let anchor_offset = if obs_w == target_len && obs_w >= 8 && ((step + b_idx) % 4 == 0) {
-                (obs_w / 3).max(1)
-            } else {
-                0
-            };
             tape.clear();
-            let trace = model.forward_trace(&mut tape, &perc, &m_init, target_len, anchor_offset);
+            let trace = model.forward_trace(&mut tape, &perc, &m_init, target_len);
             let wbce_loss = tape.weighted_bce_with_logits_loss(
                 trace.mold_logits,
                 target_inc.clone(),
