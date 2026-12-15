@@ -87,88 +87,113 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff --verbose-matrix`
 [phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  400/10000 | loss=0.4760 | mold_acc=88.46% | mold_F1=76.39% | r_eff(M)=8.45
-[phisharp:train] step  800/10000 | loss=0.4849 | mold_acc=89.23% | mold_F1=80.02% | r_eff(M)=8.49
-[phisharp:train] step 1200/10000 | loss=0.3487 | mold_acc=95.02% | mold_F1=88.47% | r_eff(M)=8.55
-[phisharp:train] step 1600/10000 | loss=0.3515 | mold_acc=94.82% | mold_F1=92.21% | r_eff(M)=8.86
-[phisharp:train] step 2000/10000 | loss=0.2720 | mold_acc=96.89% | mold_F1=94.19% | r_eff(M)=8.69
-[phisharp:train] step 2400/10000 | loss=0.2144 | mold_acc=97.66% | mold_F1=95.74% | r_eff(M)=8.17
-[phisharp:train] step 2800/10000 | loss=0.4161 | mold_acc=90.94% | mold_F1=84.43% | r_eff(M)=6.92
-[phisharp:train] step 3200/10000 | loss=0.3370 | mold_acc=94.09% | mold_F1=91.05% | r_eff(M)=6.84
-[phisharp:train] step 3600/10000 | loss=0.2979 | mold_acc=95.07% | mold_F1=92.39% | r_eff(M)=5.47
-[phisharp:train] step 4000/10000 | loss=0.2480 | mold_acc=96.51% | mold_F1=94.33% | r_eff(M)=6.32
-[phisharp:train] step 4400/10000 | loss=0.2289 | mold_acc=96.89% | mold_F1=94.96% | r_eff(M)=6.09
-[phisharp:train] step 4800/10000 | loss=0.1883 | mold_acc=97.64% | mold_F1=97.22% | r_eff(M)=6.16
-[phisharp:train] step 5200/10000 | loss=0.2250 | mold_acc=96.83% | mold_F1=93.52% | r_eff(M)=8.19
-[phisharp:train] step 5600/10000 | loss=0.2002 | mold_acc=97.24% | mold_F1=95.69% | r_eff(M)=5.45
-[phisharp:train] step 6000/10000 | loss=0.1736 | mold_acc=97.74% | mold_F1=96.81% | r_eff(M)=4.54
-[phisharp:train] step 6400/10000 | loss=0.2434 | mold_acc=95.74% | mold_F1=93.58% | r_eff(M)=4.65
-[phisharp:train] step 6800/10000 | loss=0.2309 | mold_acc=96.19% | mold_F1=94.63% | r_eff(M)=5.00
-[phisharp:train] step 7200/10000 | loss=0.2056 | mold_acc=97.16% | mold_F1=96.34% | r_eff(M)=5.12
-[phisharp:train] step 7600/10000 | loss=0.2190 | mold_acc=96.34% | mold_F1=95.06% | r_eff(M)=3.92
-[phisharp:train] step 8000/10000 | loss=0.1764 | mold_acc=97.49% | mold_F1=96.61% | r_eff(M)=3.81
-[phisharp:train] step 8400/10000 | loss=0.1974 | mold_acc=96.95% | mold_F1=96.23% | r_eff(M)=3.60
-[phisharp:train] step 8800/10000 | loss=0.2175 | mold_acc=96.65% | mold_F1=94.25% | r_eff(M)=4.26
-[phisharp:train] step 9200/10000 | loss=0.1773 | mold_acc=97.25% | mold_F1=96.04% | r_eff(M)=4.29
-[phisharp:train] step 9600/10000 | loss=0.1821 | mold_acc=97.58% | mold_F1=96.68% | r_eff(M)=4.05
-[phisharp:train] step 10000/10000 | loss=0.1557 | mold_acc=98.23% | mold_F1=97.11% | r_eff(M)=4.11
+[phisharp:train] step  400/20000 | loss=0.5058 | mold_acc=88.41% | mold_F1=76.14% | r_eff(M)=8.65
+[phisharp:train] step  800/20000 | loss=0.4961 | mold_acc=88.43% | mold_F1=77.22% | r_eff(M)=8.26
+[phisharp:train] step 1200/20000 | loss=0.4240 | mold_acc=93.73% | mold_F1=80.76% | r_eff(M)=8.55
+[phisharp:train] step 1600/20000 | loss=0.3859 | mold_acc=94.26% | mold_F1=90.77% | r_eff(M)=8.64
+[phisharp:train] step 2000/20000 | loss=0.2960 | mold_acc=96.22% | mold_F1=87.58% | r_eff(M)=8.67
+[phisharp:train] step 2400/20000 | loss=0.2448 | mold_acc=96.41% | mold_F1=90.85% | r_eff(M)=8.91
+[phisharp:train] step 2800/20000 | loss=0.2033 | mold_acc=98.19% | mold_F1=97.00% | r_eff(M)=8.77
+[phisharp:train] step 3200/20000 | loss=0.2096 | mold_acc=98.09% | mold_F1=94.46% | r_eff(M)=8.87
+[phisharp:train] step 3600/20000 | loss=0.2360 | mold_acc=97.17% | mold_F1=93.22% | r_eff(M)=8.96
+[phisharp:train] step 4000/20000 | loss=0.1868 | mold_acc=98.05% | mold_F1=95.59% | r_eff(M)=8.85
+[phisharp:train] step 4400/20000 | loss=0.1746 | mold_acc=98.83% | mold_F1=95.55% | r_eff(M)=8.98
+[phisharp:train] step 4800/20000 | loss=0.1465 | mold_acc=98.84% | mold_F1=98.17% | r_eff(M)=8.92
+[phisharp:train] step 5200/20000 | loss=0.3734 | mold_acc=91.83% | mold_F1=86.18% | r_eff(M)=9.11
+[phisharp:train] step 5600/20000 | loss=0.2491 | mold_acc=96.24% | mold_F1=91.33% | r_eff(M)=8.88
+[phisharp:train] step 6000/20000 | loss=0.2087 | mold_acc=97.22% | mold_F1=95.88% | r_eff(M)=8.89
+[phisharp:train] step 6400/20000 | loss=0.2230 | mold_acc=96.62% | mold_F1=94.45% | r_eff(M)=8.88
+[phisharp:train] step 6800/20000 | loss=0.2020 | mold_acc=97.18% | mold_F1=95.70% | r_eff(M)=9.00
+[phisharp:train] step 7200/20000 | loss=0.1688 | mold_acc=97.89% | mold_F1=96.59% | r_eff(M)=9.34
+[phisharp:train] step 7600/20000 | loss=0.1892 | mold_acc=97.05% | mold_F1=95.78% | r_eff(M)=8.46
+[phisharp:train] step 8000/20000 | loss=0.1643 | mold_acc=97.85% | mold_F1=97.36% | r_eff(M)=8.78
+[phisharp:train] step 8400/20000 | loss=0.1439 | mold_acc=98.31% | mold_F1=98.30% | r_eff(M)=9.25
+[phisharp:train] step 8800/20000 | loss=0.1416 | mold_acc=98.09% | mold_F1=97.86% | r_eff(M)=9.17
+[phisharp:train] step 9200/20000 | loss=0.1329 | mold_acc=98.49% | mold_F1=98.36% | r_eff(M)=8.43
+[phisharp:train] step 9600/20000 | loss=0.1498 | mold_acc=97.91% | mold_F1=97.28% | r_eff(M)=8.28
+[phisharp:train] step 10000/20000 | loss=0.1161 | mold_acc=98.94% | mold_F1=99.16% | r_eff(M)=8.43
+[phisharp:train] step 10400/20000 | loss=0.1220 | mold_acc=98.53% | mold_F1=98.30% | r_eff(M)=8.72
+[phisharp:train] step 10800/20000 | loss=0.1229 | mold_acc=98.34% | mold_F1=98.04% | r_eff(M)=8.57
+[phisharp:train] step 11200/20000 | loss=0.1318 | mold_acc=98.13% | mold_F1=98.11% | r_eff(M)=8.48
+[phisharp:train] step 11600/20000 | loss=0.1239 | mold_acc=98.33% | mold_F1=98.45% | r_eff(M)=8.49
+[phisharp:train] step 12000/20000 | loss=0.1149 | mold_acc=98.67% | mold_F1=98.91% | r_eff(M)=8.41
+[phisharp:train] step 12400/20000 | loss=0.1609 | mold_acc=96.91% | mold_F1=95.76% | r_eff(M)=8.22
+[phisharp:train] step 12800/20000 | loss=0.1768 | mold_acc=96.85% | mold_F1=95.54% | r_eff(M)=8.36
+[phisharp:train] step 13200/20000 | loss=0.1763 | mold_acc=96.64% | mold_F1=95.23% | r_eff(M)=8.88
+[phisharp:train] step 13600/20000 | loss=0.1313 | mold_acc=98.12% | mold_F1=96.71% | r_eff(M)=8.93
+[phisharp:train] step 14000/20000 | loss=0.1468 | mold_acc=97.96% | mold_F1=97.84% | r_eff(M)=8.94
+[phisharp:train] step 14400/20000 | loss=0.1191 | mold_acc=98.45% | mold_F1=98.00% | r_eff(M)=8.78
+[phisharp:train] step 14800/20000 | loss=0.1426 | mold_acc=97.64% | mold_F1=97.19% | r_eff(M)=8.51
+[phisharp:train] step 15200/20000 | loss=0.1153 | mold_acc=98.60% | mold_F1=98.27% | r_eff(M)=8.57
+[phisharp:train] step 15600/20000 | loss=0.1253 | mold_acc=98.31% | mold_F1=97.66% | r_eff(M)=8.89
+[phisharp:train] step 16000/20000 | loss=0.1313 | mold_acc=98.16% | mold_F1=97.89% | r_eff(M)=8.59
+[phisharp:train] step 16400/20000 | loss=0.1194 | mold_acc=98.26% | mold_F1=97.21% | r_eff(M)=8.75
+[phisharp:train] step 16800/20000 | loss=0.1136 | mold_acc=98.16% | mold_F1=97.72% | r_eff(M)=8.47
+[phisharp:train] step 17200/20000 | loss=0.1019 | mold_acc=98.73% | mold_F1=99.13% | r_eff(M)=8.47
+[phisharp:train] step 17600/20000 | loss=0.1061 | mold_acc=98.55% | mold_F1=98.62% | r_eff(M)=8.76
+[phisharp:train] step 18000/20000 | loss=0.1036 | mold_acc=98.68% | mold_F1=98.87% | r_eff(M)=8.43
+[phisharp:train] step 18400/20000 | loss=0.1102 | mold_acc=98.40% | mold_F1=98.11% | r_eff(M)=8.25
+[phisharp:train] step 18800/20000 | loss=0.1204 | mold_acc=98.36% | mold_F1=97.67% | r_eff(M)=8.79
+[phisharp:train] step 19200/20000 | loss=0.1183 | mold_acc=98.11% | mold_F1=97.68% | r_eff(M)=8.53
+[phisharp:train] step 19600/20000 | loss=0.1368 | mold_acc=97.85% | mold_F1=97.04% | r_eff(M)=8.38
+[phisharp:train] step 20000/20000 | loss=0.1192 | mold_acc=98.46% | mold_F1=97.99% | r_eff(M)=8.46
 [phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 6 lignes (r_eff=5.69, substrat=17x32)
+Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 15 lignes (r_eff=14.93, substrat=19x32)
 Classes S_256    : 3 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)= 6 (r_eff=5.69) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
-[MAINTIEN] effet[0.. 12] (fenêtre 6..12) | W_cap(M)= 6 (r_eff=5.69) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=15 (r_eff=14.93) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[MAINTIEN] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=15 (r_eff=14.93) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=EXPLICATION
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
-Statut           : CONJECTURE (capacité calculée W_cap(M)=6 < largeur réelle=12; l'effet dépasse la fenêtre littérale)
-Passes réflexives: 7 (delta point fixe = 0.002666) | Révisions de conjecture : 0
-Opérateur C      : forme (32x32), ||C||_F=11.9439, tr(C)=0.1473, max|C|=0.9512, ||c_0||=3.7440
-Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0006
+Statut           : EXPLICATION CAUSALE VALIDÉE (le Moule régénère intégralement l'effet perçu)
+Passes réflexives: 7 (delta point fixe = 0.002779) | Révisions de conjecture : 0
+Opérateur C      : forme (32x32), ||C||_F=12.8279, tr(C)=-0.7721, max|C|=0.9845, ||c_0||=4.8864
+Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0002
 
 --- SPECTRE DE L'OPÉRATEUR CAUSAL C (32x32) ---
-Rayon spectral rho(C) : 2.0955 | Norme ||C||_2 = sigma_1 : 7.4891 | Cond(C) : 26627.04
-Rang spectral effectif: 3.90 | Énergie top-4 : 83.9% | Énergie top-8 : 95.3% | Somme Re(lambda) : 0.1473
+Rayon spectral rho(C) : 2.0077 | Norme ||C||_2 = sigma_1 : 7.6987 | Cond(C) : 1427.99
+Rang spectral effectif: 4.26 | Énergie top-4 : 82.9% | Énergie top-8 : 94.8% | Somme Re(lambda) : -0.7721
 Mode | Valeur propre lambda_k           | |lambda_k| | Angle (rad) | Période T_k   | Singulière sigma_k
 -----+----------------------------------+------------+-------------+---------------+-------------------
- #1  |   -1.4473 +   1.5155i |     2.0955 |      2.3332 |       2.69 pas |     7.4891
- #2  |   -1.4473 -   1.5155i |     2.0955 |     -2.3332 |       2.69 pas |     6.4461
- #3  |    1.6744 +   0.0000i |     1.6744 |      0.0000 |    apériodique |     3.8112
- #4  |   -1.3914 +   0.0000i |     1.3914 |      3.1416 |    2.00 (alt) |     2.7425
- #5  |    0.3356 +   1.1380i |     1.1865 |      1.2840 |       4.89 pas |     2.4576
- #6  |    0.3356 -   1.1380i |     1.1865 |     -1.2840 |       4.89 pas |     2.0832
- #7  |    0.6229 +   0.8610i |     1.0627 |      0.9445 |       6.65 pas |     1.9180
- #8  |    0.6229 -   0.8610i |     1.0627 |     -0.9445 |       6.65 pas |     1.4720
- #9  |   -1.0165 +   0.0000i |     1.0165 |      3.1416 |    2.00 (alt) |     1.3071
- #10 |    0.8053 +   0.0589i |     0.8074 |      0.0731 |      86.01 pas |     1.1789
- #11 |    0.8053 -   0.0589i |     0.8074 |     -0.0731 |      86.01 pas |     0.9564
- #12 |   -0.2986 +   0.5560i |     0.6311 |      2.0636 |       3.04 pas |     0.8175
- #13 |   -0.2986 -   0.5560i |     0.6311 |     -2.0636 |       3.04 pas |     0.7262
- #14 |    0.0486 +   0.6234i |     0.6253 |      1.4930 |       4.21 pas |     0.6269
- #15 |    0.0486 -   0.6234i |     0.6253 |     -1.4930 |       4.21 pas |     0.6058
- #16 |    0.5242 +   0.0000i |     0.5242 |      0.0000 |    apériodique |     0.4348
- #17 |    0.1357 +   0.3806i |     0.4041 |      1.2282 |       5.12 pas |     0.4113
- #18 |    0.1357 -   0.3806i |     0.4041 |     -1.2282 |       5.12 pas |     0.3092
- #19 |    0.2333 +   0.0494i |     0.2384 |      0.2086 |      30.12 pas |     0.2894
- #20 |    0.2333 -   0.0494i |     0.2384 |     -0.2086 |      30.12 pas |     0.2509
- #21 |   -0.2136 +   0.0219i |     0.2147 |      3.0392 |       2.07 pas |     0.2031
- #22 |   -0.2136 -   0.0219i |     0.2147 |     -3.0392 |       2.07 pas |     0.1934
- #23 |    0.0120 +   0.1804i |     0.1808 |      1.5042 |       4.18 pas |     0.1764
- #24 |    0.0120 -   0.1804i |     0.1808 |     -1.5042 |       4.18 pas |     0.1656
- #25 |    0.0618 +   0.1171i |     0.1324 |      1.0854 |       5.79 pas |     0.1309
- #26 |    0.0618 -   0.1171i |     0.1324 |     -1.0854 |       5.79 pas |     0.0942
- #27 |   -0.0443 +   0.0974i |     0.1070 |      1.9974 |       3.15 pas |     0.0714
- #28 |   -0.0443 -   0.0974i |     0.1070 |     -1.9974 |       3.15 pas |     0.0579
- #29 |   -0.1018 +   0.0000i |     0.1018 |      3.1416 |    2.00 (alt) |     0.0489
- #30 |   -0.0864 +   0.0000i |     0.0864 |      3.1416 |    2.00 (alt) |     0.0333
- #31 |    0.0312 +   0.0000i |     0.0312 |      0.0000 |    apériodique |     0.0272
- #32 |    0.0105 +   0.0000i |     0.0105 |      0.0000 |    apériodique |     0.0003
+ #1  |   -1.2266 +   1.5894i |     2.0077 |      2.2281 |       2.82 pas |     7.6987
+ #2  |   -1.2266 -   1.5894i |     2.0077 |     -2.2281 |       2.82 pas |     6.8925
+ #3  |    2.0005 +   0.0000i |     2.0005 |      0.0000 |    apériodique |     4.3067
+ #4  |   -1.7840 +   0.0000i |     1.7840 |      3.1416 |    2.00 (alt) |     3.3330
+ #5  |    1.5010 +   0.0000i |     1.5010 |      0.0000 |    apériodique |     2.7468
+ #6  |   -1.1851 +   0.0000i |     1.1851 |      3.1416 |    2.00 (alt) |     2.2719
+ #7  |    0.3763 +   1.0479i |     1.1134 |      1.2261 |       5.12 pas |     1.9470
+ #8  |    0.3763 -   1.0479i |     1.1134 |     -1.2261 |       5.12 pas |     1.7331
+ #9  |    0.8857 +   0.0958i |     0.8908 |      0.1078 |      58.29 pas |     1.4116
+ #10 |    0.8857 -   0.0958i |     0.8908 |     -0.1078 |      58.29 pas |     1.1481
+ #11 |   -0.5519 +   0.6589i |     0.8595 |      2.2681 |       2.77 pas |     1.0850
+ #12 |   -0.5519 -   0.6589i |     0.8595 |     -2.2681 |       2.77 pas |     1.0040
+ #13 |   -0.3538 +   0.6065i |     0.7021 |      2.0988 |       2.99 pas |     0.9540
+ #14 |   -0.3538 -   0.6065i |     0.7021 |     -2.0988 |       2.99 pas |     0.8315
+ #15 |    0.4200 +   0.4827i |     0.6398 |      0.8547 |       7.35 pas |     0.5715
+ #16 |    0.4200 -   0.4827i |     0.6398 |     -0.8547 |       7.35 pas |     0.4904
+ #17 |   -0.3470 +   0.2511i |     0.4283 |      2.5151 |       2.50 pas |     0.4420
+ #18 |   -0.3470 -   0.2511i |     0.4283 |     -2.5151 |       2.50 pas |     0.4318
+ #19 |    0.4146 +   0.0616i |     0.4192 |      0.1475 |      42.59 pas |     0.4006
+ #20 |    0.4146 -   0.0616i |     0.4192 |     -0.1475 |      42.59 pas |     0.3442
+ #21 |   -0.3262 +   0.0000i |     0.3262 |      3.1416 |    2.00 (alt) |     0.3103
+ #22 |   -0.1161 +   0.2930i |     0.3152 |      1.9482 |       3.23 pas |     0.2328
+ #23 |   -0.1161 -   0.2930i |     0.3152 |     -1.9482 |       3.23 pas |     0.2198
+ #24 |   -0.2566 +   0.0000i |     0.2566 |      3.1416 |    2.00 (alt) |     0.1694
+ #25 |    0.1711 +   0.0937i |     0.1951 |      0.5011 |      12.54 pas |     0.1545
+ #26 |    0.1711 -   0.0937i |     0.1951 |     -0.5011 |      12.54 pas |     0.1297
+ #27 |   -0.1061 +   0.1362i |     0.1726 |      2.2326 |       2.81 pas |     0.1079
+ #28 |   -0.1061 -   0.1362i |     0.1726 |     -2.2326 |       2.81 pas |     0.0905
+ #29 |    0.0939 +   0.0456i |     0.1044 |      0.4517 |      13.91 pas |     0.0697
+ #30 |    0.0939 -   0.0456i |     0.1044 |     -0.4517 |      13.91 pas |     0.0425
+ #31 |   -0.0210 +   0.0552i |     0.0590 |      1.9340 |       3.25 pas |     0.0311
+ #32 |   -0.0210 -   0.0552i |     0.0590 |     -1.9340 |       3.25 pas |     0.0054
 
 --- MATRICE D'INCIDENCE RÉGÉNÉRÉE R_hat (12x12) ---
 Légende binaire vs R(E) : [1]=vrai positif  [.]=vrai négatif  [+]=faux positif  [-]=faux négatif
@@ -176,7 +201,7 @@ i\j |   0    1    2    3    4    5    6    7    8    9   10   11  | Binaire vs R
 ----+-------------------------------------------------------------+----------------
   0 | 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 | 1 . . 1 . . 1 . . 1 . .
   1 | 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 | . 1 . . 1 . . 1 . . 1 .
-  2 | 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 0.99 | . . 1 . . 1 . . 1 . . 1
+  2 | 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 | . . 1 . . 1 . . 1 . . 1
   3 | 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 | 1 . . 1 . . 1 . . 1 . .
   4 | 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 | . 1 . . 1 . . 1 . . 1 .
   5 | 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 | . . 1 . . 1 . . 1 . . 1
@@ -185,4 +210,4 @@ i\j |   0    1    2    3    4    5    6    7    8    9   10   11  | Binaire vs R
   8 | 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 | . . 1 . . 1 . . 1 . . 1
   9 | 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 | 1 . . 1 . . 1 . . 1 . .
  10 | 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 | . 1 . . 1 . . 1 . . 1 .
- 11 | 0.00 0.00 0.99 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 | . . 1 . . 1 . . 1 . . 1
+ 11 | 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 | . . 1 . . 1 . . 1 . . 1
