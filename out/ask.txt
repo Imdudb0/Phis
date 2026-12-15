@@ -22,20 +22,20 @@
     [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: field `causal_seed` is never read[0m
-   [1m[94m--> [0msrc/abductor.rs:257:9
+   [1m[94m--> [0msrc/abductor.rs:413:9
     [1m[94m|[0m
-[1m[94m252[0m [1m[94m|[0m pub struct AbductionTrace {
+[1m[94m408[0m [1m[94m|[0m pub struct AbductionTrace {
     [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m257[0m [1m[94m|[0m     pub causal_seed: NodeId,
+[1m[94m413[0m [1m[94m|[0m     pub causal_seed: NodeId,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:1727:8
+    [1m[94m--> [0msrc/abductor.rs:2050:8
      [1m[94m|[0m
-[1m[94m1727[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m2050[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, and `L1Loss` are never constructed[0m
@@ -87,7 +87,7 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff --verbose-matrix`
 [phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
 [phisharp:train] step  2000/36000 | loss=0.3951 | mold_acc=91.59% | mold_F1=84.48% | r_eff(M)=8.46
@@ -124,6 +124,35 @@ Statut           : EXPLICATION CAUSALE VALIDÉE (le Moule régénère intégrale
 Passes réflexives: 7 (delta point fixe = 0.003192) | Révisions de conjecture : 0
 Opérateur C      : forme (32x32), ||C||_F=14.6805, tr(C)=1.7530, max|C|=0.9944, ||c_0||=3.2810
 Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0002
+
+--- TRANSDUCTION DE L'AUTO-EXPLICATION SUR L'ALPHABET DE L'EFFET ---
+Alphabet Sigma(E)   : 3 symbole(s) distinct(s) | Fenêtre observée : 12 | Horizon transduit : 18
+  Classe C_0  -> 0x61 ('a') | ancres observées : [0, 3, 6, 9]
+  Classe C_1  -> 0x62 ('b') | ancres observées : [1, 4, 7, 10]
+  Classe C_2  -> 0x63 ('c') | ancres observées : [2, 5, 8, 11]
+Séquence (0..12)   : 61 62 63 61 62 63 61 62 63 61 62 63 | ASCII: "abcabcabcabc"
+Continuation (12..18): 61 62 63 61 62 63 | ASCII: "abcabc"
+Fidélité effet (0..12): 100.00% | Réalisation moule R(E_hat) vs R_hat : acc=100.00%, F1=100.00% | Affinité moy.=0.9996 | Hors-alphabet=0
+Pas | Zone    | Transduit     | Classe | Affinité R_hat | P(C_k|R_hat) | Vérification
+----+---------+---------------+--------+----------------+--------------+------------------
+  0 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9995 |      100.00% | OK (= effet)
+  1 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9999 |      100.00% | OK (= effet)
+  2 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9988 |      100.00% | OK (= effet)
+  3 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | OK (= effet)
+  4 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9998 |      100.00% | OK (= effet)
+  5 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9991 |      100.00% | OK (= effet)
+  6 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | OK (= effet)
+  7 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9998 |      100.00% | OK (= effet)
+  8 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9995 |      100.00% | OK (= effet)
+  9 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | OK (= effet)
+ 10 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9999 |      100.00% | OK (= effet)
+ 11 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9987 |      100.00% | OK (= effet)
+ 12 | EXTRAP. | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | PROJETÉ
+ 13 | EXTRAP. | 0x62 ('b'   ) | C_1    |         0.9997 |      100.00% | PROJETÉ
+ 14 | EXTRAP. | 0x63 ('c'   ) | C_2    |         0.9997 |      100.00% | PROJETÉ
+ 15 | EXTRAP. | 0x61 ('a'   ) | C_0    |         0.9996 |      100.00% | PROJETÉ
+ 16 | EXTRAP. | 0x62 ('b'   ) | C_1    |         0.9998 |      100.00% | PROJETÉ
+ 17 | EXTRAP. | 0x63 ('c'   ) | C_2    |         0.9996 |      100.00% | PROJETÉ
 
 --- SPECTRE DE L'OPÉRATEUR CAUSAL C (32x32) ---
 Rayon spectral rho(C) : 2.4255 | Norme ||C||_2 = sigma_1 : 8.0244 | Cond(C) : 9257.25
