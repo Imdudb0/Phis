@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::abductor::{ModelConfig, PhisharpModel};
 use crate::tensor::Tensor;
 
-const MAGIC: &[u8; 10] = b"PHISHARP\x05\x00";
+const MAGIC: &[u8; 10] = b"PHISHARP\x06\x00";
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -53,7 +53,7 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
     }
     if &bytes[..MAGIC.len()] != MAGIC {
         return Err(
-            "Invalid .phis file: unrecognized magic header or incompatible format version (expected v5)"
+            "Invalid .phis file: unrecognized magic header or incompatible format version (expected v6)"
                 .to_string(),
         );
     }
