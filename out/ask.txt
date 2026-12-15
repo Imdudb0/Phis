@@ -32,10 +32,23 @@
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
+[1m[33mwarning[0m[1m: fields `w_sym_gate` and `b_sym_gate` are never read[0m
+   [1m[94m--> [0msrc/abductor.rs:393:9
+    [1m[94m|[0m
+[1m[94m316[0m [1m[94m|[0m pub struct PhisharpModel {
+    [1m[94m|[0m            [1m[94m-------------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m393[0m [1m[94m|[0m     pub w_sym_gate: usize,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
+[1m[94m394[0m [1m[94m|[0m     pub b_sym_gate: usize,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `PhisharpModel` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:1865:8
+    [1m[94m--> [0msrc/abductor.rs:1897:8
      [1m[94m|[0m
-[1m[94m1865[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m1897[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, `BceWithLogitsLoss`, and `L1Loss` are never constructed[0m
@@ -92,83 +105,83 @@
 [1m[94m293[0m [1m[94m|[0m pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 9 warnings
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff --verbose-matrix`
 [phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  400/2000 | loss=0.2091 | mold_acc=95.97% | mold_F1=88.99% | r_eff(M)=8.53
-[phisharp:train] step  800/2000 | loss=0.2932 | mold_acc=92.45% | mold_F1=83.07% | r_eff(M)=6.69
-[phisharp:train] step 1200/2000 | loss=0.1942 | mold_acc=96.78% | mold_F1=89.78% | r_eff(M)=7.77
-[phisharp:train] step 1600/2000 | loss=0.2290 | mold_acc=95.77% | mold_F1=87.50% | r_eff(M)=7.09
-[phisharp:train] step 2000/2000 | loss=0.1920 | mold_acc=96.20% | mold_F1=89.15% | r_eff(M)=7.03
+[phisharp:train] step  400/2000 | loss=0.2131 | mold_acc=96.57% | mold_F1=88.96% | r_eff(M)=8.33
+[phisharp:train] step  800/2000 | loss=0.2150 | mold_acc=95.85% | mold_F1=87.89% | r_eff(M)=8.37
+[phisharp:train] step 1200/2000 | loss=0.1856 | mold_acc=96.32% | mold_F1=92.32% | r_eff(M)=8.24
+[phisharp:train] step 1600/2000 | loss=0.2027 | mold_acc=95.28% | mold_F1=92.61% | r_eff(M)=8.12
+[phisharp:train] step 2000/2000 | loss=0.2018 | mold_acc=95.10% | mold_F1=91.08% | r_eff(M)=7.91
 [phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 11 lignes (r_eff=11.49, substrat=17x32)
+Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 12 lignes (r_eff=11.83, substrat=18x32)
 Classes S_256    : 3 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=11 (r_eff=11.49) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
-[MAINTIEN] effet[0.. 12] (fenêtre 1..12) | W_cap(M)=11 (r_eff=11.49) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=12 (r_eff=11.83) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[MAINTIEN] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=12 (r_eff=11.83) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=EXPLICATION
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
-Statut           : CONJECTURE (capacité calculée W_cap(M)=11 < largeur réelle=12; l'effet dépasse la fenêtre littérale)
-Passes réflexives: 7 (delta point fixe = 0.002310) | Révisions de conjecture : 0
-Opérateur C      : forme (32x32), ||C||_F=8.6467, tr(C)=-3.8797, max|C|=0.8262, ||c_0||=5.9568
-Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0077
+Statut           : EXPLICATION CAUSALE VALIDÉE (le Moule régénère intégralement l'effet perçu)
+Passes réflexives: 7 (delta point fixe = 0.002859) | Révisions de conjecture : 0
+Opérateur C      : forme (32x32), ||C||_F=9.1536, tr(C)=-4.3791, max|C|=0.8843, ||c_0||=5.9012
+Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0068
 
 --- SPECTRE DE L'OPÉRATEUR CAUSAL C (32x32) ---
-Rayon spectral rho(C) : 2.2433 | Norme ||C||_2 = sigma_1 : 5.2614 | Cond(C) : 986.03
-Rang spectral effectif: 4.47 | Énergie top-4 : 82.0% | Énergie top-8 : 97.0% | Somme Re(lambda) : -3.8797
+Rayon spectral rho(C) : 3.4292 | Norme ||C||_2 = sigma_1 : 6.2907 | Cond(C) : 1718.09
+Rang spectral effectif: 3.24 | Énergie top-4 : 90.2% | Énergie top-8 : 97.4% | Somme Re(lambda) : -4.3791
 Mode | Valeur propre lambda_k           | |lambda_k| | Angle (rad) | Période T_k   | Singulière sigma_k
 -----+----------------------------------+------------+-------------+---------------+-------------------
- #1  |   -2.0276 +   0.9598i |     2.2433 |      2.6995 |       2.33 pas |     5.2614
- #2  |   -2.0276 -   0.9598i |     2.2433 |     -2.6995 |       2.33 pas |     4.1937
- #3  |    1.8751 +   0.0000i |     1.8751 |      0.0000 |    apériodique |     3.1413
- #4  |   -1.1990 +   0.4301i |     1.2738 |      2.7972 |       2.25 pas |     2.4831
- #5  |   -1.1990 -   0.4301i |     1.2738 |     -2.7972 |       2.25 pas |     2.1740
- #6  |    1.0278 +   0.0000i |     1.0278 |      0.0000 |    apériodique |     1.6700
- #7  |   -0.7305 +   0.0000i |     0.7305 |      3.1416 |    2.00 (alt) |     1.5712
- #8  |   -0.3780 +   0.4751i |     0.6072 |      2.2428 |       2.80 pas |     1.1281
- #9  |   -0.3780 -   0.4751i |     0.6072 |     -2.2428 |       2.80 pas |     0.7049
- #10 |    0.5844 +   0.0000i |     0.5844 |      0.0000 |    apériodique |     0.6502
- #11 |    0.3956 +   0.4042i |     0.5656 |      0.7961 |       7.89 pas |     0.6201
- #12 |    0.3956 -   0.4042i |     0.5656 |     -0.7961 |       7.89 pas |     0.5665
- #13 |   -0.2153 +   0.1789i |     0.2799 |      2.4485 |       2.57 pas |     0.4057
- #14 |   -0.2153 -   0.1789i |     0.2799 |     -2.4485 |       2.57 pas |     0.3759
- #15 |    0.1514 +   0.1038i |     0.1836 |      0.6008 |      10.46 pas |     0.2957
- #16 |    0.1514 -   0.1038i |     0.1836 |     -0.6008 |      10.46 pas |     0.2220
- #17 |   -0.0380 +   0.1493i |     0.1540 |      1.8200 |       3.45 pas |     0.1919
- #18 |   -0.0380 -   0.1493i |     0.1540 |     -1.8200 |       3.45 pas |     0.1830
- #19 |    0.1180 +   0.0000i |     0.1180 |      0.0000 |    apériodique |     0.1642
- #20 |   -0.0001 +   0.1007i |     0.1007 |      1.5715 |       4.00 pas |     0.1215
- #21 |   -0.0001 -   0.1007i |     0.1007 |     -1.5715 |       4.00 pas |     0.0833
- #22 |   -0.0720 +   0.0432i |     0.0840 |      2.6015 |       2.42 pas |     0.0796
- #23 |   -0.0720 -   0.0432i |     0.0840 |     -2.6015 |       2.42 pas |     0.0679
- #24 |   -0.0733 +   0.0300i |     0.0793 |      2.7528 |       2.28 pas |     0.0551
- #25 |   -0.0733 -   0.0300i |     0.0793 |     -2.7528 |       2.28 pas |     0.0483
- #26 |    0.0404 +   0.0650i |     0.0766 |      1.0147 |       6.19 pas |     0.0376
- #27 |    0.0404 -   0.0650i |     0.0766 |     -1.0147 |       6.19 pas |     0.0329
- #28 |    0.0466 +   0.0000i |     0.0466 |      0.0000 |    apériodique |     0.0213
- #29 |    0.0275 +   0.0000i |     0.0275 |      0.0000 |    apériodique |     0.0172
- #30 |   -0.0091 +   0.0255i |     0.0271 |      1.9147 |       3.28 pas |     0.0114
- #31 |   -0.0091 -   0.0255i |     0.0271 |     -1.9147 |       3.28 pas |     0.0075
- #32 |    0.0214 +   0.0000i |     0.0214 |      0.0000 |    apériodique |     0.0053
+ #1  |   -2.6966 +   2.1184i |     3.4292 |      2.4757 |       2.54 pas |     6.2907
+ #2  |   -2.6966 -   2.1184i |     3.4292 |     -2.4757 |       2.54 pas |     4.6443
+ #3  |    1.0544 +   0.0000i |     1.0544 |      0.0000 |    apériodique |     3.1983
+ #4  |   -0.2804 +   0.8482i |     0.8933 |      1.8900 |       3.32 pas |     2.0568
+ #5  |   -0.2804 -   0.8482i |     0.8933 |     -1.8900 |       3.32 pas |     1.6311
+ #6  |    0.7029 +   0.3636i |     0.7914 |      0.4773 |      13.16 pas |     1.1398
+ #7  |    0.7029 -   0.3636i |     0.7914 |     -0.4773 |      13.16 pas |     1.0804
+ #8  |   -0.0680 +   0.4017i |     0.4074 |      1.7386 |       3.61 pas |     0.9499
+ #9  |   -0.0680 -   0.4017i |     0.4074 |     -1.7386 |       3.61 pas |     0.7897
+ #10 |   -0.3771 +   0.0000i |     0.3771 |      3.1416 |    2.00 (alt) |     0.6200
+ #11 |    0.2098 +   0.2550i |     0.3302 |      0.8824 |       7.12 pas |     0.5586
+ #12 |    0.2098 -   0.2550i |     0.3302 |     -0.8824 |       7.12 pas |     0.5079
+ #13 |   -0.2277 +   0.1650i |     0.2812 |      2.5146 |       2.50 pas |     0.4380
+ #14 |   -0.2277 -   0.1650i |     0.2812 |     -2.5146 |       2.50 pas |     0.3370
+ #15 |   -0.0751 +   0.2079i |     0.2211 |      1.9176 |       3.28 pas |     0.2688
+ #16 |   -0.0751 -   0.2079i |     0.2211 |     -1.9176 |       3.28 pas |     0.2276
+ #17 |   -0.1885 +   0.0903i |     0.2090 |      2.6947 |       2.33 pas |     0.2060
+ #18 |   -0.1885 -   0.0903i |     0.2090 |     -2.6947 |       2.33 pas |     0.1707
+ #19 |    0.1489 +   0.1076i |     0.1837 |      0.6259 |      10.04 pas |     0.1464
+ #20 |    0.1489 -   0.1076i |     0.1837 |     -0.6259 |      10.04 pas |     0.1238
+ #21 |   -0.1201 +   0.0144i |     0.1209 |      3.0223 |       2.08 pas |     0.1144
+ #22 |   -0.1201 -   0.0144i |     0.1209 |     -3.0223 |       2.08 pas |     0.0996
+ #23 |   -0.0380 +   0.0746i |     0.0838 |      2.0419 |       3.08 pas |     0.0826
+ #24 |   -0.0380 -   0.0746i |     0.0838 |     -2.0419 |       3.08 pas |     0.0616
+ #25 |    0.0415 +   0.0695i |     0.0810 |      1.0324 |       6.09 pas |     0.0528
+ #26 |    0.0415 -   0.0695i |     0.0810 |     -1.0324 |       6.09 pas |     0.0461
+ #27 |    0.0646 +   0.0000i |     0.0646 |      0.0000 |    apériodique |     0.0396
+ #28 |    0.0341 +   0.0097i |     0.0354 |      0.2771 |      22.68 pas |     0.0257
+ #29 |    0.0341 -   0.0097i |     0.0354 |     -0.2771 |      22.68 pas |     0.0203
+ #30 |   -0.0120 +   0.0172i |     0.0210 |      2.1779 |       2.89 pas |     0.0077
+ #31 |   -0.0120 -   0.0172i |     0.0210 |     -2.1779 |       2.89 pas |     0.0042
+ #32 |    0.0174 +   0.0000i |     0.0174 |      0.0000 |    apériodique |     0.0037
 
 --- MATRICE D'INCIDENCE RÉGÉNÉRÉE R_hat (12x12) ---
 Légende binaire vs R(E) : [1]=vrai positif  [.]=vrai négatif  [+]=faux positif  [-]=faux négatif
 i\j |   0    1    2    3    4    5    6    7    8    9   10   11  | Binaire vs R(E)
 ----+-------------------------------------------------------------+----------------
-  0 | 1.00 0.00 0.00 1.00 0.01 0.00 1.00 0.00 0.00 1.00 0.00 0.00 | 1 . . 1 . . 1 . . 1 . .
-  1 | 0.00 1.00 0.01 0.00 0.99 0.00 0.00 0.99 0.01 0.00 0.99 0.00 | . 1 . . 1 . . 1 . . 1 .
-  2 | 0.00 0.01 0.99 0.00 0.04 0.93 0.01 0.01 0.99 0.00 0.03 0.96 | . . 1 . . 1 . . 1 . . 1
-  3 | 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.01 | 1 . . 1 . . 1 . . 1 . .
-  4 | 0.01 0.99 0.04 0.00 0.99 0.00 0.00 0.99 0.02 0.00 0.99 0.00 | . 1 . . 1 . . 1 . . 1 .
-  5 | 0.00 0.00 0.93 0.00 0.00 1.00 0.00 0.00 0.96 0.00 0.00 0.98 | . . 1 . . 1 . . 1 . . 1
-  6 | 1.00 0.00 0.01 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.01 | 1 . . 1 . . 1 . . 1 . .
-  7 | 0.00 0.99 0.01 0.00 0.99 0.00 0.00 1.00 0.01 0.00 0.99 0.00 | . 1 . . 1 . . 1 . . 1 .
-  8 | 0.00 0.01 0.99 0.00 0.02 0.96 0.00 0.01 0.99 0.00 0.03 0.97 | . . 1 . . 1 . . 1 . . 1
-  9 | 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.00 1.00 0.00 0.01 | 1 . . 1 . . 1 . . 1 . .
- 10 | 0.00 0.99 0.03 0.00 0.99 0.00 0.00 0.99 0.03 0.00 1.00 0.00 | . 1 . . 1 . . 1 . . 1 .
- 11 | 0.00 0.00 0.96 0.01 0.00 0.98 0.01 0.00 0.97 0.01 0.00 0.99 | . . 1 . . 1 . . 1 . . 1
+  0 | 1.00 0.00 0.00 1.00 0.00 0.02 1.00 0.00 0.00 1.00 0.01 0.01 | 1 . . 1 . . 1 . . 1 . .
+  1 | 0.00 1.00 0.02 0.00 1.00 0.00 0.00 1.00 0.00 0.00 0.99 0.00 | . 1 . . 1 . . 1 . . 1 .
+  2 | 0.00 0.02 1.00 0.00 0.01 0.92 0.00 0.01 1.00 0.00 0.00 0.97 | . . 1 . . 1 . . 1 . . 1
+  3 | 1.00 0.00 0.00 1.00 0.00 0.02 1.00 0.00 0.00 1.00 0.00 0.00 | 1 . . 1 . . 1 . . 1 . .
+  4 | 0.00 1.00 0.01 0.00 0.99 0.00 0.00 1.00 0.00 0.00 0.99 0.00 | . 1 . . 1 . . 1 . . 1 .
+  5 | 0.02 0.00 0.92 0.02 0.00 0.99 0.01 0.00 0.95 0.01 0.00 0.97 | . . 1 . . 1 . . 1 . . 1
+  6 | 1.00 0.00 0.00 1.00 0.00 0.01 1.00 0.00 0.00 1.00 0.01 0.00 | 1 . . 1 . . 1 . . 1 . .
+  7 | 0.00 1.00 0.01 0.00 1.00 0.00 0.00 1.00 0.00 0.00 0.99 0.00 | . 1 . . 1 . . 1 . . 1 .
+  8 | 0.00 0.00 1.00 0.00 0.00 0.95 0.00 0.00 1.00 0.00 0.00 0.98 | . . 1 . . 1 . . 1 . . 1
+  9 | 1.00 0.00 0.00 1.00 0.00 0.01 1.00 0.00 0.00 1.00 0.01 0.00 | 1 . . 1 . . 1 . . 1 . .
+ 10 | 0.01 0.99 0.00 0.00 0.99 0.00 0.01 0.99 0.00 0.01 0.99 0.00 | . 1 . . 1 . . 1 . . 1 .
+ 11 | 0.01 0.00 0.97 0.00 0.00 0.97 0.00 0.00 0.98 0.00 0.00 0.98 | . . 1 . . 1 . . 1 . . 1
