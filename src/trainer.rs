@@ -18,13 +18,13 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 20000,
-            batch_size: 4,
-            lr: 4.2e-3,
+            steps: 36_000,
+            batch_size: 6,
+            lr: 3.8e-3,
             weight_decay: 1e-4,
             max_grad_norm: 1.0,
             seed: 0x5048_4953_4841_5250,
-            log_every: 400,
+            log_every: 2000,
         }
     }
 }
@@ -325,10 +325,10 @@ pub fn train_procedural_abductor(
     let min_w = 4.min(hard_max_w);
     let batch_size = train_cfg.batch_size.max(1);
     let inv_batch = 1.0 / (batch_size as f32);
-    let warmup_steps = (train_cfg.steps / 16).max(1);
-    let stage1_end = train_cfg.steps / 4;
+    let warmup_steps = (train_cfg.steps / 20).max(1);
+    let stage1_end = train_cfg.steps / 5;
     let stage2_end = (train_cfg.steps * 3) / 5;
-    let mut family_deck: [usize; 9] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    let mut family_deck: [usize; 12] = [0, 1, 2, 3, 3, 4, 4, 4, 5, 6, 7, 8];
     rng.shuffle(&mut family_deck);
     let mut deck_cursor = 0usize;
     let mut ema_loss = 0.0f32;
@@ -342,7 +342,7 @@ pub fn train_procedural_abductor(
             let progress = ((step - warmup_steps) as f32)
                 / ((train_cfg.steps - warmup_steps).max(1) as f32);
             let cosine = 0.5 * (1.0 + (std::f32::consts::PI * progress).cos());
-            train_cfg.lr * (0.08 + 0.92 * cosine)
+            train_cfg.lr * (0.06 + 0.94 * cosine)
         };
         let (cur_min_w, cur_max_w) = if step <= stage1_end {
             (min_w, 8.min(hard_max_w).max(min_w))
@@ -468,7 +468,7 @@ pub fn train_procedural_abductor(
         }
         if verbose && (step % train_cfg.log_every == 0 || step == train_cfg.steps) {
             eprintln!(
-                "[phisharp:train] step {step:>4}/{} | loss={ema_loss:.4} | mold_acc={:.2}% | mold_F1={:.2}% | r_eff(M)={ema_rank:.2}",
+                "[phisharp:train] step {step:>5}/{} | loss={ema_loss:.4} | mold_acc={:.2}% | mold_F1={:.2}% | r_eff(M)={ema_rank:.2}",
                 train_cfg.steps,
                 ema_acc * 100.0,
                 ema_f1 * 100.0
