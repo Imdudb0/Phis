@@ -13,8 +13,8 @@ use crate::tensor::{Rng, Tensor, sigmoid};
 const EQUIV_DIM: usize = 12;
 
 /// Dimension of the byte-invariant positional phase clock injected into trajectory rollout
-/// (6 horizon-normalized features + 10 absolute integer-period harmonics P in {2, 3, 4, 5, 6}).
-const POS_PHASE_DIM: usize = 16;
+/// (6 horizon-normalized features + 12 absolute integer-period harmonics P in {2, 3, 4, 5, 6, 8}).
+const POS_PHASE_DIM: usize = 18;
 
 /// Complex eigenvalue representation for nonsymmetric causal operator spectral analysis.
 #[derive(Clone, Copy, Debug)]
@@ -1012,21 +1012,15 @@ impl PhisharpModel {
 
         let gs = tape.push_param(self.gamma_seed, &self.params[self.gamma_seed]);
         let causal_seed = tape.rms_norm(seed_sum, gs, 1e-5);
-
-        // 9. Anti-diagonal mirror reflection detector on W^(K) (strictly S_256 invariant):
-        //    Works even when observing a prefix w < L of a palindrome of length L in [10..18],
-        //    because all off-diagonal matches (i < j) of a palindrome lie on a single
-        //    anti-diagonal sum s* = i + j = L - 1, whereas acyclic sequences have 0 off-diagonal
-        //    matches and periodic/block sequences spread matches across many anti-diagonals.
-        let w_iq = tape.push_param(self.w_inv_q, &self.params[self.w_inv_q]);
-        let g_iq = tape.push_param(self.gamma_inv_q, &self.params[self.gamma_inv_q]);
-        let q_inv_lin = tape.matmul(w_norm, w_iq);
-        let q_inv = tape.rms_norm(q_inv_lin, g_iq, 1e-5);
-        let sim_raw = tape.matmul_t(q_inv, q_inv);
-        let sim_scaled = tape.scale(sim_raw, inv_d);
-        let sim_shifted = tape.scale(sim_scaled, 10.0);
-        let sim_bias = tape.push_const(Tensor::from_vec(w, w, vec![-6.5; w * w]));
-        let sim_logits = tape.add(sim_shifted, sim_bias);
+        
+        // 9. Anti-diagonal mirror reflection detector on W^(K) using the calibrated
+        //    S_256-invariant relational equivalence readout (p_mat = sigmoid(R_logits(W, W))):
+        //    - Acyclic sequences have ~0 off-diagonal matches -> has_matches_gate ~ 0.
+        //    - Periodic / block / alternating sequences spread matches across many anti-diagonals
+        //      -> max_adiag << 0.55 * total_upper -> conc_gate ~ 0.
+        //    - Mirror-symmetric sequences concentrate all off-diagonal matches on one
+        //      anti-diagonal s* = i + j -> has_matches_gate ~ 1 and conc_gate ~ 1.
+        let sim_logits = self.compute_relational_logits(tape, w_norm, w_norm, w);
         let p_mat = tape.sigmoid(sim_logits);
 
         // Upper-triangular strictly off-diagonal mask (i < j)
@@ -1044,8 +1038,8 @@ impl PhisharpModel {
         let col_sum = tape.matmul(ones_1xw, p_upper);
         let total_upper = tape.matmul(col_sum, ones_wx1);
 
-        // Require at least ~0.75 off-diagonal equivalent pairs (acyclic I_L has ~0.0 -> gate=0)
-        let cnt_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.75]));
+        // Require at least ~0.85 off-diagonal equivalent pairs (acyclic I_L has ~0.30 -> gate ~ 0)
+        let cnt_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.85]));
         let cnt_shift = tape.add(total_upper, cnt_bias);
         let cnt_scale = tape.scale(cnt_shift, 14.0);
         let has_matches_gate = tape.sigmoid(cnt_scale);
@@ -1441,12 +1435,12 @@ impl PhisharpModel {
     }
 }
 
-/// Generates a strictly byte-invariant positional phase vector of dimension `POS_PHASE_DIM` (16)
+/// Generates a strictly byte-invariant positional phase vector of dimension `POS_PHASE_DIM` (18)
 /// for rollout step `step` within horizon `target_len`:
 /// - Indices 0..6: normalized horizon coordinates (`frac`, `1 - frac`, plus low-frequency
 ///   horizon harmonics `f in {1.0, 2.0}`) enabling mirror-symmetric midpoint awareness.
-/// - Indices 6..16: horizon-independent integer-period harmonics `sin(2*pi*step/P)` and
-///   `cos(2*pi*step/P)` for `P in {2, 3, 4, 5, 6}`, preserving stream parity and preventing
+/// - Indices 6..18: horizon-independent integer-period harmonics `sin(2*pi*step/P)` and
+///   `cos(2*pi*step/P)` for `P in {2, 3, 4, 5, 6, 8}`, preserving stream parity and preventing
 ///   phase drift during prefix-to-full extrapolation (`obs_w < target_len`).
 fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     let denom = (target_len.max(2) - 1) as f32;
@@ -1462,7 +1456,7 @@ fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     v[4] = a2.sin();
     v[5] = a2.cos();
 
-    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0];
+    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 8.0];
     for (idx, &p) in periods.iter().enumerate() {
         let angle = two_pi * (step as f32) / p;
         v[6 + 2 * idx] = angle.sin();
