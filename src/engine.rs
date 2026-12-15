@@ -60,7 +60,6 @@ pub struct StreamingAbductionEngine<'a> {
     initial_capacity: usize,
     buffer: Vec<u8>,
     last_verified_len: usize,
-    consecutive_inc_failures: usize,
     current: Option<AbductiveConclusion>,
     latest_report: Option<MoldReport>,
     history: Vec<ConjectureEvent>,
@@ -77,7 +76,6 @@ impl<'a> StreamingAbductionEngine<'a> {
             initial_capacity,
             buffer: Vec::new(),
             last_verified_len: 0,
-            consecutive_inc_failures: 0,
             current: None,
             latest_report: None,
             history: Vec::new(),
@@ -116,7 +114,6 @@ impl<'a> StreamingAbductionEngine<'a> {
                 let must_remain_conjecture = !self.eof_reached || capacity_exceeded;
                 conc.is_conjecture = must_remain_conjecture || !report.regenerates_effect;
 
-                self.consecutive_inc_failures = 0;
                 self.history.push(ConjectureEvent {
                     observed_len: n,
                     window_start: win_start,
@@ -142,25 +139,8 @@ impl<'a> StreamingAbductionEngine<'a> {
                 let capacity_exceeded = n > cap_now;
                 let must_remain_conjecture = !self.eof_reached || capacity_exceeded;
 
-                let threshold = self.model.config.mold_threshold;
-                let global_ok = check_report.relational_accuracy >= threshold
-                    && check_report.relational_f1 >= (threshold * 0.90);
-                let absorb_isolated_glitch = !check_report.regenerates_effect
-                    && global_ok
-                    && self.consecutive_inc_failures == 0
-                    && is_isolated_singleton_outlier(
-                        &check_report.mold_probs,
-                        full_effect,
-                        self.last_verified_len,
-                    );
-
-                if check_report.regenerates_effect || absorb_isolated_glitch {
-                    if check_report.regenerates_effect {
-                        self.consecutive_inc_failures = 0;
-                    } else {
-                        self.consecutive_inc_failures += 1;
-                    }
-                    prev_conc.is_conjecture = must_remain_conjecture || !check_report.regenerates_effect;
+                if check_report.regenerates_effect {
+                    prev_conc.is_conjecture = must_remain_conjecture;
                     self.history.push(ConjectureEvent {
                         observed_len: n,
                         window_start: win_start,
@@ -170,7 +150,7 @@ impl<'a> StreamingAbductionEngine<'a> {
                         transition: ConjectureTransition::RetainedConjecture,
                         relational_accuracy: check_report.relational_accuracy,
                         relational_f1: check_report.relational_f1,
-                        mold_regenerates: check_report.regenerates_effect,
+                        mold_regenerates: true,
                         still_conjecture: prev_conc.is_conjecture,
                     });
                     self.current = Some(prev_conc);
@@ -186,7 +166,6 @@ impl<'a> StreamingAbductionEngine<'a> {
                     revised.is_conjecture =
                         must_stay_conj_after || !rev_report.regenerates_effect;
 
-                    self.consecutive_inc_failures = 0;
                     self.history.push(ConjectureEvent {
                         observed_len: n,
                         window_start: win_start,
@@ -266,44 +245,4 @@ pub fn count_equivalence_classes(bytes: &[u8]) -> usize {
         }
     }
     count
-}
-
-fn is_isolated_singleton_outlier(
-    mold_probs: &Tensor,
-    target_effect: &[u8],
-    prev_len: usize,
-) -> bool {
-    let n = target_effect.len();
-    if prev_len == 0 || prev_len >= n {
-        return false;
-    }
-    let mut faulty_positions = 0usize;
-    let mut single_fault_pos = 0usize;
-    for t in prev_len..n {
-        let mut has_mismatch = false;
-        for j in 0..n {
-            if t == j {
-                continue;
-            }
-            let pred_bin = mold_probs.get(t, j) >= 0.5;
-            let true_bin = target_effect[t] == target_effect[j];
-            if pred_bin != true_bin {
-                has_mismatch = true;
-                break;
-            }
-        }
-        if has_mismatch {
-            faulty_positions += 1;
-            single_fault_pos = t;
-            if faulty_positions > 1 {
-                return false;
-            }
-        }
-    }
-    if faulty_positions != 1 {
-        return false;
-    }
-    let sym = target_effect[single_fault_pos];
-    let class_size = target_effect.iter().filter(|&&b| b == sym).count();
-    class_size == 1
 }
