@@ -26,6 +26,7 @@ struct CliArgs {
     model_path: PathBuf,
     file_path: PathBuf,
     verbose_matrix: bool,
+    horizon: Option<usize>,
 }
 
 enum CliMode {
@@ -58,6 +59,7 @@ fn parse_cli() -> Result<CliMode, String> {
     let mut model_path = PathBuf::from(DEFAULT_MODEL_PATH);
     let mut file_path: Option<PathBuf> = None;
     let mut verbose_matrix = false;
+    let mut horizon: Option<usize> = None;
 
     while idx < args.len() {
         match args[idx].as_str() {
@@ -75,6 +77,19 @@ fn parse_cli() -> Result<CliMode, String> {
                 }
                 file_path = Some(PathBuf::from(&args[idx]));
             }
+            "--horizon" => {
+                idx += 1;
+                if idx >= args.len() {
+                    return Err("Missing value after --horizon".to_string());
+                }
+                let h = args[idx]
+                    .parse::<usize>()
+                    .map_err(|_| format!("Invalid --horizon value `{}`", args[idx]))?;
+                if h == 0 {
+                    return Err("--horizon must be >= 1".to_string());
+                }
+                horizon = Some(h);
+            }
             "--verbose-matrix" => verbose_matrix = true,
             other => {
                 return Err(format!("Unexpected argument `{other}`.\n{}", usage()));
@@ -88,6 +103,7 @@ fn parse_cli() -> Result<CliMode, String> {
             model_path,
             file_path: f,
             verbose_matrix,
+            horizon,
         })),
         None => Err(usage()),
     }
@@ -96,7 +112,7 @@ fn parse_cli() -> Result<CliMode, String> {
 fn usage() -> String {
     concat!(
         "Usage:\n",
-        "  ask [--model <path>] --file <path> [--verbose-matrix]\n",
+        "  ask [--model <path>] --file <path> [--horizon N] [--verbose-matrix]\n",
         "  ask benchmark [--model <path>] [--trials N] [--min-len N]\n",
         "                [--max-len N] [--seed N] [--strict]"
     )
@@ -344,6 +360,12 @@ fn run_abduction(cli: CliArgs) {
         outcome.final_mold_report.relational_f1 * 100.0,
         outcome.final_mold_report.bce_loss
     );
+
+    let horizon = cli.horizon.unwrap_or(perceived_bytes.len() + 6);
+    let transduction =
+        model.transduce_self_explanation(&outcome.conclusion, &perceived_bytes, horizon);
+    print!("{}", transduction.format_report());
+
     if cli.verbose_matrix {
         print!(
             "{}",
@@ -419,19 +441,17 @@ mod tests {
         let initial_cap = mem.literal_capacity;
         assert_eq!(initial_cap, 6);
 
-        // Génère des structures relationnelles réellement distinctes (non isomorphes sous S_256)
-        // afin que la mémoire matricielle M étende son repère au-delà de d_model = 8.
         let distinct_patterns: [&[u8]; 10] = [
-            &[0, 1, 0, 1, 0, 1, 0, 1], // période 2
-            &[0, 0, 1, 1, 0, 0, 1, 1], // blocs de 2
-            &[0, 1, 2, 0, 1, 2, 0, 1], // période 3
-            &[0, 1, 0, 2, 0, 1, 0, 2], // alternance ordre 2
-            &[0, 0, 0, 1, 1, 1, 0, 0], // blocs de 3
-            &[0, 1, 2, 3, 3, 2, 1, 0], // symétrie miroir
-            &[0, 1, 1, 0, 1, 0, 0, 1], // Thue-Morse
-            &[0, 1, 2, 3, 0, 1, 2, 3], // période 4
-            &[0, 0, 1, 0, 0, 2, 0, 0], // ordre 2 asymétrique
-            &[0, 1, 2, 3, 4, 5, 6, 7], // acyclique (8 classes)
+            &[0, 1, 0, 1, 0, 1, 0, 1],
+            &[0, 0, 1, 1, 0, 0, 1, 1],
+            &[0, 1, 2, 0, 1, 2, 0, 1],
+            &[0, 1, 0, 2, 0, 1, 0, 2],
+            &[0, 0, 0, 1, 1, 1, 0, 0],
+            &[0, 1, 2, 3, 3, 2, 1, 0],
+            &[0, 1, 1, 0, 1, 0, 0, 1],
+            &[0, 1, 2, 3, 0, 1, 2, 3],
+            &[0, 0, 1, 0, 0, 2, 0, 0],
+            &[0, 1, 2, 3, 4, 5, 6, 7],
         ];
         for pat in distinct_patterns {
             let w = pat.len().min(mem.literal_capacity);
@@ -485,7 +505,6 @@ mod tests {
             ..TrainConfig::default()
         };
         let model = train_procedural_abductor(cfg, train_cfg, false);
-        // Effect length 28 > max_mem_rows 8 -> calculated W_cap(M) <= 8 < 28 -> stays conjecture
         let long_effect = b"XYXYXYXYXYXYXYXYXYXYXYXYXYXY";
         let outcome = StreamingAbductionEngine::process_progressive_effect(&model, long_effect)
             .expect("abduction succeeds");
@@ -551,5 +570,26 @@ mod tests {
         assert_eq!(c1.operator.data, c2.operator.data);
         assert_eq!(c1.seed.data, c2.seed.data);
         assert_eq!(c1.calculated_capacity, c2.calculated_capacity);
+    }
+
+    #[test]
+    fn test_end_to_end_streaming_transduction_into_effect_alphabet() {
+        let cfg = ModelConfig {
+            initial_mem_rows: 10,
+            max_mem_rows: 32,
+            d_model: 16,
+            d_hidden: 32,
+            refl_steps: 4,
+            conv_eps: 1e-3,
+            mold_threshold: 0.85,
+        };
+        let model = PhisharpModel::new(cfg, 2026);
+        let effect = b"XYZXYZXYZXYZ";
+        let outcome = StreamingAbductionEngine::process_progressive_effect(&model, effect)
+            .expect("progressive abduction succeeds");
+        let trans = model.transduce_self_explanation(&outcome.conclusion, effect, effect.len() + 6);
+        assert_eq!(trans.alphabet.len(), 3);
+        assert_eq!(trans.transduced_bytes.len(), 18);
+        assert!(trans.transduced_bytes.iter().all(|b| b"XYZ".contains(b)));
     }
 }
