@@ -53,22 +53,12 @@ pub struct AbductionOutcome {
     pub history: Vec<ConjectureEvent>,
 }
 
-/// Continuous perception & conjecture engine with dynamic Matrix Memory capacity W_cap(M).
-///
-/// Enforces the core epistemic rules of Phisharp:
-/// - The literal perception capacity W_cap(M) is computed directly from the incoherent
-///   slot count of M and its neural capacity gate, and evolves dynamically online.
-/// - While perception is incomplete (`!eof_reached`) OR real effect width exceeds the
-///   agent's current calculated capacity (`n > W_cap(M)`), every drawn conclusion remains
-///   strictly a **Conjecture**.
-/// - Whenever the effect expands, the agent verifies whether its current conjecture's
-///   referentially projected Mold still regenerates the entire widened effect `[0..n]`.
-/// - The instant the Mold no longer regenerates the widened effect, the conjecture changes.
 pub struct StreamingAbductionEngine<'a> {
     model: &'a PhisharpModel,
     memory: DynamicMatrixMemory,
     initial_capacity: usize,
     buffer: Vec<u8>,
+    last_verified_len: usize,
     current: Option<AbductiveConclusion>,
     latest_report: Option<MoldReport>,
     history: Vec<ConjectureEvent>,
@@ -84,6 +74,7 @@ impl<'a> StreamingAbductionEngine<'a> {
             memory,
             initial_capacity,
             buffer: Vec::new(),
+            last_verified_len: 0,
             current: None,
             latest_report: None,
             history: Vec::new(),
@@ -94,9 +85,7 @@ impl<'a> StreamingAbductionEngine<'a> {
     pub fn current_capacity(&self) -> usize {
         self.memory.literal_capacity
     }
-
-    /// Feeds a new chunk of perceived bytes into the continuous stream.
-    /// `is_final_chunk` indicates whether the perception stream has closed (EOF).
+    
     pub fn push_perception(&mut self, chunk: &[u8], is_final_chunk: bool) {
         self.buffer.extend_from_slice(chunk);
         if is_final_chunk {
@@ -122,6 +111,7 @@ impl<'a> StreamingAbductionEngine<'a> {
                         .abduce_with_memory(active_slice, &mut self.memory, true);
                 let cap_after = self.memory.literal_capacity;
                 let report = self.model.verify_conclusion(&conc, full_effect);
+
                 let capacity_exceeded = n > cap_after;
                 let must_remain_conjecture = !self.eof_reached || capacity_exceeded;
                 conc.is_conjecture = must_remain_conjecture || !report.regenerates_effect;
@@ -143,8 +133,12 @@ impl<'a> StreamingAbductionEngine<'a> {
             }
             Some(mut prev_conc) => {
                 // Effect has expanded: re-verify whether the existing conjecture's Mold
-                // still regenerates the full widened effect!
-                let check_report = self.model.verify_conclusion(&prev_conc, full_effect);
+                // still regenerates both the full widened effect and its newly observed border
+                let check_report = self.model.verify_conclusion_since(
+                    &prev_conc,
+                    full_effect,
+                    self.last_verified_len,
+                );
                 let cap_now = self.memory.literal_capacity;
                 let capacity_exceeded = n > cap_now;
                 let must_remain_conjecture = !self.eof_reached || capacity_exceeded;
@@ -195,6 +189,7 @@ impl<'a> StreamingAbductionEngine<'a> {
                 }
             }
         }
+        self.last_verified_len = n;
     }
 
     /// Processes a complete perceived effect buffer progressively as a widening stream,
