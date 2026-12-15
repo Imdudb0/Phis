@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::abductor::{ModelConfig, PhisharpModel};
 use crate::tensor::Tensor;
 
-const MAGIC: &[u8; 10] = b"PHISHARP\x04\x00";
+const MAGIC: &[u8; 10] = b"PHISHARP\x05\x00";
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -22,7 +22,7 @@ pub fn save_model(path: &Path, model: &PhisharpModel) -> Result<(), String> {
                 .map_err(|e| format!("Failed to create directory {}: {e}", parent.display()))?;
         }
     }
-    let mut buf: Vec<u8> = Vec::with_capacity(96 * 1024);
+    let mut buf: Vec<u8> = Vec::with_capacity(64 * 1024);
     buf.extend_from_slice(MAGIC);
     write_u32(&mut buf, model.config.initial_mem_rows as u32);
     write_u32(&mut buf, model.config.max_mem_rows as u32);
@@ -53,7 +53,7 @@ pub fn load_model(path: &Path) -> Result<PhisharpModel, String> {
     }
     if &bytes[..MAGIC.len()] != MAGIC {
         return Err(
-            "Invalid .phis file: unrecognized magic header or incompatible format version (expected v4)"
+            "Invalid .phis file: unrecognized magic header or incompatible format version (expected v5)"
                 .to_string(),
         );
     }
