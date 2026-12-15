@@ -2059,7 +2059,10 @@ mod tests {
 
     #[test]
     fn test_self_explanation_transduction_preserves_alphabet_and_invariance() {
-        let cfg = ModelConfig::default();
+        let cfg = ModelConfig {
+            initial_mem_rows: 16,
+            ..ModelConfig::default()
+        };
         let model = PhisharpModel::new(cfg, 42);
         let effect = b"abcabcabcabc";
         let mut mem = model.spawn_memory();
