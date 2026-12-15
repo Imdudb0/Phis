@@ -876,6 +876,134 @@ impl PhisharpModel {
             .update_online(tape, &self.params, m_node, w_next, w, d);
         (w_next, rel_aff_next, m_next)
     }
+    fn compute_relational_logits(
+        &self,
+        tape: &mut Tape,
+        traj_a: NodeId,
+        traj_b: NodeId,
+        cols_b: usize,
+    ) -> NodeId {
+        let eq_dim = EQUIV_DIM.min(self.config.d_model);
+        let inv_eq = 1.0 / (eq_dim as f32);
+        let w_mq1 = tape.push_param(self.w_mold_q1, &self.params[self.w_mold_q1]);
+        let w_mq2 = tape.push_param(self.w_mold_q2, &self.params[self.w_mold_q2]);
+        let w_mq3 = tape.push_param(self.w_mold_q3, &self.params[self.w_mold_q3]);
+        let gm1 = tape.push_param(self.gamma_mold1, &self.params[self.gamma_mold1]);
+        let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
+        let gm3 = tape.push_param(self.gamma_mold3, &self.params[self.gamma_mold3]);
+        let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
+        let a_lin1 = tape.matmul(traj_a, w_mq1);
+        let a_p1 = tape.rms_norm(a_lin1, gm1, 1e-5);
+        let b_lin1 = tape.matmul(traj_b, w_mq1);
+        let b_p1 = tape.rms_norm(b_lin1, gm1, 1e-5);
+        let sim1 = tape.matmul_t(a_p1, b_p1);
+        let a_lin2 = tape.matmul(traj_a, w_mq2);
+        let a_p2 = tape.rms_norm(a_lin2, gm2, 1e-5);
+        let b_lin2 = tape.matmul(traj_b, w_mq2);
+        let b_p2 = tape.rms_norm(b_lin2, gm2, 1e-5);
+        let sim2 = tape.matmul_t(a_p2, b_p2);
+        let a_lin3 = tape.matmul(traj_a, w_mq3);
+        let a_p3 = tape.rms_norm(a_lin3, gm3, 1e-5);
+        let b_lin3 = tape.matmul(traj_b, w_mq3);
+        let b_p3 = tape.rms_norm(b_lin3, gm3, 1e-5);
+        let sim3 = tape.matmul_t(a_p3, b_p3);
+        let sim_12 = tape.add(sim1, sim2);
+        let sim_sum = tape.add(sim_12, sim3);
+        let scaled_sim = tape.scale(sim_sum, (1.0 / 3.0) * inv_eq);
+        let logits = tape.add_row_bias_2d(scaled_sim, b_m, cols_b);
+        let rows_a = tape.tensor(traj_a).rows;
+        if rows_a == cols_b {
+            let mut diag_boost = vec![0.0f32; rows_a * cols_b];
+            for i in 0..rows_a {
+                diag_boost[i * cols_b + i] = 16.0;
+            }
+            let diag_node = tape.push_const(Tensor::from_vec(rows_a, cols_b, diag_boost));
+            tape.add(logits, diag_node)
+        } else {
+            logits
+        }
+    }
+    fn rollout_step_directed(
+        &self,
+        tape: &mut Tape,
+        op_node: NodeId,
+        z_curr: NodeId,
+        z_prev2: NodeId,
+        h_curr: NodeId,
+        step: usize,
+        target_len: usize,
+        sym_alpha_val: f32,
+        mem_keys: NodeId,
+        mem_vals: NodeId,
+        ones: NodeId,
+        cause_weight: NodeId,
+        mem_weight: NodeId,
+    ) -> (NodeId, NodeId) {
+        let d = self.config.d_model;
+        let inv_sqrt_d = 1.0 / (d as f32).sqrt();
+        let gz = tape.push_param(self.gamma_z, &self.params[self.gamma_z]);
+        let gh = tape.push_param(self.gamma_h, &self.params[self.gamma_h]);
+        let wzh = tape.push_param(self.w_zh, &self.params[self.w_zh]);
+        let wz2h = tape.push_param(self.w_z2h, &self.params[self.w_z2h]);
+        let wph = tape.push_param(self.w_pos_h, &self.params[self.w_pos_h]);
+        let wpg = tape.push_param(self.w_pos_g, &self.params[self.w_pos_g]);
+        let whg = tape.push_param(self.wh_g, &self.params[self.wh_g]);
+        let bhg = tape.push_param(self.bh_g, &self.params[self.bh_g]);
+        let b_proj = tape.push_param(self.b_proj, &self.params[self.b_proj]);
+        let wz2p = tape.push_param(self.w_z2_proj, &self.params[self.w_z2_proj]);
+        let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
+        let gmq = tape.push_param(self.gamma_mem_q, &self.params[self.gamma_mem_q]);
+        let wsg = tape.push_param(self.w_step_g, &self.params[self.w_step_g]);
+        let bsg = tape.push_param(self.b_step_g, &self.params[self.b_step_g]);
+        let u_z = tape.rms_norm(z_curr, gz, 1e-5);
+        let u_z2 = tape.rms_norm(z_prev2, gz, 1e-5);
+        let u_h = tape.rms_norm(h_curr, gh, 1e-5);
+        let pos_node = tape.push_const(positional_phase_row(step, target_len, sym_alpha_val));
+        let h_cause_raw = tape.matmul(u_h, op_node);
+        let h_cause_lin = tape.scale(h_cause_raw, inv_sqrt_d);
+        let z_to_h = tape.matmul(u_z, wzh);
+        let z2_to_h = tape.matmul(u_z2, wz2h);
+        let pos_to_h = tape.matmul(pos_node, wph);
+        let h_pre1 = tape.add(h_cause_lin, z_to_h);
+        let h_pre2 = tape.add(h_pre1, z2_to_h);
+        let h_pre = tape.add(h_pre2, pos_to_h);
+        let h_cand = tape.tanh(h_pre);
+        let hg_lin1 = tape.matmul(u_h, whg);
+        let hg_lin2 = tape.add_row_bias(hg_lin1, bhg);
+        let h_gate = tape.sigmoid(hg_lin2);
+        let h_keep = tape.sub(ones, h_gate);
+        let h_kept = tape.mul(h_keep, u_h);
+        let h_next_part = tape.mul(h_gate, h_cand);
+        let h_next = tape.add(h_kept, h_next_part);
+        let u_h_next = tape.rms_norm(h_next, gh, 1e-5);
+        let z_lin_raw = tape.matmul(u_h_next, op_node);
+        let z_lin1 = tape.scale(z_lin_raw, inv_sqrt_d);
+        let z2_proj_raw = tape.matmul(u_z2, wz2p);
+        let z2_proj = tape.matmul(z2_proj_raw, op_node);
+        let z2_scaled = tape.scale(z2_proj, 0.45 * inv_sqrt_d);
+        let z_lin_sum = tape.add(z_lin1, z2_scaled);
+        let z_lin2 = tape.add_row_bias(z_lin_sum, b_proj);
+        let prop_cause_raw = tape.tanh(z_lin2);
+        let prop_cause = tape.mul(cause_weight, prop_cause_raw);
+        let q_raw = tape.matmul(u_h_next, wpq);
+        let q_step = tape.rms_norm(q_raw, gmq, 1e-5);
+        let mem_scores1 = tape.matmul_t(q_step, mem_keys);
+        let mem_scores = tape.scale(mem_scores1, inv_sqrt_d);
+        let mem_attn = tape.row_softmax(mem_scores);
+        let prop_mem_raw = tape.matmul(mem_attn, mem_vals);
+        let prop_mem = tape.mul(mem_weight, prop_mem_raw);
+        let proposal = tape.add(prop_cause, prop_mem);
+        let g_lin1 = tape.matmul(u_h_next, wsg);
+        let g_pos = tape.matmul(pos_node, wpg);
+        let g_lin_sum = tape.add(g_lin1, g_pos);
+        let g_lin2 = tape.add_row_bias(g_lin_sum, bsg);
+        let gate = tape.sigmoid(g_lin2);
+        let keep = tape.sub(ones, gate);
+        let kept_part = tape.mul(keep, u_z);
+        let next_part = tape.mul(gate, proposal);
+        let z_next = tape.add(kept_part, next_part);
+        (z_next, h_next)
+    }
     fn accumulate_lag_operator(
         &self,
         tape: &mut Tape,
@@ -1013,8 +1141,8 @@ impl PhisharpModel {
         let pool_logits_t = tape.transpose(pool_logits);
         let pool_weights = tape.row_softmax(pool_logits_t);
         let w_pooled = tape.matmul(pool_weights, w_norm);
-        let w_first = tape.slice_rows(w_norm, 0, 1);
-        let seed_base = tape.add(w_first, w_pooled);
+        let w_anchor = tape.slice_rows(w_norm, 0, 1);
+        let seed_base = tape.add(w_anchor, w_pooled);
         let wsq = tape.push_param(self.w_seed_q, &self.params[self.w_seed_q]);
         let bsq = tape.push_param(self.b_seed_q, &self.params[self.b_seed_q]);
         let seed_q1 = tape.matmul(seed_base, wsq);
@@ -1103,53 +1231,6 @@ impl PhisharpModel {
         let sym_alpha = tape.sigmoid(sym_alpha_logit);
         (causal_op, causal_seed, sym_alpha_logit, sym_alpha)
     }
-    fn compute_relational_logits(
-        &self,
-        tape: &mut Tape,
-        traj_a: NodeId,
-        traj_b: NodeId,
-        cols_b: usize,
-    ) -> NodeId {
-        let eq_dim = EQUIV_DIM.min(self.config.d_model);
-        let inv_eq = 1.0 / (eq_dim as f32);
-        let w_mq1 = tape.push_param(self.w_mold_q1, &self.params[self.w_mold_q1]);
-        let w_mq2 = tape.push_param(self.w_mold_q2, &self.params[self.w_mold_q2]);
-        let w_mq3 = tape.push_param(self.w_mold_q3, &self.params[self.w_mold_q3]);
-        let gm1 = tape.push_param(self.gamma_mold1, &self.params[self.gamma_mold1]);
-        let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
-        let gm3 = tape.push_param(self.gamma_mold3, &self.params[self.gamma_mold3]);
-        let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
-        let a_lin1 = tape.matmul(traj_a, w_mq1);
-        let a_p1 = tape.rms_norm(a_lin1, gm1, 1e-5);
-        let b_lin1 = tape.matmul(traj_b, w_mq1);
-        let b_p1 = tape.rms_norm(b_lin1, gm1, 1e-5);
-        let sim1 = tape.matmul_t(a_p1, b_p1);
-        let a_lin2 = tape.matmul(traj_a, w_mq2);
-        let a_p2 = tape.rms_norm(a_lin2, gm2, 1e-5);
-        let b_lin2 = tape.matmul(traj_b, w_mq2);
-        let b_p2 = tape.rms_norm(b_lin2, gm2, 1e-5);
-        let sim2 = tape.matmul_t(a_p2, b_p2);
-        let a_lin3 = tape.matmul(traj_a, w_mq3);
-        let a_p3 = tape.rms_norm(a_lin3, gm3, 1e-5);
-        let b_lin3 = tape.matmul(traj_b, w_mq3);
-        let b_p3 = tape.rms_norm(b_lin3, gm3, 1e-5);
-        let sim3 = tape.matmul_t(a_p3, b_p3);
-        let sim_12 = tape.add(sim1, sim2);
-        let sim_sum = tape.add(sim_12, sim3);
-        let scaled_sim = tape.scale(sim_sum, (1.0 / 3.0) * inv_eq);
-        let logits = tape.add_row_bias_2d(scaled_sim, b_m, cols_b);
-        let rows_a = tape.tensor(traj_a).rows;
-        if rows_a == cols_b {
-            let mut diag_boost = vec![0.0f32; rows_a * cols_b];
-            for i in 0..rows_a {
-                diag_boost[i * cols_b + i] = 16.0;
-            }
-            let diag_node = tape.push_const(Tensor::from_vec(rows_a, cols_b, diag_boost));
-            tape.add(logits, diag_node)
-        } else {
-            logits
-        }
-    }
     fn rollout_trajectory(
         &self,
         tape: &mut Tape,
@@ -1161,13 +1242,12 @@ impl PhisharpModel {
         target_len: usize,
     ) -> NodeId {
         let d = self.config.d_model;
-        let inv_d = 1.0 / (d as f32);
-        let inv_sqrt_d = inv_d.sqrt();
+        let inv_sqrt_d = 1.0 / (d as f32).sqrt();
         let m_active = self.mem.read_active(tape, m_node, active_w);
-        let gz = tape.push_param(self.gamma_z, &self.params[self.gamma_z]);
-        let gh = tape.push_param(self.gamma_h, &self.params[self.gamma_h]);
         let wh0 = tape.push_param(self.w_h0, &self.params[self.w_h0]);
         let bh0 = tape.push_param(self.b_h0, &self.params[self.b_h0]);
+        let gz = tape.push_param(self.gamma_z, &self.params[self.gamma_z]);
+        let gh = tape.push_param(self.gamma_h, &self.params[self.gamma_h]);
         let wzh = tape.push_param(self.w_zh, &self.params[self.w_zh]);
         let wz2h = tape.push_param(self.w_z2h, &self.params[self.w_z2h]);
         let wph = tape.push_param(self.w_pos_h, &self.params[self.w_pos_h]);
@@ -1176,11 +1256,11 @@ impl PhisharpModel {
         let bhg = tape.push_param(self.bh_g, &self.params[self.bh_g]);
         let b_proj = tape.push_param(self.b_proj, &self.params[self.b_proj]);
         let wz2p = tape.push_param(self.w_z2_proj, &self.params[self.w_z2_proj]);
-        let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
         let wpk = tape.push_param(self.w_proj_k, &self.params[self.w_proj_k]);
         let wpv = tape.push_param(self.w_proj_v, &self.params[self.w_proj_v]);
-        let gmq = tape.push_param(self.gamma_mem_q, &self.params[self.gamma_mem_q]);
+        let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
         let gmk = tape.push_param(self.gamma_mem_k, &self.params[self.gamma_mem_k]);
+        let gmq = tape.push_param(self.gamma_mem_q, &self.params[self.gamma_mem_q]);
         let wsg = tape.push_param(self.w_step_g, &self.params[self.w_step_g]);
         let bsg = tape.push_param(self.b_step_g, &self.params[self.b_step_g]);
         let mem_keys_raw = tape.matmul(m_active, wpk);
@@ -1192,19 +1272,20 @@ impl PhisharpModel {
         let cause_weight = tape.sub(ones, cause_damp);
         let mem_boost = tape.scale(alpha_row, 0.90);
         let mem_weight = tape.add(ones, mem_boost);
-        let mut fwd_states: Vec<NodeId> = Vec::with_capacity(target_len);
-        let mut z_t = causal_seed;
-        let mut z_prev2 = causal_seed;
+        let sym_alpha_val = tape.tensor(sym_alpha).get(0, 0);
         let h0_lin1 = tape.matmul(causal_seed, wh0);
         let h0_lin2 = tape.add_row_bias(h0_lin1, bh0);
-        let mut h_t = tape.tanh(h0_lin2);
-        let sym_alpha_val = tape.tensor(sym_alpha).get(0, 0);
-        fwd_states.push(z_t);
+        let h0 = tape.tanh(h0_lin2);
+        let mut fwd_states: Vec<NodeId> = Vec::with_capacity(target_len);
+        fwd_states.push(causal_seed);
+        let mut z_curr = causal_seed;
+        let mut z_prev2 = causal_seed;
+        let mut h_curr = h0;
         for step in 1..target_len {
-            let u_z = tape.rms_norm(z_t, gz, 1e-5);
+            let u_z = tape.rms_norm(z_curr, gz, 1e-5);
             let u_z2 = tape.rms_norm(z_prev2, gz, 1e-5);
-            let u_h = tape.rms_norm(h_t, gh, 1e-5);
-            let pos_node = tape.push_const(positional_phase_row(step, active_w, target_len, sym_alpha_val));
+            let u_h = tape.rms_norm(h_curr, gh, 1e-5);
+            let pos_node = tape.push_const(positional_phase_row(step, target_len, sym_alpha_val));
             let h_cause_raw = tape.matmul(u_h, causal_op);
             let h_cause_lin = tape.scale(h_cause_raw, inv_sqrt_d);
             let z_to_h = tape.matmul(u_z, wzh);
@@ -1220,8 +1301,8 @@ impl PhisharpModel {
             let h_keep = tape.sub(ones, h_gate);
             let h_kept = tape.mul(h_keep, u_h);
             let h_next_part = tape.mul(h_gate, h_cand);
-            h_t = tape.add(h_kept, h_next_part);
-            let u_h_next = tape.rms_norm(h_t, gh, 1e-5);
+            let h_next = tape.add(h_kept, h_next_part);
+            let u_h_next = tape.rms_norm(h_next, gh, 1e-5);
             let z_lin_raw = tape.matmul(u_h_next, causal_op);
             let z_lin1 = tape.scale(z_lin_raw, inv_sqrt_d);
             let z2_proj_raw = tape.matmul(u_z2, wz2p);
@@ -1247,9 +1328,11 @@ impl PhisharpModel {
             let keep = tape.sub(ones, gate);
             let kept_part = tape.mul(keep, u_z);
             let next_part = tape.mul(gate, proposal);
-            z_prev2 = z_t;
-            z_t = tape.add(kept_part, next_part);
-            fwd_states.push(z_t);
+            let z_next = tape.add(kept_part, next_part);
+            fwd_states.push(z_next);
+            z_prev2 = z_curr;
+            z_curr = z_next;
+            h_curr = h_next;
         }
         let keep_fwd_row = tape.sub(ones, alpha_row);
         let g_tout = tape.push_param(self.gamma_traj_out, &self.params[self.gamma_traj_out]);
@@ -1498,6 +1581,8 @@ impl PhisharpModel {
                     logit_sum += sym_l;
                     prob_sum += sym_p;
                 }
+                /*let class_prior = 0.5 * cnt.ln();
+                class_logits.push(logit_sum / cnt + class_prior);*/
                 class_logits.push(logit_sum / cnt);
                 class_affinities.push(prob_sum / cnt);
             }
@@ -1597,15 +1682,13 @@ impl PhisharpModel {
 }
 fn positional_phase_row(
     step: usize,
-    active_w: usize,
     target_len: usize,
     sym_alpha_val: f32,
 ) -> Tensor {
     let two_pi = 2.0 * std::f32::consts::PI;
     let alpha = sym_alpha_val.clamp(0.0, 1.0);
-    let causal_denom = (active_w.max(2) - 1) as f32;
-    let causal_frac = ((step as f32) / causal_denom).tanh();
-    let causal_a1 = two_pi * (step as f32) / (active_w.max(1) as f32);
+    let causal_frac = (step as f32) / 32.0;
+    let causal_a1 = two_pi * (step as f32) / 32.0;
     let mirror_denom = (target_len.max(2) - 1) as f32;
     let mirror_frac = ((step as f32) / mirror_denom).clamp(0.0, 1.0);
     let mirror_a1 = two_pi * (step as f32) / (target_len.max(1) as f32);
@@ -2130,8 +2213,10 @@ File: ./src/autograd.rs
 ========================================
 #![forbid(unsafe_code)]
 use crate::tensor::{Tensor, sigmoid, silu};
+/// Index into the dynamic computation tape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeId(pub usize);
+/// Learnable parameter tensor with accumulated gradients and AdamW moments.
 #[derive(Clone, Debug)]
 pub struct Param {
     pub value: Tensor,
@@ -2154,6 +2239,7 @@ impl Param {
         self.grad.data.fill(0.0);
     }
 }
+/// AdamW optimizer operating directly over a slice of mutable parameters.
 pub struct AdamW {
     pub lr: f32,
     pub beta1: f32,
@@ -2265,6 +2351,7 @@ struct Node {
     op: Op,
     requires_grad: bool,
 }
+/// Reverse-mode automatic differentiation tape.
 pub struct Tape {
     nodes: Vec<Node>,
 }
@@ -2338,6 +2425,7 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::Add(a, b), req)
     }
+    /// Adds a (1 x C) bias row vector to every row of an (R x C) tensor.
     pub fn add_row_bias(&mut self, x: NodeId, bias: NodeId) -> NodeId {
         let tx = &self.nodes[x.0].val;
         let tb = &self.nodes[bias.0].val;
@@ -2391,6 +2479,7 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::MatMul(a, b), req)
     }
+    /// Computes A * B^T
     pub fn matmul_t(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let out = self.nodes[a.0].val.matmul_t(&self.nodes[b.0].val);
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
@@ -2509,6 +2598,7 @@ impl Tape {
         let req = self.nodes[x.0].requires_grad;
         self.push_op(out, Op::SliceRows { x, r_start, r_end }, req)
     }
+    /// Outer product of two row vectors (1 x D1) and (1 x D2) -> (D1 x D2).
     pub fn outer_product(&mut self, u: NodeId, v: NodeId) -> NodeId {
         let tu = &self.nodes[u.0].val;
         let tv = &self.nodes[v.0].val;
@@ -2554,6 +2644,8 @@ impl Tape {
             req,
         )
     }
+    /// Class-balanced Binary Cross-Entropy with logits over square relational matrices (L x L).
+    /// Upweights positive off-diagonal equivalence links and downweights trivial diagonal entries.
     pub fn weighted_bce_with_logits_loss(
         &mut self,
         logits: NodeId,
@@ -2597,6 +2689,7 @@ impl Tape {
             req,
         )
     }
+    /// Differentiable Soft-Dice loss directly optimizing off-diagonal relational F1 score.
     pub fn offdiag_dice_loss(&mut self, logits: NodeId, target: Tensor) -> NodeId {
         let tz = &self.nodes[logits.0].val;
         assert_eq!((tz.rows, tz.cols), (target.rows, target.cols));
@@ -2659,6 +2752,7 @@ impl Tape {
         let req = self.nodes[x.0].requires_grad;
         self.push_op(Tensor::from_vec(1, 1, vec![loss]), Op::MeanSqNorm(x), req)
     }
+    /// Executes reverse-mode backpropagation from a scalar loss node and accumulates into `params`.
     pub fn backward(&mut self, loss_id: NodeId, params: &mut [&mut Param]) {
         assert_eq!(self.nodes[loss_id.0].val.data.len(), 1);
         self.nodes[loss_id.0].grad.data[0] = 1.0;
@@ -3064,6 +3158,7 @@ use crate::abductor::{AbductiveConclusion, MoldReport, PhisharpModel};
 use crate::engine::{ConjectureTransition, StreamingAbductionEngine};
 use crate::memory::permute_bytes;
 use crate::tensor::{Rng, Tensor};
+/// Enumeration of the 9 abstract, content-free causal generative families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CausalFamily {
     Periodic,
@@ -3101,6 +3196,8 @@ impl CausalFamily {
             CausalFamily::AcyclicDistinct => "9. Acyclique (distincts)",
         }
     }
+    /// Generates a raw sequence of length `len` for this causal family, then scrambles
+    /// all byte identities via an independent random bijection pi in S_256.
     pub fn sample_scrambled(self, len: usize, rng: &mut Rng) -> Vec<u8> {
         let raw = match self {
             CausalFamily::Periodic => gen_periodic(len, rng),
@@ -3116,12 +3213,18 @@ impl CausalFamily {
         permute_bytes(&raw, rng)
     }
 }
+/// Configuration for the multi-family abductive benchmark and S_256 invariance audit.
 #[derive(Clone, Copy, Debug)]
 pub struct BenchmarkConfig {
+    /// Number of independent instances evaluated per causal family.
     pub trials_per_family: usize,
+    /// Minimum effect sequence length L.
     pub min_len: usize,
+    /// Maximum effect sequence length L.
     pub max_len: usize,
+    /// Deterministic PRNG seed for reproducible evaluation.
     pub seed: u64,
+    /// If true, returns an error if any family fails minimum regeneration rate.
     pub strict: bool,
 }
 impl Default for BenchmarkConfig {
@@ -3135,6 +3238,7 @@ impl Default for BenchmarkConfig {
         }
     }
 }
+/// Aggregated benchmark metrics for a single causal family.
 #[derive(Clone, Debug)]
 pub struct FamilyBenchmarkStats {
     pub family: CausalFamily,
@@ -3153,6 +3257,7 @@ pub struct FamilyBenchmarkStats {
     pub s256_max_delta_mold: f32,
     pub s256_strictly_invariant: bool,
 }
+/// Complete report across all 9 causal families and S_256 invariance checks.
 #[derive(Clone, Debug)]
 pub struct BenchmarkReport {
     pub families: Vec<FamilyBenchmarkStats>,
@@ -3170,6 +3275,8 @@ struct StreamingRunOutcome {
     revisions: usize,
     extrapolated_without_revision: bool,
 }
+/// Runs the exact `StreamingAbductionEngine` progressive protocol on `effect` so benchmark
+/// behavior and CLI `ask` execution are 100% identical.
 fn run_streaming_abduction(model: &PhisharpModel, effect: &[u8]) -> StreamingRunOutcome {
     let outcome = StreamingAbductionEngine::process_progressive_effect(model, effect)
         .expect("Benchmark effect slice must be non-empty");
@@ -3189,6 +3296,8 @@ fn run_streaming_abduction(model: &PhisharpModel, effect: &[u8]) -> StreamingRun
         extrapolated_without_revision,
     }
 }
+/// Evaluates `model` across all 9 causal families and checks strict invariance under
+/// independent S_256 byte permutations on every trial.
 pub fn evaluate_model_benchmark(
     model: &PhisharpModel,
     cfg: BenchmarkConfig,
@@ -3227,6 +3336,7 @@ pub fn evaluate_model_benchmark(
             };
             let effect_a = family.sample_scrambled(len, &mut rng);
             let out_a = run_streaming_abduction(model, &effect_a);
+            // Apply an independent random bijection pi in S_256 and verify exact invariance
             let effect_b = permute_bytes(&effect_a, &mut rng);
             let out_b = run_streaming_abduction(model, &effect_b);
             let dc = max_abs_diff(&out_a.conclusion.operator, &out_b.conclusion.operator);
@@ -3303,6 +3413,7 @@ pub fn evaluate_model_benchmark(
         s256_all_passed: all_s256_ok,
     }
 }
+/// Formats the complete multi-family benchmark and S_256 invariance report for CLI display.
 pub fn format_benchmark_report(
     model_path: &str,
     model: &PhisharpModel,
@@ -3448,9 +3559,9 @@ fn gen_periodic(len: usize, rng: &mut Rng) -> Vec<u8> {
 fn gen_order2_alternating(len: usize, rng: &mut Rng) -> Vec<u8> {
     let variant = rng.next_usize(3);
     let motif: &[u8] = match variant {
-        0 => &[0, 1, 0, 2],       
-        1 => &[0, 0, 1, 0, 0, 2], 
-        _ => &[0, 1, 2, 1],       
+        0 => &[0, 1, 0, 2],       // A B A C
+        1 => &[0, 0, 1, 0, 0, 2], // A A B A A C
+        _ => &[0, 1, 2, 1],       // A B C B
     };
     let phase = rng.next_usize(motif.len());
     (0..len).map(|i| motif[(i + phase) % motif.len()]).collect()
@@ -3730,18 +3841,27 @@ File: ./src/engine.rs
 #![forbid(unsafe_code)]
 use crate::abductor::{AbductiveConclusion, MoldReport, PhisharpModel};
 use crate::memory::DynamicMatrixMemory;
+use crate::Tensor;
+/// Action taken by the streaming abductive engine when perception expands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConjectureTransition {
+    /// Initial hypothesis observation and first conjecture formed.
     InitialConjecture,
+    /// Existing conjecture's projected Mold still regenerates the widened effect.
     RetainedConjecture,
+    /// Existing conjecture's projected Mold failed on the widened effect -> revised conjecture.
     RevisedConjecture,
 }
+/// Trace of a single widening/streaming perception step, including the live calculated
+/// literal capacity W_cap(M) derived from the online Matrix Memory M.
 #[derive(Clone, Debug)]
 pub struct ConjectureEvent {
     pub observed_len: usize,
     pub window_start: usize,
     pub window_end: usize,
+    /// Literal single-shot capacity W_cap(M) calculated from M at this step.
     pub calculated_capacity: usize,
+    /// Effective incoherent slot count r_eff(M) of the matrix memory.
     pub effective_memory_rank: f32,
     pub transition: ConjectureTransition,
     pub relational_accuracy: f32,
@@ -3749,15 +3869,24 @@ pub struct ConjectureEvent {
     pub mold_regenerates: bool,
     pub still_conjecture: bool,
 }
+/// Complete abductive outcome over a perceived byte stream or file.
 #[derive(Clone, Debug)]
 pub struct AbductionOutcome {
+    /// Final active conclusion (remains a conjecture whenever `is_conjecture == true`).
     pub conclusion: AbductiveConclusion,
+    /// Mold verification report against the full perceived effect horizon.
     pub final_mold_report: MoldReport,
+    /// Total length of the perceived effect in bytes.
     pub total_perceived_len: usize,
+    /// Initial calculated capacity W_cap(M_0) before online adaptation.
     pub initial_memory_capacity: usize,
+    /// Final calculated capacity W_cap(M_T) derived from the online matrix memory.
     pub final_memory_capacity: usize,
+    /// Final matrix memory row count R(T).
     pub final_memory_rows: usize,
+    /// Number of distinct equivalence classes observed in the stream (S_256 invariant).
     pub equivalence_classes: usize,
+    /// Chronological trace of conjecture retention and revision events as the effect expanded.
     pub history: Vec<ConjectureEvent>,
 }
 pub struct StreamingAbductionEngine<'a> {
@@ -3882,6 +4011,8 @@ impl<'a> StreamingAbductionEngine<'a> {
         }
         self.last_verified_len = n;
     }
+    /// Processes a complete perceived effect buffer progressively as a widening stream,
+    /// paced by the agent's live calculated matrix memory capacity W_cap(M).
     pub fn process_progressive_effect(
         model: &'a PhisharpModel,
         effect: &[u8],
@@ -3891,11 +4022,13 @@ impl<'a> StreamingAbductionEngine<'a> {
         }
         let mut engine = Self::new(model);
         let n = effect.len();
+        // Start within the initial calculated capacity W_cap(M_0)
         let init_cap = engine.current_capacity().max(2);
         let initial_w = n.min(init_cap);
         let mut cursor = initial_w;
         engine.push_perception(&effect[..cursor], cursor == n);
         while cursor < n {
+            // Step width adapts dynamically to the newly calculated capacity W_cap(M)
             let stride = (engine.current_capacity() / 2).max(2);
             let next_cursor = (cursor + stride).min(n);
             engine.push_perception(&effect[cursor..next_cursor], next_cursor == n);
@@ -3923,6 +4056,7 @@ impl<'a> StreamingAbductionEngine<'a> {
         })
     }
 }
+/// Counts distinct byte values in `bytes` (invariant under all permutations pi in S_256).
 pub fn count_equivalence_classes(bytes: &[u8]) -> usize {
     let mut seen = [false; 256];
     let mut count = 0usize;
@@ -4963,6 +5097,7 @@ impl MemoryParams {
 File: ./src/tensor.rs
 ========================================
 #![forbid(unsafe_code)]
+/// Deterministic Xoshiro256** PRNG for reproducible neural initialization and procedural synthesis.
 #[derive(Clone, Debug)]
 pub struct Rng {
     s: [u64; 4],
@@ -5001,11 +5136,13 @@ impl Rng {
         }
         (self.next_u64() as usize) % bound
     }
+    /// Standard normal sample via Box-Muller transform.
     pub fn next_normal(&mut self) -> f32 {
         let u1 = self.next_f32().max(1e-7);
         let u2 = self.next_f32();
         (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos()
     }
+    /// In-place Fisher-Yates shuffle.
     pub fn shuffle<T>(&mut self, slice: &mut [T]) {
         for i in (1..slice.len()).rev() {
             let j = self.next_usize(i + 1);
@@ -5013,6 +5150,7 @@ impl Rng {
         }
     }
 }
+/// Dense 2D matrix stored in row-major layout.
 #[derive(Clone, Debug)]
 pub struct Tensor {
     pub rows: usize,
@@ -5045,6 +5183,8 @@ impl Tensor {
         }
         Self { rows, cols, data }
     }
+    /// Orthogonal rows initialization via two-pass modified Gram-Schmidt.
+    /// When `rows > cols`, rows beyond `cols` are unit-normalized and incoherently spread.
     pub fn orthogonal(rows: usize, cols: usize, scale: f32, rng: &mut Rng) -> Self {
         let mut t = Self::randn(rows, cols, 1.0, rng);
         let orth_limit = rows.min(cols);
@@ -5116,6 +5256,7 @@ impl Tensor {
         }
         out
     }
+    /// Standard matrix multiplication: (M x K) * (K x N) -> (M x N)
     pub fn matmul(&self, rhs: &Self) -> Self {
         assert_eq!(self.cols, rhs.rows, "Matmul inner dim mismatch");
         let m = self.rows;
@@ -5138,6 +5279,7 @@ impl Tensor {
         }
         out
     }
+    /// Computes A * B^T: (M x K) * (N x K)^T -> (M x N)
     pub fn matmul_t(&self, rhs: &Self) -> Self {
         assert_eq!(self.cols, rhs.cols, "Matmul_t inner dim mismatch");
         let m = self.rows;
@@ -5157,6 +5299,7 @@ impl Tensor {
         }
         out
     }
+    /// Computes A^T * B: (K x M)^T * (K x N) -> (M x N)
     pub fn t_matmul(&self, rhs: &Self) -> Self {
         assert_eq!(self.rows, rhs.rows, "T_matmul inner dim mismatch");
         let k = self.rows;
