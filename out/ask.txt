@@ -10,32 +10,37 @@
    [1m[94m= [0m[1mnote[0m: `AbductiveConclusion` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m[1m: field `mold_logits` is never read[0m
+[1m[33mwarning[0m[1m: fields `mold_logits`, `incremental_accuracy`, and `incremental_f1` are never read[0m
    [1m[94m--> [0msrc/abductor.rs:244:9
     [1m[94m|[0m
 [1m[94m242[0m [1m[94m|[0m pub struct MoldReport {
-    [1m[94m|[0m            [1m[94m----------[0m [1m[94mfield in this struct[0m
+    [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
 [1m[94m243[0m [1m[94m|[0m     pub mold_probs: Tensor,
 [1m[94m244[0m [1m[94m|[0m     pub mold_logits: Tensor,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m247[0m [1m[94m|[0m     pub incremental_accuracy: f32,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^^[0m
+[1m[94m248[0m [1m[94m|[0m     pub incremental_f1: f32,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: field `causal_seed` is never read[0m
-   [1m[94m--> [0msrc/abductor.rs:413:9
+   [1m[94m--> [0msrc/abductor.rs:415:9
     [1m[94m|[0m
-[1m[94m408[0m [1m[94m|[0m pub struct AbductionTrace {
+[1m[94m410[0m [1m[94m|[0m pub struct AbductionTrace {
     [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m413[0m [1m[94m|[0m     pub causal_seed: NodeId,
+[1m[94m415[0m [1m[94m|[0m     pub causal_seed: NodeId,
     [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:2050:8
+    [1m[94m--> [0msrc/abductor.rs:2162:8
      [1m[94m|[0m
-[1m[94m2050[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m2162[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, and `L1Loss` are never constructed[0m
@@ -89,22 +94,42 @@
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff --verbose-matrix`
+[phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
+[phisharp:train] step  2000/36000 | loss=0.3683 | mold_acc=92.59% | mold_F1=87.54% | r_eff(M)=8.72
+[phisharp:train] step  4000/36000 | loss=0.2491 | mold_acc=95.50% | mold_F1=92.74% | r_eff(M)=8.71
+[phisharp:train] step  6000/36000 | loss=0.1613 | mold_acc=98.08% | mold_F1=95.07% | r_eff(M)=8.67
+[phisharp:train] step  8000/36000 | loss=0.2491 | mold_acc=96.16% | mold_F1=93.45% | r_eff(M)=9.41
+[phisharp:train] step 10000/36000 | loss=0.1689 | mold_acc=98.28% | mold_F1=96.57% | r_eff(M)=9.19
+[phisharp:train] step 12000/36000 | loss=0.1281 | mold_acc=98.82% | mold_F1=97.83% | r_eff(M)=9.49
+[phisharp:train] step 14000/36000 | loss=0.0834 | mold_acc=99.64% | mold_F1=99.34% | r_eff(M)=9.52
+[phisharp:train] step 16000/36000 | loss=0.1020 | mold_acc=99.07% | mold_F1=97.77% | r_eff(M)=9.57
+[phisharp:train] step 18000/36000 | loss=0.0859 | mold_acc=99.46% | mold_F1=98.24% | r_eff(M)=9.55
+[phisharp:train] step 20000/36000 | loss=0.0853 | mold_acc=99.46% | mold_F1=98.83% | r_eff(M)=9.60
+[phisharp:train] step 22000/36000 | loss=0.1013 | mold_acc=98.96% | mold_F1=98.13% | r_eff(M)=9.99
+[phisharp:train] step 24000/36000 | loss=0.0894 | mold_acc=99.24% | mold_F1=98.36% | r_eff(M)=9.82
+[phisharp:train] step 26000/36000 | loss=0.0701 | mold_acc=99.71% | mold_F1=99.22% | r_eff(M)=10.05
+[phisharp:train] step 28000/36000 | loss=0.0761 | mold_acc=99.49% | mold_F1=99.04% | r_eff(M)=10.15
+[phisharp:train] step 30000/36000 | loss=0.1018 | mold_acc=99.21% | mold_F1=98.26% | r_eff(M)=10.10
+[phisharp:train] step 32000/36000 | loss=0.0655 | mold_acc=99.66% | mold_F1=99.38% | r_eff(M)=9.94
+[phisharp:train] step 34000/36000 | loss=0.0866 | mold_acc=99.33% | mold_F1=98.62% | r_eff(M)=10.27
+[phisharp:train] step 36000/36000 | loss=0.0658 | mold_acc=99.73% | mold_F1=99.35% | r_eff(M)=10.15
+[phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 18 octets | Capacité calculée W_cap(M) : 10 -> 13 lignes (r_eff=13.40, substrat=16x32)
+Largeur perçue   : 18 octets | Capacité calculée W_cap(M) : 10 -> 16 lignes (r_eff=16.31, substrat=25x32)
 Classes S_256    : 4 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=13 (r_eff=13.40) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
-[MAINTIEN] effet[0.. 16] (fenêtre 3..16) | W_cap(M)=13 (r_eff=13.40) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
-[MAINTIEN] effet[0.. 18] (fenêtre 5..18) | W_cap(M)=13 (r_eff=13.40) | Moule acc=96.91% F1=94.12% | régénère=OUI | statut=CONJECTURE
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=15 (r_eff=15.83) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[MAINTIEN] effet[0.. 17] (fenêtre 2..17) | W_cap(M)=15 (r_eff=15.83) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[RÉVISION] effet[0.. 18] (fenêtre 3..18) | W_cap(M)=16 (r_eff=16.31) | Moule acc=96.91% F1=94.12% | régénère=OUI | statut=CONJECTURE
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
-Statut           : CONJECTURE (capacité calculée W_cap(M)=13 < largeur réelle=18; l'effet dépasse la fenêtre littérale)
-Passes réflexives: 7 (delta point fixe = 0.003192) | Révisions de conjecture : 0
-Opérateur C      : forme (32x32), ||C||_F=14.6805, tr(C)=1.7530, max|C|=0.9944, ||c_0||=3.2810
-Moule final      : précision relationnelle=96.91%, F1=94.12%, BCE=0.2480
+Statut           : CONJECTURE (capacité calculée W_cap(M)=16 < largeur réelle=18; l'effet dépasse la fenêtre littérale)
+Passes réflexives: 7 (delta point fixe = 0.003187) | Révisions de conjecture : 1
+Opérateur C      : forme (32x32), ||C||_F=11.6635, tr(C)=1.3610, max|C|=0.9222, ||c_0||=4.0852
+Moule final      : précision relationnelle=96.91%, F1=94.12%, BCE=0.2833
 
 --- TRANSDUCTION DE L'AUTO-EXPLICATION SUR L'ALPHABET DE L'EFFET ---
 Alphabet Sigma(E)   : 4 symbole(s) distinct(s) | Fenêtre observée : 18 | Horizon transduit : 24
@@ -112,73 +137,73 @@ Alphabet Sigma(E)   : 4 symbole(s) distinct(s) | Fenêtre observée : 18 | Horiz
   Classe C_1  -> 0x62 ('b') | ancres observées : [1, 4, 7, 10, 13, 16]
   Classe C_2  -> 0x63 ('c') | ancres observées : [2, 5, 8, 11, 14]
   Classe C_3  -> 0x78 ('x') | ancres observées : [17]
-Séquence (0..18)   : 61 62 78 61 62 78 61 62 63 61 62 78 61 62 78 61 62 78 | ASCII: "abxabxabcabxabxabx"
+Séquence (0..18)   : 61 62 63 61 62 63 61 62 63 61 62 63 61 62 63 61 62 78 | ASCII: "abcabcabcabcabcabx"
 Continuation (18..24): 61 62 78 61 62 78 | ASCII: "abxabx"
-Fidélité effet (0..18): 77.78% | Réalisation moule R(E_hat) vs R_hat : acc=97.57%, F1=95.65% | Affinité moy.=0.9997 | Hors-alphabet=0
+Fidélité effet (0..18): 100.00% | Réalisation moule R(E_hat) vs R_hat : acc=94.79%, F1=90.20% | Affinité moy.=0.9861 | Hors-alphabet=0
 Pas | Zone    | Transduit     | Classe | Affinité R_hat | P(C_k|R_hat) | Vérification
 ----+---------+---------------+--------+----------------+--------------+------------------
-  0 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9994 |      100.00% | OK (= effet)
-  1 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9998 |      100.00% | OK (= effet)
-  2 | OBSERVÉ | 0x78 ('x'   ) | C_3    |         0.9998 |       53.67% | ÉCART (effet=0x63)
-  3 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | OK (= effet)
-  4 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9995 |      100.00% | OK (= effet)
-  5 | OBSERVÉ | 0x78 ('x'   ) | C_3    |         0.9995 |       51.82% | ÉCART (effet=0x63)
-  6 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | OK (= effet)
-  7 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9994 |      100.00% | OK (= effet)
-  8 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9996 |       50.34% | OK (= effet)
-  9 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | OK (= effet)
- 10 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9996 |      100.00% | OK (= effet)
- 11 | OBSERVÉ | 0x78 ('x'   ) | C_3    |         0.9998 |       67.53% | ÉCART (effet=0x63)
- 12 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | OK (= effet)
- 13 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9996 |      100.00% | OK (= effet)
- 14 | OBSERVÉ | 0x78 ('x'   ) | C_3    |         0.9998 |       62.73% | ÉCART (effet=0x63)
- 15 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9997 |      100.00% | OK (= effet)
- 16 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         0.9997 |      100.00% | OK (= effet)
- 17 | OBSERVÉ | 0x78 ('x'   ) | C_3    |         0.9999 |       66.48% | OK (= effet)
- 18 | EXTRAP. | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | PROJETÉ
- 19 | EXTRAP. | 0x62 ('b'   ) | C_1    |         0.9998 |      100.00% | PROJETÉ
- 20 | EXTRAP. | 0x78 ('x'   ) | C_3    |         0.9998 |       68.49% | PROJETÉ
- 21 | EXTRAP. | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | PROJETÉ
- 22 | EXTRAP. | 0x62 ('b'   ) | C_1    |         0.9998 |      100.00% | PROJETÉ
- 23 | EXTRAP. | 0x78 ('x'   ) | C_3    |         0.9998 |       59.94% | PROJETÉ
+  0 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | OK (= effet)
+  1 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+  2 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9999 |       96.98% | OK (= effet)
+  3 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | OK (= effet)
+  4 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+  5 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9999 |       95.90% | OK (= effet)
+  6 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | OK (= effet)
+  7 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+  8 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9999 |       95.98% | OK (= effet)
+  9 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | OK (= effet)
+ 10 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+ 11 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9999 |       96.51% | OK (= effet)
+ 12 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | OK (= effet)
+ 13 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+ 14 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9999 |       96.11% | OK (= effet)
+ 15 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | OK (= effet)
+ 16 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+ 17 | OBSERVÉ | 0x78 ('x'   ) | C_3    |         1.0000 |      100.00% | OK (= effet)
+ 18 | EXTRAP. | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | PROJETÉ
+ 19 | EXTRAP. | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | PROJETÉ
+ 20 | EXTRAP. | 0x78 ('x'   ) | C_3    |         0.9999 |       53.19% | PROJETÉ
+ 21 | EXTRAP. | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | PROJETÉ
+ 22 | EXTRAP. | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | PROJETÉ
+ 23 | EXTRAP. | 0x78 ('x'   ) | C_3    |         0.6668 |       46.66% | PROJETÉ
 
 --- SPECTRE DE L'OPÉRATEUR CAUSAL C (32x32) ---
-Rayon spectral rho(C) : 2.4255 | Norme ||C||_2 = sigma_1 : 8.0244 | Cond(C) : 9257.25
-Rang spectral effectif: 5.30 | Énergie top-4 : 76.0% | Énergie top-8 : 91.4% | Somme Re(lambda) : 1.7530
+Rayon spectral rho(C) : 1.6583 | Norme ||C||_2 = sigma_1 : 6.8787 | Cond(C) : 386.37
+Rang spectral effectif: 5.05 | Énergie top-4 : 75.9% | Énergie top-8 : 91.5% | Somme Re(lambda) : 1.3610
 Mode | Valeur propre lambda_k           | |lambda_k| | Angle (rad) | Période T_k   | Singulière sigma_k
 -----+----------------------------------+------------+-------------+---------------+-------------------
- #1  |    2.4255 +   0.0000i |     2.4255 |      0.0000 |    apériodique |     8.0244
- #2  |   -1.8874 +   1.2874i |     2.2846 |      2.5430 |       2.47 pas |     7.6500
- #3  |   -1.8874 -   1.2874i |     2.2846 |     -2.5430 |       2.47 pas |     4.8806
- #4  |   -2.0950 +   0.0000i |     2.0950 |      3.1416 |    2.00 (alt) |     4.1214
- #5  |    2.0302 +   0.0000i |     2.0302 |      0.0000 |    apériodique |     3.3181
- #6  |    1.1988 +   0.6313i |     1.3549 |      0.4847 |      12.96 pas |     3.0452
- #7  |    1.1988 -   0.6313i |     1.3549 |     -0.4847 |      12.96 pas |     2.6460
- #8  |    0.4583 +   1.2622i |     1.3428 |      1.2225 |       5.14 pas |     2.4462
- #9  |    0.4583 -   1.2622i |     1.3428 |     -1.2225 |       5.14 pas |     2.0520
- #10 |    0.1363 +   1.2293i |     1.2368 |      1.4604 |       4.30 pas |     1.9032
- #11 |    0.1363 -   1.2293i |     1.2368 |     -1.4604 |       4.30 pas |     1.7726
- #12 |    0.6423 +   0.3894i |     0.7511 |      0.5449 |      11.53 pas |     1.2963
- #13 |    0.6423 -   0.3894i |     0.7511 |     -0.5449 |      11.53 pas |     1.2821
- #14 |   -0.6881 +   0.0805i |     0.6928 |      3.0251 |       2.08 pas |     1.0174
- #15 |   -0.6881 -   0.0805i |     0.6928 |     -3.0251 |       2.08 pas |     0.9077
- #16 |   -0.4168 +   0.5494i |     0.6896 |      2.2198 |       2.83 pas |     0.7349
- #17 |   -0.4168 -   0.5494i |     0.6896 |     -2.2198 |       2.83 pas |     0.7008
- #18 |    0.5735 +   0.1512i |     0.5931 |      0.2578 |      24.37 pas |     0.5828
- #19 |    0.5735 -   0.1512i |     0.5931 |     -0.2578 |      24.37 pas |     0.5262
- #20 |   -0.4359 +   0.1501i |     0.4610 |      2.8099 |       2.24 pas |     0.4486
- #21 |   -0.4359 -   0.1501i |     0.4610 |     -2.8099 |       2.24 pas |     0.4032
- #22 |   -0.2917 +   0.3079i |     0.4241 |      2.3291 |       2.70 pas |     0.3488
- #23 |   -0.2917 -   0.3079i |     0.4241 |     -2.3291 |       2.70 pas |     0.2733
- #24 |    0.0349 +   0.4041i |     0.4056 |      1.4847 |       4.23 pas |     0.2393
- #25 |    0.0349 -   0.4041i |     0.4056 |     -1.4847 |       4.23 pas |     0.1946
- #26 |    0.2310 +   0.2178i |     0.3175 |      0.7559 |       8.31 pas |     0.1677
- #27 |    0.2310 -   0.2178i |     0.3175 |     -0.7559 |       8.31 pas |     0.1306
- #28 |    0.2837 +   0.0000i |     0.2837 |      0.0000 |    apériodique |     0.1036
- #29 |    0.1151 +   0.0000i |     0.1151 |      0.0000 |    apériodique |     0.0929
- #30 |   -0.0629 +   0.0863i |     0.1068 |      2.2001 |       2.86 pas |     0.0597
- #31 |   -0.0629 -   0.0863i |     0.1068 |     -2.2001 |       2.86 pas |     0.0208
- #32 |    0.0085 +   0.0000i |     0.0085 |      0.0000 |    apériodique |     0.0009
+ #1  |    1.1342 +   1.2098i |     1.6583 |      0.8177 |       7.68 pas |     6.8787
+ #2  |    1.1342 -   1.2098i |     1.6583 |     -0.8177 |       7.68 pas |     5.5313
+ #3  |   -1.2091 +   0.6458i |     1.3707 |      2.6510 |       2.37 pas |     4.0562
+ #4  |   -1.2091 -   0.6458i |     1.3707 |     -2.6510 |       2.37 pas |     2.9732
+ #5  |   -0.6475 +   1.0957i |     1.2727 |      2.1045 |       2.99 pas |     2.8590
+ #6  |   -0.6475 -   1.0957i |     1.2727 |     -2.1045 |       2.99 pas |     2.3099
+ #7  |    1.2403 +   0.0000i |     1.2403 |      0.0000 |    apériodique |     2.0670
+ #8  |    1.1802 +   0.0000i |     1.1802 |      0.0000 |    apériodique |     1.8558
+ #9  |   -0.9546 +   0.0000i |     0.9546 |      3.1416 |    2.00 (alt) |     1.6564
+ #10 |    0.2923 +   0.8508i |     0.8996 |      1.2399 |       5.07 pas |     1.4148
+ #11 |    0.2923 -   0.8508i |     0.8996 |     -1.2399 |       5.07 pas |     1.1839
+ #12 |    0.7965 +   0.3660i |     0.8765 |      0.4307 |      14.59 pas |     1.0558
+ #13 |    0.7965 -   0.3660i |     0.8765 |     -0.4307 |      14.59 pas |     0.9624
+ #14 |   -0.6628 +   0.3663i |     0.7573 |      2.6367 |       2.38 pas |     0.8673
+ #15 |   -0.6628 -   0.3663i |     0.7573 |     -2.6367 |       2.38 pas |     0.7580
+ #16 |    0.4848 +   0.4103i |     0.6351 |      0.7024 |       8.95 pas |     0.7230
+ #17 |    0.4848 -   0.4103i |     0.6351 |     -0.7024 |       8.95 pas |     0.5958
+ #18 |   -0.4273 +   0.3704i |     0.5655 |      2.4275 |       2.59 pas |     0.5378
+ #19 |   -0.4273 -   0.3704i |     0.5655 |     -2.4275 |       2.59 pas |     0.5292
+ #20 |    0.1660 +   0.5213i |     0.5471 |      1.2626 |       4.98 pas |     0.4632
+ #21 |    0.1660 -   0.5213i |     0.5471 |     -1.2626 |       4.98 pas |     0.3737
+ #22 |    0.4224 +   0.0000i |     0.4224 |      0.0000 |    apériodique |     0.2990
+ #23 |    0.3194 +   0.0000i |     0.3194 |      0.0000 |    apériodique |     0.2686
+ #24 |   -0.2218 +   0.1730i |     0.2813 |      2.4791 |       2.53 pas |     0.2350
+ #25 |   -0.2218 -   0.1730i |     0.2813 |     -2.4791 |       2.53 pas |     0.1835
+ #26 |   -0.0162 +   0.2487i |     0.2493 |      1.6360 |       3.84 pas |     0.1427
+ #27 |   -0.0162 -   0.2487i |     0.2493 |     -1.6360 |       3.84 pas |     0.0991
+ #28 |   -0.2358 +   0.0000i |     0.2358 |      3.1416 |    2.00 (alt) |     0.0711
+ #29 |   -0.1600 +   0.0000i |     0.1600 |      3.1416 |    2.00 (alt) |     0.0550
+ #30 |    0.1408 +   0.0000i |     0.1408 |      0.0000 |    apériodique |     0.0462
+ #31 |    0.0798 +   0.0000i |     0.0798 |      0.0000 |    apériodique |     0.0310
+ #32 |   -0.0493 +   0.0000i |     0.0493 |      3.1416 |    2.00 (alt) |     0.0178
 
 --- MATRICE D'INCIDENCE RÉGÉNÉRÉE R_hat (18x18) ---
 Légende binaire vs R(E) : [1]=vrai positif  [.]=vrai négatif  [+]=faux positif  [-]=faux négatif
