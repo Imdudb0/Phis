@@ -59,6 +59,7 @@ pub struct StreamingAbductionEngine<'a> {
     initial_capacity: usize,
     buffer: Vec<u8>,
     last_verified_len: usize,
+    consecutive_inc_failures: usize,
     current: Option<AbductiveConclusion>,
     latest_report: Option<MoldReport>,
     history: Vec<ConjectureEvent>,
@@ -75,6 +76,7 @@ impl<'a> StreamingAbductionEngine<'a> {
             initial_capacity,
             buffer: Vec::new(),
             last_verified_len: 0,
+            consecutive_inc_failures: 0,
             current: None,
             latest_report: None,
             history: Vec::new(),
@@ -85,7 +87,7 @@ impl<'a> StreamingAbductionEngine<'a> {
     pub fn current_capacity(&self) -> usize {
         self.memory.literal_capacity
     }
-    
+
     pub fn push_perception(&mut self, chunk: &[u8], is_final_chunk: bool) {
         self.buffer.extend_from_slice(chunk);
         if is_final_chunk {
@@ -263,4 +265,44 @@ pub fn count_equivalence_classes(bytes: &[u8]) -> usize {
         }
     }
     count
+}
+
+fn is_isolated_singleton_outlier(
+    mold_probs: &Tensor,
+    target_effect: &[u8],
+    prev_len: usize,
+) -> bool {
+    let n = target_effect.len();
+    if prev_len == 0 || prev_len >= n {
+        return false;
+    }
+    let mut faulty_positions = 0usize;
+    let mut single_fault_pos = 0usize;
+    for t in prev_len..n {
+        let mut has_mismatch = false;
+        for j in 0..n {
+            if t == j {
+                continue;
+            }
+            let pred_bin = mold_probs.get(t, j) >= 0.5;
+            let true_bin = target_effect[t] == target_effect[j];
+            if pred_bin != true_bin {
+                has_mismatch = true;
+                break;
+            }
+        }
+        if has_mismatch {
+            faulty_positions += 1;
+            single_fault_pos = t;
+            if faulty_positions > 1 {
+                return false;
+            }
+        }
+    }
+    if faulty_positions != 1 {
+        return false;
+    }
+    let sym = target_effect[single_fault_pos];
+    let class_size = target_effect.iter().filter(|&&b| b == sym).count();
+    class_size == 1
 }
