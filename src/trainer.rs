@@ -273,6 +273,16 @@ fn has_valid_antidiagonal_symmetry(inc: &Tensor) -> f32 {
     if w < 4 {
         return 0.0;
     }
+    let mut total_upper = 0usize;
+    let mut upper_matches = 0usize;
+    for i in 0..w {
+        for j in (i + 1)..w {
+            total_upper += 1;
+            if inc.get(i, j) > 0.5 {
+                upper_matches += 1;
+            }
+        }
+    }
     let num_adiags = (2 * w).saturating_sub(3);
     for s in 3..=num_adiags.saturating_sub(2) {
         let mut count = 0usize;
@@ -289,7 +299,12 @@ fn has_valid_antidiagonal_symmetry(inc: &Tensor) -> f32 {
             }
         }
         if count >= 2 && matches == count {
-            return 1.0;
+            let off_pairs = total_upper.saturating_sub(count).max(1) as f32;
+            let off_matches = upper_matches.saturating_sub(matches) as f32;
+            let off_density = off_matches / off_pairs;
+            if off_density < 0.72 {
+                return 1.0;
+            }
         }
     }
     0.0
@@ -410,7 +425,7 @@ pub fn train_procedural_abductor(
             let align_raw = tape.add(align_wbce_s, align_dice_s);
             let align_loss = tape.scale(align_raw, 0.35);
             let sym_bce = tape.bce_with_logits_loss(trace.sym_alpha_logit, sym_target);
-            let sym_loss = tape.scale(sym_bce, 0.15);
+            let sym_loss = tape.scale(sym_bce, 0.12);
             let ws_diff = tape.sub(trace.workspace_final, trace.workspace_prev);
             let refl_loss = tape.mean_sq_norm(ws_diff);
             let scaled_refl = tape.scale(refl_loss, 0.10);
