@@ -1043,7 +1043,7 @@ impl PhisharpModel {
 
         (z_next, h_next)
     }
-    
+
     fn accumulate_lag_operator(
         &self,
         tape: &mut Tape,
@@ -1654,8 +1654,9 @@ impl PhisharpModel {
                     logit_sum += sym_l;
                     prob_sum += sym_p;
                 }
-                let class_prior = 0.5 * cnt.ln();
-                class_logits.push(logit_sum / cnt + class_prior);
+                /*let class_prior = 0.5 * cnt.ln();
+                class_logits.push(logit_sum / cnt + class_prior);*/
+                class_logits.push(logit_sum / cnt);
                 class_affinities.push(prob_sum / cnt);
             }
             let mut best_k = 0usize;
