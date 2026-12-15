@@ -87,28 +87,8 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 8 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff --verbose-matrix`
-[phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  2000/36000 | loss=0.3951 | mold_acc=91.59% | mold_F1=84.48% | r_eff(M)=8.46
-[phisharp:train] step  4000/36000 | loss=0.1779 | mold_acc=97.99% | mold_F1=96.17% | r_eff(M)=8.73
-[phisharp:train] step  6000/36000 | loss=0.1441 | mold_acc=98.12% | mold_F1=95.80% | r_eff(M)=8.96
-[phisharp:train] step  8000/36000 | loss=0.2855 | mold_acc=94.33% | mold_F1=91.69% | r_eff(M)=9.29
-[phisharp:train] step 10000/36000 | loss=0.2099 | mold_acc=96.61% | mold_F1=94.10% | r_eff(M)=9.40
-[phisharp:train] step 12000/36000 | loss=0.1424 | mold_acc=98.08% | mold_F1=96.82% | r_eff(M)=9.94
-[phisharp:train] step 14000/36000 | loss=0.1146 | mold_acc=98.56% | mold_F1=97.72% | r_eff(M)=9.57
-[phisharp:train] step 16000/36000 | loss=0.1105 | mold_acc=98.51% | mold_F1=97.45% | r_eff(M)=9.69
-[phisharp:train] step 18000/36000 | loss=0.0860 | mold_acc=99.07% | mold_F1=98.76% | r_eff(M)=9.32
-[phisharp:train] step 20000/36000 | loss=0.0704 | mold_acc=99.42% | mold_F1=99.53% | r_eff(M)=9.55
-[phisharp:train] step 22000/36000 | loss=0.1039 | mold_acc=98.58% | mold_F1=97.86% | r_eff(M)=9.44
-[phisharp:train] step 24000/36000 | loss=0.0882 | mold_acc=99.04% | mold_F1=98.49% | r_eff(M)=9.62
-[phisharp:train] step 26000/36000 | loss=0.0747 | mold_acc=99.24% | mold_F1=98.69% | r_eff(M)=9.48
-[phisharp:train] step 28000/36000 | loss=0.0715 | mold_acc=99.36% | mold_F1=99.17% | r_eff(M)=9.65
-[phisharp:train] step 30000/36000 | loss=0.0686 | mold_acc=99.39% | mold_F1=99.18% | r_eff(M)=9.58
-[phisharp:train] step 32000/36000 | loss=0.0658 | mold_acc=99.46% | mold_F1=99.48% | r_eff(M)=9.50
-[phisharp:train] step 34000/36000 | loss=0.0734 | mold_acc=99.15% | mold_F1=98.70% | r_eff(M)=9.57
-[phisharp:train] step 36000/36000 | loss=0.0871 | mold_acc=99.13% | mold_F1=98.70% | r_eff(M)=9.62
-[phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
