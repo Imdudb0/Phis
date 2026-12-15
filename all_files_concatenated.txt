@@ -1581,8 +1581,6 @@ impl PhisharpModel {
                     logit_sum += sym_l;
                     prob_sum += sym_p;
                 }
-                /*let class_prior = 0.5 * cnt.ln();
-                class_logits.push(logit_sum / cnt + class_prior);*/
                 class_logits.push(logit_sum / cnt);
                 class_affinities.push(prob_sum / cnt);
             }
@@ -2213,10 +2211,8 @@ File: ./src/autograd.rs
 ========================================
 #![forbid(unsafe_code)]
 use crate::tensor::{Tensor, sigmoid, silu};
-/// Index into the dynamic computation tape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeId(pub usize);
-/// Learnable parameter tensor with accumulated gradients and AdamW moments.
 #[derive(Clone, Debug)]
 pub struct Param {
     pub value: Tensor,
@@ -2239,7 +2235,6 @@ impl Param {
         self.grad.data.fill(0.0);
     }
 }
-/// AdamW optimizer operating directly over a slice of mutable parameters.
 pub struct AdamW {
     pub lr: f32,
     pub beta1: f32,
@@ -2351,7 +2346,6 @@ struct Node {
     op: Op,
     requires_grad: bool,
 }
-/// Reverse-mode automatic differentiation tape.
 pub struct Tape {
     nodes: Vec<Node>,
 }
@@ -2425,7 +2419,6 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::Add(a, b), req)
     }
-    /// Adds a (1 x C) bias row vector to every row of an (R x C) tensor.
     pub fn add_row_bias(&mut self, x: NodeId, bias: NodeId) -> NodeId {
         let tx = &self.nodes[x.0].val;
         let tb = &self.nodes[bias.0].val;
@@ -2479,7 +2472,6 @@ impl Tape {
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
         self.push_op(out, Op::MatMul(a, b), req)
     }
-    /// Computes A * B^T
     pub fn matmul_t(&mut self, a: NodeId, b: NodeId) -> NodeId {
         let out = self.nodes[a.0].val.matmul_t(&self.nodes[b.0].val);
         let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
@@ -2598,7 +2590,6 @@ impl Tape {
         let req = self.nodes[x.0].requires_grad;
         self.push_op(out, Op::SliceRows { x, r_start, r_end }, req)
     }
-    /// Outer product of two row vectors (1 x D1) and (1 x D2) -> (D1 x D2).
     pub fn outer_product(&mut self, u: NodeId, v: NodeId) -> NodeId {
         let tu = &self.nodes[u.0].val;
         let tv = &self.nodes[v.0].val;
@@ -2644,8 +2635,6 @@ impl Tape {
             req,
         )
     }
-    /// Class-balanced Binary Cross-Entropy with logits over square relational matrices (L x L).
-    /// Upweights positive off-diagonal equivalence links and downweights trivial diagonal entries.
     pub fn weighted_bce_with_logits_loss(
         &mut self,
         logits: NodeId,
@@ -2689,7 +2678,6 @@ impl Tape {
             req,
         )
     }
-    /// Differentiable Soft-Dice loss directly optimizing off-diagonal relational F1 score.
     pub fn offdiag_dice_loss(&mut self, logits: NodeId, target: Tensor) -> NodeId {
         let tz = &self.nodes[logits.0].val;
         assert_eq!((tz.rows, tz.cols), (target.rows, target.cols));
@@ -2752,7 +2740,6 @@ impl Tape {
         let req = self.nodes[x.0].requires_grad;
         self.push_op(Tensor::from_vec(1, 1, vec![loss]), Op::MeanSqNorm(x), req)
     }
-    /// Executes reverse-mode backpropagation from a scalar loss node and accumulates into `params`.
     pub fn backward(&mut self, loss_id: NodeId, params: &mut [&mut Param]) {
         assert_eq!(self.nodes[loss_id.0].val.data.len(), 1);
         self.nodes[loss_id.0].grad.data[0] = 1.0;
@@ -3158,7 +3145,6 @@ use crate::abductor::{AbductiveConclusion, MoldReport, PhisharpModel};
 use crate::engine::{ConjectureTransition, StreamingAbductionEngine};
 use crate::memory::permute_bytes;
 use crate::tensor::{Rng, Tensor};
-/// Enumeration of the 9 abstract, content-free causal generative families.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CausalFamily {
     Periodic,
@@ -3196,8 +3182,6 @@ impl CausalFamily {
             CausalFamily::AcyclicDistinct => "9. Acyclique (distincts)",
         }
     }
-    /// Generates a raw sequence of length `len` for this causal family, then scrambles
-    /// all byte identities via an independent random bijection pi in S_256.
     pub fn sample_scrambled(self, len: usize, rng: &mut Rng) -> Vec<u8> {
         let raw = match self {
             CausalFamily::Periodic => gen_periodic(len, rng),
@@ -3213,18 +3197,12 @@ impl CausalFamily {
         permute_bytes(&raw, rng)
     }
 }
-/// Configuration for the multi-family abductive benchmark and S_256 invariance audit.
 #[derive(Clone, Copy, Debug)]
 pub struct BenchmarkConfig {
-    /// Number of independent instances evaluated per causal family.
     pub trials_per_family: usize,
-    /// Minimum effect sequence length L.
     pub min_len: usize,
-    /// Maximum effect sequence length L.
     pub max_len: usize,
-    /// Deterministic PRNG seed for reproducible evaluation.
     pub seed: u64,
-    /// If true, returns an error if any family fails minimum regeneration rate.
     pub strict: bool,
 }
 impl Default for BenchmarkConfig {
@@ -3238,7 +3216,6 @@ impl Default for BenchmarkConfig {
         }
     }
 }
-/// Aggregated benchmark metrics for a single causal family.
 #[derive(Clone, Debug)]
 pub struct FamilyBenchmarkStats {
     pub family: CausalFamily,
@@ -3257,7 +3234,6 @@ pub struct FamilyBenchmarkStats {
     pub s256_max_delta_mold: f32,
     pub s256_strictly_invariant: bool,
 }
-/// Complete report across all 9 causal families and S_256 invariance checks.
 #[derive(Clone, Debug)]
 pub struct BenchmarkReport {
     pub families: Vec<FamilyBenchmarkStats>,
@@ -3275,8 +3251,6 @@ struct StreamingRunOutcome {
     revisions: usize,
     extrapolated_without_revision: bool,
 }
-/// Runs the exact `StreamingAbductionEngine` progressive protocol on `effect` so benchmark
-/// behavior and CLI `ask` execution are 100% identical.
 fn run_streaming_abduction(model: &PhisharpModel, effect: &[u8]) -> StreamingRunOutcome {
     let outcome = StreamingAbductionEngine::process_progressive_effect(model, effect)
         .expect("Benchmark effect slice must be non-empty");
@@ -3296,8 +3270,6 @@ fn run_streaming_abduction(model: &PhisharpModel, effect: &[u8]) -> StreamingRun
         extrapolated_without_revision,
     }
 }
-/// Evaluates `model` across all 9 causal families and checks strict invariance under
-/// independent S_256 byte permutations on every trial.
 pub fn evaluate_model_benchmark(
     model: &PhisharpModel,
     cfg: BenchmarkConfig,
@@ -3336,7 +3308,6 @@ pub fn evaluate_model_benchmark(
             };
             let effect_a = family.sample_scrambled(len, &mut rng);
             let out_a = run_streaming_abduction(model, &effect_a);
-            // Apply an independent random bijection pi in S_256 and verify exact invariance
             let effect_b = permute_bytes(&effect_a, &mut rng);
             let out_b = run_streaming_abduction(model, &effect_b);
             let dc = max_abs_diff(&out_a.conclusion.operator, &out_b.conclusion.operator);
@@ -3413,7 +3384,6 @@ pub fn evaluate_model_benchmark(
         s256_all_passed: all_s256_ok,
     }
 }
-/// Formats the complete multi-family benchmark and S_256 invariance report for CLI display.
 pub fn format_benchmark_report(
     model_path: &str,
     model: &PhisharpModel,
@@ -3559,9 +3529,9 @@ fn gen_periodic(len: usize, rng: &mut Rng) -> Vec<u8> {
 fn gen_order2_alternating(len: usize, rng: &mut Rng) -> Vec<u8> {
     let variant = rng.next_usize(3);
     let motif: &[u8] = match variant {
-        0 => &[0, 1, 0, 2],       // A B A C
-        1 => &[0, 0, 1, 0, 0, 2], // A A B A A C
-        _ => &[0, 1, 2, 1],       // A B C B
+        0 => &[0, 1, 0, 2],       
+        1 => &[0, 0, 1, 0, 0, 2], 
+        _ => &[0, 1, 2, 1],       
     };
     let phase = rng.next_usize(motif.len());
     (0..len).map(|i| motif[(i + phase) % motif.len()]).collect()
@@ -3842,26 +3812,18 @@ File: ./src/engine.rs
 use crate::abductor::{AbductiveConclusion, MoldReport, PhisharpModel};
 use crate::memory::DynamicMatrixMemory;
 use crate::Tensor;
-/// Action taken by the streaming abductive engine when perception expands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConjectureTransition {
-    /// Initial hypothesis observation and first conjecture formed.
     InitialConjecture,
-    /// Existing conjecture's projected Mold still regenerates the widened effect.
     RetainedConjecture,
-    /// Existing conjecture's projected Mold failed on the widened effect -> revised conjecture.
     RevisedConjecture,
 }
-/// Trace of a single widening/streaming perception step, including the live calculated
-/// literal capacity W_cap(M) derived from the online Matrix Memory M.
 #[derive(Clone, Debug)]
 pub struct ConjectureEvent {
     pub observed_len: usize,
     pub window_start: usize,
     pub window_end: usize,
-    /// Literal single-shot capacity W_cap(M) calculated from M at this step.
     pub calculated_capacity: usize,
-    /// Effective incoherent slot count r_eff(M) of the matrix memory.
     pub effective_memory_rank: f32,
     pub transition: ConjectureTransition,
     pub relational_accuracy: f32,
@@ -3869,24 +3831,15 @@ pub struct ConjectureEvent {
     pub mold_regenerates: bool,
     pub still_conjecture: bool,
 }
-/// Complete abductive outcome over a perceived byte stream or file.
 #[derive(Clone, Debug)]
 pub struct AbductionOutcome {
-    /// Final active conclusion (remains a conjecture whenever `is_conjecture == true`).
     pub conclusion: AbductiveConclusion,
-    /// Mold verification report against the full perceived effect horizon.
     pub final_mold_report: MoldReport,
-    /// Total length of the perceived effect in bytes.
     pub total_perceived_len: usize,
-    /// Initial calculated capacity W_cap(M_0) before online adaptation.
     pub initial_memory_capacity: usize,
-    /// Final calculated capacity W_cap(M_T) derived from the online matrix memory.
     pub final_memory_capacity: usize,
-    /// Final matrix memory row count R(T).
     pub final_memory_rows: usize,
-    /// Number of distinct equivalence classes observed in the stream (S_256 invariant).
     pub equivalence_classes: usize,
-    /// Chronological trace of conjecture retention and revision events as the effect expanded.
     pub history: Vec<ConjectureEvent>,
 }
 pub struct StreamingAbductionEngine<'a> {
@@ -4011,8 +3964,6 @@ impl<'a> StreamingAbductionEngine<'a> {
         }
         self.last_verified_len = n;
     }
-    /// Processes a complete perceived effect buffer progressively as a widening stream,
-    /// paced by the agent's live calculated matrix memory capacity W_cap(M).
     pub fn process_progressive_effect(
         model: &'a PhisharpModel,
         effect: &[u8],
@@ -4022,13 +3973,11 @@ impl<'a> StreamingAbductionEngine<'a> {
         }
         let mut engine = Self::new(model);
         let n = effect.len();
-        // Start within the initial calculated capacity W_cap(M_0)
         let init_cap = engine.current_capacity().max(2);
         let initial_w = n.min(init_cap);
         let mut cursor = initial_w;
         engine.push_perception(&effect[..cursor], cursor == n);
         while cursor < n {
-            // Step width adapts dynamically to the newly calculated capacity W_cap(M)
             let stride = (engine.current_capacity() / 2).max(2);
             let next_cursor = (cursor + stride).min(n);
             engine.push_perception(&effect[cursor..next_cursor], next_cursor == n);
@@ -4056,7 +4005,6 @@ impl<'a> StreamingAbductionEngine<'a> {
         })
     }
 }
-/// Counts distinct byte values in `bytes` (invariant under all permutations pi in S_256).
 pub fn count_equivalence_classes(bytes: &[u8]) -> usize {
     let mut seen = [false; 256];
     let mut count = 0usize;
@@ -5097,7 +5045,6 @@ impl MemoryParams {
 File: ./src/tensor.rs
 ========================================
 #![forbid(unsafe_code)]
-/// Deterministic Xoshiro256** PRNG for reproducible neural initialization and procedural synthesis.
 #[derive(Clone, Debug)]
 pub struct Rng {
     s: [u64; 4],
@@ -5136,13 +5083,11 @@ impl Rng {
         }
         (self.next_u64() as usize) % bound
     }
-    /// Standard normal sample via Box-Muller transform.
     pub fn next_normal(&mut self) -> f32 {
         let u1 = self.next_f32().max(1e-7);
         let u2 = self.next_f32();
         (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos()
     }
-    /// In-place Fisher-Yates shuffle.
     pub fn shuffle<T>(&mut self, slice: &mut [T]) {
         for i in (1..slice.len()).rev() {
             let j = self.next_usize(i + 1);
@@ -5150,7 +5095,6 @@ impl Rng {
         }
     }
 }
-/// Dense 2D matrix stored in row-major layout.
 #[derive(Clone, Debug)]
 pub struct Tensor {
     pub rows: usize,
@@ -5183,8 +5127,6 @@ impl Tensor {
         }
         Self { rows, cols, data }
     }
-    /// Orthogonal rows initialization via two-pass modified Gram-Schmidt.
-    /// When `rows > cols`, rows beyond `cols` are unit-normalized and incoherently spread.
     pub fn orthogonal(rows: usize, cols: usize, scale: f32, rng: &mut Rng) -> Self {
         let mut t = Self::randn(rows, cols, 1.0, rng);
         let orth_limit = rows.min(cols);
@@ -5256,7 +5198,6 @@ impl Tensor {
         }
         out
     }
-    /// Standard matrix multiplication: (M x K) * (K x N) -> (M x N)
     pub fn matmul(&self, rhs: &Self) -> Self {
         assert_eq!(self.cols, rhs.rows, "Matmul inner dim mismatch");
         let m = self.rows;
@@ -5279,7 +5220,6 @@ impl Tensor {
         }
         out
     }
-    /// Computes A * B^T: (M x K) * (N x K)^T -> (M x N)
     pub fn matmul_t(&self, rhs: &Self) -> Self {
         assert_eq!(self.cols, rhs.cols, "Matmul_t inner dim mismatch");
         let m = self.rows;
@@ -5299,7 +5239,6 @@ impl Tensor {
         }
         out
     }
-    /// Computes A^T * B: (K x M)^T * (K x N) -> (M x N)
     pub fn t_matmul(&self, rhs: &Self) -> Self {
         assert_eq!(self.rows, rhs.rows, "T_matmul inner dim mismatch");
         let k = self.rows;
