@@ -13,8 +13,8 @@ use crate::tensor::{Rng, Tensor, sigmoid};
 const EQUIV_DIM: usize = 12;
 
 /// Dimension of the byte-invariant positional phase clock injected into trajectory rollout
-/// (6 horizon-normalized features + 12 absolute integer-period harmonics P in {2, 3, 4, 5, 6, 8}).
-const POS_PHASE_DIM: usize = 18;
+/// (6 horizon-normalized features + 10 absolute integer-period harmonics P in {2, 3, 4, 5, 6}).
+const POS_PHASE_DIM: usize = 16;
 
 /// Complex eigenvalue representation for nonsymmetric causal operator spectral analysis.
 #[derive(Clone, Copy, Debug)]
@@ -100,7 +100,7 @@ pub struct AbductiveConclusion {
     pub seed: Tensor,
     /// Snapshot of the stabilized online matrix memory M^{(K)} bound during abduction.
     pub memory_snapshot: Tensor,
-    /// Mirror-involution closure gate alpha in (0, 1) distilled from the stabilized workspace W^(K).
+    /// Mirror-involution closure gate alpha in [0, 1) distilled from the stabilized workspace W^(K).
     pub involution_gate: f32,
     /// Literal perception capacity W_cap(M) calculated from the matrix memory at abduction time.
     pub calculated_capacity: usize,
@@ -387,7 +387,7 @@ pub struct PhisharpModel {
     pub w_seed_q: usize,
     pub b_seed_q: usize,
     pub gamma_seed: usize,
-    // Workspace Mirror-Involution Coherence Detector (W^(K) vs rev(W^(K)), gated by off-diag density)
+    // Workspace Mirror-Involution Coherence Detector (W^(K) vs rev(W^(K)), gated by anti-diagonal concentration)
     pub w_inv_q: usize,
     pub gamma_inv_q: usize,
     pub w_sym_gate: usize,
@@ -815,7 +815,7 @@ impl PhisharpModel {
     }
 
     /// Distills the causal operator C in R^{D x D}, initial causal state c_0 in R^{1 x D},
-    /// and mirror-involution gate scalar `sym_alpha` in (0, 1)^{1 x 1} from the stabilized
+    /// and mirror-involution gate scalar `sym_alpha` in [0, 1)^{1 x 1} from the stabilized
     /// reflexive workspace W^(K).
     fn synthesize_conclusion(
         &self,
@@ -1013,49 +1013,80 @@ impl PhisharpModel {
         let gs = tape.push_param(self.gamma_seed, &self.params[self.gamma_seed]);
         let causal_seed = tape.rms_norm(seed_sum, gs, 1e-5);
 
-        // 9. Workspace Mirror-Involution Coherence Gate:
-        //    Combines (a) mirror symmetry ||Q_inv(W) - rev(Q_inv(W))||^2 / (w*D) and
-        //    (b) off-diagonal equivalence density of W^(K) so acyclic I_L sequences keep alpha=0.
+        // 9. Anti-diagonal mirror reflection detector on W^(K) (strictly S_256 invariant):
+        //    Works even when observing a prefix w < L of a palindrome of length L in [10..18],
+        //    because all off-diagonal matches (i < j) of a palindrome lie on a single
+        //    anti-diagonal sum s* = i + j = L - 1, whereas acyclic sequences have 0 off-diagonal
+        //    matches and periodic/block sequences spread matches across many anti-diagonals.
         let w_iq = tape.push_param(self.w_inv_q, &self.params[self.w_inv_q]);
         let g_iq = tape.push_param(self.gamma_inv_q, &self.params[self.gamma_inv_q]);
         let q_inv_lin = tape.matmul(w_norm, w_iq);
         let q_inv = tape.rms_norm(q_inv_lin, g_iq, 1e-5);
-        let mut q_rev_rows: Vec<NodeId> = Vec::with_capacity(w);
-        for t in 0..w {
-            let qr = tape.slice_rows(q_inv, w - 1 - t, w - t);
-            q_rev_rows.push(qr);
-        }
-        let q_inv_rev = stack_row_vectors(tape, &q_rev_rows);
-        let inv_diff = tape.sub(q_inv, q_inv_rev);
-        let inv_sq = tape.mul(inv_diff, inv_diff);
-        let inv_err_pool = tape.matmul(ones_row, inv_sq);
-        let inv_err_norm = tape.scale(inv_err_pool, inv_d);
-        let w_sg = tape.push_param(self.w_sym_gate, &self.params[self.w_sym_gate]);
-        let b_sg = tape.push_param(self.b_sym_gate, &self.params[self.b_sym_gate]);
-        let sym_logit1 = tape.matmul(inv_err_norm, w_sg);
-        let sym_logit = tape.add_row_bias(sym_logit1, b_sg);
-        let sym_alpha_raw = tape.sigmoid(sym_logit);
+        let sim_raw = tape.matmul_t(q_inv, q_inv);
+        let sim_scaled = tape.scale(sim_raw, inv_d);
+        let sim_shifted = tape.scale(sim_scaled, 10.0);
+        let sim_bias = tape.push_const(Tensor::from_vec(w, w, vec![-6.5; w * w]));
+        let sim_logits = tape.add(sim_shifted, sim_bias);
+        let p_mat = tape.sigmoid(sim_logits);
 
-        // Off-diagonal equivalence density gate on W^(K)
-        let ws_rel_logits = self.compute_relational_logits(tape, w_norm, w_norm, w);
-        let ws_rel_probs = tape.sigmoid(ws_rel_logits);
-        let off_denom = (w * w.saturating_sub(1)).max(1) as f32;
-        let mut mask_vec = vec![1.0 / off_denom; w * w];
+        // Upper-triangular strictly off-diagonal mask (i < j)
+        let mut upper_mask = vec![0.0f32; w * w];
         for i in 0..w {
-            mask_vec[i * w + i] = 0.0;
+            for j in (i + 1)..w {
+                upper_mask[i * w + j] = 1.0;
+            }
         }
-        let off_mask = tape.push_const(Tensor::from_vec(w, w, mask_vec));
-        let off_weighted = tape.mul(ws_rel_probs, off_mask);
+        let u_mask_node = tape.push_const(Tensor::from_vec(w, w, upper_mask));
+        let p_upper = tape.mul(p_mat, u_mask_node);
+
         let ones_1xw = tape.push_const(Tensor::ones(1, w));
         let ones_wx1 = tape.push_const(Tensor::ones(w, 1));
-        let off_col_sum = tape.matmul(ones_1xw, off_weighted);
-        let off_density = tape.matmul(off_col_sum, ones_wx1);
-        let dens_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.035]));
-        let dens_shifted = tape.add(off_density, dens_bias);
-        let dens_scaled = tape.scale(dens_shifted, 120.0);
-        let dens_gate = tape.sigmoid(dens_scaled);
+        let col_sum = tape.matmul(ones_1xw, p_upper);
+        let total_upper = tape.matmul(col_sum, ones_wx1);
 
-        let sym_alpha = tape.mul(sym_alpha_raw, dens_gate);
+        // Require at least ~0.75 off-diagonal equivalent pairs (acyclic I_L has ~0.0 -> gate=0)
+        let cnt_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.75]));
+        let cnt_shift = tape.add(total_upper, cnt_bias);
+        let cnt_scale = tape.scale(cnt_shift, 14.0);
+        let has_matches_gate = tape.sigmoid(cnt_scale);
+
+        // Sum p_upper along each anti-diagonal s = i + j in 1 .. (2*w - 3)
+        let num_adiags = (2 * w).saturating_sub(3).max(1);
+        let mut adiag_nodes: Vec<NodeId> = Vec::with_capacity(num_adiags);
+        for s in 1..=num_adiags {
+            let mut m_vec = vec![0.0f32; w * w];
+            for i in 0..w {
+                if s > i {
+                    let j = s - i;
+                    if j > i && j < w {
+                        m_vec[i * w + j] = 1.0;
+                    }
+                }
+            }
+            let m_node_s = tape.push_const(Tensor::from_vec(w, w, m_vec));
+            let masked_s = tape.mul(p_upper, m_node_s);
+            let c_sum = tape.matmul(ones_1xw, masked_s);
+            let s_sum = tape.matmul(c_sum, ones_wx1);
+            adiag_nodes.push(s_sum);
+        }
+
+        // Smooth maximum (softmax-weighted sum) over anti-diagonal masses
+        let adiag_row = tape.transpose(stack_row_vectors(tape, &adiag_nodes));
+        let adiag_temp = tape.scale(adiag_row, 8.0);
+        let adiag_weights = tape.row_softmax(adiag_temp);
+        let adiag_col = tape.transpose(adiag_row);
+        let max_adiag = tape.matmul(adiag_weights, adiag_col);
+
+        // Concentration = max_adiag / (total_upper + eps): ~1.0 on mirror symmetry, <=0.35 on periodic/blocks
+        let eps_node = tape.push_const(Tensor::from_vec(1, 1, vec![0.25]));
+        let denom_node = tape.add(total_upper, eps_node);
+        let conc_raw = tape.div(max_adiag, denom_node);
+        let conc_bias = tape.push_const(Tensor::from_vec(1, 1, vec![-0.55]));
+        let conc_shift = tape.add(conc_raw, conc_bias);
+        let conc_scale = tape.scale(conc_shift, 18.0);
+        let conc_gate = tape.sigmoid(conc_scale);
+
+        let sym_alpha = tape.mul(has_matches_gate, conc_gate);
 
         (causal_op, causal_seed, sym_alpha)
     }
@@ -1108,7 +1139,7 @@ impl PhisharpModel {
     /// - Scales `C` by `1 / sqrt(D)` inside the recurrent step so `tanh` operates in its
     ///   non-saturating oscillatory regime (`rho(C / sqrt(D)) ~ 1.0`).
     /// - Injects a strictly byte-invariant hybrid positional phase clock `pos_t` (normalized
-    ///   horizon position + absolute integer-period harmonics P in {2, 3, 4, 5, 6, 8}) so periods
+    ///   horizon position + absolute integer-period harmonics P in {2, 3, 4, 5, 6}) so periods
     ///   and block durations learned on `obs_w` extrapolate without phase drift to `target_len`.
     /// - Applies mirror involution closure `z_tilde[t] = (1 - alpha/2) * z[t] + (alpha/2) * z[L-1-t]`.
     fn rollout_trajectory(
@@ -1205,7 +1236,7 @@ impl PhisharpModel {
             fwd_states.push(z_t);
         }
 
-        // Mirror involution closure driven by workspace involution coherence `sym_alpha`
+        // Mirror involution closure driven by workspace anti-diagonal reflection gate `sym_alpha`
         let half_alpha = tape.scale(sym_alpha, 0.5);
         let half_alpha_row = tape.matmul(half_alpha, ones);
         let keep_fwd_row = tape.sub(ones, half_alpha_row);
@@ -1403,12 +1434,12 @@ impl PhisharpModel {
     }
 }
 
-/// Generates a strictly byte-invariant positional phase vector of dimension `POS_PHASE_DIM` (18)
+/// Generates a strictly byte-invariant positional phase vector of dimension `POS_PHASE_DIM` (16)
 /// for rollout step `step` within horizon `target_len`:
 /// - Indices 0..6: normalized horizon coordinates (`frac`, `1 - frac`, plus low-frequency
 ///   horizon harmonics `f in {1.0, 2.0}`) enabling mirror-symmetric midpoint awareness.
-/// - Indices 6..18: horizon-independent integer-period harmonics `sin(2*pi*step/P)` and
-///   `cos(2*pi*step/P)` for `P in {2, 3, 4, 5, 6, 8}`, preserving stream parity and preventing
+/// - Indices 6..16: horizon-independent integer-period harmonics `sin(2*pi*step/P)` and
+///   `cos(2*pi*step/P)` for `P in {2, 3, 4, 5, 6}`, preserving stream parity and preventing
 ///   phase drift during prefix-to-full extrapolation (`obs_w < target_len`).
 fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     let denom = (target_len.max(2) - 1) as f32;
@@ -1424,7 +1455,7 @@ fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     v[4] = a2.sin();
     v[5] = a2.cos();
 
-    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 8.0];
+    let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0];
     for (idx, &p) in periods.iter().enumerate() {
         let angle = two_pi * (step as f32) / p;
         v[6 + 2 * idx] = angle.sin();
