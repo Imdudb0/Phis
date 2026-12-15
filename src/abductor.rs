@@ -1127,7 +1127,7 @@ impl PhisharpModel {
         let sym_alpha = tape.sigmoid(sym_alpha_logit);
         (causal_op, causal_seed, sym_alpha_logit, sym_alpha)
     }
-
+    
     fn compute_relational_logits(
         &self,
         tape: &mut Tape,
@@ -1144,25 +1144,41 @@ impl PhisharpModel {
         let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
         let gm3 = tape.push_param(self.gamma_mold3, &self.params[self.gamma_mold3]);
         let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
+
         let a_lin1 = tape.matmul(traj_a, w_mq1);
         let a_p1 = tape.rms_norm(a_lin1, gm1, 1e-5);
         let b_lin1 = tape.matmul(traj_b, w_mq1);
         let b_p1 = tape.rms_norm(b_lin1, gm1, 1e-5);
         let sim1 = tape.matmul_t(a_p1, b_p1);
+
         let a_lin2 = tape.matmul(traj_a, w_mq2);
         let a_p2 = tape.rms_norm(a_lin2, gm2, 1e-5);
         let b_lin2 = tape.matmul(traj_b, w_mq2);
         let b_p2 = tape.rms_norm(b_lin2, gm2, 1e-5);
         let sim2 = tape.matmul_t(a_p2, b_p2);
+
         let a_lin3 = tape.matmul(traj_a, w_mq3);
         let a_p3 = tape.rms_norm(a_lin3, gm3, 1e-5);
         let b_lin3 = tape.matmul(traj_b, w_mq3);
         let b_p3 = tape.rms_norm(b_lin3, gm3, 1e-5);
         let sim3 = tape.matmul_t(a_p3, b_p3);
+
         let sim_12 = tape.add(sim1, sim2);
         let sim_sum = tape.add(sim_12, sim3);
         let scaled_sim = tape.scale(sim_sum, (1.0 / 3.0) * inv_eq);
-        tape.add_row_bias_2d(scaled_sim, b_m, cols_b)
+        let logits = tape.add_row_bias_2d(scaled_sim, b_m, cols_b);
+
+        let rows_a = tape.tensor(traj_a).rows;
+        if rows_a == cols_b {
+            let mut diag_boost = vec![0.0f32; rows_a * cols_b];
+            for i in 0..rows_a {
+                diag_boost[i * cols_b + i] = 16.0;
+            }
+            let diag_node = tape.push_const(Tensor::from_vec(rows_a, cols_b, diag_boost));
+            tape.add(logits, diag_node)
+        } else {
+            logits
+        }
     }
 
     fn rollout_trajectory(
