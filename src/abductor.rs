@@ -1236,21 +1236,27 @@ impl PhisharpModel {
             z_t = tape.add(kept_part, next_part);
             fwd_states.push(z_t);
         }
-
-        // Mirror involution closure driven by workspace anti-diagonal reflection gate `sym_alpha`
-        let half_alpha = tape.scale(sym_alpha, 0.5);
-        let half_alpha_row = tape.matmul(half_alpha, ones);
-        let keep_fwd_row = tape.sub(ones, half_alpha_row);
+        
+        // One-sided mirror involution folding driven by anti-diagonal reflection gate `sym_alpha`:
+        // Keeps the first half (t <= L - 1 - t) intact so orthogonal state separation is preserved,
+        // and folds the second half (t > L - 1 - t) onto its mirror image (L - 1 - t).
+        let alpha_row = tape.matmul(sym_alpha, ones);
+        let keep_fwd_row = tape.sub(ones, alpha_row);
 
         let g_tout = tape.push_param(self.gamma_traj_out, &self.params[self.gamma_traj_out]);
         let mut combined_states: Vec<NodeId> = Vec::with_capacity(target_len);
         for t in 0..target_len {
+            let mirror_t = target_len - 1 - t;
             let z_f = fwd_states[t];
-            let z_rev = fwd_states[target_len - 1 - t];
-            let part_f = tape.mul(keep_fwd_row, z_f);
-            let part_r = tape.mul(half_alpha_row, z_rev);
-            let z_sum = tape.add(part_f, part_r);
-            let z_norm = tape.rms_norm(z_sum, g_tout, 1e-5);
+            let z_combined = if t <= mirror_t {
+                z_f
+            } else {
+                let z_mirror = fwd_states[mirror_t];
+                let part_f = tape.mul(keep_fwd_row, z_f);
+                let part_m = tape.mul(alpha_row, z_mirror);
+                tape.add(part_f, part_m)
+            };
+            let z_norm = tape.rms_norm(z_combined, g_tout, 1e-5);
             combined_states.push(z_norm);
         }
 
