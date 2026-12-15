@@ -244,6 +244,8 @@ pub struct MoldReport {
     pub mold_logits: Tensor,
     pub relational_accuracy: f32,
     pub relational_f1: f32,
+    pub incremental_accuracy: f32,
+    pub incremental_f1: f32,
     pub bce_loss: f32,
     pub regenerates_effect: bool,
 }
@@ -1229,12 +1231,13 @@ impl PhisharpModel {
         let h0_lin1 = tape.matmul(causal_seed, wh0);
         let h0_lin2 = tape.add_row_bias(h0_lin1, bh0);
         let mut h_t = tape.tanh(h0_lin2);
+        let sym_alpha_val = tape.tensor(sym_alpha).get(0, 0);
         fwd_states.push(z_t);
         for step in 1..target_len {
             let u_z = tape.rms_norm(z_t, gz, 1e-5);
             let u_z2 = tape.rms_norm(z_prev2, gz, 1e-5);
             let u_h = tape.rms_norm(h_t, gh, 1e-5);
-            let pos_node = tape.push_const(positional_phase_row(step, target_len));
+            let pos_node = tape.push_const(positional_phase_row(step, active_w, target_len, sym_alpha_val));
             let h_cause_raw = tape.matmul(u_h, causal_op);
             let h_cause_lin = tape.scale(h_cause_raw, inv_sqrt_d);
             let z_to_h = tape.matmul(u_z, wzh);
@@ -1432,11 +1435,12 @@ impl PhisharpModel {
             is_conjecture,
         }
     }
-
-    pub fn verify_conclusion(
+    
+    pub fn verify_conclusion_since(
         &self,
         conclusion: &AbductiveConclusion,
         target_effect: &[u8],
+        prev_len: usize,
     ) -> MoldReport {
         let target_len = target_effect.len();
         assert!(target_len > 0, "Target effect must be non-empty");
@@ -1458,7 +1462,21 @@ impl PhisharpModel {
         let mold_logits = tape.tensor(logits_id).clone();
         let mold_probs = tape.tensor(probs_id).clone();
         let target_inc = RelationalPerception::incidence_only(target_effect);
-        evaluate_mold(&mold_logits, &mold_probs, &target_inc, self.config.mold_threshold)
+        evaluate_mold_since(
+            &mold_logits,
+            &mold_probs,
+            &target_inc,
+            self.config.mold_threshold,
+            prev_len,
+        )
+    }
+
+    pub fn verify_conclusion(
+        &self,
+        conclusion: &AbductiveConclusion,
+        target_effect: &[u8],
+    ) -> MoldReport {
+        self.verify_conclusion_since(conclusion, target_effect, 0)
     }
 
     pub fn transduce_self_explanation(
@@ -1629,19 +1647,35 @@ impl PhisharpModel {
     }
 }
 
-fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
-    let denom = (target_len.max(2) - 1) as f32;
-    let frac = (step as f32) / denom;
+fn positional_phase_row(
+    step: usize,
+    active_w: usize,
+    target_len: usize,
+    sym_alpha_val: f32,
+) -> Tensor {
+    let two_pi = 2.0 * std::f32::consts::PI;
+    let alpha = sym_alpha_val.clamp(0.0, 1.0);
+
+    let causal_denom = (active_w.max(2) - 1) as f32;
+    let causal_frac = ((step as f32) / causal_denom).tanh();
+    let causal_a1 = two_pi * (step as f32) / (active_w.max(1) as f32);
+
+    let mirror_denom = (target_len.max(2) - 1) as f32;
+    let mirror_frac = ((step as f32) / mirror_denom).clamp(0.0, 1.0);
+    let mirror_a1 = two_pi * (step as f32) / (target_len.max(1) as f32);
+
+    let frac = (1.0 - alpha) * causal_frac + alpha * mirror_frac;
+    let a1 = (1.0 - alpha) * causal_a1 + alpha * mirror_a1;
+
     let mut v = vec![0.0f32; POS_PHASE_DIM];
     v[0] = frac;
     v[1] = 1.0 - frac;
-    let two_pi = 2.0 * std::f32::consts::PI;
-    let a1 = two_pi * (step as f32) / (target_len.max(1) as f32);
     v[2] = a1.sin();
     v[3] = a1.cos();
     let a2 = 2.0 * a1;
     v[4] = a2.sin();
     v[5] = a2.cos();
+
     let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 16.0];
     for (idx, &p) in periods.iter().enumerate() {
         let angle = two_pi * (step as f32) / p;
@@ -1651,19 +1685,29 @@ fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
     Tensor::from_vec(1, POS_PHASE_DIM, v)
 }
 
-pub fn evaluate_mold(
+pub fn evaluate_mold_since(
     mold_logits: &Tensor,
     mold_probs: &Tensor,
     target_incidence: &Tensor,
     threshold: f32,
+    prev_len: usize,
 ) -> MoldReport {
     let n = target_incidence.rows;
     assert_eq!((n, n), (mold_probs.rows, mold_probs.cols));
+    let prev = prev_len.min(n);
+
     let mut correct = 0usize;
     let mut total = 0usize;
     let mut tp = 0usize;
     let mut fp = 0usize;
     let mut fn_count = 0usize;
+
+    let mut inc_correct = 0usize;
+    let mut inc_total = 0usize;
+    let mut inc_tp = 0usize;
+    let mut inc_fp = 0usize;
+    let mut inc_fn = 0usize;
+
     let mut bce_sum = 0.0f32;
     for i in 0..n {
         for j in 0..n {
@@ -1672,22 +1716,47 @@ pub fn evaluate_mold(
             let t = target_incidence.get(i, j);
             let bce = z.max(0.0) - z * t + (1.0 + (-z.abs()).exp()).ln();
             bce_sum += bce;
+
             let pred_bin = p >= 0.5;
             let true_bin = t >= 0.5;
             if pred_bin == true_bin {
                 correct += 1;
             }
             total += 1;
+
             if i != j {
+                let is_new_pair = prev > 0 && i.max(j) >= prev;
+                if is_new_pair {
+                    if pred_bin == true_bin {
+                        inc_correct += 1;
+                    }
+                    inc_total += 1;
+                }
                 match (pred_bin, true_bin) {
-                    (true, true) => tp += 1,
-                    (true, false) => fp += 1,
-                    (false, true) => fn_count += 1,
+                    (true, true) => {
+                        tp += 1;
+                        if is_new_pair {
+                            inc_tp += 1;
+                        }
+                    }
+                    (true, false) => {
+                        fp += 1;
+                        if is_new_pair {
+                            inc_fp += 1;
+                        }
+                    }
+                    (false, true) => {
+                        fn_count += 1;
+                        if is_new_pair {
+                            inc_fn += 1;
+                        }
+                    }
                     (false, false) => {}
                 }
             }
         }
     }
+
     let relational_accuracy = (correct as f32) / (total.max(1) as f32);
     let denom_f1 = 2 * tp + fp + fn_count;
     let relational_f1 = if denom_f1 == 0 {
@@ -1695,17 +1764,44 @@ pub fn evaluate_mold(
     } else {
         (2 * tp) as f32 / (denom_f1 as f32)
     };
+
+    let (incremental_accuracy, incremental_f1) = if inc_total > 0 {
+        let acc = (inc_correct as f32) / (inc_total as f32);
+        let inc_denom = 2 * inc_tp + inc_fp + inc_fn;
+        let f1 = if inc_denom == 0 {
+            1.0
+        } else {
+            (2 * inc_tp) as f32 / (inc_denom as f32)
+        };
+        (acc, f1)
+    } else {
+        (relational_accuracy, relational_f1)
+    };
+
     let bce_loss = bce_sum / (total.max(1) as f32);
-    let regenerates_effect =
-        relational_accuracy >= threshold && relational_f1 >= (threshold * 0.90);
+    let global_ok = relational_accuracy >= threshold && relational_f1 >= (threshold * 0.90);
+    let inc_ok = incremental_accuracy >= threshold && incremental_f1 >= (threshold * 0.90);
+    let regenerates_effect = global_ok && inc_ok;
+
     MoldReport {
         mold_probs: mold_probs.clone(),
         mold_logits: mold_logits.clone(),
         relational_accuracy,
         relational_f1,
+        incremental_accuracy,
+        incremental_f1,
         bce_loss,
         regenerates_effect,
     }
+}
+
+pub fn evaluate_mold(
+    mold_logits: &Tensor,
+    mold_probs: &Tensor,
+    target_incidence: &Tensor,
+    threshold: f32,
+) -> MoldReport {
+    evaluate_mold_since(mold_logits, mold_probs, target_incidence, threshold, 0)
 }
 
 fn compute_nonsymmetric_eigenvalues(mat: &Tensor) -> Vec<ComplexF64> {
