@@ -248,6 +248,162 @@ pub struct MoldReport {
     pub regenerates_effect: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct AlphabetSymbol {
+    pub class_index: usize,
+    pub byte: u8,
+    pub observed_positions: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TransducedStep {
+    pub step: usize,
+    pub is_extrapolated: bool,
+    pub byte: u8,
+    pub class_index: usize,
+    pub posterior_prob: f32,
+    pub mold_affinity: f32,
+    pub is_novel_class: bool,
+    pub observed_byte: Option<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SelfExplanationTransduction {
+    pub alphabet: Vec<AlphabetSymbol>,
+    pub steps: Vec<TransducedStep>,
+    pub transduced_bytes: Vec<u8>,
+    pub observed_width: usize,
+    pub horizon: usize,
+    pub observed_symbol_accuracy: f32,
+    pub mold_realization_accuracy: f32,
+    pub mold_realization_f1: f32,
+    pub novel_class_steps: usize,
+    pub mean_affinity: f32,
+}
+
+impl SelfExplanationTransduction {
+    pub fn format_report(&self) -> String {
+        let mut out = String::with_capacity(2048);
+        let _ = writeln!(
+            out,
+            "\n--- TRANSDUCTION DE L'AUTO-EXPLICATION SUR L'ALPHABET DE L'EFFET ---"
+        );
+        let _ = writeln!(
+            out,
+            "Alphabet Sigma(E)   : {} symbole(s) distinct(s) | Fenêtre observée : {} | Horizon transduit : {}",
+            self.alphabet.len(),
+            self.observed_width,
+            self.horizon
+        );
+        for sym in &self.alphabet {
+            let glyph = format_byte_glyph(sym.byte);
+            let _ = writeln!(
+                out,
+                "  Classe C_{:<2} -> 0x{:02X} ({}) | ancres observées : {:?}",
+                sym.class_index, sym.byte, glyph, sym.observed_positions
+            );
+        }
+        let obs_end = self.observed_width.min(self.horizon);
+        let obs_slice = &self.transduced_bytes[..obs_end];
+        let _ = writeln!(
+            out,
+            "Séquence (0..{:>2})   : {} | ASCII: \"{}\"",
+            obs_end,
+            format_hex_bytes(obs_slice),
+            format_ascii_preview(obs_slice)
+        );
+        if self.horizon > obs_end {
+            let ext_slice = &self.transduced_bytes[obs_end..];
+            let _ = writeln!(
+                out,
+                "Continuation ({}..{:>2}): {} | ASCII: \"{}\"",
+                obs_end,
+                self.horizon,
+                format_hex_bytes(ext_slice),
+                format_ascii_preview(ext_slice)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "Fidélité effet (0..{}): {:.2}% | Réalisation moule R(E_hat) vs R_hat : acc={:.2}%, F1={:.2}% | Affinité moy.={:.4} | Hors-alphabet={}",
+            obs_end,
+            self.observed_symbol_accuracy * 100.0,
+            self.mold_realization_accuracy * 100.0,
+            self.mold_realization_f1 * 100.0,
+            self.mean_affinity,
+            self.novel_class_steps
+        );
+        let _ = writeln!(
+            out,
+            "Pas | Zone    | Transduit     | Classe | Affinité R_hat | P(C_k|R_hat) | Vérification"
+        );
+        let _ = writeln!(
+            out,
+            "----+---------+---------------+--------+----------------+--------------+------------------"
+        );
+        for st in &self.steps {
+            let zone = if st.is_extrapolated { "EXTRAP." } else { "OBSERVÉ" };
+            let glyph = format_byte_glyph(st.byte);
+            let status = if st.is_novel_class {
+                "HORS-ALPHABET (<0.5)".to_string()
+            } else if let Some(obs) = st.observed_byte {
+                if obs == st.byte {
+                    "OK (= effet)".to_string()
+                } else {
+                    format!("ÉCART (effet=0x{:02X})", obs)
+                }
+            } else {
+                "PROJETÉ".to_string()
+            };
+            let _ = writeln!(
+                out,
+                "{:>3} | {:<7} | 0x{:02X} ({:<6}) | C_{:<4} | {:>14.4} | {:>11.2}% | {}",
+                st.step,
+                zone,
+                st.byte,
+                glyph,
+                st.class_index,
+                st.mold_affinity,
+                st.posterior_prob * 100.0,
+                status
+            );
+        }
+        out
+    }
+}
+
+fn format_byte_glyph(b: u8) -> String {
+    if (0x20..=0x7E).contains(&b) {
+        format!("'{}'", b as char)
+    } else {
+        "non-asc".to_string()
+    }
+}
+
+fn format_hex_bytes(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        let _ = write!(s, "{:02X}", b);
+    }
+    s
+}
+
+fn format_ascii_preview(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&b| {
+            if (0x20..=0x7E).contains(&b) {
+                b as char
+            } else {
+                '.'
+            }
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct AbductionTrace {
     pub workspace_final: NodeId,
@@ -1288,6 +1444,173 @@ impl PhisharpModel {
         let target_inc = RelationalPerception::incidence_only(target_effect);
         evaluate_mold(&mold_logits, &mold_probs, &target_inc, self.config.mold_threshold)
     }
+
+    pub fn transduce_self_explanation(
+        &self,
+        conclusion: &AbductiveConclusion,
+        perceived_effect: &[u8],
+        horizon: usize,
+    ) -> SelfExplanationTransduction {
+        assert!(!perceived_effect.is_empty(), "Perceived effect must be non-empty");
+        assert!(horizon > 0, "Transduction horizon must be non-empty");
+        let w = perceived_effect.len();
+        let eval_len = horizon.max(w);
+
+        let mut alphabet: Vec<AlphabetSymbol> = Vec::new();
+        for (pos, &b) in perceived_effect.iter().enumerate() {
+            if let Some(entry) = alphabet.iter_mut().find(|sym| sym.byte == b) {
+                entry.observed_positions.push(pos);
+            } else {
+                let class_index = alphabet.len();
+                alphabet.push(AlphabetSymbol {
+                    class_index,
+                    byte: b,
+                    observed_positions: vec![pos],
+                });
+            }
+        }
+
+        let mut tape = Tape::new();
+        let c_node = tape.push_const(conclusion.operator.clone());
+        let s_node = tape.push_const(conclusion.seed.clone());
+        let m_node = tape.push_const(conclusion.memory_snapshot.clone());
+        let sym_alpha =
+            tape.push_const(Tensor::from_vec(1, 1, vec![conclusion.involution_gate]));
+        let (logits_id, probs_id) = self.project_mold_on_tape(
+            &mut tape,
+            c_node,
+            s_node,
+            sym_alpha,
+            m_node,
+            conclusion.active_width,
+            eval_len,
+        );
+        let mold_logits = tape.tensor(logits_id);
+        let mold_probs = tape.tensor(probs_id);
+
+        let mut steps = Vec::with_capacity(horizon);
+        let mut transduced_bytes = Vec::with_capacity(horizon);
+        let mut observed_correct = 0usize;
+        let mut novel_class_steps = 0usize;
+        let mut affinity_sum = 0.0f32;
+
+        for t in 0..horizon {
+            let mut class_logits = Vec::with_capacity(alphabet.len());
+            let mut class_affinities = Vec::with_capacity(alphabet.len());
+            for sym in &alphabet {
+                let mut logit_sum = 0.0f32;
+                let mut prob_sum = 0.0f32;
+                let cnt = sym.observed_positions.len() as f32;
+                for &anchor in &sym.observed_positions {
+                    let sym_l = 0.5 * (mold_logits.get(t, anchor) + mold_logits.get(anchor, t));
+                    let sym_p = 0.5 * (mold_probs.get(t, anchor) + mold_probs.get(anchor, t));
+                    logit_sum += sym_l;
+                    prob_sum += sym_p;
+                }
+                class_logits.push(logit_sum / cnt);
+                class_affinities.push(prob_sum / cnt);
+            }
+
+            let mut best_k = 0usize;
+            let mut max_logit = f32::NEG_INFINITY;
+            for (k, &lg) in class_logits.iter().enumerate() {
+                if lg > max_logit {
+                    max_logit = lg;
+                    best_k = k;
+                }
+            }
+
+            let mut exp_sum = 0.0f32;
+            for &lg in &class_logits {
+                exp_sum += (lg - max_logit).exp();
+            }
+            let posterior_prob = if exp_sum > 0.0 {
+                ((class_logits[best_k] - max_logit).exp() / exp_sum).clamp(0.0, 1.0)
+            } else {
+                1.0 / (alphabet.len().max(1) as f32)
+            };
+
+            let mold_affinity = class_affinities[best_k];
+            let is_novel_class = mold_affinity < 0.5;
+            if is_novel_class {
+                novel_class_steps += 1;
+            }
+            affinity_sum += mold_affinity;
+
+            let byte = alphabet[best_k].byte;
+            let is_extrapolated = t >= w;
+            let observed_byte = if t < w {
+                let obs = perceived_effect[t];
+                if obs == byte {
+                    observed_correct += 1;
+                }
+                Some(obs)
+            } else {
+                None
+            };
+
+            transduced_bytes.push(byte);
+            steps.push(TransducedStep {
+                step: t,
+                is_extrapolated,
+                byte,
+                class_index: best_k,
+                posterior_prob,
+                mold_affinity,
+                is_novel_class,
+                observed_byte,
+            });
+        }
+
+        let obs_compared = w.min(horizon).max(1);
+        let observed_symbol_accuracy = (observed_correct as f32) / (obs_compared as f32);
+
+        let transduced_inc = RelationalPerception::incidence_only(&transduced_bytes);
+        let mut rel_correct = 0usize;
+        let mut rel_total = 0usize;
+        let mut tp = 0usize;
+        let mut fp = 0usize;
+        let mut fn_count = 0usize;
+        for i in 0..horizon {
+            for j in 0..horizon {
+                let pred_eq = transduced_inc.get(i, j) >= 0.5;
+                let mold_eq = mold_probs.get(i, j) >= 0.5;
+                if pred_eq == mold_eq {
+                    rel_correct += 1;
+                }
+                rel_total += 1;
+                if i != j {
+                    match (pred_eq, mold_eq) {
+                        (true, true) => tp += 1,
+                        (true, false) => fp += 1,
+                        (false, true) => fn_count += 1,
+                        (false, false) => {}
+                    }
+                }
+            }
+        }
+        let mold_realization_accuracy = (rel_correct as f32) / (rel_total.max(1) as f32);
+        let denom_f1 = 2 * tp + fp + fn_count;
+        let mold_realization_f1 = if denom_f1 == 0 {
+            1.0
+        } else {
+            (2 * tp) as f32 / (denom_f1 as f32)
+        };
+        let mean_affinity = affinity_sum / (horizon as f32);
+
+        SelfExplanationTransduction {
+            alphabet,
+            steps,
+            transduced_bytes,
+            observed_width: w,
+            horizon,
+            observed_symbol_accuracy,
+            mold_realization_accuracy,
+            mold_realization_f1,
+            novel_class_steps,
+            mean_affinity,
+        }
+    }
 }
 
 fn positional_phase_row(step: usize, target_len: usize) -> Tensor {
@@ -1727,4 +2050,44 @@ impl TapeScalarBiasExt for Tape {
 pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
     let data = t.data.iter().map(|&v| sigmoid(v)).collect();
     Tensor::from_vec(t.rows, t.cols, data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::permute_bytes;
+
+    #[test]
+    fn test_self_explanation_transduction_preserves_alphabet_and_invariance() {
+        let cfg = ModelConfig::default();
+        let model = PhisharpModel::new(cfg, 42);
+        let effect = b"abcabcabcabc";
+        let mut mem = model.spawn_memory();
+        let conc = model.abduce_with_memory(effect, &mut mem, false);
+        let trans = model.transduce_self_explanation(&conc, effect, effect.len() + 4);
+
+        assert_eq!(trans.alphabet.len(), 3);
+        assert_eq!(trans.alphabet[0].byte, b'a');
+        assert_eq!(trans.alphabet[1].byte, b'b');
+        assert_eq!(trans.alphabet[2].byte, b'c');
+        assert_eq!(trans.transduced_bytes.len(), 16);
+        assert!(trans.transduced_bytes.iter().all(|b| b"abc".contains(b)));
+
+        let mut rng = Rng::from_seed(99);
+        let perm_effect = permute_bytes(effect, &mut rng);
+        let mut mem_perm = model.spawn_memory();
+        let conc_perm = model.abduce_with_memory(&perm_effect, &mut mem_perm, false);
+        let trans_perm =
+            model.transduce_self_explanation(&conc_perm, &perm_effect, perm_effect.len() + 4);
+
+        assert_eq!(trans.observed_symbol_accuracy, trans_perm.observed_symbol_accuracy);
+        assert_eq!(
+            trans.mold_realization_accuracy,
+            trans_perm.mold_realization_accuracy
+        );
+        for (a, b) in trans.steps.iter().zip(trans_perm.steps.iter()) {
+            assert_eq!(a.class_index, b.class_index);
+            assert_eq!(b.byte, trans_perm.alphabet[a.class_index].byte);
+        }
+    }
 }
