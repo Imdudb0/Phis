@@ -2,7 +2,7 @@
 use crate::autograd::{NodeId, Param, Tape};
 use crate::tensor::{Rng, Tensor, sigmoid};
 
-pub const NODE_REL_DIM: usize = 8;
+pub const NODE_REL_DIM: usize = 10;
 pub const PAIR_REL_DIM: usize = 12;
 
 pub fn permute_bytes(bytes: &[u8], rng: &mut Rng) -> Vec<u8> {
@@ -52,6 +52,7 @@ impl RelationalPerception {
         }
         let mut prev_same: Vec<Option<usize>> = vec![None; w];
         let mut next_same: Vec<Option<usize>> = vec![None; w];
+        let mut prev_ctx2: Vec<Option<usize>> = vec![None; w];
         for i in 0..w {
             for j in (0..i).rev() {
                 if bytes[j] == bytes[i] {
@@ -63,6 +64,14 @@ impl RelationalPerception {
                 if bytes[j] == bytes[i] {
                     next_same[i] = Some(j);
                     break;
+                }
+            }
+            if i >= 1 {
+                for j in (1..i).rev() {
+                    if bytes[j] == bytes[i] && bytes[j - 1] == bytes[i - 1] {
+                        prev_ctx2[i] = Some(j);
+                        break;
+                    }
                 }
             }
         }
@@ -80,7 +89,13 @@ impl RelationalPerception {
             }
             let prev_dist = prev_same[i].map(|p| (i - p) as f32 * inv_w).unwrap_or(0.0);
             let next_dist = next_same[i].map(|n| (n - i) as f32 * inv_w).unwrap_or(0.0);
+            let ctx2_dist = prev_ctx2[i].map(|p| (i - p) as f32 * inv_w).unwrap_or(0.0);
             let stride2_repeat = if i > 1 && bytes[i] == bytes[i - 2] {
+                1.0
+            } else {
+                0.0
+            };
+            let prev_pair_eq = if i > 1 && bytes[i - 1] == bytes[i - 2] {
                 1.0
             } else {
                 0.0
@@ -94,6 +109,8 @@ impl RelationalPerception {
             row[5] = next_dist;
             row[6] = (current_run as f32) * inv_w;
             row[7] = stride2_repeat;
+            row[8] = ctx2_dist;
+            row[9] = prev_pair_eq;
         }
         let mut pair_features = Tensor::zeros(w * w, PAIR_REL_DIM);
         for i in 0..w {
