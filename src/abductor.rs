@@ -951,8 +951,10 @@ impl PhisharpModel {
         let gi_q = tape.push_param(self.gamma_inv_q, &self.params[self.gamma_inv_q]);
         let w_sg = tape.push_param(self.w_sym_gate, &self.params[self.w_sym_gate]);
         let b_sg = tape.push_param(self.b_sym_gate, &self.params[self.b_sym_gate]);
-        let inv_feat = tape.rms_norm(tape.matmul(w_mean, wi_q), gi_q, 1e-5);
-        let neural_sym_logit = tape.add_row_bias(tape.matmul(inv_feat, w_sg), b_sg);
+        let tm = tape.matmul(w_mean, wi_q);
+        let inv_feat = tape.rms_norm(tm, gi_q, 1e-5);
+        let tm_ = tape.matmul(inv_feat, w_sg);
+        let neural_sym_logit = tape.add_row_bias(tm_, b_sg);
         let sym_alpha_logit = if w >= 4 {
             let mut upper_mask = vec![0.0f32; w * w];
             let mut upper_pairs = 0usize;
