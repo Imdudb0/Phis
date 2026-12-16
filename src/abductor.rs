@@ -1732,8 +1732,9 @@ fn positional_phase_row(
 ) -> Tensor {
     let two_pi = 2.0 * std::f32::consts::PI;
     let alpha = sym_alpha_val.clamp(0.0, 1.0);
-    let causal_frac = (step as f32) / 32.0;
-    let causal_a1 = two_pi * (step as f32) / 32.0;
+    let wrapped_step = (step % 10_080) as f32;
+    let causal_a1 = two_pi * wrapped_step / 32.0;
+    let causal_frac = 0.5 * (1.0 - causal_a1.cos());
     let mirror_denom = (target_len.max(2) - 1) as f32;
     let mirror_frac = ((step as f32) / mirror_denom).clamp(0.0, 1.0);
     let mirror_a1 = two_pi * (step as f32) / (target_len.max(1) as f32);
@@ -1749,7 +1750,7 @@ fn positional_phase_row(
     v[5] = a2.cos();
     let periods = [2.0f32, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 12.0, 16.0];
     for (idx, &p) in periods.iter().enumerate() {
-        let angle = two_pi * (step as f32) / p;
+        let angle = two_pi * wrapped_step / p;
         v[6 + 2 * idx] = angle.sin();
         v[6 + 2 * idx + 1] = angle.cos();
     }
