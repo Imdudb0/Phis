@@ -21,6 +21,7 @@ pub struct VerificationMetrics {
     pub retained: bool,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct StageRecord {
     pub stage_idx: usize,
@@ -34,6 +35,7 @@ pub struct StageRecord {
     pub mold_canon: Vec<usize>,
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct AbductionReport {
     pub real_len: usize,
@@ -51,7 +53,6 @@ pub struct AbductionReport {
     pub final_z: Vec<f32>,
 }
 
-/// Exécute la procédure réflexive (ObsNet sur R profondeurs) et met à jour MatrixMemory en ligne.
 pub fn observe_reflexive_and_conclude(
     model: &PhisModel,
     mem: &mut MatrixMemory,
@@ -100,14 +101,11 @@ pub fn observe_reflexive_and_conclude(
     }
 
     let ref_ops = mem.referential_ops(len);
-    let z_var = model
-        .conclude
-        .forward(&mut tape, &model.store, &depth_h, &ref_ops.summary, len);
+    let z_var = model.conclude.forward(&mut tape, &model.store, &depth_h, &ref_ops.summary, len);
     let z0 = tape.data(z_var).to_vec();
     (z0, ref_ops, levels)
 }
 
-/// Évalue si le Moule généré par (z, ref_ops) régénère méta-relationnellement et à permutation près `effect_bytes`.
 pub fn verify_mold(
     model: &PhisModel,
     z: &[f32],
@@ -122,9 +120,7 @@ pub fn verify_mold(
     let mut tape = Tape::new();
     let z_var = tape.input(1, model.cfg.d_cause, z.to_vec());
     let (y_hat_var, trace) =
-        model
-            .mold
-            .rollout(&mut tape, &model.store, z_var, ref_ops, verif_len, w, ds, true);
+        model.mold.rollout(&mut tape, &model.store, z_var, ref_ops, verif_len, w, ds, true);
     let y_data = tape.data(y_hat_var);
 
     let mut mold_slots = Vec::with_capacity(verif_len);
@@ -146,7 +142,6 @@ pub fn verify_mold(
     let (perm_score, pair_acc, strict_bijection) =
         relational_isomorphism(&eff_canon, &mold_canon);
 
-    // Vérification méta-relationnelle abstraite par ObsNet sur (Effet vs Moule)
     let meta_len = verif_len.min(96);
     let eq_eff = equality_matrix(&eff_canon[..meta_len]);
     let eq_mold = equality_matrix(&mold_canon[..meta_len]);
@@ -176,13 +171,7 @@ pub fn verify_mold(
         strict_bijection && pair_acc >= 0.999 && meta_score >= 0.90
     };
 
-    let metrics = VerificationMetrics {
-        perm_score,
-        pair_acc,
-        strict_bijection,
-        meta_score,
-        retained,
-    };
+    let metrics = VerificationMetrics { perm_score, pair_acc, strict_bijection, meta_score, retained };
     (metrics, mold_canon, trace)
 }
 
@@ -210,7 +199,6 @@ fn obs_workspace_signature(model: &PhisModel, eq_data: &[f32], len: usize) -> (V
     (ids, tape.data(eq_meta).to_vec())
 }
 
-/// Relaxation neurale active sur Z (descente de gradient analytique sur l'erreur du Moule).
 fn refine_conclusion(
     model: &PhisModel,
     z_init: &[f32],
@@ -248,17 +236,16 @@ fn refine_conclusion(
             let mut tape = Tape::new();
             let z_var = tape.input(1, dz, z.clone());
             let (y_hat, _) =
-                model
-                    .mold
-                    .rollout(&mut tape, &model.store, z_var, ref_ops, verif_len, w, ds, false);
+                model.mold.rollout(&mut tape, &model.store, z_var, ref_ops, verif_len, w, ds, false);
             let e_hat = tape.matmul_nt(y_hat, y_hat);
             let l_mse = tape.mse(e_hat, eq_target.clone());
             let l_bce = tape.bce_prob(e_hat, eq_target.clone());
-            let l_reg = tape.scale(
-                tape.sum_all(tape.mul(z_var, z_var)),
-                0.0005 / (dz as f32),
-            );
-            let loss = tape.add(tape.add(l_mse, tape.scale(l_bce, 0.15)), l_reg);
+            let z_sq = tape.mul(z_var, z_var);
+            let z_sq_sum = tape.sum_all(z_sq);
+            let l_reg = tape.scale(z_sq_sum, 0.0005 / (dz as f32));
+            let l_bce_s = tape.scale(l_bce, 0.15);
+            let l_base = tape.add(l_mse, l_bce_s);
+            let loss = tape.add(l_base, l_reg);
             tape.backward(loss);
 
             let grad_z = tape.grads[z_var.0].clone();
@@ -291,9 +278,7 @@ fn summarize_causal_trace(trace: &[CausalStepInfo], distinct_mold: usize) -> Str
         return String::from("vide");
     }
     let steps = trace.len().saturating_sub(1).max(1) as f32;
-    let mut sum_rec = 0.0f32;
-    let mut sum_fr = 0.0f32;
-    let mut sum_sh = 0.0f32;
+    let (mut sum_rec, mut sum_fr, mut sum_sh) = (0.0f32, 0.0f32, 0.0f32);
     let mut lag_hist = std::collections::BTreeMap::<usize, usize>::new();
 
     for info in trace.iter().skip(1) {
@@ -316,11 +301,7 @@ fn summarize_causal_trace(trace: &[CausalStepInfo], distinct_mold: usize) -> Str
         .take(4)
         .map(|(lag, cnt)| format!("-{}({}x)", lag, cnt))
         .collect();
-    let lags_str = if lag_desc.is_empty() {
-        String::from("aucun")
-    } else {
-        lag_desc.join(", ")
-    };
+    let lags_str = if lag_desc.is_empty() { String::from("aucun") } else { lag_desc.join(", ") };
 
     format!(
         "régime causal [rappel={}%, nouveau={}%, transition_M={}%] | classes_moule={} | décalages_actifs=[{}]",
@@ -335,39 +316,25 @@ pub fn abduce_perception(model: &PhisModel, bytes: &[u8]) -> AbductionReport {
 
     if real_len == 0 {
         let empty_m = VerificationMetrics {
-            perm_score: 1.0,
-            pair_acc: 1.0,
-            strict_bijection: true,
-            meta_score: 1.0,
-            retained: true,
+            perm_score: 1.0, pair_acc: 1.0, strict_bijection: true, meta_score: 1.0, retained: true,
         };
         return AbductionReport {
-            real_len: 0,
-            real_width: 0,
-            cap_len,
-            cap_width,
-            single_shot_capacity_sufficient: true,
-            reflex_levels: Vec::new(),
-            stages: Vec::new(),
-            final_retained: true,
-            final_is_conjecture: false,
-            final_metrics: empty_m,
-            final_causal_summary: String::from("perception vide"),
-            final_mold_canon: Vec::new(),
-            final_z: vec![0.0; model.cfg.d_cause],
+            real_len: 0, real_width: 0, cap_len, cap_width,
+            single_shot_capacity_sufficient: true, reflex_levels: Vec::new(),
+            stages: Vec::new(), final_retained: true, final_is_conjecture: false,
+            final_metrics: empty_m, final_causal_summary: String::from("perception vide"),
+            final_mold_canon: Vec::new(), final_z: vec![0.0; model.cfg.d_cause],
         };
     }
 
     let (_, real_width) = canonicalize_bytes(bytes);
     let single_shot_ok = real_len <= cap_len && real_width <= cap_width;
 
-    // Construit les horizons progressifs quand la perception dépasse la capacité d'un coup
     let mut horizons = Vec::new();
     if single_shot_ok {
         horizons.push(real_len);
     } else {
         let mut h = real_len.min(cap_len);
-        // Si la largeur dépasse cap_width avant cap_len, démarre au seuil de capacité largeur
         if real_width > cap_width {
             let mut seen = [false; 256];
             let mut cnt = 0usize;
@@ -401,36 +368,25 @@ pub fn abduce_perception(model: &PhisModel, bytes: &[u8]) -> AbductionReport {
         let active_slice = &bytes[win_start..end];
         let (_, perceived_width) = canonicalize_bytes(slice);
         let width_overflow = perceived_width > cap_width;
-
         let is_conjecture = !single_shot_ok || end < real_len;
         let mut prev_survived = None;
         let mut conclusion_changed = idx == 0;
 
-        // Si une conjecture existe déjà, la re-vérifier d'abord sur l'effet élargi !
         if let Some((ref pz, ref p_ops)) = prev_state {
             let (m_enlarged, canon_enlarged, trace_enlarged) =
                 verify_mold(model, pz, p_ops, slice, width_overflow);
             if m_enlarged.retained {
                 prev_survived = Some(true);
                 conclusion_changed = false;
-
-                // Met à jour doucement la mémoire matricielle en ligne avec la nouvelle fenêtre
                 let win = PerceptionWindow::from_bytes(active_slice, cap_width);
                 let (_, _, lvls) = observe_reflexive_and_conclude(model, &mut mem, &win);
                 last_levels = lvls;
-
                 let (_, k_mold) = canonicalize_ids(&canon_enlarged);
                 let summary = summarize_causal_trace(&trace_enlarged, k_mold);
                 stages.push(StageRecord {
-                    stage_idx: idx,
-                    perceived_len: end,
-                    perceived_width,
-                    is_conjecture,
-                    prev_mold_survived: prev_survived,
-                    conclusion_changed,
-                    metrics: m_enlarged,
-                    causal_summary: summary,
-                    mold_canon: canon_enlarged,
+                    stage_idx: idx, perceived_len: end, perceived_width, is_conjecture,
+                    prev_mold_survived: prev_survived, conclusion_changed, metrics: m_enlarged,
+                    causal_summary: summary, mold_canon: canon_enlarged,
                 });
                 continue;
             } else {
@@ -445,26 +401,15 @@ pub fn abduce_perception(model: &PhisModel, bytes: &[u8]) -> AbductionReport {
         last_levels = lvls;
 
         let (z_best, metrics, mold_canon, trace) = refine_conclusion(
-            model,
-            &z0,
-            &ref_ops,
-            slice,
-            width_overflow,
-            0x51A9_0001u64 + (idx as u64) * 97,
+            model, &z0, &ref_ops, slice, width_overflow, 0x51A9_0001u64 + (idx as u64) * 97,
         );
         let (_, k_mold) = canonicalize_ids(&mold_canon);
         let summary = summarize_causal_trace(&trace, k_mold);
 
         stages.push(StageRecord {
-            stage_idx: idx,
-            perceived_len: end,
-            perceived_width,
-            is_conjecture,
-            prev_mold_survived: prev_survived,
-            conclusion_changed,
-            metrics,
-            causal_summary: summary,
-            mold_canon,
+            stage_idx: idx, perceived_len: end, perceived_width, is_conjecture,
+            prev_mold_survived: prev_survived, conclusion_changed, metrics,
+            causal_summary: summary, mold_canon,
         });
         prev_state = Some((z_best, ref_ops));
     }
@@ -473,10 +418,7 @@ pub fn abduce_perception(model: &PhisModel, bytes: &[u8]) -> AbductionReport {
     let final_z = prev_state.map(|s| s.0).unwrap_or_else(|| vec![0.0; model.cfg.d_cause]);
 
     AbductionReport {
-        real_len,
-        real_width,
-        cap_len,
-        cap_width,
+        real_len, real_width, cap_len, cap_width,
         single_shot_capacity_sufficient: single_shot_ok,
         reflex_levels: last_levels,
         stages,
