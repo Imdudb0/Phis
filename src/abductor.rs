@@ -1,1334 +1,2100 @@
+#![forbid(unsafe_code)]
+use std::fmt::Write as _;
+use crate::autograd::{NodeId, Param, Tape};
 use crate::memory::{
-    EncoderCache, EquivariantEncoder, MemoryWriteCache, OnlineMatrixMemory, RelationalView,
-    ALPHABET_SIZE,
+    DynamicMatrixMemory, MemoryParams, NODE_REL_DIM, PAIR_REL_DIM, RelationalPerception,
 };
-use crate::tensor::{
-    gelu, gelu_backward, matmul, matmul_backward, matmul_nt, matmul_nt_backward, read_f64,
-    read_f64_vec, read_u64, row_softmax, row_softmax_backward, sigmoid, sigmoid_backward,
-    write_f64, write_f64_slice, write_u64, LayerNorm, LayerNormCache, Linear, Rng, Tensor2D,
-};
+use crate::tensor::{Rng, Tensor, sigmoid};
 
-#[derive(Clone, Debug)]
-pub struct HypothesisCoreCache {
-    pub queries_in: Tensor2D,
-    pub workspace: Tensor2D,
-    pub q_norm: Tensor2D,
-    pub ln_q_cache: LayerNormCache,
-    pub kv_norm: Tensor2D,
-    pub ln_kv_cache: LayerNormCache,
-    pub q: Tensor2D,
-    pub k: Tensor2D,
-    pub v: Tensor2D,
-    pub attn: Tensor2D,
-    pub ctx: Tensor2D,
-    pub u1_norm: Tensor2D,
-    pub ln_ffn_cache: LayerNormCache,
-    pub ffn_pre: Tensor2D,
-    pub ffn_act: Tensor2D,
+const EQUIV_DIM: usize = 12;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ComplexF64 {
+    pub re: f64,
+    pub im: f64,
 }
 
-/// Noyau neuronal partagé de la procédure d'abduction.
-/// Appliqué récursivement / réflexivement :
-/// - Passe 0 : observe des hypothèses H^(1) depuis l'espace de travail [Z_obs ; M_read].
-/// - Passe 1+ : l'espace de travail élargi [Z_obs ; M_read ; H^(1)] redevient une perception
-///   pour cette MÊME procédure, produisant des méta-hypothèses H^(2) (hypothèses sur les hypothèses).
-#[derive(Clone, Debug)]
-pub struct AbductiveProcedureCore {
-    pub dim: usize,
-    pub ln_q: LayerNorm,
-    pub ln_kv: LayerNorm,
-    pub w_q: Linear,
-    pub w_k: Linear,
-    pub w_v: Linear,
-    pub w_o: Linear,
-    pub ln_ffn: LayerNorm,
-    pub w_ffn1: Linear,
-    pub w_ffn2: Linear,
+impl ComplexF64 {
+    #[inline]
+    pub fn abs(self) -> f64 {
+        self.re.hypot(self.im)
+    }
+
+    #[inline]
+    pub fn phase(self) -> f64 {
+        self.im.atan2(self.re)
+    }
 }
 
-impl AbductiveProcedureCore {
-    pub fn new(dim: usize, rng: &mut Rng) -> Self {
+#[derive(Clone, Debug)]
+pub struct OperatorSpectrum {
+    pub eigenvalues: Vec<ComplexF64>,
+    pub singular_values: Vec<f64>,
+    pub spectral_radius: f64,
+    pub operator_norm_2: f64,
+    pub effective_spectral_rank: f64,
+    pub top4_energy_ratio: f64,
+    pub top8_energy_ratio: f64,
+    pub eigenvalue_trace_sum: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ModelConfig {
+    pub initial_mem_rows: usize,
+    pub max_mem_rows: usize,
+    pub d_model: usize,
+    pub d_hidden: usize,
+    pub refl_steps: usize,
+    pub conv_eps: f32,
+    pub mold_threshold: f32,
+}
+
+impl Default for ModelConfig {
+    fn default() -> Self {
         Self {
-            dim,
-            ln_q: LayerNorm::new(dim),
-            ln_kv: LayerNorm::new(dim),
-            w_q: Linear::new(dim, dim, rng),
-            w_k: Linear::new(dim, dim, rng),
-            w_v: Linear::new(dim, dim, rng),
-            w_o: Linear::new(dim, dim, rng),
-            ln_ffn: LayerNorm::new(dim),
-            w_ffn1: Linear::new(dim, dim * 2, rng),
-            w_ffn2: Linear::new(dim * 2, dim, rng),
+            initial_mem_rows: 10,
+            max_mem_rows: 128,
+            d_model: 32,
+            d_hidden: 64,
+            refl_steps: 7,
+            conv_eps: 5e-3,
+            mold_threshold: 0.85,
         }
-    }
-
-    pub fn forward(
-        &self,
-        workspace: &Tensor2D,
-        queries_in: &Tensor2D,
-    ) -> (Tensor2D, HypothesisCoreCache) {
-        let (q_norm, ln_q_cache) = self.ln_q.forward(queries_in);
-        let (kv_norm, ln_kv_cache) = self.ln_kv.forward(workspace);
-
-        let q = self.w_q.forward(&q_norm);
-        let k = self.w_k.forward(&kv_norm);
-        let v = self.w_v.forward(&kv_norm);
-
-        let scale = 1.0 / (self.dim as f64).sqrt();
-        let mut scores = matmul_nt(&q, &k);
-        scores.scale_inplace(scale);
-
-        let attn = row_softmax(&scores, 1.0);
-        let ctx = matmul(&attn, &v);
-        let attn_out = self.w_o.forward(&ctx);
-
-        let mut u1 = queries_in.clone();
-        u1.add_inplace(&attn_out);
-
-        let (u1_norm, ln_ffn_cache) = self.ln_ffn.forward(&u1);
-        let ffn_pre = self.w_ffn1.forward(&u1_norm);
-        let ffn_act = gelu(&ffn_pre);
-        let ffn_out = self.w_ffn2.forward(&ffn_act);
-
-        let mut queries_out = u1;
-        queries_out.add_inplace(&ffn_out);
-
-        let cache = HypothesisCoreCache {
-            queries_in: queries_in.clone(),
-            workspace: workspace.clone(),
-            q_norm,
-            ln_q_cache,
-            kv_norm,
-            ln_kv_cache,
-            q,
-            k,
-            v,
-            attn,
-            ctx,
-            u1_norm,
-            ln_ffn_cache,
-            ffn_pre,
-            ffn_act,
-        };
-        (queries_out, cache)
-    }
-
-    /// Rétropropagation analytique complète, retournant `(grad_queries_in, grad_workspace)`.
-    pub fn backward(
-        &mut self,
-        cache: &HypothesisCoreCache,
-        grad_queries_out: &Tensor2D,
-    ) -> (Tensor2D, Tensor2D) {
-        let mut grad_u1 = grad_queries_out.clone();
-        let grad_ffn_act = self.w_ffn2.backward(&cache.ffn_act, grad_queries_out);
-        let grad_ffn_pre = gelu_backward(&cache.ffn_pre, &grad_ffn_act);
-        let grad_u1_norm = self.w_ffn1.backward(&cache.u1_norm, &grad_ffn_pre);
-        grad_u1.add_inplace(&self.ln_ffn.backward(&cache.ln_ffn_cache, &grad_u1_norm));
-
-        let mut grad_queries_in = grad_u1.clone();
-        let grad_ctx = self.w_o.backward(&cache.ctx, &grad_u1);
-
-        let mut grad_attn = Tensor2D::zeros(cache.attn.rows, cache.attn.cols);
-        let mut grad_v = Tensor2D::zeros(cache.v.rows, cache.v.cols);
-        matmul_backward(&cache.attn, &cache.v, &grad_ctx, &mut grad_attn, &mut grad_v);
-
-        let scale = 1.0 / (self.dim as f64).sqrt();
-        let mut grad_scores = row_softmax_backward(&cache.attn, &grad_attn, 1.0);
-        grad_scores.scale_inplace(scale);
-
-        let mut grad_q = Tensor2D::zeros(cache.q.rows, cache.q.cols);
-        let mut grad_k = Tensor2D::zeros(cache.k.rows, cache.k.cols);
-        matmul_nt_backward(&cache.q, &cache.k, &grad_scores, &mut grad_q, &mut grad_k);
-
-        let grad_q_norm = self.w_q.backward(&cache.q_norm, &grad_q);
-        let mut grad_kv_norm = self.w_k.backward(&cache.k, &grad_k);
-        grad_kv_norm.add_inplace(&self.w_v.backward(&cache.v, &grad_v));
-
-        grad_queries_in.add_inplace(&self.ln_q.backward(&cache.ln_q_cache, &grad_q_norm));
-        let grad_workspace = self.ln_kv.backward(&cache.ln_kv_cache, &grad_kv_norm);
-
-        (grad_queries_in, grad_workspace)
-    }
-
-    pub fn zero_grad(&mut self) {
-        self.ln_q.zero_grad();
-        self.ln_kv.zero_grad();
-        self.w_q.zero_grad();
-        self.w_k.zero_grad();
-        self.w_v.zero_grad();
-        self.w_o.zero_grad();
-        self.ln_ffn.zero_grad();
-        self.w_ffn1.zero_grad();
-        self.w_ffn2.zero_grad();
-    }
-
-    pub fn step_adamw(
-        &mut self,
-        lr: f64,
-        beta1: f64,
-        beta2: f64,
-        eps: f64,
-        weight_decay: f64,
-        step: usize,
-    ) {
-        self.ln_q.step_adamw(lr, beta1, beta2, eps, step);
-        self.ln_kv.step_adamw(lr, beta1, beta2, eps, step);
-        self.w_q.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_k.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_v.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_o.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.ln_ffn.step_adamw(lr, beta1, beta2, eps, step);
-        self.w_ffn1.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_ffn2.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-    }
-
-    pub fn write_to(&self, buf: &mut Vec<u8>) {
-        write_u64(buf, self.dim as u64);
-        self.ln_q.write_to(buf);
-        self.ln_kv.write_to(buf);
-        self.w_q.write_to(buf);
-        self.w_k.write_to(buf);
-        self.w_v.write_to(buf);
-        self.w_o.write_to(buf);
-        self.ln_ffn.write_to(buf);
-        self.w_ffn1.write_to(buf);
-        self.w_ffn2.write_to(buf);
-    }
-
-    pub fn read_from(data: &[u8], offset: &mut usize) -> Result<Self, String> {
-        let dim = read_u64(data, offset)? as usize;
-        let ln_q = LayerNorm::read_from(data, offset)?;
-        let ln_kv = LayerNorm::read_from(data, offset)?;
-        let w_q = Linear::read_from(data, offset)?;
-        let w_k = Linear::read_from(data, offset)?;
-        let w_v = Linear::read_from(data, offset)?;
-        let w_o = Linear::read_from(data, offset)?;
-        let ln_ffn = LayerNorm::read_from(data, offset)?;
-        let w_ffn1 = Linear::read_from(data, offset)?;
-        let w_ffn2 = Linear::read_from(data, offset)?;
-        Ok(Self {
-            dim,
-            ln_q,
-            ln_kv,
-            w_q,
-            w_k,
-            w_v,
-            w_o,
-            ln_ffn,
-            w_ffn1,
-            w_ffn2,
-        })
     }
 }
 
 #[derive(Clone, Debug)]
-pub struct SynthesizerCache {
-    pub h_all: Tensor2D,
-    pub cq_norm: Tensor2D,
-    pub ln_cq_cache: LayerNormCache,
-    pub hk_norm: Tensor2D,
-    pub ln_hk_cache: LayerNormCache,
-    pub cq: Tensor2D,
-    pub hk: Tensor2D,
-    pub hv: Tensor2D,
-    pub c_attn: Tensor2D,
-    pub c_ctx: Tensor2D,
-    pub c_norm: Tensor2D,
-    pub ln_cout_cache: LayerNormCache,
-    pub ffn_pre: Tensor2D,
-    pub ffn_act: Tensor2D,
+pub struct AbductiveConclusion {
+    pub operator: Tensor,
+    pub seed: Tensor,
+    pub memory_snapshot: Tensor,
+    pub anchor_offset: usize,
+    pub calculated_capacity: usize,
+    pub effective_memory_rank: f32,
+    pub active_width: usize,
+    pub reflexive_steps: usize,
+    pub convergence_delta: f32,
+    pub is_conjecture: bool,
 }
 
-/// Synthétiseur de conclusion causale : tire une conclusion compacte (rang K_c)
-/// à partir des hypothèses de 1er ordre H^(1) et des méta-hypothèses H^(2).
-#[derive(Clone, Debug)]
-pub struct ConclusionSynthesizer {
-    pub dim: usize,
-    pub cause_rank: usize,
-    pub cause_slots: Tensor2D,
-    pub grad_cause_slots: Tensor2D,
-    m_slots: Tensor2D,
-    v_slots: Tensor2D,
-    pub ln_cq: LayerNorm,
-    pub ln_hk: LayerNorm,
-    pub w_cq: Linear,
-    pub w_hk: Linear,
-    pub w_hv: Linear,
-    pub w_co: Linear,
-    pub ln_cout: LayerNorm,
-    pub w_c1: Linear,
-    pub w_c2: Linear,
-}
-
-impl ConclusionSynthesizer {
-    pub fn new(dim: usize, cause_rank: usize, rng: &mut Rng) -> Self {
-        Self {
-            dim,
-            cause_rank,
-            cause_slots: Tensor2D::xavier_uniform(cause_rank, dim, rng),
-            grad_cause_slots: Tensor2D::zeros(cause_rank, dim),
-            m_slots: Tensor2D::zeros(cause_rank, dim),
-            v_slots: Tensor2D::zeros(cause_rank, dim),
-            ln_cq: LayerNorm::new(dim),
-            ln_hk: LayerNorm::new(dim),
-            w_cq: Linear::new(dim, dim, rng),
-            w_hk: Linear::new(dim, dim, rng),
-            w_hv: Linear::new(dim, dim, rng),
-            w_co: Linear::new(dim, dim, rng),
-            ln_cout: LayerNorm::new(dim),
-            w_c1: Linear::new(dim, dim * 2, rng),
-            w_c2: Linear::new(dim * 2, dim, rng),
-        }
-    }
-
-    pub fn forward(&self, h1: &Tensor2D, h2: &Tensor2D) -> (Tensor2D, SynthesizerCache) {
-        let h_all = Tensor2D::concat_rows(h1, h2);
-        let (cq_norm, ln_cq_cache) = self.ln_cq.forward(&self.cause_slots);
-        let (hk_norm, ln_hk_cache) = self.ln_hk.forward(&h_all);
-
-        let cq = self.w_cq.forward(&cq_norm);
-        let hk = self.w_hk.forward(&hk_norm);
-        let hv = self.w_hv.forward(&hk_norm);
-
-        let scale = 1.0 / (self.dim as f64).sqrt();
-        let mut c_scores = matmul_nt(&cq, &hk);
-        c_scores.scale_inplace(scale);
-        let c_attn = row_softmax(&c_scores, 1.0);
-        let c_ctx = matmul(&c_attn, &hv);
-
-        let mut c_pre = self.cause_slots.clone();
-        c_pre.add_inplace(&self.w_co.forward(&c_ctx));
-
-        let (c_norm, ln_cout_cache) = self.ln_cout.forward(&c_pre);
-        let ffn_pre = self.w_c1.forward(&c_norm);
-        let ffn_act = gelu(&ffn_pre);
-        let mut conclusion = c_norm.clone();
-        conclusion.add_inplace(&self.w_c2.forward(&ffn_act));
-
-        let cache = SynthesizerCache {
-            h_all,
-            cq_norm,
-            ln_cq_cache,
-            hk_norm,
-            ln_hk_cache,
-            cq,
-            hk,
-            hv,
-            c_attn,
-            c_ctx,
-            c_norm,
-            ln_cout_cache,
-            ffn_pre,
-            ffn_act,
-        };
-        (conclusion, cache)
-    }
-
-    /// Rétropropagation analytique retournant `(grad_h1, grad_h2)`.
-    pub fn backward(
-        &mut self,
-        h1_rows: usize,
-        h2_rows: usize,
-        cache: &SynthesizerCache,
-        grad_conclusion: &Tensor2D,
-    ) -> (Tensor2D, Tensor2D) {
-        let mut grad_c_norm = grad_conclusion.clone();
-        let grad_ffn_act = self.w_c2.backward(&cache.ffn_act, grad_conclusion);
-        let grad_ffn_pre = gelu_backward(&cache.ffn_pre, &grad_ffn_act);
-        grad_c_norm.add_inplace(&self.w_c1.backward(&cache.c_norm, &grad_ffn_pre));
-
-        let grad_c_pre = self.ln_cout.backward(&cache.ln_cout_cache, &grad_c_norm);
-        self.grad_cause_slots.add_inplace(&grad_c_pre);
-
-        let grad_c_ctx = self.w_co.backward(&cache.c_ctx, &grad_c_pre);
-        let mut grad_c_attn = Tensor2D::zeros(cache.c_attn.rows, cache.c_attn.cols);
-        let mut grad_hv = Tensor2D::zeros(cache.hv.rows, cache.hv.cols);
-        matmul_backward(
-            &cache.c_attn,
-            &cache.hv,
-            &grad_c_ctx,
-            &mut grad_c_attn,
-            &mut grad_hv,
-        );
-
-        let scale = 1.0 / (self.dim as f64).sqrt();
-        let mut grad_c_scores = row_softmax_backward(&cache.c_attn, &grad_c_attn, 1.0);
-        grad_c_scores.scale_inplace(scale);
-
-        let mut grad_cq = Tensor2D::zeros(cache.cq.rows, cache.cq.cols);
-        let mut grad_hk = Tensor2D::zeros(cache.hk.rows, cache.hk.cols);
-        matmul_nt_backward(
-            &cache.cq,
-            &cache.hk,
-            &grad_c_scores,
-            &mut grad_cq,
-            &mut grad_hk,
-        );
-
-        let grad_cq_norm = self.w_cq.backward(&cache.cq_norm, &grad_cq);
-        self.grad_cause_slots
-            .add_inplace(&self.ln_cq.backward(&cache.ln_cq_cache, &grad_cq_norm));
-
-        let mut grad_hk_norm = self.w_hk.backward(&cache.hk_norm, &grad_hk);
-        grad_hk_norm.add_inplace(&self.w_hv.backward(&cache.hk_norm, &grad_hv));
-
-        let grad_h_all = self.ln_hk.backward(&cache.ln_hk_cache, &grad_hk_norm);
-        let grad_h1 = grad_h_all.slice_rows(0, h1_rows);
-        let grad_h2 = grad_h_all.slice_rows(h1_rows, h2_rows);
-        (grad_h1, grad_h2)
-    }
-
-    pub fn zero_grad(&mut self) {
-        self.grad_cause_slots.fill_zero();
-        self.ln_cq.zero_grad();
-        self.ln_hk.zero_grad();
-        self.w_cq.zero_grad();
-        self.w_hk.zero_grad();
-        self.w_hv.zero_grad();
-        self.w_co.zero_grad();
-        self.ln_cout.zero_grad();
-        self.w_c1.zero_grad();
-        self.w_c2.zero_grad();
-    }
-
-    pub fn step_adamw(
-        &mut self,
-        lr: f64,
-        beta1: f64,
-        beta2: f64,
-        eps: f64,
-        weight_decay: f64,
-        step: usize,
-    ) {
-        let t = step.max(1) as f64;
-        let bc1 = 1.0 - beta1.powf(t);
-        let bc2 = 1.0 - beta2.powf(t);
-        for i in 0..self.cause_slots.data.len() {
-            let g = self.grad_cause_slots.data[i].clamp(-5.0, 5.0);
-            self.m_slots.data[i] = beta1 * self.m_slots.data[i] + (1.0 - beta1) * g;
-            self.v_slots.data[i] = beta2 * self.v_slots.data[i] + (1.0 - beta2) * g * g;
-            let m_hat = self.m_slots.data[i] / bc1;
-            let v_hat = self.v_slots.data[i] / bc2;
-            let w = self.cause_slots.data[i];
-            self.cause_slots.data[i] = w - lr * (m_hat / (v_hat.sqrt() + eps) + weight_decay * w);
-        }
-
-        self.ln_cq.step_adamw(lr, beta1, beta2, eps, step);
-        self.ln_hk.step_adamw(lr, beta1, beta2, eps, step);
-        self.w_cq.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_hk.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_hv.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_co.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.ln_cout.step_adamw(lr, beta1, beta2, eps, step);
-        self.w_c1.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_c2.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-    }
-
-    pub fn write_to(&self, buf: &mut Vec<u8>) {
-        write_u64(buf, self.dim as u64);
-        write_u64(buf, self.cause_rank as u64);
-        write_f64_slice(buf, &self.cause_slots.data);
-        self.ln_cq.write_to(buf);
-        self.ln_hk.write_to(buf);
-        self.w_cq.write_to(buf);
-        self.w_hk.write_to(buf);
-        self.w_hv.write_to(buf);
-        self.w_co.write_to(buf);
-        self.ln_cout.write_to(buf);
-        self.w_c1.write_to(buf);
-        self.w_c2.write_to(buf);
-    }
-
-    pub fn read_from(data: &[u8], offset: &mut usize) -> Result<Self, String> {
-        let dim = read_u64(data, offset)? as usize;
-        let cause_rank = read_u64(data, offset)? as usize;
-        let slots_data = read_f64_vec(data, offset, cause_rank * dim)?;
-        let ln_cq = LayerNorm::read_from(data, offset)?;
-        let ln_hk = LayerNorm::read_from(data, offset)?;
-        let w_cq = Linear::read_from(data, offset)?;
-        let w_hk = Linear::read_from(data, offset)?;
-        let w_hv = Linear::read_from(data, offset)?;
-        let w_co = Linear::read_from(data, offset)?;
-        let ln_cout = LayerNorm::read_from(data, offset)?;
-        let w_c1 = Linear::read_from(data, offset)?;
-        let w_c2 = Linear::read_from(data, offset)?;
-        Ok(Self {
-            dim,
-            cause_rank,
-            cause_slots: Tensor2D::from_vec(cause_rank, dim, slots_data),
-            grad_cause_slots: Tensor2D::zeros(cause_rank, dim),
-            m_slots: Tensor2D::zeros(cause_rank, dim),
-            v_slots: Tensor2D::zeros(cause_rank, dim),
-            ln_cq,
-            ln_hk,
-            w_cq,
-            w_hk,
-            w_hv,
-            w_co,
-            ln_cout,
-            w_c1,
-            w_c2,
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct MoldCache {
-    pub effect_len: usize,
-    pub mem_slice: Tensor2D,
-    pub conclusion: Tensor2D,
-    pub mq: Tensor2D,
-    pub ck: Tensor2D,
-    pub cv: Tensor2D,
-    pub ref_weights: Tensor2D,
-    pub ln_mold_cache: LayerNormCache,
-    pub mold: Tensor2D,
-    pub phi_pre: Tensor2D,
-    pub phi: Tensor2D,
-    pub regen_g: Tensor2D,
-}
-
-/// Projecteur de Moule (Mold) : calcule un Moule par projection référentielle
-/// de la Conclusion sur la mémoire matricielle en ligne M, puis régénère
-/// la structure méta-relationnelle abstraite de l'effet pour vérification.
-#[derive(Clone, Debug)]
-pub struct MoldProjector {
-    pub dim: usize,
-    pub w_mq: Linear,
-    pub w_ck: Linear,
-    pub w_cv: Linear,
-    pub w_mself: Linear,
-    pub ln_mold: LayerNorm,
-    pub w_regen: Linear,
-}
-
-impl MoldProjector {
-    pub fn new(dim: usize, rng: &mut Rng) -> Self {
-        Self {
-            dim,
-            w_mq: Linear::new(dim, dim, rng),
-            w_ck: Linear::new(dim, dim, rng),
-            w_cv: Linear::new(dim, dim, rng),
-            w_mself: Linear::new(dim, dim, rng),
-            ln_mold: LayerNorm::new(dim),
-            w_regen: Linear::new(dim, dim, rng),
-        }
-    }
-
-    pub fn forward(
-        &self,
-        conclusion: &Tensor2D,
-        mem_read: &Tensor2D,
-        effect_len: usize,
-    ) -> (Tensor2D, MoldCache) {
-        assert!(
-            effect_len <= mem_read.rows,
-            "effect_len ({}) dépasse la capacité L_m ({}) de la mémoire matricielle",
-            effect_len,
-            mem_read.rows
-        );
-        let mem_slice = mem_read.slice_rows(0, effect_len);
-        let mq = self.w_mq.forward(&mem_slice);
-        let ck = self.w_ck.forward(conclusion);
-        let cv = self.w_cv.forward(conclusion);
-
-        let scale = 1.0 / (self.dim as f64).sqrt();
-        let mut m_scores = matmul_nt(&mq, &ck);
-        m_scores.scale_inplace(scale);
-        let ref_weights = row_softmax(&m_scores, 1.0);
-        let projected_cause = matmul(&ref_weights, &cv);
-
-        let mut mold_raw = self.w_mself.forward(&mem_slice);
-        mold_raw.add_inplace(&projected_cause);
-
-        let (mold, ln_mold_cache) = self.ln_mold.forward(&mold_raw);
-        let phi_pre = self.w_regen.forward(&mold);
-        let phi = gelu(&phi_pre);
-
-        let mut logits_g = matmul_nt(&phi, &phi);
-        logits_g.scale_inplace(scale);
-        let regen_g = sigmoid(&logits_g);
-
-        let cache = MoldCache {
-            effect_len,
-            mem_slice,
-            conclusion: conclusion.clone(),
-            mq,
-            ck,
-            cv,
-            ref_weights,
-            ln_mold_cache,
-            mold,
-            phi_pre,
-            phi,
-            regen_g: regen_g.clone(),
-        };
-        (regen_g, cache)
-    }
-
-    /// Rétropropagation analytique retournant `(grad_conclusion, grad_mem_read)`.
-    pub fn backward(
-        &mut self,
-        cache: &MoldCache,
-        total_mem_rows: usize,
-        grad_regen_g: &Tensor2D,
-    ) -> (Tensor2D, Tensor2D) {
-        let scale = 1.0 / (self.dim as f64).sqrt();
-        let mut grad_logits_g = sigmoid_backward(&cache.regen_g, grad_regen_g);
-        grad_logits_g.scale_inplace(scale);
-
-        let mut grad_phi = Tensor2D::zeros(cache.phi.rows, cache.phi.cols);
-        let mut grad_phi_b = Tensor2D::zeros(cache.phi.rows, cache.phi.cols);
-        matmul_nt_backward(
-            &cache.phi,
-            &cache.phi,
-            &grad_logits_g,
-            &mut grad_phi,
-            &mut grad_phi_b,
-        );
-        grad_phi.add_inplace(&grad_phi_b);
-
-        let grad_phi_pre = gelu_backward(&cache.phi_pre, &grad_phi);
-        let grad_mold = self.w_regen.backward(&cache.mold, &grad_phi_pre);
-        let grad_mold_raw = self.ln_mold.backward(&cache.ln_mold_cache, &grad_mold);
-
-        let mut grad_mem_slice = self.w_mself.backward(&cache.mem_slice, &grad_mold_raw);
-
-        let mut grad_ref_weights =
-            Tensor2D::zeros(cache.ref_weights.rows, cache.ref_weights.cols);
-        let mut grad_cv = Tensor2D::zeros(cache.cv.rows, cache.cv.cols);
-        matmul_backward(
-            &cache.ref_weights,
-            &cache.cv,
-            &grad_mold_raw,
-            &mut grad_ref_weights,
-            &mut grad_cv,
-        );
-
-        let mut grad_m_scores = row_softmax_backward(&cache.ref_weights, &grad_ref_weights, 1.0);
-        grad_m_scores.scale_inplace(scale);
-
-        let mut grad_mq = Tensor2D::zeros(cache.mq.rows, cache.mq.cols);
-        let mut grad_ck = Tensor2D::zeros(cache.ck.rows, cache.ck.cols);
-        matmul_nt_backward(
-            &cache.mq,
-            &cache.ck,
-            &grad_m_scores,
-            &mut grad_mq,
-            &mut grad_ck,
-        );
-
-        grad_mem_slice.add_inplace(&self.w_mq.backward(&cache.mem_slice, &grad_mq));
-
-        let mut grad_conclusion = self.w_ck.backward(&cache.conclusion, &grad_ck);
-        grad_conclusion.add_inplace(&self.w_cv.backward(&cache.conclusion, &grad_cv));
-
-        let mut grad_mem_read = Tensor2D::zeros(total_mem_rows, self.dim);
-        for r in 0..cache.effect_len {
-            grad_mem_read
-                .row_mut(r)
-                .copy_from_slice(grad_mem_slice.row(r));
-        }
-
-        (grad_conclusion, grad_mem_read)
-    }
-
-    pub fn zero_grad(&mut self) {
-        self.w_mq.zero_grad();
-        self.w_ck.zero_grad();
-        self.w_cv.zero_grad();
-        self.w_mself.zero_grad();
-        self.ln_mold.zero_grad();
-        self.w_regen.zero_grad();
-    }
-
-    pub fn step_adamw(
-        &mut self,
-        lr: f64,
-        beta1: f64,
-        beta2: f64,
-        eps: f64,
-        weight_decay: f64,
-        step: usize,
-    ) {
-        self.w_mq.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_ck.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_cv.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.w_mself.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.ln_mold.step_adamw(lr, beta1, beta2, eps, step);
-        self.w_regen.step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-    }
-
-    pub fn write_to(&self, buf: &mut Vec<u8>) {
-        write_u64(buf, self.dim as u64);
-        self.w_mq.write_to(buf);
-        self.w_ck.write_to(buf);
-        self.w_cv.write_to(buf);
-        self.w_mself.write_to(buf);
-        self.ln_mold.write_to(buf);
-        self.w_regen.write_to(buf);
-    }
-
-    pub fn read_from(data: &[u8], offset: &mut usize) -> Result<Self, String> {
-        let dim = read_u64(data, offset)? as usize;
-        let w_mq = Linear::read_from(data, offset)?;
-        let w_ck = Linear::read_from(data, offset)?;
-        let w_cv = Linear::read_from(data, offset)?;
-        let w_mself = Linear::read_from(data, offset)?;
-        let ln_mold = LayerNorm::read_from(data, offset)?;
-        let w_regen = Linear::read_from(data, offset)?;
-        Ok(Self {
-            dim,
-            w_mq,
-            w_ck,
-            w_cv,
-            w_mself,
-            ln_mold,
-            w_regen,
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct StepForwardTrace {
-    pub z_obs: Tensor2D,
-    pub enc_cache: EncoderCache,
-    pub mem_write_cache: MemoryWriteCache,
-    pub mem_read: Tensor2D,
-    pub mem_read_cache: LayerNormCache,
-    pub z_mean: Tensor2D,
-    pub h1: Tensor2D,
-    pub core_cache_0: HypothesisCoreCache,
-    pub h2: Tensor2D,
-    pub core_cache_1: HypothesisCoreCache,
-    pub conclusion: Tensor2D,
-    pub synth_cache: SynthesizerCache,
-    pub regen_g: Tensor2D,
-    pub mold_cache: MoldCache,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ConjectureStatus {
-    /// Perception incomplète (fenêtre perçue < longueur réelle) : conjecture provisoire.
-    Conjecture,
-    /// Perception complète et Moule régénérant l'effet sous le seuil de fidélité.
-    VerifiedConclusion,
-    /// Perception complète mais le Moule n'atteint pas le seuil de régénération exact.
-    UnverifiedConjecture,
-}
-
-#[derive(Clone, Debug)]
-pub struct WideningStepReport {
-    pub step_index: usize,
-    pub range_start: usize,
-    pub range_end: usize,
-    pub perceived_len: usize,
-    pub total_len: usize,
-    pub prior_conjecture_preserved: Option<bool>,
-    pub prior_conjecture_mold_mse: Option<f64>,
-    pub refinement_cycles: usize,
-    pub mold_mse: f64,
-    pub regeneration_fidelity: f64,
-    pub status: ConjectureStatus,
-    pub conclusion: Tensor2D,
-    pub hypotheses_l1: Tensor2D,
-    pub meta_hypotheses_l2: Tensor2D,
-}
-
-#[derive(Clone, Debug)]
-pub struct AbductionReport {
-    pub total_bytes: usize,
-    pub capacity_len: usize,
-    pub capacity_width: usize,
-    pub mold_threshold: f64,
-    pub steps: Vec<WideningStepReport>,
-    pub final_status: ConjectureStatus,
-    pub final_mold_mse: f64,
-    pub final_fidelity: f64,
-    pub permutation_equivariance_error: f64,
-    pub final_conclusion: Tensor2D,
-}
-
-/// Agent connexioniste complet Phisharp :
-/// - Équivariant aux permutations de valeurs Sigma_256 (sans contenu)
-/// - Mémoire matricielle en ligne M in R^{L_m x W_m} fixant littéralement la capacité d'un coup
-/// - Abduction réflexive (hypothèses -> méta-hypothèses sur le même espace de travail)
-/// - Vérification par projection de Moule (Mold) sur la mémoire matricielle
-/// - Gestion des conjectures lors de l'élargissement progressif de la perception.
-#[derive(Clone, Debug)]
-pub struct PhisharpAgent {
-    pub encoder: EquivariantEncoder,
-    pub memory: OnlineMatrixMemory,
-    pub num_hypotheses: usize,
-    pub cause_rank: usize,
-    pub mold_threshold: f64,
-    pub hyp_slots: Tensor2D,
-    pub grad_hyp_slots: Tensor2D,
-    m_hyp_slots: Tensor2D,
-    v_hyp_slots: Tensor2D,
-    pub seed_obs_proj: Linear,
-    pub core: AbductiveProcedureCore,
-    pub synthesizer: ConclusionSynthesizer,
-    pub mold_projector: MoldProjector,
-}
-
-impl PhisharpAgent {
-    pub fn new(
-        capacity_len: usize,
-        capacity_width: usize,
-        sym_dim: usize,
-        num_hypotheses: usize,
-        cause_rank: usize,
-        seed: u64,
-    ) -> Self {
-        let mut rng = Rng::new(seed);
-        Self {
-            encoder: EquivariantEncoder::new(sym_dim, capacity_width, &mut rng),
-            memory: OnlineMatrixMemory::new(capacity_len, capacity_width, &mut rng),
-            num_hypotheses,
-            cause_rank,
-            mold_threshold: 0.045,
-            hyp_slots: Tensor2D::xavier_uniform(num_hypotheses, capacity_width, &mut rng),
-            grad_hyp_slots: Tensor2D::zeros(num_hypotheses, capacity_width),
-            m_hyp_slots: Tensor2D::zeros(num_hypotheses, capacity_width),
-            v_hyp_slots: Tensor2D::zeros(num_hypotheses, capacity_width),
-            seed_obs_proj: Linear::new(capacity_width, capacity_width, &mut rng),
-            core: AbductiveProcedureCore::new(capacity_width, &mut rng),
-            synthesizer: ConclusionSynthesizer::new(capacity_width, cause_rank, &mut rng),
-            mold_projector: MoldProjector::new(capacity_width, &mut rng),
-        }
-    }
-
-    pub fn parameter_count(&self) -> usize {
-        let l_size = |l: &Linear| l.weight.data.len() + l.bias.len();
-        let ln_size = |ln: &LayerNorm| ln.gamma.len() + ln.beta.len();
-        l_size(&self.encoder.sym_self1)
-            + l_size(&self.encoder.sym_pool1)
-            + ln_size(&self.encoder.sym_ln1)
-            + l_size(&self.encoder.sym_self2)
-            + l_size(&self.encoder.sym_pool2)
-            + ln_size(&self.encoder.sym_ln2)
-            + l_size(&self.encoder.fuse_proj)
-            + ln_size(&self.encoder.out_ln)
-            + l_size(&self.memory.key_proj)
-            + l_size(&self.memory.val_proj)
-            + ln_size(&self.memory.read_ln)
-            + self.hyp_slots.data.len()
-            + l_size(&self.seed_obs_proj)
-            + ln_size(&self.core.ln_q)
-            + ln_size(&self.core.ln_kv)
-            + l_size(&self.core.w_q)
-            + l_size(&self.core.w_k)
-            + l_size(&self.core.w_v)
-            + l_size(&self.core.w_o)
-            + ln_size(&self.core.ln_ffn)
-            + l_size(&self.core.w_ffn1)
-            + l_size(&self.core.w_ffn2)
-            + self.synthesizer.cause_slots.data.len()
-            + ln_size(&self.synthesizer.ln_cq)
-            + ln_size(&self.synthesizer.ln_hk)
-            + l_size(&self.synthesizer.w_cq)
-            + l_size(&self.synthesizer.w_hk)
-            + l_size(&self.synthesizer.w_hv)
-            + l_size(&self.synthesizer.w_co)
-            + ln_size(&self.synthesizer.ln_cout)
-            + l_size(&self.synthesizer.w_c1)
-            + l_size(&self.synthesizer.w_c2)
-            + l_size(&self.mold_projector.w_mq)
-            + l_size(&self.mold_projector.w_ck)
-            + l_size(&self.mold_projector.w_cv)
-            + l_size(&self.mold_projector.w_mself)
-            + ln_size(&self.mold_projector.ln_mold)
-            + l_size(&self.mold_projector.w_regen)
-    }
-
-    fn compute_mean_row(z: &Tensor2D) -> Tensor2D {
-        let mut mean = vec![0.0; z.cols];
-        for r in 0..z.rows {
-            let zr = z.row(r);
-            for c in 0..z.cols {
-                mean[c] += zr[c];
-            }
-        }
-        let inv = 1.0 / (z.rows.max(1) as f64);
-        for v in &mut mean {
-            *v *= inv;
-        }
-        Tensor2D::from_vec(1, z.cols, mean)
-    }
-
-    fn build_initial_queries(&self, z_mean: &Tensor2D) -> Tensor2D {
-        let seed_bias = self.seed_obs_proj.forward(z_mean);
-        let bias_row = seed_bias.row(0);
-        let mut q0 = self.hyp_slots.clone();
-        for h in 0..self.num_hypotheses {
-            let row = q0.row_mut(h);
-            for c in 0..self.memory.capacity_width {
-                row[c] += bias_row[c];
-            }
-        }
-        q0
-    }
-
-    /// Exécute un cycle complet d'abduction sur une fenêtre `view` (len <= L_m) :
-    /// 1. Encodage relationnel invariant aux permutations Sigma_256
-    /// 2. Écriture associative en ligne dans la mémoire matricielle M
-    /// 3. Observation d'hypothèses H^(1) sur [Z_obs ; M_read]
-    /// 4. Ré-application réflexive sur [Z_obs ; M_read ; H^(1)] -> méta-hypothèses H^(2)
-    /// 5. Synthèse de la conclusion causale C
-    /// 6. Projection référentielle de Moule sur M et régénération méta-relationnelle G_hat.
-    pub fn forward_step(
-        &mut self,
-        view: &RelationalView,
-        decay: f64,
-        plasticity: f64,
-    ) -> StepForwardTrace {
-        let (z_obs, _u_sym, enc_cache) = self.encoder.forward(view);
-        let mem_write_cache = self.memory.write_perception(&z_obs, decay, plasticity);
-        let (mem_read, mem_read_cache) = self.memory.read_context();
-
-        let z_mean = Self::compute_mean_row(&z_obs);
-        let q0 = self.build_initial_queries(&z_mean);
-
-        // Espace de travail initial W^(0) = [Z_obs ; M_read]
-        let w0 = Tensor2D::concat_rows(&z_obs, &mem_read);
-
-        // Passe 0 : observation des hypothèses H^(1)
-        let (h1, core_cache_0) = self.core.forward(&w0, &q0);
-
-        // Passe 1 (réflexive) : l'espace de travail élargi [W^(0) ; H^(1)] est perçu par la même procédure
-        let w1 = Tensor2D::concat_rows(&w0, &h1);
-        let (h2, core_cache_1) = self.core.forward(&w1, &h1);
-
-        // Synthèse de la conclusion causale
-        let (conclusion, synth_cache) = self.synthesizer.forward(&h1, &h2);
-
-        // Calcul du Moule par projection référentielle sur la mémoire matricielle
-        let (regen_g, mold_cache) =
-            self.mold_projector
-                .forward(&conclusion, &mem_read, view.len);
-
-        StepForwardTrace {
-            z_obs,
-            enc_cache,
-            mem_write_cache,
-            mem_read,
-            mem_read_cache,
-            z_mean,
-            h1,
-            core_cache_0,
-            h2,
-            core_cache_1,
-            conclusion,
-            synth_cache,
-            regen_g,
-            mold_cache,
-        }
-    }
-
-    /// Rétropropagation analytique de bout en bout pour un cycle d'abduction.
-    /// Retourne `(loss_regen, loss_diversity)`.
-    pub fn backward_step(
-        &mut self,
-        view: &RelationalView,
-        trace: &StepForwardTrace,
-        diversity_weight: f64,
-    ) -> (f64, f64) {
-        let target_g = view.target_meta_relation();
-        let k = view.len;
-        let elems = (k * k) as f64;
-
-        let mut sum_sq = 0.0;
-        let mut grad_regen_g = Tensor2D::zeros(k, k);
-        for i in 0..k {
-            for j in 0..k {
-                let diff = trace.regen_g.get(i, j) - target_g.get(i, j);
-                sum_sq += diff * diff;
-                grad_regen_g.set(i, j, (2.0 / elems) * diff);
-            }
-        }
-        let loss_regen = sum_sq / elems;
-
-        // Régularisation de diversité des hypothèses (évite l'effondrement sur un mode unique)
-        let (loss_div_h1, grad_h1_div) =
-            Self::hypothesis_diversity_grad(&trace.h1, diversity_weight);
-        let (loss_div_h2, grad_h2_div) =
-            Self::hypothesis_diversity_grad(&trace.h2, diversity_weight);
-
-        // 1. Backward Moule -> Conclusion & Mémoire
-        let (grad_conclusion, grad_mem_from_mold) =
-            self.mold_projector
-                .backward(&trace.mold_cache, self.memory.capacity_len, &grad_regen_g);
-
-        // 2. Backward Synthétiseur de Conclusion -> H^(1) & H^(2)
-        let (grad_h1_synth, mut grad_h2_total) = self.synthesizer.backward(
-            trace.h1.rows,
-            trace.h2.rows,
-            &trace.synth_cache,
-            &grad_conclusion,
-        );
-        grad_h2_total.add_inplace(&grad_h2_div);
-
-        // 3. Backward Passe Réflexive 1 (méta-hypothèses)
-        let (grad_h1_from_q1, grad_w1) = self.core.backward(&trace.core_cache_1, &grad_h2_total);
-        let w0_rows = trace.z_obs.rows + self.memory.capacity_len;
-        let grad_w0_from_r1 = grad_w1.slice_rows(0, w0_rows);
-        let grad_h1_from_w1 = grad_w1.slice_rows(w0_rows, trace.h1.rows);
-
-        let mut grad_h1_total = grad_h1_synth;
-        grad_h1_total.add_inplace(&grad_h1_from_q1);
-        grad_h1_total.add_inplace(&grad_h1_from_w1);
-        grad_h1_total.add_inplace(&grad_h1_div);
-
-        // 4. Backward Passe Réflexive 0 (hypothèses de 1er ordre)
-        let (grad_q0, mut grad_w0_total) = self.core.backward(&trace.core_cache_0, &grad_h1_total);
-        grad_w0_total.add_inplace(&grad_w0_from_r1);
-
-        // Gradients vers les slots initiaux d'hypothèses et la projection moyenne
-        self.grad_hyp_slots.add_inplace(&grad_q0);
-        let mut grad_seed_bias = Tensor2D::zeros(1, self.memory.capacity_width);
-        for h in 0..grad_q0.rows {
-            let gr = grad_q0.row(h);
-            let dst = grad_seed_bias.row_mut(0);
-            for c in 0..self.memory.capacity_width {
-                dst[c] += gr[c];
-            }
-        }
-        let grad_z_mean = self.seed_obs_proj.backward(&trace.z_mean, &grad_seed_bias);
-
-        // Séparation du gradient de W^(0) en Z_obs et M_read
-        let mut grad_z_total = grad_w0_total.slice_rows(0, trace.z_obs.rows);
-        let mut grad_mem_total = grad_w0_total.slice_rows(trace.z_obs.rows, self.memory.capacity_len);
-        grad_mem_total.add_inplace(&grad_mem_from_mold);
-
-        // 5. Backward Mémoire Matricielle en Ligne
-        let grad_z_from_mem = self.memory.backward_read_and_write(
-            &trace.z_obs,
-            &trace.mem_read_cache,
-            &trace.mem_write_cache,
-            &grad_mem_total,
-        );
-        grad_z_total.add_inplace(&grad_z_from_mem);
-
-        let inv_k = 1.0 / (trace.z_obs.rows.max(1) as f64);
-        let gz_mean_row = grad_z_mean.row(0);
-        for r in 0..grad_z_total.rows {
-            let dst = grad_z_total.row_mut(r);
-            for c in 0..self.memory.capacity_width {
-                dst[c] += gz_mean_row[c] * inv_k;
-            }
-        }
-
-        // 6. Backward Encodeur Équivariant Sigma_256
-        let zero_u_sym = Tensor2D::zeros(ALPHABET_SIZE, self.encoder.sym_dim);
-        self.encoder
-            .backward(view, &trace.enc_cache, &grad_z_total, &zero_u_sym);
-
-        (loss_regen, loss_div_h1 + loss_div_h2)
-    }
-
-    fn hypothesis_diversity_grad(h: &Tensor2D, weight: f64) -> (f64, Tensor2D) {
-        let n = h.rows;
-        let d = h.cols;
-        let mut grad = Tensor2D::zeros(n, d);
-        if n <= 1 || weight <= 0.0 {
-            return (0.0, grad);
-        }
-        let inv_d = 1.0 / (d as f64);
-        let pairs = (n * (n - 1)) as f64;
-        let mut loss = 0.0;
-
-        for i in 0..n {
-            for j in (i + 1)..n {
-                let ri = h.row(i);
-                let rj = h.row(j);
-                let mut dot = 0.0;
-                for c in 0..d {
-                    dot += ri[c] * rj[c];
-                }
-                let cos_proxy = (dot * inv_d).tanh();
-                let sq = cos_proxy * cos_proxy;
-                loss += weight * (2.0 * sq / pairs);
-
-                let d_loss_d_cos = weight * (4.0 * cos_proxy / pairs);
-                let sech2 = 1.0 - cos_proxy * cos_proxy;
-                let coeff = d_loss_d_cos * sech2 * inv_d;
-
-                for c in 0..d {
-                    let vi = ri[c];
-                    let vj = rj[c];
-                    grad.add_at(i, c, coeff * vj);
-                    grad.add_at(j, c, coeff * vi);
-                }
-            }
-        }
-        (loss, grad)
-    }
-
-    /// Vérifie si une conclusion existante `candidate_conclusion` régénère encore
-    /// l'effet `view` par projection référentielle de Moule sur l'état courant
-    /// de la mémoire matricielle en ligne.
-    pub fn verify_conclusion_with_mold(
-        &self,
-        candidate_conclusion: &Tensor2D,
-        view: &RelationalView,
-    ) -> f64 {
-        let (mem_read, _) = self.memory.read_context();
-        let (regen_g, _) = self
-            .mold_projector
-            .forward(candidate_conclusion, &mem_read, view.len);
-        regen_g.mse_to(&view.target_meta_relation())
-    }
-
-    /// Exécute une abduction complète sur un flux d'octets quelconque `bytes` :
-    /// - Si `bytes.len() <= capacity_len`, la perception tient d'un coup dans la capacité
-    ///   de la mémoire matricielle en ligne.
-    /// - Si `bytes.len() > capacity_len`, l'effet s'élargit progressivement : chaque conclusion
-    ///   intermédiaire est une CONJECTURE ré-évaluée par projection de Moule sur l'effet élargi,
-    ///   et révisée dès que le Moule ne régénère plus l'effet élargi.
-    pub fn abduce_stream(&mut self, bytes: &[u8]) -> AbductionReport {
-        assert!(!bytes.is_empty(), "La perception (perceived.eff) est vide");
-        self.memory.reset_online_state();
-
-        let cap_len = self.memory.capacity_len;
-        let cap_width = self.memory.capacity_width;
-        let total_bytes = bytes.len();
-
-        // Construction des fenêtres d'élargissement progressif dictées par L_m
-        let mut windows: Vec<(usize, usize)> = Vec::new();
-        if total_bytes <= cap_len {
-            windows.push((0, total_bytes));
+impl AbductiveConclusion {
+    pub fn spectrum(&self) -> OperatorSpectrum {
+        let eigenvalues = compute_nonsymmetric_eigenvalues(&self.operator);
+        let singular_values = compute_singular_values(&self.operator);
+        let spectral_radius = eigenvalues.first().map(|z| z.abs()).unwrap_or(0.0);
+        let operator_norm_2 = singular_values.first().copied().unwrap_or(0.0);
+        let eigenvalue_trace_sum: f64 = eigenvalues.iter().map(|z| z.re).sum();
+        let total_energy: f64 = singular_values.iter().map(|&s| s * s).sum();
+        let fourth_sum: f64 = singular_values.iter().map(|&s| s.powi(4)).sum();
+        let effective_spectral_rank = if fourth_sum > 1e-24 {
+            (total_energy * total_energy) / fourth_sum
         } else {
-            let stride = (cap_len / 2).max(1);
-            let mut start = 0usize;
-            while start < total_bytes {
-                let end = (start + cap_len).min(total_bytes);
-                windows.push((start, end));
-                if end == total_bytes {
+            0.0
+        };
+        let top4_energy: f64 = singular_values.iter().take(4).map(|&s| s * s).sum();
+        let top8_energy: f64 = singular_values.iter().take(8).map(|&s| s * s).sum();
+        let top4_energy_ratio = if total_energy > 1e-24 {
+            top4_energy / total_energy
+        } else {
+            0.0
+        };
+        let top8_energy_ratio = if total_energy > 1e-24 {
+            top8_energy / total_energy
+        } else {
+            0.0
+        };
+        OperatorSpectrum {
+            eigenvalues,
+            singular_values,
+            spectral_radius,
+            operator_norm_2,
+            effective_spectral_rank,
+            top4_energy_ratio,
+            top8_energy_ratio,
+            eigenvalue_trace_sum,
+        }
+    }
+
+    pub fn format_verbose_matrix(&self, report: &MoldReport, target_effect: &[u8]) -> String {
+        let mut out = String::with_capacity(4096);
+        let spec = self.spectrum();
+        let d = self.operator.rows;
+        let sigma_min = spec.singular_values.last().copied().unwrap_or(0.0);
+        let cond_num = if sigma_min > 1e-12 {
+            spec.operator_norm_2 / sigma_min
+        } else {
+            f64::INFINITY
+        };
+        let _ = writeln!(
+            out,
+            "\n--- SPECTRE DE L'OPÉRATEUR CAUSAL C ({d}x{d}) ---"
+        );
+        let _ = writeln!(
+            out,
+            "Rayon spectral rho(C) : {:.4} | Norme ||C||_2 = sigma_1 : {:.4} | Cond(C) : {:.2}",
+            spec.spectral_radius, spec.operator_norm_2, cond_num
+        );
+        let _ = writeln!(
+            out,
+            "Rang spectral effectif: {:.2} | Énergie top-4 : {:.1}% | Énergie top-8 : {:.1}% | Somme Re(lambda) : {:.4}",
+            spec.effective_spectral_rank,
+            spec.top4_energy_ratio * 100.0,
+            spec.top8_energy_ratio * 100.0,
+            spec.eigenvalue_trace_sum
+        );
+        let _ = writeln!(
+            out,
+            "Mode | Valeur propre lambda_k           | |lambda_k| | Angle (rad) | Période T_k   | Singulière sigma_k"
+        );
+        let _ = writeln!(
+            out,
+            "-----+----------------------------------+------------+-------------+---------------+-------------------"
+        );
+        let rows_count = spec.eigenvalues.len().max(spec.singular_values.len());
+        for k in 0..rows_count {
+            let (eig_str, mod_str, arg_str, period_str) = if let Some(&z) = spec.eigenvalues.get(k)
+            {
+                let sign = if z.im >= 0.0 { '+' } else { '-' };
+                let e_s = format!("{:>9.4} {} {:>8.4}i", z.re, sign, z.im.abs());
+                let m_s = format!("{:>10.4}", z.abs());
+                let theta = z.phase();
+                let a_s = format!("{:>11.4}", theta);
+                let p_s = if z.im.abs() > 1e-4 {
+                    let period = (2.0 * std::f64::consts::PI) / theta.abs();
+                    format!("{:>10.2} pas", period)
+                } else if z.re < -1e-4 {
+                    "   2.00 (alt)".to_string()
+                } else {
+                    "   apériodique".to_string()
+                };
+                (e_s, m_s, a_s, p_s)
+            } else {
+                (
+                    "-".repeat(32),
+                    "-".to_string(),
+                    "-".to_string(),
+                    "-".to_string(),
+                )
+            };
+            let sig_str = spec
+                .singular_values
+                .get(k)
+                .map(|&s| format!("{:>10.4}", s))
+                .unwrap_or_else(|| "-".to_string());
+            let _ = writeln!(
+                out,
+                " #{:<2} | {} | {} | {} | {} | {}",
+                k + 1,
+                eig_str,
+                mod_str,
+                arg_str,
+                period_str,
+                sig_str
+            );
+        }
+
+        let n = report.mold_probs.rows;
+        let offset = self.anchor_offset.min(target_effect.len());
+        let aligned_slice = &target_effect[offset..target_effect.len().min(offset + n)];
+        let target_inc = RelationalPerception::incidence_only(aligned_slice);
+        let _ = writeln!(
+            out,
+            "\n--- MATRICE D'INCIDENCE RÉGÉNÉRÉE R_hat ({n}x{n}, ancre={offset}) ---"
+        );
+        let _ = writeln!(
+            out,
+            "Légende binaire vs R(E) : [1]=vrai positif  [.]=vrai négatif  [+]=faux positif  [-]=faux négatif"
+        );
+        let _ = write!(out, "i\\j |");
+        for j in 0..n {
+            let _ = write!(out, "  {:>2} ", j + offset);
+        }
+        let _ = writeln!(out, " | Binaire vs R(E)");
+        let _ = write!(out, "----+");
+        for _ in 0..n {
+            let _ = write!(out, "-----");
+        }
+        let _ = writeln!(out, "-+----------------");
+        for i in 0..n {
+            let _ = write!(out, " {:>2} |", i + offset);
+            let mut bin_row = String::with_capacity(n * 2);
+            for j in 0..n {
+                let p = report.mold_probs.get(i, j);
+                let _ = write!(out, " {:.2}", p);
+                let pred = p >= 0.5;
+                let truth = if i < target_inc.rows && j < target_inc.cols {
+                    target_inc.get(i, j) >= 0.5
+                } else {
+                    false
+                };
+                let glyph = match (pred, truth) {
+                    (true, true) => '1',
+                    (false, false) => '.',
+                    (true, false) => '+',
+                    (false, true) => '-',
+                };
+                if j > 0 {
+                    bin_row.push(' ');
+                }
+                bin_row.push(glyph);
+            }
+            let _ = writeln!(out, " | {}", bin_row);
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MoldReport {
+    pub mold_probs: Tensor,
+    pub mold_logits: Tensor,
+    pub relational_accuracy: f32,
+    pub relational_f1: f32,
+    pub incremental_accuracy: f32,
+    pub incremental_f1: f32,
+    pub bce_loss: f32,
+    pub regenerates_effect: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct AlphabetSymbol {
+    pub class_index: usize,
+    pub byte: u8,
+    pub observed_positions: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TransducedStep {
+    pub step: usize,
+    pub is_extrapolated: bool,
+    pub byte: u8,
+    pub class_index: usize,
+    pub posterior_prob: f32,
+    pub mold_affinity: f32,
+    pub is_novel_class: bool,
+    pub observed_byte: Option<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SelfExplanationTransduction {
+    pub alphabet: Vec<AlphabetSymbol>,
+    pub steps: Vec<TransducedStep>,
+    pub transduced_bytes: Vec<u8>,
+    pub observed_width: usize,
+    pub horizon: usize,
+    pub observed_symbol_accuracy: f32,
+    pub mold_realization_accuracy: f32,
+    pub mold_realization_f1: f32,
+    pub novel_class_steps: usize,
+    pub mean_affinity: f32,
+}
+
+impl SelfExplanationTransduction {
+    pub fn format_report(&self) -> String {
+        let mut out = String::with_capacity(2048);
+        let _ = writeln!(
+            out,
+            "\n--- TRANSDUCTION DE L'AUTO-EXPLICATION SUR L'ALPHABET DE L'EFFET ---"
+        );
+        let _ = writeln!(
+            out,
+            "Alphabet Sigma(E)   : {} symbole(s) distinct(s) | Fenêtre observée : {} | Horizon transduit : {}",
+            self.alphabet.len(),
+            self.observed_width,
+            self.horizon
+        );
+        for sym in &self.alphabet {
+            let glyph = format_byte_glyph(sym.byte);
+            let _ = writeln!(
+                out,
+                "  Classe C_{:<2} -> 0x{:02X} ({}) | ancres observées : {:?}",
+                sym.class_index, sym.byte, glyph, sym.observed_positions
+            );
+        }
+        let obs_end = self.observed_width.min(self.horizon);
+        let obs_slice = &self.transduced_bytes[..obs_end];
+        let _ = writeln!(
+            out,
+            "Séquence (0..{:>2})   : {} | ASCII: \"{}\"",
+            obs_end,
+            format_hex_bytes(obs_slice),
+            format_ascii_preview(obs_slice)
+        );
+        if self.horizon > obs_end {
+            let ext_slice = &self.transduced_bytes[obs_end..];
+            let _ = writeln!(
+                out,
+                "Continuation ({}..{:>2}): {} | ASCII: \"{}\"",
+                obs_end,
+                self.horizon,
+                format_hex_bytes(ext_slice),
+                format_ascii_preview(ext_slice)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "Fidélité effet (0..{}): {:.2}% | Réalisation moule R(E_hat) vs R_hat : acc={:.2}%, F1={:.2}% | Affinité moy.={:.4} | Hors-alphabet={}",
+            obs_end,
+            self.observed_symbol_accuracy * 100.0,
+            self.mold_realization_accuracy * 100.0,
+            self.mold_realization_f1 * 100.0,
+            self.mean_affinity,
+            self.novel_class_steps
+        );
+        let _ = writeln!(
+            out,
+            "Pas | Zone    | Transduit     | Classe | Affinité R_hat | P(C_k|R_hat) | Vérification"
+        );
+        let _ = writeln!(
+            out,
+            "----+---------+---------------+--------+----------------+--------------+------------------"
+        );
+        for st in &self.steps {
+            let zone = if st.is_extrapolated { "EXTRAP." } else { "OBSERVÉ" };
+            let glyph = format_byte_glyph(st.byte);
+            let status = if st.is_novel_class {
+                "HORS-ALPHABET (<0.5)".to_string()
+            } else if let Some(obs) = st.observed_byte {
+                if obs == st.byte {
+                    "OK (= effet)".to_string()
+                } else {
+                    format!("ÉCART (effet=0x{:02X})", obs)
+                }
+            } else {
+                "PROJETÉ".to_string()
+            };
+            let _ = writeln!(
+                out,
+                "{:>3} | {:<7} | 0x{:02X} ({:<6}) | C_{:<4} | {:>14.4} | {:>11.2}% | {}",
+                st.step,
+                zone,
+                st.byte,
+                glyph,
+                st.class_index,
+                st.mold_affinity,
+                st.posterior_prob * 100.0,
+                status
+            );
+        }
+        out
+    }
+}
+
+fn format_byte_glyph(b: u8) -> String {
+    if (0x20..=0x7E).contains(&b) {
+        format!("'{}'", b as char)
+    } else {
+        "non-asc".to_string()
+    }
+}
+
+fn format_hex_bytes(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 3);
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        let _ = write!(s, "{:02X}", b);
+    }
+    s
+}
+
+fn format_ascii_preview(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&b| {
+            if (0x20..=0x7E).contains(&b) {
+                b as char
+            } else {
+                '.'
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct AbductionTrace {
+    pub workspace_final: NodeId,
+    pub workspace_prev: NodeId,
+    pub memory_final: NodeId,
+    pub causal_operator: NodeId,
+    pub causal_seed: NodeId,
+    pub step_mold_logits: Vec<NodeId>,
+    pub mold_logits: NodeId,
+    pub mold_probs: NodeId,
+    pub ws_align_logits: NodeId,
+}
+
+#[derive(Clone, Debug)]
+pub struct PhisharpModel {
+    pub config: ModelConfig,
+    pub params: Vec<Param>,
+    pub mem: MemoryParams,
+
+    // Encodeur relationnel sans contenu
+    pub w_node1: usize,
+    pub b_node1: usize,
+    pub w_node2: usize,
+    pub b_node2: usize,
+    pub w_edge1: usize,
+    pub b_edge1: usize,
+    pub w_edge_bias: usize,
+    pub b_edge_bias: usize,
+    pub w_edge_msg: usize,
+    pub b_edge_msg: usize,
+    pub gamma_init: usize,
+
+    // Boucle réflexive fermée avec rétroaction du résidu du Moule (Delta R = R_hat - R_obs)
+    pub gamma_refl1: usize,
+    pub w_rel_q: usize,
+    pub w_rel_k: usize,
+    pub w_qw: usize,
+    pub w_kw: usize,
+    pub w_vw: usize,
+    pub w_qm: usize,
+    pub w_km: usize,
+    pub w_vm: usize,
+    pub w_attn_out: usize,
+    pub b_attn_out: usize,
+    pub w_err_proj: usize,
+    pub b_err_proj: usize,
+    pub w_err_q: usize,
+    pub w_err_k: usize,
+    pub gamma_refl2: usize,
+    pub w_ff1: usize,
+    pub b_ff1: usize,
+    pub w_ff2: usize,
+    pub b_ff2: usize,
+    pub w_ff3: usize,
+    pub b_ff3: usize,
+    pub gamma_refl_out: usize,
+    pub w_refl_gate: usize,
+    pub b_refl_gate: usize,
+
+    // Synthèse relationnelle générique de l'opérateur causal C et du germe c_0
+    pub gamma_cause: usize,
+    pub gamma_cu1: usize,
+    pub gamma_cv1: usize,
+    pub w_cause_u1: usize,
+    pub w_cause_v1: usize,
+    pub gamma_cqa: usize,
+    pub gamma_cka: usize,
+    pub gamma_cva: usize,
+    pub w_cause_qa: usize,
+    pub w_cause_ka: usize,
+    pub w_cause_va: usize,
+    pub gamma_cqb: usize,
+    pub gamma_ckb: usize,
+    pub gamma_cvb: usize,
+    pub w_cause_qb: usize,
+    pub w_cause_kb: usize,
+    pub w_cause_vb: usize,
+    pub gamma_cqm: usize,
+    pub gamma_ckm: usize,
+    pub gamma_cvm: usize,
+    pub w_cause_qm: usize,
+    pub w_cause_km: usize,
+    pub w_cause_vm: usize,
+    pub w_cause_glob: usize,
+    pub w_seed_pool: usize,
+    pub w_seed_q: usize,
+    pub b_seed_q: usize,
+    pub gamma_seed: usize,
+
+    // Déroulement autonome homogène dans le temps (sans index temporel ni fuite de longueur)
+    pub gamma_z: usize,
+    pub gamma_h: usize,
+    pub w_h0: usize,
+    pub b_h0: usize,
+    pub w_zh: usize,
+    pub w_z2h: usize,
+    pub wh_g: usize,
+    pub bh_g: usize,
+    pub b_proj: usize,
+    pub w_z2_proj: usize,
+    pub w_proj_q: usize,
+    pub w_proj_k: usize,
+    pub w_proj_v: usize,
+    pub gamma_mem_q: usize,
+    pub gamma_mem_k: usize,
+    pub w_step_g: usize,
+    pub b_step_g: usize,
+    pub gamma_traj_out: usize,
+
+    // Projecteur de Moule relationnel
+    pub w_mold_q1: usize,
+    pub w_mold_q2: usize,
+    pub w_mold_q3: usize,
+    pub gamma_mold1: usize,
+    pub gamma_mold2: usize,
+    pub gamma_mold3: usize,
+    pub b_mold: usize,
+}
+
+impl PhisharpModel {
+    pub fn new(config: ModelConfig, seed: u64) -> Self {
+        let mut rng = Rng::from_seed(seed);
+        let mut params = Vec::with_capacity(96);
+        let d = config.d_model;
+        let h = config.d_hidden;
+        let eq_dim = EQUIV_DIM.min(d);
+        let s_node = (1.0 / (NODE_REL_DIM as f32)).sqrt();
+        let s_pair = (1.0 / (PAIR_REL_DIM as f32)).sqrt();
+        let s_d = (1.0 / (d as f32)).sqrt();
+        let s_h = (1.0 / (h as f32)).sqrt();
+
+        let mem = MemoryParams::register(&mut params, config.initial_mem_rows, d, &mut rng);
+
+        // Encodeur relationnel
+        let w_node1 = push_param(&mut params, Tensor::randn(NODE_REL_DIM, h, s_node, &mut rng));
+        let b_node1 = push_param(&mut params, Tensor::zeros(1, h));
+        let w_node2 = push_param(&mut params, Tensor::randn(h, d, s_h, &mut rng));
+        let b_node2 = push_param(&mut params, Tensor::zeros(1, d));
+        let w_edge1 = push_param(&mut params, Tensor::randn(PAIR_REL_DIM, h, s_pair, &mut rng));
+        let b_edge1 = push_param(&mut params, Tensor::zeros(1, h));
+        let w_edge_bias = push_param(&mut params, Tensor::randn(h, 1, s_h, &mut rng));
+        let b_edge_bias = push_param(&mut params, Tensor::zeros(1, 1));
+        let w_edge_msg = push_param(&mut params, Tensor::randn(h, d, s_h, &mut rng));
+        let b_edge_msg = push_param(&mut params, Tensor::zeros(1, d));
+        let gamma_init = push_param(&mut params, Tensor::ones(1, d));
+
+        // Boucle réflexive fermée
+        let gamma_refl1 = push_param(&mut params, Tensor::ones(1, d));
+        let w_rel_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_rel_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_qw = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_kw = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_vw = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_qm = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_km = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_vm = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_attn_out = push_param(&mut params, Tensor::randn(2 * d, d, s_d * 0.7, &mut rng));
+        let b_attn_out = push_param(&mut params, Tensor::zeros(1, d));
+        let w_err_proj = push_param(&mut params, Tensor::randn(2 * d, d, s_d * 0.6, &mut rng));
+        let b_err_proj = push_param(&mut params, Tensor::zeros(1, d));
+        let w_err_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_err_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let gamma_refl2 = push_param(&mut params, Tensor::ones(1, d));
+        let w_ff1 = push_param(&mut params, Tensor::randn(d, h, s_d, &mut rng));
+        let b_ff1 = push_param(&mut params, Tensor::zeros(1, h));
+        let w_ff2 = push_param(&mut params, Tensor::randn(d, h, s_d, &mut rng));
+        let b_ff2 = push_param(&mut params, Tensor::zeros(1, h));
+        let w_ff3 = push_param(&mut params, Tensor::randn(h, d, s_h * 0.7, &mut rng));
+        let b_ff3 = push_param(&mut params, Tensor::zeros(1, d));
+        let gamma_refl_out = push_param(&mut params, Tensor::ones(1, d));
+        let w_refl_gate = push_param(&mut params, Tensor::randn(d, d, s_d * 0.4, &mut rng));
+        let b_refl_gate = push_param(&mut params, Tensor::zeros(1, d));
+
+        // Synthèse générique de C et c_0
+        let gamma_cause = push_param(&mut params, Tensor::ones(1, d));
+        let gamma_cu1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.05; d]));
+        let gamma_cv1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.05; d]));
+        let w_cause_u1 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_v1 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+
+        let gamma_cqa = push_param(&mut params, Tensor::ones(1, d));
+        let gamma_cka = push_param(&mut params, Tensor::ones(1, d));
+        let gamma_cva = push_param(&mut params, Tensor::ones(1, d));
+        let w_cause_qa = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_ka = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_va = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+
+        let gamma_cqb = push_param(&mut params, Tensor::ones(1, d));
+        let gamma_ckb = push_param(&mut params, Tensor::ones(1, d));
+        let gamma_cvb = push_param(&mut params, Tensor::ones(1, d));
+        let w_cause_qb = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_kb = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_vb = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+
+        let gamma_cqm = push_param(&mut params, Tensor::ones(1, d));
+        let gamma_ckm = push_param(&mut params, Tensor::ones(1, d));
+        let gamma_cvm = push_param(&mut params, Tensor::ones(1, d));
+        let w_cause_qm = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_km = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_cause_vm = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+
+        let w_cause_glob = push_param(&mut params, Tensor::randn(d, d, s_d * 0.4, &mut rng));
+        let w_seed_pool = push_param(&mut params, Tensor::randn(d, 1, s_d, &mut rng));
+        let w_seed_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let b_seed_q = push_param(&mut params, Tensor::zeros(1, d));
+        let gamma_seed = push_param(&mut params, Tensor::ones(1, d));
+
+        // Dynamique autonome homogène
+        let gamma_z = push_param(&mut params, Tensor::ones(1, d));
+        let gamma_h = push_param(&mut params, Tensor::ones(1, d));
+        let w_h0 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let b_h0 = push_param(&mut params, Tensor::zeros(1, d));
+        let w_zh = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.85, &mut rng));
+        let w_z2h = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.70, &mut rng));
+        let wh_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
+        let bh_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.65; d]));
+        let b_proj = push_param(&mut params, Tensor::zeros(1, d));
+        let w_z2_proj = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.60, &mut rng));
+        let w_proj_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_proj_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let w_proj_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
+        let gamma_mem_q = push_param(&mut params, Tensor::from_vec(1, d, vec![2.2; d]));
+        let gamma_mem_k = push_param(&mut params, Tensor::from_vec(1, d, vec![2.2; d]));
+        let w_step_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
+        let b_step_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.65; d]));
+        let gamma_traj_out = push_param(&mut params, Tensor::ones(1, d));
+
+        // Projecteur de Moule
+        let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
+        let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
+        let w_mold_q3 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
+        let gamma_mold1 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
+        let gamma_mold2 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
+        let gamma_mold3 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
+        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-3.10]));
+
+        Self {
+            config,
+            params,
+            mem,
+            w_node1,
+            b_node1,
+            w_node2,
+            b_node2,
+            w_edge1,
+            b_edge1,
+            w_edge_bias,
+            b_edge_bias,
+            w_edge_msg,
+            b_edge_msg,
+            gamma_init,
+            gamma_refl1,
+            w_rel_q,
+            w_rel_k,
+            w_qw,
+            w_kw,
+            w_vw,
+            w_qm,
+            w_km,
+            w_vm,
+            w_attn_out,
+            b_attn_out,
+            w_err_proj,
+            b_err_proj,
+            w_err_q,
+            w_err_k,
+            gamma_refl2,
+            w_ff1,
+            b_ff1,
+            w_ff2,
+            b_ff2,
+            w_ff3,
+            b_ff3,
+            gamma_refl_out,
+            w_refl_gate,
+            b_refl_gate,
+            gamma_cause,
+            gamma_cu1,
+            gamma_cv1,
+            w_cause_u1,
+            w_cause_v1,
+            gamma_cqa,
+            gamma_cka,
+            gamma_cva,
+            w_cause_qa,
+            w_cause_ka,
+            w_cause_va,
+            gamma_cqb,
+            gamma_ckb,
+            gamma_cvb,
+            w_cause_qb,
+            w_cause_kb,
+            w_cause_vb,
+            gamma_cqm,
+            gamma_ckm,
+            gamma_cvm,
+            w_cause_qm,
+            w_cause_km,
+            w_cause_vm,
+            w_cause_glob,
+            w_seed_pool,
+            w_seed_q,
+            b_seed_q,
+            gamma_seed,
+            gamma_z,
+            gamma_h,
+            w_h0,
+            b_h0,
+            w_zh,
+            w_z2h,
+            wh_g,
+            bh_g,
+            b_proj,
+            w_z2_proj,
+            w_proj_q,
+            w_proj_k,
+            w_proj_v,
+            gamma_mem_q,
+            gamma_mem_k,
+            w_step_g,
+            b_step_g,
+            gamma_traj_out,
+            w_mold_q1,
+            w_mold_q2,
+            w_mold_q3,
+            gamma_mold1,
+            gamma_mold2,
+            gamma_mold3,
+            b_mold,
+        }
+    }
+
+    pub fn zero_grad(&mut self) {
+        for p in &mut self.params {
+            p.zero_grad();
+        }
+    }
+
+    pub fn params_mut(&mut self) -> Vec<&mut Param> {
+        self.params.iter_mut().collect()
+    }
+
+    pub fn spawn_memory(&self) -> DynamicMatrixMemory {
+        self.mem.spawn_dynamic(&self.params)
+    }
+
+    pub fn calculate_memory_capacity(&self, m: &Tensor) -> (usize, f32) {
+        self.mem.calculate_capacity(&self.params, m)
+    }
+
+    fn encode_perception(
+        &self,
+        tape: &mut Tape,
+        perc: &RelationalPerception,
+        m_node: NodeId,
+    ) -> (NodeId, NodeId) {
+        let w = perc.width;
+        let d = self.config.d_model;
+        let x_node = tape.push_const(perc.node_features.clone());
+        let x_pair = tape.push_const(perc.pair_features.clone());
+
+        let wn1 = tape.push_param(self.w_node1, &self.params[self.w_node1]);
+        let bn1 = tape.push_param(self.b_node1, &self.params[self.b_node1]);
+        let wn2 = tape.push_param(self.w_node2, &self.params[self.w_node2]);
+        let bn2 = tape.push_param(self.b_node2, &self.params[self.b_node2]);
+
+        let nh1 = tape.matmul(x_node, wn1);
+        let nh2 = tape.add_row_bias(nh1, bn1);
+        let nh3 = tape.silu(nh2);
+        let node_emb1 = tape.matmul(nh3, wn2);
+        let node_emb = tape.add_row_bias(node_emb1, bn2);
+
+        let we1 = tape.push_param(self.w_edge1, &self.params[self.w_edge1]);
+        let be1 = tape.push_param(self.b_edge1, &self.params[self.b_edge1]);
+        let web = tape.push_param(self.w_edge_bias, &self.params[self.w_edge_bias]);
+        let beb = tape.push_param(self.b_edge_bias, &self.params[self.b_edge_bias]);
+        let wem = tape.push_param(self.w_edge_msg, &self.params[self.w_edge_msg]);
+        let bem = tape.push_param(self.b_edge_msg, &self.params[self.b_edge_msg]);
+
+        let eh1 = tape.matmul(x_pair, we1);
+        let eh2 = tape.add_row_bias(eh1, be1);
+        let eh = tape.silu(eh2);
+        let edge_logits1 = tape.matmul(eh, web);
+        let edge_logits_flat = tape.add_row_bias(edge_logits1, beb);
+        let edge_msgs1 = tape.matmul(eh, wem);
+        let edge_msgs_flat = tape.add_row_bias(edge_msgs1, bem);
+
+        let a0 = reshape_flat_to_square(tape, edge_logits_flat, w);
+        let edge_attn = tape.row_softmax(a0);
+        let rel_ctx = aggregate_edge_messages(tape, edge_attn, edge_msgs_flat, w, d);
+        let m_active = self.mem.read_active(tape, m_node, w);
+
+        let combined1 = tape.add(node_emb, rel_ctx);
+        let combined = tape.add(combined1, m_active);
+        let gamma0 = tape.push_param(self.gamma_init, &self.params[self.gamma_init]);
+        let w0 = tape.rms_norm(combined, gamma0, 1e-5);
+        (w0, a0)
+    }
+
+    fn compute_relational_logits(
+        &self,
+        tape: &mut Tape,
+        traj_a: NodeId,
+        traj_b: NodeId,
+        cols_b: usize,
+    ) -> NodeId {
+        let eq_dim = EQUIV_DIM.min(self.config.d_model);
+        let inv_eq = 1.0 / (eq_dim as f32);
+        let w_mq1 = tape.push_param(self.w_mold_q1, &self.params[self.w_mold_q1]);
+        let w_mq2 = tape.push_param(self.w_mold_q2, &self.params[self.w_mold_q2]);
+        let w_mq3 = tape.push_param(self.w_mold_q3, &self.params[self.w_mold_q3]);
+        let gm1 = tape.push_param(self.gamma_mold1, &self.params[self.gamma_mold1]);
+        let gm2 = tape.push_param(self.gamma_mold2, &self.params[self.gamma_mold2]);
+        let gm3 = tape.push_param(self.gamma_mold3, &self.params[self.gamma_mold3]);
+        let b_m = tape.push_param(self.b_mold, &self.params[self.b_mold]);
+
+        let a_lin1 = tape.matmul(traj_a, w_mq1);
+        let a_p1 = tape.rms_norm(a_lin1, gm1, 1e-5);
+        let b_lin1 = tape.matmul(traj_b, w_mq1);
+        let b_p1 = tape.rms_norm(b_lin1, gm1, 1e-5);
+        let sim1 = tape.matmul_t(a_p1, b_p1);
+
+        let a_lin2 = tape.matmul(traj_a, w_mq2);
+        let a_p2 = tape.rms_norm(a_lin2, gm2, 1e-5);
+        let b_lin2 = tape.matmul(traj_b, w_mq2);
+        let b_p2 = tape.rms_norm(b_lin2, gm2, 1e-5);
+        let sim2 = tape.matmul_t(a_p2, b_p2);
+
+        let a_lin3 = tape.matmul(traj_a, w_mq3);
+        let a_p3 = tape.rms_norm(a_lin3, gm3, 1e-5);
+        let b_lin3 = tape.matmul(traj_b, w_mq3);
+        let b_p3 = tape.rms_norm(b_lin3, gm3, 1e-5);
+        let sim3 = tape.matmul_t(a_p3, b_p3);
+
+        let sim_12 = tape.add(sim1, sim2);
+        let sim_sum = tape.add(sim_12, sim3);
+        let scaled_sim = tape.scale(sim_sum, (1.0 / 3.0) * inv_eq);
+        tape.add_row_bias_2d(scaled_sim, b_m, cols_b)
+    }
+
+    fn synthesize_conclusion(
+        &self,
+        tape: &mut Tape,
+        workspace: NodeId,
+        m_node: NodeId,
+        w: usize,
+    ) -> (NodeId, NodeId) {
+        let d = self.config.d_model;
+        let inv_w = 1.0 / (w as f32);
+        let inv_sqrt_d = 1.0 / (d as f32).sqrt();
+
+        let gc = tape.push_param(self.gamma_cause, &self.params[self.gamma_cause]);
+        let w_norm = tape.rms_norm(workspace, gc, 1e-5);
+
+        // 1. Générateur différentiel local (transition t -> t+1)
+        let gcu1 = tape.push_param(self.gamma_cu1, &self.params[self.gamma_cu1]);
+        let gcv1 = tape.push_param(self.gamma_cv1, &self.params[self.gamma_cv1]);
+        let wcu1 = tape.push_param(self.w_cause_u1, &self.params[self.w_cause_u1]);
+        let wcv1 = tape.push_param(self.w_cause_v1, &self.params[self.w_cause_v1]);
+        let u1 = tape.rms_norm(tape.matmul(w_norm, wcu1), gcu1, 1e-5);
+        let v1 = tape.rms_norm(tape.matmul(w_norm, wcv1), gcv1, 1e-5);
+        let trans_diff = if w >= 2 {
+            let u1_prev = tape.slice_rows(u1, 0, w - 1);
+            let v1_next = tape.slice_rows(v1, 1, w);
+            let u1_t = tape.transpose(u1_prev);
+            let acc1 = tape.matmul(u1_t, v1_next);
+            tape.scale(acc1, inv_sqrt_d / ((w - 1) as f32))
+        } else {
+            let u1_t = tape.transpose(u1);
+            let acc1 = tape.matmul(u1_t, v1);
+            tape.scale(acc1, inv_sqrt_d)
+        };
+
+        // 2. Tête relationnelle bilinéaire A (dépendances non-locales découvertes sur W)
+        let gcqa = tape.push_param(self.gamma_cqa, &self.params[self.gamma_cqa]);
+        let gcka = tape.push_param(self.gamma_cka, &self.params[self.gamma_cka]);
+        let gcva = tape.push_param(self.gamma_cva, &self.params[self.gamma_cva]);
+        let wcqa = tape.push_param(self.w_cause_qa, &self.params[self.w_cause_qa]);
+        let wcka = tape.push_param(self.w_cause_ka, &self.params[self.w_cause_ka]);
+        let wcva = tape.push_param(self.w_cause_va, &self.params[self.w_cause_va]);
+
+        let qa = tape.rms_norm(tape.matmul(w_norm, wcqa), gcqa, 1e-5);
+        let ka = tape.rms_norm(tape.matmul(w_norm, wcka), gcka, 1e-5);
+        let va = tape.rms_norm(tape.matmul(w_norm, wcva), gcva, 1e-5);
+        let scores_a = tape.scale(tape.matmul_t(qa, ka), inv_sqrt_d);
+        let attn_a = tape.row_softmax(scores_a);
+        let vals_a = tape.matmul(attn_a, va);
+        let trans_attn_a = tape.scale(tape.matmul(tape.transpose(qa), vals_a), inv_sqrt_d * inv_w);
+
+        // 3. Tête relationnelle bilinéaire B (symétries, récurrences d'ordre supérieur)
+        let gcqb = tape.push_param(self.gamma_cqb, &self.params[self.gamma_cqb]);
+        let gckb = tape.push_param(self.gamma_ckb, &self.params[self.gamma_ckb]);
+        let gcvb = tape.push_param(self.gamma_cvb, &self.params[self.gamma_cvb]);
+        let wcqb = tape.push_param(self.w_cause_qb, &self.params[self.w_cause_qb]);
+        let wckb = tape.push_param(self.w_cause_kb, &self.params[self.w_cause_kb]);
+        let wcvb = tape.push_param(self.w_cause_vb, &self.params[self.w_cause_vb]);
+
+        let qb = tape.rms_norm(tape.matmul(w_norm, wcqb), gcqb, 1e-5);
+        let kb = tape.rms_norm(tape.matmul(w_norm, wckb), gckb, 1e-5);
+        let vb = tape.rms_norm(tape.matmul(w_norm, wcvb), gcvb, 1e-5);
+        let scores_b = tape.scale(tape.matmul_t(qb, kb), inv_sqrt_d);
+        let attn_b = tape.row_softmax(scores_b);
+        let vals_b = tape.matmul(attn_b, vb);
+        let trans_attn_b = tape.scale(tape.matmul(tape.transpose(qb), vals_b), inv_sqrt_d * inv_w);
+
+        // 4. Couplage causal sur la mémoire matricielle en ligne M
+        let m_active = self.mem.read_active(tape, m_node, w);
+        let gcqm = tape.push_param(self.gamma_cqm, &self.params[self.gamma_cqm]);
+        let gckm = tape.push_param(self.gamma_ckm, &self.params[self.gamma_ckm]);
+        let gcvm = tape.push_param(self.gamma_cvm, &self.params[self.gamma_cvm]);
+        let wcqm = tape.push_param(self.w_cause_qm, &self.params[self.w_cause_qm]);
+        let wckm = tape.push_param(self.w_cause_km, &self.params[self.w_cause_km]);
+        let wcvm = tape.push_param(self.w_cause_vm, &self.params[self.w_cause_vm]);
+
+        let qm = tape.rms_norm(tape.matmul(w_norm, wcqm), gcqm, 1e-5);
+        let km = tape.rms_norm(tape.matmul(m_active, wckm), gckm, 1e-5);
+        let vm = tape.rms_norm(tape.matmul(m_active, wcvm), gcvm, 1e-5);
+        let scores_m = tape.scale(tape.matmul_t(qm, km), inv_sqrt_d);
+        let attn_m = tape.row_softmax(scores_m);
+        let vals_m = tape.matmul(attn_m, vm);
+        let trans_mem = tape.scale(tape.matmul(tape.transpose(qm), vals_m), inv_sqrt_d * inv_w);
+
+        // 5. Invariant global
+        let wcg = tape.push_param(self.w_cause_glob, &self.params[self.w_cause_glob]);
+        let ones_row = tape.push_const(Tensor::from_vec(1, w, vec![inv_w; w]));
+        let w_mean = tape.matmul(ones_row, w_norm);
+        let glob_vec = tape.matmul(w_mean, wcg);
+        let glob_outer = tape.scale(tape.outer_product(glob_vec, glob_vec), inv_sqrt_d);
+
+        let sum1 = tape.add(trans_diff, trans_attn_a);
+        let sum2 = tape.add(sum1, trans_attn_b);
+        let sum3 = tape.add(sum2, trans_mem);
+        let c_raw = tape.add(sum3, glob_outer);
+        let causal_op = tape.tanh(c_raw);
+
+        // Synthèse du germe causal c_0
+        let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
+        let pool_logits = tape.matmul(w_norm, wsp);
+        let pool_weights = tape.row_softmax(tape.transpose(pool_logits));
+        let w_pooled = tape.matmul(pool_weights, w_norm);
+        let w_anchor = tape.slice_rows(w_norm, 0, 1);
+        let seed_base = tape.add(w_anchor, w_pooled);
+
+        let wsq = tape.push_param(self.w_seed_q, &self.params[self.w_seed_q]);
+        let bsq = tape.push_param(self.b_seed_q, &self.params[self.b_seed_q]);
+        let seed_q = tape.add_row_bias(tape.matmul(seed_base, wsq), bsq);
+        let seed_scores = tape.scale(tape.matmul_t(seed_q, m_active), inv_sqrt_d);
+        let seed_attn = tape.row_softmax(seed_scores);
+        let seed_mem = tape.matmul(seed_attn, m_active);
+        let seed_sum = tape.add(seed_base, seed_mem);
+        let gs = tape.push_param(self.gamma_seed, &self.params[self.gamma_seed]);
+        let causal_seed = tape.rms_norm(seed_sum, gs, 1e-5);
+
+        (causal_op, causal_seed)
+    }
+
+    fn rollout_trajectory(
+        &self,
+        tape: &mut Tape,
+        causal_op: NodeId,
+        causal_seed: NodeId,
+        m_node: NodeId,
+        active_w: usize,
+        target_len: usize,
+    ) -> NodeId {
+        let d = self.config.d_model;
+        let inv_sqrt_d = 1.0 / (d as f32).sqrt();
+        let m_active = self.mem.read_active(tape, m_node, active_w);
+
+        let wh0 = tape.push_param(self.w_h0, &self.params[self.w_h0]);
+        let bh0 = tape.push_param(self.b_h0, &self.params[self.b_h0]);
+        let gz = tape.push_param(self.gamma_z, &self.params[self.gamma_z]);
+        let gh = tape.push_param(self.gamma_h, &self.params[self.gamma_h]);
+        let wzh = tape.push_param(self.w_zh, &self.params[self.w_zh]);
+        let wz2h = tape.push_param(self.w_z2h, &self.params[self.w_z2h]);
+        let whg = tape.push_param(self.wh_g, &self.params[self.wh_g]);
+        let bhg = tape.push_param(self.bh_g, &self.params[self.bh_g]);
+        let b_proj = tape.push_param(self.b_proj, &self.params[self.b_proj]);
+        let wz2p = tape.push_param(self.w_z2_proj, &self.params[self.w_z2_proj]);
+        let wpk = tape.push_param(self.w_proj_k, &self.params[self.w_proj_k]);
+        let wpv = tape.push_param(self.w_proj_v, &self.params[self.w_proj_v]);
+        let wpq = tape.push_param(self.w_proj_q, &self.params[self.w_proj_q]);
+        let gmk = tape.push_param(self.gamma_mem_k, &self.params[self.gamma_mem_k]);
+        let gmq = tape.push_param(self.gamma_mem_q, &self.params[self.gamma_mem_q]);
+        let wsg = tape.push_param(self.w_step_g, &self.params[self.w_step_g]);
+        let bsg = tape.push_param(self.b_step_g, &self.params[self.b_step_g]);
+        let g_tout = tape.push_param(self.gamma_traj_out, &self.params[self.gamma_traj_out]);
+
+        let mem_keys = tape.rms_norm(tape.matmul(m_active, wpk), gmk, 1e-5);
+        let mem_vals = tape.matmul(m_active, wpv);
+        let ones = tape.push_const(Tensor::ones(1, d));
+
+        let h0 = tape.tanh(tape.add_row_bias(tape.matmul(causal_seed, wh0), bh0));
+        let mut states: Vec<NodeId> = Vec::with_capacity(target_len);
+        states.push(tape.rms_norm(causal_seed, g_tout, 1e-5));
+
+        let mut z_curr = causal_seed;
+        let mut z_prev2 = causal_seed;
+        let mut h_curr = h0;
+
+        // Dynamique strictement autonome et homogène dans le temps :
+        // aucun compteur de pas ni aucune connaissance de target_len n'entre dans la transition.
+        for _step in 1..target_len {
+            let u_z = tape.rms_norm(z_curr, gz, 1e-5);
+            let u_z2 = tape.rms_norm(z_prev2, gz, 1e-5);
+            let u_h = tape.rms_norm(h_curr, gh, 1e-5);
+
+            let h_cause = tape.scale(tape.matmul(u_h, causal_op), inv_sqrt_d);
+            let z_to_h = tape.matmul(u_z, wzh);
+            let z2_to_h = tape.matmul(u_z2, wz2h);
+            let h_cand = tape.tanh(tape.add(tape.add(h_cause, z_to_h), z2_to_h));
+
+            let h_gate = tape.sigmoid(tape.add_row_bias(tape.matmul(u_h, whg), bhg));
+            let h_next = tape.add(
+                tape.mul(tape.sub(ones, h_gate), u_h),
+                tape.mul(h_gate, h_cand),
+            );
+
+            let u_h_next = tape.rms_norm(h_next, gh, 1e-5);
+            let z_lin1 = tape.scale(tape.matmul(u_h_next, causal_op), inv_sqrt_d);
+            let z2_proj = tape.scale(
+                tape.matmul(tape.matmul(u_z2, wz2p), causal_op),
+                0.50 * inv_sqrt_d,
+            );
+            let prop_cause = tape.tanh(tape.add_row_bias(tape.add(z_lin1, z2_proj), b_proj));
+
+            let q_step = tape.rms_norm(tape.matmul(u_h_next, wpq), gmq, 1e-5);
+            let mem_scores = tape.scale(tape.matmul_t(q_step, mem_keys), inv_sqrt_d);
+            let mem_attn = tape.row_softmax(mem_scores);
+            let prop_mem = tape.matmul(mem_attn, mem_vals);
+
+            let proposal = tape.add(prop_cause, prop_mem);
+            let gate = tape.sigmoid(tape.add_row_bias(tape.matmul(u_h_next, wsg), bsg));
+            let z_next = tape.add(
+                tape.mul(tape.sub(ones, gate), u_z),
+                tape.mul(gate, proposal),
+            );
+
+            states.push(tape.rms_norm(z_next, g_tout, 1e-5));
+            z_prev2 = z_curr;
+            z_curr = z_next;
+            h_curr = h_next;
+        }
+
+        stack_row_vectors(tape, &states)
+    }
+
+    /// Passe réflexive fermée :
+    /// 1) Synthétise une conjecture courante (C^(k), c_0^(k)) depuis (W^(k), M^(k))
+    /// 2) Projette le Moule interne R_hat^(k) sur la fenêtre observée w
+    /// 3) Mesure le résidu relationnel d'auto-observation Delta_R^(k) = R_hat^(k) - R_obs
+    /// 4) Réinjecte Delta_R^(k) dans l'espace de travail pour réviser W^(k+1) et M^(k+1)
+    fn reflexive_step_closed_loop(
+        &self,
+        tape: &mut Tape,
+        workspace: NodeId,
+        rel_aff: NodeId,
+        m_node: NodeId,
+        r_obs: NodeId,
+        w: usize,
+    ) -> (NodeId, NodeId, NodeId, NodeId) {
+        let d = self.config.d_model;
+        let inv_sqrt_d = 1.0 / (d as f32).sqrt();
+
+        // 1. Conjecture intermédiaire & projection du Moule interne
+        let (op_k, seed_k) = self.synthesize_conclusion(tape, workspace, m_node, w);
+        let z_traj_k = self.rollout_trajectory(tape, op_k, seed_k, m_node, w, w);
+        let mold_logits_k = self.compute_relational_logits(tape, z_traj_k, z_traj_k, w);
+        let mold_probs_k = tape.sigmoid(mold_logits_k);
+
+        // 2. Résidu relationnel d'auto-observation : faux positifs (>0) et faux négatifs (<0)
+        let delta_r = tape.sub(mold_probs_k, r_obs);
+        let delta_r_sq = tape.mul(delta_r, delta_r);
+
+        // 3. Rétroaction du résidu couplée aux états de trajectoire
+        let err_signed = tape.matmul(delta_r, z_traj_k);
+        let err_mag = tape.matmul(delta_r_sq, z_traj_k);
+        let err_cat = tape.concat_cols(err_signed, err_mag);
+        let wep = tape.push_param(self.w_err_proj, &self.params[self.w_err_proj]);
+        let bep = tape.push_param(self.b_err_proj, &self.params[self.b_err_proj]);
+        let err_emb = tape.tanh(tape.add_row_bias(tape.matmul(err_cat, wep), bep));
+
+        let g1 = tape.push_param(self.gamma_refl1, &self.params[self.gamma_refl1]);
+        let w_norm = tape.rms_norm(workspace, g1, 1e-5);
+        let m_active = self.mem.read_active(tape, m_node, w);
+
+        // Biais relationnel par paires issu du résidu du Moule
+        let weq = tape.push_param(self.w_err_q, &self.params[self.w_err_q]);
+        let wek = tape.push_param(self.w_err_k, &self.params[self.w_err_k]);
+        let err_q = tape.matmul(err_emb, weq);
+        let err_k = tape.matmul(w_norm, wek);
+        let pair_err_bias = tape.scale(tape.matmul_t(err_q, err_k), inv_sqrt_d);
+
+        // 4. Attention réflexive sur le workspace + mémoire matricielle
+        let wrq = tape.push_param(self.w_rel_q, &self.params[self.w_rel_q]);
+        let wrk = tape.push_param(self.w_rel_k, &self.params[self.w_rel_k]);
+        let rq = tape.matmul(w_norm, wrq);
+        let rk = tape.matmul(w_norm, wrk);
+        let ws_aff = tape.scale(tape.matmul_t(rq, rk), inv_sqrt_d);
+        let rel_aff_base = tape.add(tape.scale(rel_aff, 0.5), tape.scale(ws_aff, 0.5));
+        let rel_aff_next = tape.add(rel_aff_base, pair_err_bias);
+
+        let wqw = tape.push_param(self.w_qw, &self.params[self.w_qw]);
+        let wkw = tape.push_param(self.w_kw, &self.params[self.w_kw]);
+        let wvw = tape.push_param(self.w_vw, &self.params[self.w_vw]);
+        let qw = tape.matmul(w_norm, wqw);
+        let kw = tape.matmul(w_norm, wkw);
+        let vw = tape.matmul(w_norm, wvw);
+        let self_scores = tape.add(tape.scale(tape.matmul_t(qw, kw), inv_sqrt_d), rel_aff_next);
+        let self_attn = tape.row_softmax(self_scores);
+        let h_self = tape.matmul(self_attn, vw);
+
+        let wqm = tape.push_param(self.w_qm, &self.params[self.w_qm]);
+        let wkm = tape.push_param(self.w_km, &self.params[self.w_km]);
+        let wvm = tape.push_param(self.w_vm, &self.params[self.w_vm]);
+        let qm = tape.matmul(w_norm, wqm);
+        let km = tape.matmul(m_active, wkm);
+        let vm = tape.matmul(m_active, wvm);
+        let mem_scores = tape.scale(tape.matmul_t(qm, km), inv_sqrt_d);
+        let mem_attn = tape.row_softmax(mem_scores);
+        let h_mem = tape.matmul(mem_attn, vm);
+
+        let h_cat = tape.concat_cols(h_self, h_mem);
+        let w_ao = tape.push_param(self.w_attn_out, &self.params[self.w_attn_out]);
+        let b_ao = tape.push_param(self.b_attn_out, &self.params[self.b_attn_out]);
+        let delta_attn = tape.add_row_bias(tape.matmul(h_cat, w_ao), b_ao);
+
+        let w_mid = tape.add(tape.add(workspace, delta_attn), err_emb);
+        let g2 = tape.push_param(self.gamma_refl2, &self.params[self.gamma_refl2]);
+        let w_mid_norm = tape.rms_norm(w_mid, g2, 1e-5);
+
+        let wff1 = tape.push_param(self.w_ff1, &self.params[self.w_ff1]);
+        let bff1 = tape.push_param(self.b_ff1, &self.params[self.b_ff1]);
+        let wff2 = tape.push_param(self.w_ff2, &self.params[self.w_ff2]);
+        let bff2 = tape.push_param(self.b_ff2, &self.params[self.b_ff2]);
+        let wff3 = tape.push_param(self.w_ff3, &self.params[self.w_ff3]);
+        let bff3 = tape.push_param(self.b_ff3, &self.params[self.b_ff3]);
+
+        let gate = tape.silu(tape.add_row_bias(tape.matmul(w_mid_norm, wff1), bff1));
+        let up = tape.add_row_bias(tape.matmul(w_mid_norm, wff2), bff2);
+        let ff_out = tape.add_row_bias(tape.matmul(tape.mul(gate, up), wff3), bff3);
+
+        let g_out = tape.push_param(self.gamma_refl_out, &self.params[self.gamma_refl_out]);
+        let w_proj = tape.rms_norm(tape.add(w_mid, ff_out), g_out, 1e-5);
+
+        // Porte neuronale apprise de révision réflexive (remplace toute décroissance figée)
+        let wrg = tape.push_param(self.w_refl_gate, &self.params[self.w_refl_gate]);
+        let brg = tape.push_param(self.b_refl_gate, &self.params[self.b_refl_gate]);
+        let rg = tape.sigmoid(tape.add_row_bias(tape.matmul(w_norm, wrg), brg));
+        let ones_wd = tape.push_const(Tensor::ones(w, d));
+        let w_next = tape.add(
+            tape.mul(tape.sub(ones_wd, rg), workspace),
+            tape.mul(rg, w_proj),
+        );
+
+        let m_next = self
+            .mem
+            .update_online(tape, &self.params, m_node, w_next, w, d);
+        (w_next, rel_aff_next, m_next, mold_logits_k)
+    }
+
+    pub fn project_mold_on_tape(
+        &self,
+        tape: &mut Tape,
+        causal_op: NodeId,
+        causal_seed: NodeId,
+        m_node: NodeId,
+        active_w: usize,
+        target_len: usize,
+    ) -> (NodeId, NodeId) {
+        let z_traj =
+            self.rollout_trajectory(tape, causal_op, causal_seed, m_node, active_w, target_len);
+        let mold_logits = self.compute_relational_logits(tape, z_traj, z_traj, target_len);
+        let mold_probs = tape.sigmoid(mold_logits);
+        (mold_logits, mold_probs)
+    }
+
+    pub fn forward_trace(
+        &self,
+        tape: &mut Tape,
+        perc: &RelationalPerception,
+        m_init: &Tensor,
+        target_len: usize,
+    ) -> AbductionTrace {
+        let w = perc.width;
+        let m0 = tape.push_const(m_init.clone());
+        let r_obs = tape.push_const(perc.incidence.clone());
+        let (w0, a0) = self.encode_perception(tape, perc, m0);
+
+        let steps = self.config.refl_steps.max(2);
+        let mut step_mold_logits = Vec::with_capacity(steps);
+
+        let (mut w_curr, mut a_curr, mut m_curr, logits_0) =
+            self.reflexive_step_closed_loop(tape, w0, a0, m0, r_obs, w);
+        step_mold_logits.push(logits_0);
+        let mut w_prev = w0;
+
+        for _k in 1..steps {
+            w_prev = w_curr;
+            let (w_next, a_next, m_next, logits_k) =
+                self.reflexive_step_closed_loop(tape, w_curr, a_curr, m_curr, r_obs, w);
+            w_curr = w_next;
+            a_curr = a_next;
+            m_curr = m_next;
+            step_mold_logits.push(logits_k);
+        }
+
+        let (causal_op, causal_seed) = self.synthesize_conclusion(tape, w_curr, m_curr, w);
+        let z_traj =
+            self.rollout_trajectory(tape, causal_op, causal_seed, m_curr, w, target_len);
+        let mold_logits = self.compute_relational_logits(tape, z_traj, z_traj, target_len);
+        let mold_probs = tape.sigmoid(mold_logits);
+
+        let z_prefix = tape.slice_rows(z_traj, 0, w);
+        let ws_align_logits = self.compute_relational_logits(tape, z_prefix, w_curr, w);
+
+        AbductionTrace {
+            workspace_final: w_curr,
+            workspace_prev: w_prev,
+            memory_final: m_curr,
+            causal_operator: causal_op,
+            causal_seed,
+            step_mold_logits,
+            mold_logits,
+            mold_probs,
+            ws_align_logits,
+        }
+    }
+
+    pub fn abduce_with_memory(
+        &self,
+        bytes: &[u8],
+        mem: &mut DynamicMatrixMemory,
+        is_conjecture: bool,
+    ) -> AbductiveConclusion {
+        let cap_before = mem.literal_capacity;
+        let perc = RelationalPerception::from_bytes(bytes, cap_before);
+        let w = perc.width;
+        let mut tape = Tape::new();
+        let m0 = tape.push_const(mem.matrix.clone());
+        let r_obs = tape.push_const(perc.incidence.clone());
+        let (w0, a0) = self.encode_perception(&mut tape, &perc, m0);
+
+        let (mut w_curr, mut a_curr, mut m_curr, _logits_0) =
+            self.reflexive_step_closed_loop(&mut tape, w0, a0, m0, r_obs, w);
+        let mut executed_steps = 1usize;
+        let mut delta = relative_frob_diff(tape.tensor(w_curr), tape.tensor(w0));
+        let max_steps = self.config.refl_steps.max(2);
+
+        for _k in 1..max_steps {
+            let (w_next, a_next, m_next, logits_k) =
+                self.reflexive_step_closed_loop(&mut tape, w_curr, a_curr, m_curr, r_obs, w);
+            executed_steps += 1;
+            delta = relative_frob_diff(tape.tensor(w_next), tape.tensor(w_curr));
+            w_curr = w_next;
+            a_curr = a_next;
+            m_curr = m_next;
+
+            if delta < self.config.conv_eps {
+                let probs_k = tensor_sigmoid(tape.tensor(logits_k));
+                let internal_rep = evaluate_mold(
+                    tape.tensor(logits_k),
+                    &probs_k,
+                    &perc.incidence,
+                    self.config.mold_threshold,
+                );
+                if internal_rep.regenerates_effect {
                     break;
                 }
-                start += stride;
             }
         }
 
-        let mut steps: Vec<WideningStepReport> = Vec::with_capacity(windows.len());
-        let mut active_conclusion: Option<Tensor2D> = None;
+        let (causal_op, causal_seed) = self.synthesize_conclusion(&mut tape, w_curr, m_curr, w);
+        let m_final_tensor = tape.tensor(m_curr).clone();
+        let updated_mem = self
+            .mem
+            .wrap_with_capacity(&self.params, m_final_tensor.clone());
+        let grown_mem = self.mem.grow_on_novelty(
+            &self.params,
+            &updated_mem,
+            tape.tensor(w_curr),
+            self.config.max_mem_rows,
+            0.25,
+        );
+        *mem = grown_mem;
 
-        for (step_idx, &(start, end)) in windows.iter().enumerate() {
-            let chunk = &bytes[start..end];
-            let view = RelationalView::from_bytes(chunk);
-            let target_g = view.target_meta_relation();
-            let is_complete_perception = end == total_bytes;
+        AbductiveConclusion {
+            operator: tape.tensor(causal_op).clone(),
+            seed: tape.tensor(causal_seed).clone(),
+            memory_snapshot: m_final_tensor,
+            anchor_offset: 0,
+            calculated_capacity: mem.literal_capacity,
+            effective_memory_rank: mem.effective_rank,
+            active_width: w,
+            reflexive_steps: executed_steps,
+            convergence_delta: delta,
+            is_conjecture,
+        }
+    }
 
-            // Phase 1 : écriture de la nouvelle perception dans la mémoire matricielle en ligne
-            let trace = self.forward_step(&view, 0.72, 0.45);
-            let mut best_conclusion = trace.conclusion.clone();
-            let mut best_h1 = trace.h1.clone();
-            let mut best_h2 = trace.h2.clone();
-            let mut best_mse = trace.regen_g.mse_to(&target_g);
+    pub fn verify_conclusion_since(
+        &self,
+        conclusion: &AbductiveConclusion,
+        target_effect: &[u8],
+        prev_len: usize,
+    ) -> MoldReport {
+        assert!(!target_effect.is_empty(), "Target effect must be non-empty");
+        let offset = conclusion
+            .anchor_offset
+            .min(target_effect.len().saturating_sub(1));
+        let aligned_effect = &target_effect[offset..];
+        let target_len = aligned_effect.len();
+        let aligned_prev = prev_len.saturating_sub(offset);
 
-            // Si une conjecture antérieure existait avant l'élargissement,
-            // vérifier si son Moule régénère encore l'effet élargi.
-            let (prior_preserved, prior_mse) = if let Some(ref prev_c) = active_conclusion {
-                let mse_prev = self.verify_conclusion_with_mold(prev_c, &view);
-                if mse_prev <= self.mold_threshold {
-                    // La conjecture précédente survit à l'élargissement de l'effet
-                    if mse_prev <= best_mse {
-                        best_conclusion = prev_c.clone();
-                        best_mse = mse_prev;
-                    }
-                    (Some(true), Some(mse_prev))
-                } else {
-                    // Le Moule de la conjecture précédente ne régénère plus l'effet élargi :
-                    // la conclusion doit changer !
-                    (Some(false), Some(mse_prev))
-                }
+        let mut tape = Tape::new();
+        let c_node = tape.push_const(conclusion.operator.clone());
+        let s_node = tape.push_const(conclusion.seed.clone());
+        let m_node = tape.push_const(conclusion.memory_snapshot.clone());
+        let (logits_id, probs_id) = self.project_mold_on_tape(
+            &mut tape,
+            c_node,
+            s_node,
+            m_node,
+            conclusion.active_width,
+            target_len,
+        );
+        let mold_logits = tape.tensor(logits_id).clone();
+        let mold_probs = tape.tensor(probs_id).clone();
+        let target_inc = RelationalPerception::incidence_only(aligned_effect);
+        evaluate_mold_since(
+            &mold_logits,
+            &mold_probs,
+            &target_inc,
+            self.config.mold_threshold,
+            aligned_prev,
+        )
+    }
+
+    pub fn verify_conclusion(
+        &self,
+        conclusion: &AbductiveConclusion,
+        target_effect: &[u8],
+    ) -> MoldReport {
+        self.verify_conclusion_since(conclusion, target_effect, 0)
+    }
+
+    pub fn transduce_self_explanation(
+        &self,
+        conclusion: &AbductiveConclusion,
+        perceived_effect: &[u8],
+        horizon: usize,
+    ) -> SelfExplanationTransduction {
+        assert!(!perceived_effect.is_empty(), "Perceived effect must be non-empty");
+        assert!(horizon > 0, "Transduction horizon must be non-empty");
+        let w = perceived_effect.len();
+        let total_horizon = horizon.max(w);
+        let offset = conclusion.anchor_offset.min(w.saturating_sub(1));
+        let rollout_len = total_horizon - offset;
+
+        let mut alphabet: Vec<AlphabetSymbol> = Vec::new();
+        for (pos, &b) in perceived_effect.iter().enumerate() {
+            if let Some(entry) = alphabet.iter_mut().find(|sym| sym.byte == b) {
+                entry.observed_positions.push(pos);
             } else {
-                (None, None)
-            };
-
-            // Phase 2 : raffinement abductif itératif si le Moule ne régénère pas encore l'effet
-            let mut refinement_cycles = 0usize;
-            let max_refinements = 3usize;
-            while best_mse > self.mold_threshold && refinement_cycles < max_refinements {
-                refinement_cycles += 1;
-                // Injection du résidu relationnel dans la mémoire en ligne et ré-abduction réflexive
-                let ref_trace = self.forward_step(&view, 0.85, 0.25);
-                let cand_mse = ref_trace.regen_g.mse_to(&target_g);
-                if cand_mse < best_mse {
-                    best_mse = cand_mse;
-                    best_conclusion = ref_trace.conclusion;
-                    best_h1 = ref_trace.h1;
-                    best_h2 = ref_trace.h2;
-                }
+                let class_index = alphabet.len();
+                alphabet.push(AlphabetSymbol {
+                    class_index,
+                    byte: b,
+                    observed_positions: vec![pos],
+                });
             }
+        }
 
-            let fidelity = (1.0 - best_mse.sqrt()).clamp(0.0, 1.0);
-            let status = if !is_complete_perception {
-                ConjectureStatus::Conjecture
-            } else if best_mse <= self.mold_threshold {
-                ConjectureStatus::VerifiedConclusion
-            } else {
-                ConjectureStatus::UnverifiedConjecture
-            };
+        let mut tape = Tape::new();
+        let c_node = tape.push_const(conclusion.operator.clone());
+        let s_node = tape.push_const(conclusion.seed.clone());
+        let m_node = tape.push_const(conclusion.memory_snapshot.clone());
+        let (logits_id, probs_id) = self.project_mold_on_tape(
+            &mut tape,
+            c_node,
+            s_node,
+            m_node,
+            conclusion.active_width,
+            rollout_len,
+        );
+        let mold_logits = tape.tensor(logits_id);
+        let mold_probs = tape.tensor(probs_id);
 
-            active_conclusion = Some(best_conclusion.clone());
-            steps.push(WideningStepReport {
-                step_index: step_idx + 1,
-                range_start: start,
-                range_end: end,
-                perceived_len: end,
-                total_len: total_bytes,
-                prior_conjecture_preserved: prior_preserved,
-                prior_conjecture_mold_mse: prior_mse,
-                refinement_cycles,
-                mold_mse: best_mse,
-                regeneration_fidelity: fidelity,
-                status,
-                conclusion: best_conclusion,
-                hypotheses_l1: best_h1,
-                meta_hypotheses_l2: best_h2,
+        let mut steps = Vec::with_capacity(horizon);
+        let mut transduced_bytes = Vec::with_capacity(horizon);
+        let mut observed_correct = 0usize;
+        let mut novel_class_steps = 0usize;
+        let mut affinity_sum = 0.0f32;
+
+        // Préfixe antérieur à la fenêtre d'ancrage (si offset > 0)
+        for t in 0..offset.min(horizon) {
+            let obs = perceived_effect[t];
+            let k = alphabet
+                .iter()
+                .position(|sym| sym.byte == obs)
+                .unwrap_or(0);
+            observed_correct += 1;
+            affinity_sum += 1.0;
+            transduced_bytes.push(obs);
+            steps.push(TransducedStep {
+                step: t,
+                is_extrapolated: false,
+                byte: obs,
+                class_index: k,
+                posterior_prob: 1.0,
+                mold_affinity: 1.0,
+                is_novel_class: false,
+                observed_byte: Some(obs),
             });
         }
 
-        // Vérification expérimentale d'équivariance aux permutations Sigma_256 sur la dernière fenêtre
-        let &(last_s, last_e) = windows.last().unwrap();
-        let perm_error = self.measure_permutation_invariance(&bytes[last_s..last_e]);
+        // Horizon aligné sur la trajectoire causale [offset .. horizon)
+        for t in offset..horizon {
+            let local_t = t - offset;
+            let mut class_logits = Vec::with_capacity(alphabet.len());
+            let mut class_affinities = Vec::with_capacity(alphabet.len());
 
-        // Restauration de l'état mémoire final propre sur le flux original
-        self.memory.reset_online_state();
-        for &(s, e) in &windows {
-            let v = RelationalView::from_bytes(&bytes[s..e]);
-            let _ = self.forward_step(&v, 0.72, 0.45);
+            for sym in &alphabet {
+                let window_anchors: Vec<usize> = sym
+                    .observed_positions
+                    .iter()
+                    .copied()
+                    .filter(|&p| p >= offset && (p - offset) < rollout_len)
+                    .map(|p| p - offset)
+                    .collect();
+
+                if window_anchors.is_empty() {
+                    class_logits.push(-12.0);
+                    class_affinities.push(0.0);
+                } else {
+                    let mut logit_sum = 0.0f32;
+                    let mut prob_sum = 0.0f32;
+                    let cnt = window_anchors.len() as f32;
+                    for &anchor in &window_anchors {
+                        let sym_l =
+                            0.5 * (mold_logits.get(local_t, anchor) + mold_logits.get(anchor, local_t));
+                        let sym_p =
+                            0.5 * (mold_probs.get(local_t, anchor) + mold_probs.get(anchor, local_t));
+                        logit_sum += sym_l;
+                        prob_sum += sym_p;
+                    }
+                    class_logits.push(logit_sum / cnt);
+                    class_affinities.push(prob_sum / cnt);
+                }
+            }
+
+            let mut best_k = 0usize;
+            let mut max_logit = f32::NEG_INFINITY;
+            for (k, &lg) in class_logits.iter().enumerate() {
+                if lg > max_logit {
+                    max_logit = lg;
+                    best_k = k;
+                }
+            }
+            let mut exp_sum = 0.0f32;
+            for &lg in &class_logits {
+                exp_sum += (lg - max_logit).exp();
+            }
+            let posterior_prob = if exp_sum > 0.0 {
+                ((class_logits[best_k] - max_logit).exp() / exp_sum).clamp(0.0, 1.0)
+            } else {
+                1.0 / (alphabet.len().max(1) as f32)
+            };
+
+            let mold_affinity = class_affinities[best_k];
+            let is_novel_class = mold_affinity < 0.5;
+            if is_novel_class {
+                novel_class_steps += 1;
+            }
+            affinity_sum += mold_affinity;
+
+            let byte = alphabet[best_k].byte;
+            let is_extrapolated = t >= w;
+            let observed_byte = if t < w {
+                let obs = perceived_effect[t];
+                if obs == byte {
+                    observed_correct += 1;
+                }
+                Some(obs)
+            } else {
+                None
+            };
+            transduced_bytes.push(byte);
+            steps.push(TransducedStep {
+                step: t,
+                is_extrapolated,
+                byte,
+                class_index: best_k,
+                posterior_prob,
+                mold_affinity,
+                is_novel_class,
+                observed_byte,
+            });
         }
 
-        let last_step = steps.last().unwrap();
-        AbductionReport {
-            total_bytes,
-            capacity_len: cap_len,
-            capacity_width: cap_width,
-            mold_threshold: self.mold_threshold,
-            final_status: last_step.status.clone(),
-            final_mold_mse: last_step.mold_mse,
-            final_fidelity: last_step.regeneration_fidelity,
-            permutation_equivariance_error: perm_error,
-            final_conclusion: last_step.conclusion.clone(),
+        let obs_compared = w.min(horizon).max(1);
+        let observed_symbol_accuracy = (observed_correct as f32) / (obs_compared as f32);
+
+        let aligned_transduced = &transduced_bytes[offset.min(horizon)..];
+        let transduced_inc = RelationalPerception::incidence_only(aligned_transduced);
+        let eval_n = transduced_inc.rows.min(mold_probs.rows);
+        let mut rel_correct = 0usize;
+        let mut rel_total = 0usize;
+        let mut tp = 0usize;
+        let mut fp = 0usize;
+        let mut fn_count = 0usize;
+        for i in 0..eval_n {
+            for j in 0..eval_n {
+                let pred_eq = transduced_inc.get(i, j) >= 0.5;
+                let mold_eq = mold_probs.get(i, j) >= 0.5;
+                if pred_eq == mold_eq {
+                    rel_correct += 1;
+                }
+                rel_total += 1;
+                if i != j {
+                    match (pred_eq, mold_eq) {
+                        (true, true) => tp += 1,
+                        (true, false) => fp += 1,
+                        (false, true) => fn_count += 1,
+                        (false, false) => {}
+                    }
+                }
+            }
+        }
+        let mold_realization_accuracy = (rel_correct as f32) / (rel_total.max(1) as f32);
+        let denom_f1 = 2 * tp + fp + fn_count;
+        let mold_realization_f1 = if denom_f1 == 0 {
+            1.0
+        } else {
+            (2 * tp) as f32 / (denom_f1 as f32)
+        };
+        let mean_affinity = affinity_sum / (horizon as f32);
+
+        SelfExplanationTransduction {
+            alphabet,
             steps,
+            transduced_bytes,
+            observed_width: w,
+            horizon,
+            observed_symbol_accuracy,
+            mold_realization_accuracy,
+            mold_realization_f1,
+            novel_class_steps,
+            mean_affinity,
+        }
+    }
+}
+
+pub fn evaluate_mold_since(
+    mold_logits: &Tensor,
+    mold_probs: &Tensor,
+    target_incidence: &Tensor,
+    threshold: f32,
+    prev_len: usize,
+) -> MoldReport {
+    let n = target_incidence.rows;
+    assert_eq!((n, n), (mold_probs.rows, mold_probs.cols));
+    let prev = prev_len.min(n);
+    let mut correct = 0usize;
+    let mut total = 0usize;
+    let mut tp = 0usize;
+    let mut fp = 0usize;
+    let mut fn_count = 0usize;
+    let mut inc_correct = 0usize;
+    let mut inc_total = 0usize;
+    let mut inc_tp = 0usize;
+    let mut inc_fp = 0usize;
+    let mut inc_fn = 0usize;
+    let mut bce_sum = 0.0f32;
+
+    for i in 0..n {
+        for j in 0..n {
+            let z = mold_logits.get(i, j);
+            let p = mold_probs.get(i, j);
+            let t = target_incidence.get(i, j);
+            let bce = z.max(0.0) - z * t + (1.0 + (-z.abs()).exp()).ln();
+            bce_sum += bce;
+
+            let pred_bin = p >= 0.5;
+            let true_bin = t >= 0.5;
+            if pred_bin == true_bin {
+                correct += 1;
+            }
+            total += 1;
+
+            if i != j {
+                let is_new_pair = prev > 0 && i.max(j) >= prev;
+                if is_new_pair {
+                    if pred_bin == true_bin {
+                        inc_correct += 1;
+                    }
+                    inc_total += 1;
+                }
+                match (pred_bin, true_bin) {
+                    (true, true) => {
+                        tp += 1;
+                        if is_new_pair {
+                            inc_tp += 1;
+                        }
+                    }
+                    (true, false) => {
+                        fp += 1;
+                        if is_new_pair {
+                            inc_fp += 1;
+                        }
+                    }
+                    (false, true) => {
+                        fn_count += 1;
+                        if is_new_pair {
+                            inc_fn += 1;
+                        }
+                    }
+                    (false, false) => {}
+                }
+            }
         }
     }
 
-    /// Mesure l'écart maximal sous une permutation aléatoire bijective pi in Sigma_256
-    /// appliquée aux octets de la perception.
-    pub fn measure_permutation_invariance(&mut self, slice: &[u8]) -> f64 {
-        let saved_matrix = self.memory.matrix.clone();
-        let saved_trace = self.memory.slot_trace.clone();
+    let relational_accuracy = (correct as f32) / (total.max(1) as f32);
+    let denom_f1 = 2 * tp + fp + fn_count;
+    let relational_f1 = if denom_f1 == 0 {
+        1.0
+    } else {
+        (2 * tp) as f32 / (denom_f1 as f32)
+    };
 
-        self.memory.reset_online_state();
-        let view_orig = RelationalView::from_bytes(slice);
-        let trace_orig = self.forward_step(&view_orig, 0.72, 0.45);
+    let (incremental_accuracy, incremental_f1) = if inc_total > 0 {
+        let acc = (inc_correct as f32) / (inc_total as f32);
+        let inc_denom = 2 * inc_tp + inc_fp + inc_fn;
+        let f1 = if inc_denom == 0 {
+            1.0
+        } else {
+            (2 * inc_tp) as f32 / (inc_denom as f32)
+        };
+        (acc, f1)
+    } else {
+        (relational_accuracy, relational_f1)
+    };
 
-        let mut perm = [0u8; 256];
-        for (i, slot) in perm.iter_mut().enumerate() {
-            *slot = i as u8;
+    let bce_loss = bce_sum / (total.max(1) as f32);
+    let global_ok = relational_accuracy >= threshold && relational_f1 >= (threshold * 0.90);
+    let inc_ok = incremental_accuracy >= threshold && incremental_f1 >= (threshold * 0.90);
+    let regenerates_effect = global_ok && inc_ok;
+
+    MoldReport {
+        mold_probs: mold_probs.clone(),
+        mold_logits: mold_logits.clone(),
+        relational_accuracy,
+        relational_f1,
+        incremental_accuracy,
+        incremental_f1,
+        bce_loss,
+        regenerates_effect,
+    }
+}
+
+pub fn evaluate_mold(
+    mold_logits: &Tensor,
+    mold_probs: &Tensor,
+    target_incidence: &Tensor,
+    threshold: f32,
+) -> MoldReport {
+    evaluate_mold_since(mold_logits, mold_probs, target_incidence, threshold, 0)
+}
+
+fn compute_nonsymmetric_eigenvalues(mat: &Tensor) -> Vec<ComplexF64> {
+    let n = mat.rows;
+    assert_eq!(n, mat.cols, "Eigenvalues require a square matrix");
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut h: Vec<Vec<f64>> = (0..n)
+        .map(|i| (0..n).map(|j| mat.get(i, j) as f64).collect())
+        .collect();
+    if n > 2 {
+        for k in 0..(n - 2) {
+            let m_len = n - k - 1;
+            let mut v = vec![0.0f64; m_len];
+            let mut norm_sq = 0.0f64;
+            for r in 0..m_len {
+                v[r] = h[k + 1 + r][k];
+                norm_sq += v[r] * v[r];
+            }
+            let norm = norm_sq.sqrt();
+            if norm <= 1e-30 {
+                continue;
+            }
+            let alpha = if v[0] >= 0.0 { -norm } else { norm };
+            v[0] -= alpha;
+            let u_norm: f64 = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if u_norm <= 1e-30 {
+                continue;
+            }
+            for x in &mut v {
+                *x /= u_norm;
+            }
+            for j in k..n {
+                let mut dot = 0.0;
+                for r in 0..m_len {
+                    dot += v[r] * h[k + 1 + r][j];
+                }
+                let two_dot = 2.0 * dot;
+                for r in 0..m_len {
+                    h[k + 1 + r][j] -= two_dot * v[r];
+                }
+            }
+            for i in 0..n {
+                let mut dot = 0.0;
+                for r in 0..m_len {
+                    dot += h[i][k + 1 + r] * v[r];
+                }
+                let two_dot = 2.0 * dot;
+                for r in 0..m_len {
+                    h[i][k + 1 + r] -= two_dot * v[r];
+                }
+            }
         }
-        let mut rng = Rng::new(0x5A17_C0DE_2026_0001);
-        rng.shuffle(&mut perm);
-        let permuted_bytes: Vec<u8> = slice.iter().map(|&b| perm[b as usize]).collect();
-
-        self.memory.reset_online_state();
-        let view_perm = RelationalView::from_bytes(&permuted_bytes);
-        let trace_perm = self.forward_step(&view_perm, 0.72, 0.45);
-
-        self.memory.matrix = saved_matrix;
-        self.memory.slot_trace = saved_trace;
-
-        let err_conclusion = trace_orig.conclusion.max_abs_diff(&trace_perm.conclusion);
-        let err_mold = trace_orig.regen_g.max_abs_diff(&trace_perm.regen_g);
-        err_conclusion.max(err_mold)
     }
-
-    pub fn zero_grad(&mut self) {
-        self.encoder.zero_grad();
-        self.memory.zero_grad();
-        self.grad_hyp_slots.fill_zero();
-        self.seed_obs_proj.zero_grad();
-        self.core.zero_grad();
-        self.synthesizer.zero_grad();
-        self.mold_projector.zero_grad();
-    }
-
-    pub fn step_adamw(&mut self, lr: f64, step: usize) {
-        let beta1: f64 = 0.9;
-        let beta2: f64 = 0.999;
-        let eps: f64 = 1e-8;
-        let weight_decay: f64 = 1e-4;
-
-        let t = step.max(1) as f64;
-        let bc1 = 1.0 - beta1.powf(t);
-        let bc2 = 1.0 - beta2.powf(t);
-        for i in 0..self.hyp_slots.data.len() {
-            let g = self.grad_hyp_slots.data[i].clamp(-5.0, 5.0);
-            self.m_hyp_slots.data[i] = beta1 * self.m_hyp_slots.data[i] + (1.0 - beta1) * g;
-            self.v_hyp_slots.data[i] = beta2 * self.v_hyp_slots.data[i] + (1.0 - beta2) * g * g;
-            let m_hat = self.m_hyp_slots.data[i] / bc1;
-            let v_hat = self.v_hyp_slots.data[i] / bc2;
-            let w = self.hyp_slots.data[i];
-            self.hyp_slots.data[i] = w - lr * (m_hat / (v_hat.sqrt() + eps) + weight_decay * w);
+    let mut eigs = Vec::with_capacity(n);
+    let mut m = n;
+    let mut iter_count = 0usize;
+    while m > 0 {
+        if m == 1 {
+            eigs.push(ComplexF64 {
+                re: h[0][0],
+                im: 0.0,
+            });
+            break;
         }
-
-        self.encoder
-            .step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.memory
-            .step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.seed_obs_proj
-            .step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.core
-            .step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.synthesizer
-            .step_adamw(lr, beta1, beta2, eps, weight_decay, step);
-        self.mold_projector
-            .step_adamw(lr, beta1, beta2, eps, weight_decay, step);
+        let mut l = m - 1;
+        while l > 0 {
+            let tst = h[l - 1][l - 1].abs() + h[l][l].abs();
+            let tol = if tst > 0.0 { 1e-13 * tst } else { 1e-15 };
+            if h[l][l - 1].abs() <= tol {
+                h[l][l - 1] = 0.0;
+                break;
+            }
+            l -= 1;
+        }
+        if l == m - 1 {
+            eigs.push(ComplexF64 {
+                re: h[m - 1][m - 1],
+                im: 0.0,
+            });
+            m -= 1;
+            iter_count = 0;
+            continue;
+        }
+        if l == m - 2 {
+            let (e1, e2) = eig_2x2(
+                h[m - 2][m - 2],
+                h[m - 2][m - 1],
+                h[m - 1][m - 2],
+                h[m - 1][m - 1],
+            );
+            eigs.push(e1);
+            eigs.push(e2);
+            m -= 2;
+            iter_count = 0;
+            continue;
+        }
+        iter_count += 1;
+        if iter_count > 600 {
+            let mut idx = l;
+            while idx < m {
+                if idx + 1 < m && h[idx + 1][idx].abs() > 1e-12 {
+                    let (e1, e2) = eig_2x2(
+                        h[idx][idx],
+                        h[idx][idx + 1],
+                        h[idx + 1][idx],
+                        h[idx + 1][idx + 1],
+                    );
+                    eigs.push(e1);
+                    eigs.push(e2);
+                    idx += 2;
+                } else {
+                    eigs.push(ComplexF64 {
+                        re: h[idx][idx],
+                        im: 0.0,
+                    });
+                    idx += 1;
+                }
+            }
+            break;
+        }
+        let a11 = h[m - 2][m - 2];
+        let a12 = h[m - 2][m - 1];
+        let a21 = h[m - 1][m - 2];
+        let a22 = h[m - 1][m - 1];
+        let (s, t) = if iter_count % 15 == 0 {
+            let w = h[m - 1][m - 2].abs() + h[m - 2][m - 3].abs();
+            (1.5 * w, w * w)
+        } else {
+            (a11 + a22, a11 * a22 - a12 * a21)
+        };
+        let h00 = h[l][l];
+        let h10 = h[l + 1][l];
+        let h01 = h[l][l + 1];
+        let h11 = h[l + 1][l + 1];
+        let h21 = h[l + 2][l + 1];
+        let mut x = h00 * h00 + h01 * h10 - s * h00 + t;
+        let mut y = h10 * (h00 + h11 - s);
+        let mut z = h10 * h21;
+        for k in l..(m - 1) {
+            let nr = (m - k).min(3);
+            let v = if nr == 3 { [x, y, z] } else { [x, y, 0.0] };
+            let norm = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            if norm > 1e-30 {
+                let alpha = if v[0] >= 0.0 { -norm } else { norm };
+                let u0 = v[0] - alpha;
+                let u1 = v[1];
+                let u2 = v[2];
+                let u_norm = (u0 * u0 + u1 * u1 + u2 * u2).sqrt();
+                if u_norm > 1e-30 {
+                    let u = [u0 / u_norm, u1 / u_norm, u2 / u_norm];
+                    let col_start = if k > l { k - 1 } else { l };
+                    for j in col_start..n {
+                        let mut dot = 0.0;
+                        for r in 0..nr {
+                            dot += u[r] * h[k + r][j];
+                        }
+                        let two_dot = 2.0 * dot;
+                        for r in 0..nr {
+                            h[k + r][j] -= two_dot * u[r];
+                        }
+                    }
+                    let row_end = (k + 4).min(m);
+                    for i in 0..row_end {
+                        let mut dot = 0.0;
+                        for r in 0..nr {
+                            dot += h[i][k + r] * u[r];
+                        }
+                        let two_dot = 2.0 * dot;
+                        for r in 0..nr {
+                            h[i][k + r] -= two_dot * u[r];
+                        }
+                    }
+                }
+            }
+            if k + 2 < m {
+                x = h[k + 1][k];
+                y = h[k + 2][k];
+                z = if k + 3 < m { h[k + 3][k] } else { 0.0 };
+            }
+        }
     }
+    eigs.sort_by(|a, b| {
+        b.abs()
+            .partial_cmp(&a.abs())
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| {
+                b.im.partial_cmp(&a.im)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+    });
+    eigs
+}
 
-    pub fn write_to(&self, buf: &mut Vec<u8>) {
-        write_u64(buf, self.num_hypotheses as u64);
-        write_u64(buf, self.cause_rank as u64);
-        write_f64(buf, self.mold_threshold);
-        self.encoder.write_to(buf);
-        self.memory.write_to(buf);
-        write_f64_slice(buf, &self.hyp_slots.data);
-        self.seed_obs_proj.write_to(buf);
-        self.core.write_to(buf);
-        self.synthesizer.write_to(buf);
-        self.mold_projector.write_to(buf);
+fn eig_2x2(a: f64, b: f64, c: f64, d: f64) -> (ComplexF64, ComplexF64) {
+    let tr = a + d;
+    let det = a * d - b * c;
+    let disc = tr * tr - 4.0 * det;
+    if disc >= 0.0 {
+        let s = disc.sqrt();
+        (
+            ComplexF64 {
+                re: 0.5 * (tr + s),
+                im: 0.0,
+            },
+            ComplexF64 {
+                re: 0.5 * (tr - s),
+                im: 0.0,
+            },
+        )
+    } else {
+        let im = 0.5 * (-disc).sqrt();
+        (
+            ComplexF64 { re: 0.5 * tr, im },
+            ComplexF64 {
+                re: 0.5 * tr,
+                im: -im,
+            },
+        )
     }
+}
 
-    pub fn read_from(data: &[u8], offset: &mut usize) -> Result<Self, String> {
-        let num_hypotheses = read_u64(data, offset)? as usize;
-        let cause_rank = read_u64(data, offset)? as usize;
-        let mold_threshold = read_f64(data, offset)?;
-        let encoder = EquivariantEncoder::read_from(data, offset)?;
-        let memory = OnlineMatrixMemory::read_from(data, offset)?;
-        let cap_w = memory.capacity_width;
-        let hyp_data = read_f64_vec(data, offset, num_hypotheses * cap_w)?;
-        let seed_obs_proj = Linear::read_from(data, offset)?;
-        let core = AbductiveProcedureCore::read_from(data, offset)?;
-        let synthesizer = ConclusionSynthesizer::read_from(data, offset)?;
-        let mold_projector = MoldProjector::read_from(data, offset)?;
-        Ok(Self {
-            encoder,
-            memory,
-            num_hypotheses,
-            cause_rank,
-            mold_threshold,
-            hyp_slots: Tensor2D::from_vec(num_hypotheses, cap_w, hyp_data),
-            grad_hyp_slots: Tensor2D::zeros(num_hypotheses, cap_w),
-            m_hyp_slots: Tensor2D::zeros(num_hypotheses, cap_w),
-            v_hyp_slots: Tensor2D::zeros(num_hypotheses, cap_w),
-            seed_obs_proj,
-            core,
-            synthesizer,
-            mold_projector,
+fn compute_singular_values(mat: &Tensor) -> Vec<f64> {
+    let rows = mat.rows;
+    let cols = mat.cols;
+    let mut a: Vec<Vec<f64>> = (0..rows)
+        .map(|i| (0..cols).map(|j| mat.get(i, j) as f64).collect())
+        .collect();
+    for _sweep in 0..32 {
+        let mut max_cos = 0.0f64;
+        for p in 0..cols {
+            for q in (p + 1)..cols {
+                let mut app = 0.0;
+                let mut aqq = 0.0;
+                let mut apq = 0.0;
+                for r in 0..rows {
+                    let xp = a[r][p];
+                    let xq = a[r][q];
+                    app += xp * xp;
+                    aqq += xq * xq;
+                    apq += xp * xq;
+                }
+                let denom = (app * aqq).sqrt();
+                if denom <= 1e-30 {
+                    continue;
+                }
+                let cos_angle = apq.abs() / denom;
+                if cos_angle > max_cos {
+                    max_cos = cos_angle;
+                }
+                if cos_angle <= 1e-14 {
+                    continue;
+                }
+                let tau = (aqq - app) / (2.0 * apq);
+                let t = if tau >= 0.0 {
+                    1.0 / (tau + (1.0 + tau * tau).sqrt())
+                } else {
+                    -1.0 / (-tau + (1.0 + tau * tau).sqrt())
+                };
+                let c = 1.0 / (1.0 + t * t).sqrt();
+                let s = t * c;
+                for r in 0..rows {
+                    let xp = a[r][p];
+                    let xq = a[r][q];
+                    a[r][p] = c * xp - s * xq;
+                    a[r][q] = s * xp + c * xq;
+                }
+            }
+        }
+        if max_cos <= 1e-13 {
+            break;
+        }
+    }
+    let mut sigmas: Vec<f64> = (0..cols)
+        .map(|j| {
+            let mut sum_sq = 0.0;
+            for r in 0..rows {
+                sum_sq += a[r][j] * a[r][j];
+            }
+            sum_sq.sqrt()
         })
+        .collect();
+    sigmas.sort_by(|x, y| y.partial_cmp(x).unwrap_or(std::cmp::Ordering::Equal));
+    sigmas
+}
+
+fn push_param(params: &mut Vec<Param>, value: Tensor) -> usize {
+    let idx = params.len();
+    params.push(Param::new(value));
+    idx
+}
+
+fn relative_frob_diff(a: &Tensor, b: &Tensor) -> f32 {
+    let mut diff_sq = 0.0f32;
+    let mut norm_sq = 0.0f32;
+    for (&x, &y) in a.data.iter().zip(&b.data) {
+        let d = x - y;
+        diff_sq += d * d;
+        norm_sq += y * y;
+    }
+    diff_sq.sqrt() / (norm_sq.sqrt() + 1e-8)
+}
+
+fn reshape_flat_to_square(tape: &mut Tape, flat: NodeId, w: usize) -> NodeId {
+    let mut cols_as_rows: Vec<NodeId> = Vec::with_capacity(w);
+    for i in 0..w {
+        let col_i = tape.slice_rows(flat, i * w, (i + 1) * w);
+        cols_as_rows.push(col_i);
+    }
+    let mut acc = cols_as_rows[0];
+    for &col in &cols_as_rows[1..] {
+        acc = tape.concat_cols(acc, col);
+    }
+    tape.transpose(acc)
+}
+
+fn aggregate_edge_messages(
+    tape: &mut Tape,
+    attn: NodeId,
+    edge_msgs_flat: NodeId,
+    w: usize,
+    _d: usize,
+) -> NodeId {
+    let mut row_vecs: Vec<NodeId> = Vec::with_capacity(w);
+    for i in 0..w {
+        let a_i = tape.slice_rows(attn, i, i + 1);
+        let e_i = tape.slice_rows(edge_msgs_flat, i * w, (i + 1) * w);
+        let msg_i = tape.matmul(a_i, e_i);
+        row_vecs.push(msg_i);
+    }
+    stack_row_vectors(tape, &row_vecs)
+}
+
+fn stack_row_vectors(tape: &mut Tape, rows: &[NodeId]) -> NodeId {
+    assert!(!rows.is_empty());
+    let first_t = tape.transpose(rows[0]);
+    let mut acc = first_t;
+    for &r in &rows[1..] {
+        let r_t = tape.transpose(r);
+        acc = tape.concat_cols(acc, r_t);
+    }
+    tape.transpose(acc)
+}
+
+trait TapeScalarBiasExt {
+    fn add_row_bias_2d(&mut self, mat: NodeId, scalar_1x1: NodeId, dim: usize) -> NodeId;
+}
+
+impl TapeScalarBiasExt for Tape {
+    fn add_row_bias_2d(&mut self, mat: NodeId, scalar_1x1: NodeId, dim: usize) -> NodeId {
+        let ones = self.push_const(Tensor::ones(1, dim));
+        let bias_row = self.matmul(scalar_1x1, ones);
+        self.add_row_bias(mat, bias_row)
+    }
+}
+
+pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+    let data = t.data.iter().map(|&v| sigmoid(v)).collect();
+    Tensor::from_vec(t.rows, t.cols, data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::permute_bytes;
+
+    #[test]
+    fn test_self_explanation_transduction_preserves_alphabet_and_invariance() {
+        let cfg = ModelConfig {
+            initial_mem_rows: 16,
+            ..ModelConfig::default()
+        };
+        let model = PhisharpModel::new(cfg, 42);
+        let effect = b"abcabcabcabc";
+        let mut mem = model.spawn_memory();
+        let conc = model.abduce_with_memory(effect, &mut mem, false);
+        let trans = model.transduce_self_explanation(&conc, effect, effect.len() + 4);
+        assert_eq!(trans.alphabet.len(), 3);
+        assert_eq!(trans.alphabet[0].byte, b'a');
+        assert_eq!(trans.alphabet[1].byte, b'b');
+        assert_eq!(trans.alphabet[2].byte, b'c');
+        assert_eq!(trans.transduced_bytes.len(), 16);
+        assert!(trans.transduced_bytes.iter().all(|b| b"abc".contains(b)));
+
+        let mut rng = Rng::from_seed(99);
+        let perm_effect = permute_bytes(effect, &mut rng);
+        let mut mem_perm = model.spawn_memory();
+        let conc_perm = model.abduce_with_memory(&perm_effect, &mut mem_perm, false);
+        let trans_perm =
+            model.transduce_self_explanation(&conc_perm, &perm_effect, perm_effect.len() + 4);
+        assert_eq!(trans.observed_symbol_accuracy, trans_perm.observed_symbol_accuracy);
+        assert_eq!(
+            trans.mold_realization_accuracy,
+            trans_perm.mold_realization_accuracy
+        );
+        for (a, b) in trans.steps.iter().zip(trans_perm.steps.iter()) {
+            assert_eq!(a.class_index, b.class_index);
+            assert_eq!(b.byte, trans_perm.alphabet[a.class_index].byte);
+        }
+    }
+
+    #[test]
+    fn test_anchor_offset_alignment_in_transduction() {
+        let cfg = ModelConfig {
+            initial_mem_rows: 16,
+            ..ModelConfig::default()
+        };
+        let model = PhisharpModel::new(cfg, 7);
+        let full_effect = b"ABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGHA";
+        let mut mem = model.spawn_memory();
+        let mut conc = model.abduce_with_memory(&full_effect[27..41], &mut mem, true);
+        conc.anchor_offset = 27;
+        let trans = model.transduce_self_explanation(&conc, full_effect, 47);
+        assert_eq!(trans.transduced_bytes.len(), 47);
+        assert_eq!(&trans.transduced_bytes[..27], &full_effect[..27]);
     }
 }
