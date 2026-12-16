@@ -112,72 +112,42 @@ impl AbductiveProcedureCore {
         };
         (queries_out, cache)
     }
-    
-    /// Rétropropagation analytique retournant `(grad_conclusion, grad_mem_read)`.
+
+    /// Rétropropagation analytique complète, retournant `(grad_queries_in, grad_workspace)`.
     pub fn backward(
         &mut self,
-        cache: &MoldCache,
-        total_mem_rows: usize,
-        grad_regen_g: &Tensor2D,
+        cache: &HypothesisCoreCache,
+        grad_queries_out: &Tensor2D,
     ) -> (Tensor2D, Tensor2D) {
+        let mut grad_u1 = grad_queries_out.clone();
+        let grad_ffn_act = self.w_ffn2.backward(&cache.ffn_act, grad_queries_out);
+        let grad_ffn_pre = gelu_backward(&cache.ffn_pre, &grad_ffn_act);
+        let grad_u1_norm = self.w_ffn1.backward(&cache.u1_norm, &grad_ffn_pre);
+        grad_u1.add_inplace(&self.ln_ffn.backward(&cache.ln_ffn_cache, &grad_u1_norm));
+
+        let mut grad_queries_in = grad_u1.clone();
+        let grad_ctx = self.w_o.backward(&cache.ctx, &grad_u1);
+
+        let mut grad_attn = Tensor2D::zeros(cache.attn.rows, cache.attn.cols);
+        let mut grad_v = Tensor2D::zeros(cache.v.rows, cache.v.cols);
+        matmul_backward(&cache.attn, &cache.v, &grad_ctx, &mut grad_attn, &mut grad_v);
+
         let scale = 1.0 / (self.dim as f64).sqrt();
-        let mut grad_logits_g = sigmoid_backward(&cache.regen_g, grad_regen_g);
-        grad_logits_g.scale_inplace(scale);
+        let mut grad_scores = row_softmax_backward(&cache.attn, &grad_attn, 1.0);
+        grad_scores.scale_inplace(scale);
 
-        let mut grad_phi = Tensor2D::zeros(cache.phi.rows, cache.phi.cols);
-        let mut grad_phi_b = Tensor2D::zeros(cache.phi.rows, cache.phi.cols);
-        matmul_nt_backward(
-            &cache.phi,
-            &cache.phi,
-            &grad_logits_g,
-            &mut grad_phi,
-            &mut grad_phi_b,
-        );
-        grad_phi.add_inplace(&grad_phi_b);
+        let mut grad_q = Tensor2D::zeros(cache.q.rows, cache.q.cols);
+        let mut grad_k = Tensor2D::zeros(cache.k.rows, cache.k.cols);
+        matmul_nt_backward(&cache.q, &cache.k, &grad_scores, &mut grad_q, &mut grad_k);
 
-        let grad_phi_pre = gelu_backward(&cache.phi_pre, &grad_phi);
-        let grad_mold = self.w_regen.backward(&cache.mold, &grad_phi_pre);
-        let grad_mold_raw = self.ln_mold.backward(&cache.ln_mold_cache, &grad_mold);
+        let grad_q_norm = self.w_q.backward(&cache.q_norm, &grad_q);
+        let mut grad_kv_norm = self.w_k.backward(&cache.k, &grad_k);
+        grad_kv_norm.add_inplace(&self.w_v.backward(&cache.v, &grad_v));
 
-        let mut grad_mem_slice = self.w_mself.backward(&cache.mem_slice, &grad_mold_raw);
+        grad_queries_in.add_inplace(&self.ln_q.backward(&cache.ln_q_cache, &grad_q_norm));
+        let grad_workspace = self.ln_kv.backward(&cache.ln_kv_cache, &grad_kv_norm);
 
-        let mut grad_ref_weights =
-            Tensor2D::zeros(cache.ref_weights.rows, cache.ref_weights.cols);
-        let mut grad_cv = Tensor2D::zeros(cache.cv.rows, cache.cv.cols);
-        matmul_backward(
-            &cache.ref_weights,
-            &cache.cv,
-            &grad_mold_raw,
-            &mut grad_ref_weights,
-            &mut grad_cv,
-        );
-
-        let mut grad_m_scores = row_softmax_backward(&cache.ref_weights, &grad_ref_weights, 1.0);
-        grad_m_scores.scale_inplace(scale);
-
-        let mut grad_mq = Tensor2D::zeros(cache.mq.rows, cache.mq.cols);
-        let mut grad_ck = Tensor2D::zeros(cache.ck.rows, cache.ck.cols);
-        matmul_nt_backward(
-            &cache.mq,
-            &cache.ck,
-            &grad_m_scores,
-            &mut grad_mq,
-            &mut grad_ck,
-        );
-
-        grad_mem_slice.add_inplace(&self.w_mq.backward(&cache.mem_slice, &grad_mq));
-
-        let mut grad_conclusion = self.w_ck.backward(&cache.conclusion, &grad_ck);
-        grad_conclusion.add_inplace(&self.w_cv.backward(&cache.conclusion, &grad_cv));
-
-        let mut grad_mem_read = Tensor2D::zeros(total_mem_rows, self.dim);
-        for r in 0..cache.effect_len {
-            grad_mem_read
-                .row_mut(r)
-                .copy_from_slice(grad_mem_slice.row(r));
-        }
-
-        (grad_conclusion, grad_mem_read)
+        (grad_queries_in, grad_workspace)
     }
 
     pub fn zero_grad(&mut self) {
@@ -421,16 +391,18 @@ impl ConclusionSynthesizer {
         self.w_c2.zero_grad();
     }
 
-    pub fn step_adamw(&mut self, lr: f64, step: usize) {
-        let beta1: f64 = 0.9;
-        let beta2: f64 = 0.999;
-        let eps: f64 = 1e-8;
-        let weight_decay: f64 = 1e-4;
-
+    pub fn step_adamw(
+        &mut self,
+        lr: f64,
+        beta1: f64,
+        beta2: f64,
+        eps: f64,
+        weight_decay: f64,
+        step: usize,
+    ) {
         let t = step.max(1) as f64;
         let bc1 = 1.0 - beta1.powf(t);
         let bc2 = 1.0 - beta2.powf(t);
-
         for i in 0..self.cause_slots.data.len() {
             let g = self.grad_cause_slots.data[i].clamp(-5.0, 5.0);
             self.m_slots.data[i] = beta1 * self.m_slots.data[i] + (1.0 - beta1) * g;
@@ -606,13 +578,15 @@ impl MoldProjector {
         grad_logits_g.scale_inplace(scale);
 
         let mut grad_phi = Tensor2D::zeros(cache.phi.rows, cache.phi.cols);
+        let mut grad_phi_b = Tensor2D::zeros(cache.phi.rows, cache.phi.cols);
         matmul_nt_backward(
             &cache.phi,
             &cache.phi,
             &grad_logits_g,
             &mut grad_phi,
-            &mut grad_phi,
+            &mut grad_phi_b,
         );
+        grad_phi.add_inplace(&grad_phi_b);
 
         let grad_phi_pre = gelu_backward(&cache.phi_pre, &grad_phi);
         let grad_mold = self.w_regen.backward(&cache.mold, &grad_phi_pre);
@@ -976,7 +950,7 @@ impl PhisharpAgent {
         let loss_regen = sum_sq / elems;
 
         // Régularisation de diversité des hypothèses (évite l'effondrement sur un mode unique)
-        let (loss_div_h1, mut grad_h1_div) =
+        let (loss_div_h1, grad_h1_div) =
             Self::hypothesis_diversity_grad(&trace.h1, diversity_weight);
         let (loss_div_h2, grad_h2_div) =
             Self::hypothesis_diversity_grad(&trace.h2, diversity_weight);
@@ -1284,10 +1258,10 @@ impl PhisharpAgent {
     }
 
     pub fn step_adamw(&mut self, lr: f64, step: usize) {
-        let beta1 = 0.9;
-        let beta2 = 0.999;
-        let eps = 1e-8;
-        let weight_decay = 1e-4;
+        let beta1: f64 = 0.9;
+        let beta2: f64 = 0.999;
+        let eps: f64 = 1e-8;
+        let weight_decay: f64 = 1e-4;
 
         let t = step.max(1) as f64;
         let bc1 = 1.0 - beta1.powf(t);
