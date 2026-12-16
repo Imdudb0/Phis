@@ -1,158 +1,145 @@
-[1m[33mwarning[0m[1m: unused import: `crate::Tensor`[0m
- [1m[94m--> [0msrc/engine.rs:4:5
+[1m[33mwarning[0m[1m: unused imports: `matmul_nt_backward` and `matmul_nt`[0m
+ [1m[94m--> [0msrc/memory.rs:2:51
   [1m[94m|[0m
-[1m[94m4[0m [1m[94m|[0m use crate::Tensor;
-  [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^[0m
+[1m[94m2[0m [1m[94m|[0m     gelu, gelu_backward, matmul, matmul_backward, matmul_nt, matmul_nt_backward, matmul_tn,
+  [1m[94m|[0m                                                   [1m[33m^^^^^^^^^[0m  [1m[33m^^^^^^^^^^^^^^^^^^[0m
   [1m[94m|[0m
   [1m[94m= [0m[1mnote[0m: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m[1m: field `calculated_capacity` is never read[0m
-  [1m[94m--> [0msrc/abductor.rs:65:9
+[1m[33mwarning[0m[1m: fields `queries_in`, `workspace`, and `kv_norm` are never read[0m
+  [1m[94m--> [0msrc/abductor.rs:13:9
    [1m[94m|[0m
-[1m[94m60[0m [1m[94m|[0m pub struct AbductiveConclusion {
-   [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfield in this struct[0m
+[1m[94m12[0m [1m[94m|[0m pub struct HypothesisCoreCache {
+   [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfields in this struct[0m
+[1m[94m13[0m [1m[94m|[0m     pub queries_in: Tensor2D,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
+[1m[94m14[0m [1m[94m|[0m     pub workspace: Tensor2D,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m65[0m [1m[94m|[0m     pub calculated_capacity: usize,
-   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^[0m
+[1m[94m17[0m [1m[94m|[0m     pub kv_norm: Tensor2D,
+   [1m[94m|[0m         [1m[33m^^^^^^^[0m
    [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `AbductiveConclusion` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   [1m[94m= [0m[1mnote[0m: `HypothesisCoreCache` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m[1m: fields `mold_logits`, `incremental_accuracy`, and `incremental_f1` are never read[0m
-   [1m[94m--> [0msrc/abductor.rs:234:9
+[1m[33mwarning[0m[1m: field `h_all` is never read[0m
+   [1m[94m--> [0msrc/abductor.rs:226:9
     [1m[94m|[0m
-[1m[94m232[0m [1m[94m|[0m pub struct MoldReport {
-    [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
-[1m[94m233[0m [1m[94m|[0m     pub mold_probs: Tensor,
-[1m[94m234[0m [1m[94m|[0m     pub mold_logits: Tensor,
-    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
-[1m[94m...[0m
-[1m[94m237[0m [1m[94m|[0m     pub incremental_accuracy: f32,
-    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^^[0m
-[1m[94m238[0m [1m[94m|[0m     pub incremental_f1: f32,
-    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
+[1m[94m225[0m [1m[94m|[0m pub struct SynthesizerCache {
+    [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfield in this struct[0m
+[1m[94m226[0m [1m[94m|[0m     pub h_all: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
     [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    [1m[94m= [0m[1mnote[0m: `SynthesizerCache` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m[1m: field `causal_seed` is never read[0m
-   [1m[94m--> [0msrc/abductor.rs:397:9
+[1m[33mwarning[0m[1m: field `mem_read` is never read[0m
+   [1m[94m--> [0msrc/abductor.rs:697:9
     [1m[94m|[0m
-[1m[94m392[0m [1m[94m|[0m pub struct AbductionTrace {
-    [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
+[1m[94m693[0m [1m[94m|[0m pub struct StepForwardTrace {
+    [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfield in this struct[0m
 [1m[94m...[0m
-[1m[94m397[0m [1m[94m|[0m     pub causal_seed: NodeId,
-    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+[1m[94m697[0m [1m[94m|[0m     pub mem_read: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
     [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+    [1m[94m= [0m[1mnote[0m: `StepForwardTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m[1m: method `rollout_step_directed` is never used[0m
-   [1m[94m--> [0msrc/abductor.rs:924:8
+[1m[33mwarning[0m[1m: fields `hypotheses_l1` and `meta_hypotheses_l2` are never read[0m
+   [1m[94m--> [0msrc/abductor.rs:734:9
     [1m[94m|[0m
-[1m[94m514[0m [1m[94m|[0m impl PhisharpModel {
-    [1m[94m|[0m [1m[94m------------------[0m [1m[94mmethod in this implementation[0m
+[1m[94m721[0m [1m[94m|[0m pub struct WideningStepReport {
+    [1m[94m|[0m            [1m[94m------------------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m924[0m [1m[94m|[0m     fn rollout_step_directed(
-    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:2211:8
-     [1m[94m|[0m
-[1m[94m2211[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
-     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, and `L1Loss` are never constructed[0m
-   [1m[94m--> [0msrc/autograd.rs:98:5
+[1m[94m734[0m [1m[94m|[0m     pub hypotheses_l1: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^[0m
+[1m[94m735[0m [1m[94m|[0m     pub meta_hypotheses_l2: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^[0m
     [1m[94m|[0m
-[1m[94m 77[0m [1m[94m|[0m enum Op {
-    [1m[94m|[0m      [1m[94m--[0m [1m[94mvariants in this enum[0m
-[1m[94m...[0m
-[1m[94m 98[0m [1m[94m|[0m     SliceCols {
-    [1m[94m|[0m     [1m[33m^^^^^^^^^[0m
-[1m[94m...[0m
-[1m[94m109[0m [1m[94m|[0m     MseLoss {
-    [1m[94m|[0m     [1m[33m^^^^^^^[0m
-[1m[94m...[0m
-[1m[94m129[0m [1m[94m|[0m     L1Loss {
-    [1m[94m|[0m     [1m[33m^^^^^^[0m
+    [1m[94m= [0m[1mnote[0m: `WideningStepReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m[1m: methods `push_var`, `slice_cols`, `mse_loss`, and `l1_loss` are never used[0m
-   [1m[94m--> [0msrc/autograd.rs:173:12
+[1m[33mwarning[0m[1m: multiple fields are never read[0m
+   [1m[94m--> [0msrc/memory.rs:177:9
     [1m[94m|[0m
-[1m[94m150[0m [1m[94m|[0m impl Tape {
-    [1m[94m|[0m [1m[94m---------[0m [1m[94mmethods in this implementation[0m
+[1m[94m174[0m [1m[94m|[0m pub struct EncoderCache {
+    [1m[94m|[0m            [1m[94m------------[0m [1m[94mfields in this struct[0m
 [1m[94m...[0m
-[1m[94m173[0m [1m[94m|[0m     pub fn push_var(&mut self, val: Tensor) -> NodeId {
-    [1m[94m|[0m            [1m[33m^^^^^^^^[0m
+[1m[94m177[0m [1m[94m|[0m     pub sym_act1: Tensor2D,         // (256, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m365[0m [1m[94m|[0m     pub fn slice_cols(&mut self, x: NodeId, c_start: usize, c_end: usize) -> NodeId {
-    [1m[94m|[0m            [1m[33m^^^^^^^^^^[0m
+[1m[94m182[0m [1m[94m|[0m     pub sym_act2: Tensor2D,         // (256, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m398[0m [1m[94m|[0m     pub fn mse_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
-    [1m[94m|[0m            [1m[33m^^^^^^^^[0m
+[1m[94m186[0m [1m[94m|[0m     pub msg_eq: Tensor2D,           // (k, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^[0m
+[1m[94m187[0m [1m[94m|[0m     pub msg_p1: Tensor2D,           // (k, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^[0m
+[1m[94m188[0m [1m[94m|[0m     pub msg_m1: Tensor2D,           // (k, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^[0m
+[1m[94m189[0m [1m[94m|[0m     pub msg_pos: Tensor2D,          // (k, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^^[0m
 [1m[94m...[0m
-[1m[94m517[0m [1m[94m|[0m     pub fn l1_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
+[1m[94m192[0m [1m[94m|[0m     pub out_act: Tensor2D,          // (k, model_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `EncoderCache` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: fields `k_pre`, `v_pre`, `m_before`, and `decay` are never read[0m
+   [1m[94m--> [0msrc/memory.rs:485:9
+    [1m[94m|[0m
+[1m[94m484[0m [1m[94m|[0m pub struct MemoryWriteCache {
+    [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfields in this struct[0m
+[1m[94m485[0m [1m[94m|[0m     pub k_pre: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+[1m[94m486[0m [1m[94m|[0m     pub keys: Tensor2D,
+[1m[94m487[0m [1m[94m|[0m     pub v_pre: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+[1m[94m488[0m [1m[94m|[0m     pub vals: Tensor2D,
+[1m[94m489[0m [1m[94m|[0m     pub m_before: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
+[1m[94m490[0m [1m[94m|[0m     pub decay: f64,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `MemoryWriteCache` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: method `next_gaussian` is never used[0m
+  [1m[94m--> [0msrc/tensor.rs:42:12
+   [1m[94m|[0m
+[1m[94m 9[0m [1m[94m|[0m impl Rng {
+   [1m[94m|[0m [1m[94m--------[0m [1m[94mmethod in this implementation[0m
+[1m[94m...[0m
+[1m[94m42[0m [1m[94m|[0m     pub fn next_gaussian(&mut self) -> f64 {
+   [1m[94m|[0m            [1m[33m^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: methods `add_scaled_inplace` and `l2_norm` are never used[0m
+   [1m[94m--> [0msrc/tensor.rs:131:12
+    [1m[94m|[0m
+[1m[94m 70[0m [1m[94m|[0m impl Tensor2D {
+    [1m[94m|[0m [1m[94m-------------[0m [1m[94mmethods in this implementation[0m
+[1m[94m...[0m
+[1m[94m131[0m [1m[94m|[0m     pub fn add_scaled_inplace(&mut self, other: &Tensor2D, scale: f64) {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m144[0m [1m[94m|[0m     pub fn l2_norm(&self) -> f64 {
     [1m[94m|[0m            [1m[33m^^^^^^^[0m
 
-[1m[33mwarning[0m[1m: method `sub_inplace` is never used[0m
-   [1m[94m--> [0msrc/tensor.rs:257:12
-    [1m[94m|[0m
-[1m[94m 71[0m [1m[94m|[0m impl Tensor {
-    [1m[94m|[0m [1m[94m-----------[0m [1m[94mmethod in this implementation[0m
-[1m[94m...[0m
-[1m[94m257[0m [1m[94m|[0m     pub fn sub_inplace(&mut self, other: &Self) {
-    [1m[94m|[0m            [1m[33m^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: function `cosine_similarity` is never used[0m
-   [1m[94m--> [0msrc/tensor.rs:293:8
-    [1m[94m|[0m
-[1m[94m293[0m [1m[94m|[0m pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
-    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
-
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 10 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 9 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
-=== PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
-Modèle           : out/sharp.phis
-Effet perçu      : perceived.eff
-Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 16 lignes (r_eff=16.11, substrat=22x32)
-Classes S_256    : 4 classe(s) d'équivalence relationnelle
+=== PHISHARP :: MOTEUR D'ABDUCTION CONNEXIONISTE ===
+Modèle                 : out/sharp.phis
+Perception (effet)     : perceived.eff (12 octets)
+Capacité mémoire M     : longueur L_m=32 octets/coup | largeur latente W_m=32
+Équivariance Sigma_256 : écart max sous permutation = 2.220e-15
+Seuil vérification Mold: MSE <= 0.085000
 
---- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=14 (r_eff=14.30) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
-[RÉVISION] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=16 (r_eff=16.11) | Moule acc=95.83% F1=90.91% | régénère=OUI | statut=EXPLICATION
+--- Trace d'abduction réflexive & vérification par Moule ---
+[Fenêtre 1/1] octets [0..12] | perçu=12/12 | statut=CONJECTURE NON RETENUE (Moule hors seuil)
+  -> Moule (projection référentielle sur M) : MSE=0.193930 | fidélité méta-relationnelle=55.96% | cycles=3
 
---- CONCLUSION / EXPLICATION CAUSALE ---
-Statut           : EXPLICATION CAUSALE VALIDÉE (le Moule régénère intégralement l'effet perçu)
-Passes réflexives: 7 (delta point fixe = 0.002469) | Révisions de conjecture : 1
-Opérateur C      : forme (32x32), ||C||_F=11.8595, tr(C)=-1.5616, max|C|=0.9849, ||c_0||=3.7971
-Moule final      : précision relationnelle=95.83%, F1=90.91%, BCE=0.1108
-
---- TRANSDUCTION DE L'AUTO-EXPLICATION SUR L'ALPHABET DE L'EFFET ---
-Alphabet Sigma(E)   : 4 symbole(s) distinct(s) | Fenêtre observée : 12 | Horizon transduit : 18
-  Classe C_0  -> 0x61 ('a') | ancres observées : [0, 3, 6, 9]
-  Classe C_1  -> 0x62 ('b') | ancres observées : [1, 4, 7, 10]
-  Classe C_2  -> 0x63 ('c') | ancres observées : [2, 5, 8]
-  Classe C_3  -> 0x78 ('x') | ancres observées : [11]
-Séquence (0..12)   : 61 62 63 61 62 63 61 62 63 61 62 78 | ASCII: "abcabcabcabx"
-Continuation (12..18): 61 62 63 61 62 78 | ASCII: "abcabx"
-Fidélité effet (0..12): 100.00% | Réalisation moule R(E_hat) vs R_hat : acc=95.06%, F1=90.24% | Affinité moy.=0.9986 | Hors-alphabet=0
-Pas | Zone    | Transduit     | Classe | Affinité R_hat | P(C_k|R_hat) | Vérification
-----+---------+---------------+--------+----------------+--------------+------------------
-  0 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9998 |      100.00% | OK (= effet)
-  1 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
-  2 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9940 |      100.00% | OK (= effet)
-  3 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         1.0000 |      100.00% | OK (= effet)
-  4 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
-  5 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9935 |       99.98% | OK (= effet)
-  6 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | OK (= effet)
-  7 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
-  8 | OBSERVÉ | 0x63 ('c'   ) | C_2    |         0.9982 |       99.97% | OK (= effet)
-  9 | OBSERVÉ | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | OK (= effet)
- 10 | OBSERVÉ | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
- 11 | OBSERVÉ | 0x78 ('x'   ) | C_3    |         1.0000 |      100.00% | OK (= effet)
- 12 | EXTRAP. | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | PROJETÉ
- 13 | EXTRAP. | 0x62 ('b'   ) | C_1    |         0.9999 |      100.00% | PROJETÉ
- 14 | EXTRAP. | 0x63 ('c'   ) | C_2    |         0.9971 |       89.00% | PROJETÉ
- 15 | EXTRAP. | 0x61 ('a'   ) | C_0    |         0.9999 |      100.00% | PROJETÉ
- 16 | EXTRAP. | 0x62 ('b'   ) | C_1    |         1.0000 |      100.00% | PROJETÉ
- 17 | EXTRAP. | 0x78 ('x'   ) | C_3    |         0.9928 |       58.46% | PROJETÉ
+--- État final de la conclusion abductive ---
+Statut final           : CONJECTURE NON RETENUE (Moule hors seuil)
+Régénération par Moule : MSE=0.193930 | fidélité=55.96%
+Cause abduite (signature latente invariante aux permutations) :
+    factor_0: norm=6.7695 vec=[-1.1556, -0.2768, +0.4655, -0.9502, -0.7895, +1.3926, +1.1183, +1.0906, ...]
+    factor_1: norm=9.3590 vec=[-2.6314, +2.2735, -0.2097, -1.3518, +0.4226, +1.4595, +0.3482, +0.5447, ...]
+    factor_2: norm=7.1788 vec=[-1.4623, -0.0581, +0.2152, -0.9621, -0.7045, +1.3469, +1.0147, +1.2055, ...]
+    factor_3: norm=9.5872 vec=[-2.6860, +2.5232, -0.1307, -1.4897, +0.5052, +1.4532, +0.3990, +0.8699, ...]
