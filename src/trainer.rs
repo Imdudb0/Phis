@@ -43,9 +43,9 @@ impl ProceduralLaw {
         (permute_bytes(&raw, rng), prefix_det)
     }
     fn periodic_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let max_p = (len / 2).clamp(2, 6);
+        let max_p = (len / 2).max(2);
         let period = 2 + rng.next_usize(max_p - 1);
-        let alphabet = period.min(5).max(2);
+        let alphabet = period.min(10).max(2);
         let mut motif: Vec<u8> = (0..period)
             .map(|_| rng.next_usize(alphabet) as u8)
             .collect();
@@ -66,9 +66,9 @@ impl ProceduralLaw {
         (0..len).map(|i| motif[(i + phase) % motif.len()]).collect()
     }
     fn block_run_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let max_run = (len / 3).clamp(2, 5);
+        let max_run = (len / 3).max(2);
         let run_len = 2 + rng.next_usize(max_run - 1);
-        let alphabet = 2 + rng.next_usize(3);
+        let alphabet = 2 + rng.next_usize(5);
         let step = 1 + rng.next_usize(alphabet - 1);
         let mut state = rng.next_usize(alphabet);
         let mut out = Vec::with_capacity(len);
@@ -302,7 +302,7 @@ pub fn train_procedural_abductor(
     let mut optimizer = AdamW::new(train_cfg.lr, train_cfg.weight_decay);
     let mut rng = Rng::from_seed(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
     let mut tape = Tape::new();
-    let hard_max_w = 20
+    let hard_max_w = 26
         .min(model_cfg.max_mem_rows)
         .max(model_cfg.initial_mem_rows);
     let min_w = 4.min(hard_max_w);
@@ -311,7 +311,7 @@ pub fn train_procedural_abductor(
     let warmup_steps = (train_cfg.steps / 20).max(1);
     let stage1_end = train_cfg.steps / 5;
     let stage2_end = (train_cfg.steps * 3) / 5;
-    let mut family_deck: [usize; 12] = [0, 1, 2, 3, 3, 4, 4, 4, 5, 6, 7, 8];
+    let mut family_deck: [usize; 12] = [0, 0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 8];
     rng.shuffle(&mut family_deck);
     let mut deck_cursor = 0usize;
     let mut ema_loss = 0.0f32;
@@ -328,9 +328,9 @@ pub fn train_procedural_abductor(
             train_cfg.lr * (0.06 + 0.94 * cosine)
         };
         let (cur_min_w, cur_max_w) = if step <= stage1_end {
-            (min_w, 8.min(hard_max_w).max(min_w))
+            (min_w, 10.min(hard_max_w).max(min_w))
         } else if step <= stage2_end {
-            (6.min(hard_max_w), 14.min(hard_max_w).max(min_w))
+            (6.min(hard_max_w), 18.min(hard_max_w).max(min_w))
         } else {
             (6.min(hard_max_w), hard_max_w)
         };
@@ -352,12 +352,13 @@ pub fn train_procedural_abductor(
                 cur_max_w
             };
             let (effect, prefix_det) = ProceduralLaw::sample_family(family, target_len, &mut rng);
-            let obs_w = if prefix_det && target_len > cur_min_w && ((step + b_idx) % 3 == 0) {
-                let low = ((target_len * 2) / 3).max(cur_min_w);
+            let obs_w = if prefix_det && target_len > cur_min_w && ((step + b_idx) % 2 == 0) {
+                let low = ((target_len * 3) / 5).max(cur_min_w);
                 low + rng.next_usize(target_len - low + 1)
             } else {
                 target_len
             };
+
             let m_init = if step > stage1_end && obs_w >= 8 && ((step + b_idx) % 5 < 2) {
                 let mut live_mem = model.spawn_memory();
                 let prefix_w = ((obs_w * 3) / 4)
