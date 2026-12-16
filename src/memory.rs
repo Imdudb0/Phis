@@ -422,33 +422,30 @@ impl MemoryParams {
         let kept = tape.mul(keep_gate, m_active);
         let written = tape.mul(beta, slot_updates);
         let m_cand = tape.add(kept, written);
-        let mut m_full = if w == m_rows {
+        let m_orth = if w > 1 {
+            let mut eye_data = vec![0.0f32; w * w];
+            for i in 0..w {
+                eye_data[i * w + i] = 1.0;
+            }
+            let target_gram = tape.push_const(Tensor::from_vec(w, w, eye_data));
+            let gram = tape.matmul_t(m_cand, m_cand);
+            let overlap = tape.sub(gram, target_gram);
+            let repulsion = tape.matmul(overlap, m_cand);
+            let scaled_rep = tape.scale(repulsion, 0.50 / (w as f32));
+            tape.sub(m_cand, scaled_rep)
+        } else {
             m_cand
+        };
+        let unit_gamma = tape.push_const(Tensor::from_vec(1, d_model, vec![inv_sqrt_d; d_model]));
+        let m_active_next = tape.rms_norm(m_orth, unit_gamma, 1e-6);
+        if w == m_rows {
+            m_active_next
         } else {
             let m_tail = tape.slice_rows(m_node, w, m_rows);
-            let head_t = tape.transpose(m_cand);
+            let head_t = tape.transpose(m_active_next);
             let tail_t = tape.transpose(m_tail);
             let full_t = tape.concat_cols(head_t, tail_t);
             tape.transpose(full_t)
-        };
-        let unit_gamma = tape.push_const(Tensor::from_vec(1, d_model, vec![inv_sqrt_d; d_model]));
-        if m_rows > 1 {
-            let target_diag = ((m_rows as f32) / (d_model.max(1) as f32)).max(1.0);
-            let mut eye_data = vec![0.0f32; m_rows * m_rows];
-            for i in 0..m_rows {
-                eye_data[i * m_rows + i] = target_diag;
-            }
-            let target_gram = tape.push_const(Tensor::from_vec(m_rows, m_rows, eye_data));
-            let rep_step = 0.75 / (m_rows as f32);
-            for _ in 0..4 {
-                let m_unit = tape.rms_norm(m_full, unit_gamma, 1e-6);
-                let gram = tape.matmul_t(m_unit, m_unit);
-                let overlap = tape.sub(gram, target_gram);
-                let repulsion = tape.matmul(overlap, m_unit);
-                let scaled_rep = tape.scale(repulsion, rep_step);
-                m_full = tape.sub(m_unit, scaled_rep);
-            }
         }
-        tape.rms_norm(m_full, unit_gamma, 1e-6)
     }
 }
