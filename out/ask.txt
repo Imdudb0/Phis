@@ -57,11 +57,11 @@
     [1m[94m= [0m[1mnote[0m: `PerceptionWindow` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 4 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
 === PHISHARP :: ABDUCTION CAUSALE ===
 fichier_effet         : perceived.eff
-perception_reelle     : longueur=12 octets | largeur=4 classes
+perception_reelle     : longueur=12 octets | largeur=3 classes
 memoire_matricielle   : capacite=48x32 (en_un_coup=true)
 
 -- Observation réflexive (hypothèses sur hypothèses) --
@@ -70,11 +70,11 @@ memoire_matricielle   : capacite=48x32 (en_un_coup=true)
   profondeur=2 : classes_workspace=5 | porte_ecriture_M=0.792
 
 -- Dynamique de conjecture et vérification du Moule --
-  [etape 0 | COMPLETE] percu=(12 octets, 4 classes) | initiale | perm=0.917 paires=0.958 bij=false meta=0.958 | régime causal [rappel=2%, nouveau=0%, transition_M=98%] | classes_moule=3 | décalages_actifs=[aucun]
+  [etape 0 | COMPLETE] percu=(12 octets, 3 classes) | initiale | perm=1.000 paires=1.000 bij=true meta=1.000 | régime causal [rappel=0%, nouveau=0%, transition_M=100%] | classes_moule=3 | décalages_actifs=[aucun]
 
 -- Conclusion (Explication de la cause) --
-verdict               : CONCLUSION_REJETEE (le Moule ne régénère pas l'effet au niveau relationnel)
-explication           : régime causal [rappel=2%, nouveau=0%, transition_M=98%] | classes_moule=3 | décalages_actifs=[aucun]
+verdict               : CONCLUSION_RETENUE (Moule vérifié : régénération méta-relationnelle complète à permutation près)
+explication           : régime causal [rappel=0%, nouveau=0%, transition_M=100%] | classes_moule=3 | décalages_actifs=[aucun]
 moule_canonique       : [0 1 2 0 1 2 0 1 2 0 1 2]
-metriques_moule       : perm=0.9167 | paires=0.9583 | bijection=false | meta_rel=0.9583
-latence               : 63.54 ms
+metriques_moule       : perm=1.0000 | paires=1.0000 | bijection=true | meta_rel=1.0000
+latence               : 1.72 ms
