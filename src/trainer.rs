@@ -1,12 +1,16 @@
-use crate::abductor::PhisharpAgent;
-use crate::memory::RelationalView;
-use crate::tensor::Rng;
+#![forbid(unsafe_code)]
+use crate::abductor::{ModelConfig, PhisharpModel, evaluate_mold};
+use crate::autograd::{AdamW, Tape};
+use crate::memory::{RelationalPerception, permute_bytes};
+use crate::tensor::{Rng, Tensor};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct TrainConfig {
     pub steps: usize,
-    pub learning_rate: f64,
-    pub diversity_weight: f64,
+    pub batch_size: usize,
+    pub lr: f32,
+    pub weight_decay: f32,
+    pub max_grad_norm: f32,
     pub seed: u64,
     pub log_every: usize,
 }
@@ -14,195 +18,475 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 450,
-            learning_rate: 2.5e-3,
-            diversity_weight: 0.015,
-            seed: 2026_04_19,
-            log_every: 50,
+            steps: 36_000,
+            batch_size: 6,
+            lr: 3.8e-3,
+            weight_decay: 1e-4,
+            max_grad_norm: 1.0,
+            seed: 0x5048_4953_4841_5250,
+            log_every: 2000,
         }
     }
 }
 
-/// Génère des flux d'octets structurellement arbitraires puis applique systématiquement
-/// une permutation bijective aléatoire pi in Sigma_256 afin que l'agent n'apprenne
-/// AUCUN contenu spécifique, mais uniquement la procédure universelle d'abduction.
-fn sample_universal_effect(rng: &mut Rng, max_len: usize) -> Vec<u8> {
-    let min_len = 6usize;
-    let upper = max_len.max(min_len + 1);
-    let len = min_len + rng.index_below(upper - min_len + 1);
-    let regime = rng.index_below(7);
-    let mut raw = Vec::with_capacity(len);
+struct ProceduralLaw;
 
-    match regime {
-        // Régime 0 : Cycle périodique d'ordre p
-        0 => {
-            let period = 2 + rng.index_below(7);
-            let motif: Vec<u8> = (0..period).map(|_| rng.index_below(256) as u8).collect();
-            for i in 0..len {
-                raw.push(motif[i % period]);
-            }
-        }
-        // Régime 1 : Symétrie miroir / palindromique hiérarchique
-        1 => {
-            let half = (len + 1) / 2;
-            let left: Vec<u8> = (0..half).map(|_| rng.index_below(48) as u8).collect();
-            for i in 0..len {
-                let idx = if i < half { i } else { len - 1 - i };
-                raw.push(left[idx]);
-            }
-        }
-        // Régime 2 : Alternance de blocs causaux avec délimiteurs
-        2 => {
-            let delim = rng.index_below(256) as u8;
-            let a = rng.index_below(256) as u8;
-            let b = rng.index_below(256) as u8;
-            let block_len = 2 + rng.index_below(4);
-            let mut idx = 0usize;
-            let mut toggle = false;
-            while raw.len() < len {
-                if idx > 0 && idx % block_len == 0 {
-                    raw.push(delim);
-                    toggle = !toggle;
-                } else {
-                    raw.push(if toggle { a } else { b });
-                }
-                idx += 1;
-            }
-        }
-        // Régime 3 : Progression affine modulaire sur petit alphabet
-        3 => {
-            let m = (3 + rng.index_below(13)) as u8;
-            let mut cur = rng.index_below(m as usize) as u8;
-            let step = (1 + rng.index_below((m - 1) as usize)) as u8;
-            for _ in 0..len {
-                raw.push(cur);
-                cur = cur.wrapping_add(step) % m;
-            }
-        }
-        // Régime 4 : Chaîne déterministe de transitions d'états (automate fini)
-        4 => {
-            let states = 3 + rng.index_below(6);
-            let mut next_state = vec![0usize; states];
-            for s in 0..states {
-                next_state[s] = (s + 1 + rng.index_below(states - 1)) % states;
-            }
-            let mut s = rng.index_below(states);
-            for _ in 0..len {
-                raw.push(s as u8);
-                s = next_state[s];
-            }
-        }
-        // Régime 5 : Composition multi-échelle (motif imbriqué A B A C A B A)
-        5 => {
-            let sym_a = rng.index_below(256) as u8;
-            let sym_b = rng.index_below(256) as u8;
-            let sym_c = rng.index_below(256) as u8;
-            let pattern = [sym_a, sym_b, sym_a, sym_c, sym_a, sym_b, sym_a, sym_c];
-            for i in 0..len {
-                raw.push(pattern[i % pattern.len()]);
-            }
-        }
-        // Régime 6 : Flux entropique sans répétition régulière (test d'absence de sur-ajustement)
-        _ => {
-            let card = 4 + rng.index_below(28);
-            for _ in 0..len {
-                raw.push(rng.index_below(card) as u8);
-            }
-        }
-    }
-
-    // Application systématique d'une permutation bijective aléatoire pi in Sigma_256
-    let mut perm = [0u8; 256];
-    for (i, slot) in perm.iter_mut().enumerate() {
-        *slot = i as u8;
-    }
-    rng.shuffle(&mut perm);
-    for byte in &mut raw {
-        *byte = perm[*byte as usize];
-    }
-    raw
-}
-
-/// Entraîne l'agent Phisharp à la procédure pure d'abduction :
-/// - Observation d'hypothèses H^(1)
-/// - Réflexivité sur l'espace de travail -> méta-hypothèses H^(2)
-/// - Synthèse de conclusion causale
-/// - Vérification par projection référentielle de Moule sur la mémoire matricielle en ligne
-/// - Élargissement progressif de la perception lorsque len > L_m.
-pub fn train_abductive_procedure(agent: &mut PhisharpAgent, cfg: &TrainConfig) {
-    let mut rng = Rng::new(cfg.seed);
-    let cap_len = agent.memory.capacity_len;
-    let mut ema_regen = 0.25f64;
-    let mut ema_div = 0.0f64;
-
-    for step in 1..=cfg.steps {
-        agent.zero_grad();
-        agent.memory.reset_online_state();
-
-        // Alternance entre perceptions tenant d'un coup (len <= L_m)
-        // et perceptions s'élargissant au-delà de L_m (jusqu'à 2 * L_m).
-        let max_sample_len = if step % 3 == 0 {
-            cap_len * 2
-        } else {
-            cap_len
+impl ProceduralLaw {
+    fn sample_family(family: usize, len: usize, rng: &mut Rng) -> (Vec<u8>, bool) {
+        let (raw, prefix_det) = match family % 10 {
+            0 => (Self::periodic_law(len, rng), true),
+            1 => (Self::order2_alternating_law(len, rng), true),
+            2 => (Self::block_run_law(len, rng), true),
+            3 => (Self::mirror_symmetry_law(len, rng), false),
+            4 => (Self::modular_recurrence_law(len, rng), true),
+            5 => (Self::recursive_substitution_law(len, rng), true),
+            6 => (Self::interleaved_dual_law(len, rng), true),
+            7 => (Self::constant_law(len), true),
+            8 => (Self::acyclic_distinct_law(len), true),
+            _ => (Self::general_shift_register_law(len, rng), true),
         };
-        let stream = sample_universal_effect(&mut rng, max_sample_len);
+        (permute_bytes(&raw, rng), prefix_det)
+    }
 
-        let mut windows: Vec<(usize, usize)> = Vec::new();
-        if stream.len() <= cap_len {
-            windows.push((0, stream.len()));
-        } else {
-            let stride = (cap_len / 2).max(1);
-            let mut s = 0usize;
-            while s < stream.len() {
-                let e = (s + cap_len).min(stream.len());
-                windows.push((s, e));
-                if e == stream.len() {
+    fn periodic_law(len: usize, rng: &mut Rng) -> Vec<u8> {
+        let max_p = (len / 2).clamp(2, 11);
+        let period = 2 + rng.next_usize(max_p - 1);
+        let alphabet = period.min(8).max(2);
+        let mut motif: Vec<u8> = (0..period)
+            .map(|_| rng.next_usize(alphabet) as u8)
+            .collect();
+        if motif.iter().all(|&x| x == motif[0]) {
+            motif[1] = (motif[0] + 1) % (alphabet as u8);
+        }
+        let phase = rng.next_usize(period);
+        (0..len).map(|i| motif[(i + phase) % period]).collect()
+    }
+
+    fn order2_alternating_law(len: usize, rng: &mut Rng) -> Vec<u8> {
+        let variant = rng.next_usize(3);
+        let motif: &[u8] = match variant {
+            0 => &[0, 1, 0, 2],
+            1 => &[0, 0, 1, 0, 0, 2],
+            _ => &[0, 1, 2, 1],
+        };
+        let phase = rng.next_usize(motif.len());
+        (0..len).map(|i| motif[(i + phase) % motif.len()]).collect()
+    }
+
+    fn block_run_law(len: usize, rng: &mut Rng) -> Vec<u8> {
+        let max_run = (len / 3).clamp(2, 5);
+        let run_len = 2 + rng.next_usize(max_run - 1);
+        let alphabet = 2 + rng.next_usize(3);
+        let step = 1 + rng.next_usize(alphabet - 1);
+        let mut state = rng.next_usize(alphabet);
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            for _ in 0..run_len {
+                if out.len() == len {
                     break;
                 }
-                s += stride;
+                out.push(state as u8);
+            }
+            state = (state + step) % alphabet;
+        }
+        out
+    }
+
+    fn mirror_symmetry_law(len: usize, rng: &mut Rng) -> Vec<u8> {
+        let half = len.div_ceil(2);
+        let alphabet = 2 + rng.next_usize(4);
+        let mut left: Vec<u8> = (0..half)
+            .map(|_| rng.next_usize(alphabet) as u8)
+            .collect();
+        if half >= 2 && left.iter().all(|&x| x == left[0]) {
+            left[half - 1] = (left[0] + 1) % (alphabet as u8);
+        }
+        let mut out = Vec::with_capacity(len);
+        for i in 0..len {
+            let idx = if i < half { i } else { len - 1 - i };
+            out.push(left[idx]);
+        }
+        out
+    }
+
+    fn modular_recurrence_law(len: usize, rng: &mut Rng) -> Vec<u8> {
+        let m = 2 + rng.next_usize(4);
+        let a = 1 + rng.next_usize(m - 1);
+        let b = rng.next_usize(m);
+        let c = rng.next_usize(m);
+        let mut out = Vec::with_capacity(len);
+        let mut s0 = rng.next_usize(m);
+        let mut s1 = rng.next_usize(m);
+        out.push(s0 as u8);
+        if len > 1 {
+            out.push(s1 as u8);
+        }
+        while out.len() < len {
+            let next = (a * s1 + b * s0 + c) % m;
+            out.push(next as u8);
+            s0 = s1;
+            s1 = next;
+        }
+        out
+    }
+
+    fn recursive_substitution_law(len: usize, rng: &mut Rng) -> Vec<u8> {
+        let variant = rng.next_usize(3);
+        let mut seq = vec![0u8];
+        while seq.len() < len {
+            let mut next = Vec::with_capacity(seq.len() * 2);
+            for &sym in &seq {
+                match variant {
+                    0 => {
+                        if sym == 0 {
+                            next.extend_from_slice(&[0, 1]);
+                        } else {
+                            next.extend_from_slice(&[1, 0]);
+                        }
+                    }
+                    1 => {
+                        if sym == 0 {
+                            next.extend_from_slice(&[0, 1]);
+                        } else {
+                            next.push(0);
+                        }
+                    }
+                    _ => {
+                        let nxt = (sym + 1) % 3;
+                        next.extend_from_slice(&[sym, nxt]);
+                    }
+                }
+            }
+            seq = next;
+        }
+        seq.truncate(len);
+        seq
+    }
+
+    fn interleaved_dual_law(len: usize, rng: &mut Rng) -> Vec<u8> {
+        let half = len.div_ceil(2);
+        let stream_a = Self::periodic_law(half, rng);
+        let stream_b = Self::block_run_law(half, rng);
+        let mut out = Vec::with_capacity(len);
+        for i in 0..len {
+            if i % 2 == 0 {
+                out.push((stream_a[i / 2] % 3) * 2);
+            } else {
+                out.push((stream_b[i / 2] % 3) * 2 + 1);
             }
         }
+        out
+    }
 
-        let num_w = windows.len() as f64;
-        let mut step_regen_loss = 0.0;
-        let mut step_div_loss = 0.0;
+    fn general_shift_register_law(len: usize, rng: &mut Rng) -> Vec<u8> {
+        let period = 5 + rng.next_usize(5);
+        let mut reg: Vec<u8> = (0..period).map(|i| (i % 6) as u8).collect();
+        rng.shuffle(&mut reg);
+        let phase = rng.next_usize(period);
+        (0..len).map(|i| reg[(i + phase) % period]).collect()
+    }
 
-        for &(s, e) in &windows {
-            let view = RelationalView::from_bytes(&stream[s..e]);
-            let trace = agent.forward_step(&view, 0.72, 0.45);
-            let (l_reg, l_div) = agent.backward_step(&view, &trace, cfg.diversity_weight);
-            step_regen_loss += l_reg / num_w;
-            step_div_loss += l_div / num_w;
+    fn constant_law(len: usize) -> Vec<u8> {
+        vec![0u8; len]
+    }
+
+    fn acyclic_distinct_law(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i & 0xFF) as u8).collect()
+    }
+}
+
+fn pad_frame_rows(base_m: &Tensor, req_rows: usize, max_rows: usize, rng: &mut Rng) -> Tensor {
+    let d = base_m.cols;
+    let rows = req_rows.max(base_m.rows).min(max_rows);
+    if rows <= base_m.rows || d == 0 {
+        return base_m.clone();
+    }
+    let mut data = Vec::with_capacity(rows * d);
+    data.extend_from_slice(&base_m.data);
+    for r in base_m.rows..rows {
+        let mut vec: Vec<f32> = (0..d).map(|_| rng.next_normal()).collect();
+        if r < d {
+            for _pass in 0..2 {
+                for prev in 0..r {
+                    let basis = &data[prev * d..(prev + 1) * d];
+                    let b_norm_sq: f32 = basis.iter().map(|v| v * v).sum();
+                    if b_norm_sq < 1e-8 {
+                        continue;
+                    }
+                    let dot: f32 = vec.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
+                    let coeff = dot / b_norm_sq;
+                    for c in 0..d {
+                        vec[c] -= coeff * basis[c];
+                    }
+                }
+            }
+        } else {
+            let init_norm = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+            for v in &mut vec {
+                *v /= init_norm;
+            }
+            let step = 0.25 / (r as f32);
+            for _pass in 0..2 {
+                let mut grad = vec![0.0f32; d];
+                for prev in 0..r {
+                    let basis = &data[prev * d..(prev + 1) * d];
+                    let dot: f32 = vec.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
+                    for c in 0..d {
+                        grad[c] += dot * basis[c];
+                    }
+                }
+                for c in 0..d {
+                    vec[c] -= step * grad[c];
+                }
+                let nrm = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+                for v in &mut vec {
+                    *v /= nrm;
+                }
+            }
+        }
+        let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
+        let scale = 1.0 / norm;
+        for v in &mut vec {
+            *v *= scale;
+        }
+        data.extend_from_slice(&vec);
+    }
+    Tensor::from_vec(rows, d, data)
+}
+
+fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
+    let n = inc.rows;
+    let mut pos = 0.0f32;
+    let mut neg = 0.0f32;
+    for i in 0..n {
+        for j in 0..n {
+            if i == j {
+                continue;
+            }
+            if inc.get(i, j) > 0.5 {
+                pos += 1.0;
+            } else {
+                neg += 1.0;
+            }
+        }
+    }
+    if pos < 1.0 {
+        1.0
+    } else {
+        (neg / pos).sqrt().clamp(1.0, 2.0)
+    }
+}
+
+pub fn train_procedural_abductor(
+    model_cfg: ModelConfig,
+    train_cfg: TrainConfig,
+    verbose: bool,
+) -> PhisharpModel {
+    let mut model = PhisharpModel::new(model_cfg, train_cfg.seed);
+    let mut optimizer = AdamW::new(train_cfg.lr, train_cfg.weight_decay);
+    let mut rng = Rng::from_seed(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
+    let mut tape = Tape::new();
+
+    let max_obs_w = 20
+        .min(model_cfg.max_mem_rows)
+        .max(model_cfg.initial_mem_rows);
+    let min_w = 4.min(max_obs_w);
+    let batch_size = train_cfg.batch_size.max(1);
+    let inv_batch = 1.0 / (batch_size as f32);
+    let warmup_steps = (train_cfg.steps / 20).max(1);
+    let stage1_end = train_cfg.steps / 5;
+    let stage2_end = (train_cfg.steps * 3) / 5;
+
+    // Deck équilibré sur 10 générateurs relationnels sans supervision de famille
+    let mut family_deck: [usize; 14] = [0, 0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 8, 9, 9];
+    rng.shuffle(&mut family_deck);
+    let mut deck_cursor = 0usize;
+
+    let mut ema_loss = 0.0f32;
+    let mut ema_acc = 0.0f32;
+    let mut ema_f1 = 0.0f32;
+    let mut ema_rank = 0.0f32;
+
+    for step in 1..=train_cfg.steps {
+        optimizer.lr = if step <= warmup_steps {
+            train_cfg.lr * (step as f32) / (warmup_steps as f32)
+        } else {
+            let progress = ((step - warmup_steps) as f32)
+                / ((train_cfg.steps - warmup_steps).max(1) as f32);
+            let cosine = 0.5 * (1.0 + (std::f32::consts::PI * progress).cos());
+            train_cfg.lr * (0.06 + 0.94 * cosine)
+        };
+
+        // Entraînement multi-horizon autonome : le déroulement s'étend jusqu'à L = 44
+        // bien au-delà de la fenêtre d'observation max_obs_w = 20.
+        let (cur_min_len, cur_max_len) = if step <= stage1_end {
+            (min_w, 10.max(min_w))
+        } else if step <= stage2_end {
+            (6.min(max_obs_w), 22.max(min_w))
+        } else {
+            (6.min(max_obs_w), 44.max(max_obs_w))
+        };
+
+        model.zero_grad();
+        let mut batch_loss = 0.0f32;
+        let mut batch_acc = 0.0f32;
+        let mut batch_f1 = 0.0f32;
+        let mut batch_rank = 0.0f32;
+
+        for b_idx in 0..batch_size {
+            if deck_cursor >= family_deck.len() {
+                rng.shuffle(&mut family_deck);
+                deck_cursor = 0;
+            }
+            let family = family_deck[deck_cursor];
+            deck_cursor += 1;
+
+            let raw_target_len = if cur_max_len > cur_min_len {
+                cur_min_len + rng.next_usize(cur_max_len - cur_min_len + 1)
+            } else {
+                cur_max_len
+            };
+
+            let (effect, prefix_det) =
+                ProceduralLaw::sample_family(family, raw_target_len, &mut rng);
+
+            // Une symétrie miroir exige d'observer la totalité de sa fenêtre finie (<= max_obs_w)
+            let target_len = if prefix_det {
+                raw_target_len
+            } else {
+                raw_target_len.min(max_obs_w)
+            };
+
+            let obs_cap = target_len.min(max_obs_w);
+            let obs_w = if prefix_det && obs_cap > min_w && ((step + b_idx) % 2 == 0) {
+                let low = ((obs_cap * 2) / 3).max(min_w);
+                low + rng.next_usize(obs_cap - low + 1)
+            } else {
+                obs_cap
+            };
+
+            let m_init = if step > stage1_end && obs_w >= 8 && ((step + b_idx) % 5 < 2) {
+                let mut live_mem = model.spawn_memory();
+                let prefix_w = ((obs_w * 3) / 4)
+                    .max(min_w)
+                    .min(live_mem.literal_capacity)
+                    .min(obs_w - 1);
+                if prefix_w >= 2 && prefix_w <= live_mem.literal_capacity {
+                    let _ = model.abduce_with_memory(&effect[..prefix_w], &mut live_mem, true);
+                }
+                pad_frame_rows(&live_mem.matrix, obs_w, model_cfg.max_mem_rows, &mut rng)
+            } else {
+                pad_frame_rows(
+                    &model.params[model.mem.m0].value,
+                    obs_w,
+                    model_cfg.max_mem_rows,
+                    &mut rng,
+                )
+            };
+
+            let (calc_cap, _) = model.calculate_memory_capacity(&m_init);
+            let norm_cap = calc_cap.max(obs_w);
+            let perc = RelationalPerception::from_bytes(&effect[..obs_w], norm_cap);
+            let target_inc = RelationalPerception::incidence_only(&effect[..target_len]);
+
+            let pos_weight = compute_offdiag_pos_weight(&target_inc);
+            let prefix_pos_weight = compute_offdiag_pos_weight(&perc.incidence);
+
+            tape.clear();
+            let trace = model.forward_trace(&mut tape, &perc, &m_init, target_len);
+
+            // 1. Perte principale sur le Moule final (horizon complet target_len)
+            let wbce_loss = tape.weighted_bce_with_logits_loss(
+                trace.mold_logits,
+                target_inc.clone(),
+                pos_weight,
+                0.25,
+            );
+            let dice_loss = tape.offdiag_dice_loss(trace.mold_logits, target_inc.clone());
+            let mold_loss = tape.add(tape.scale(wbce_loss, 0.55), tape.scale(dice_loss, 0.45));
+
+            // 2. Supervision réflexive profonde : chaque passe fermée k doit réduire l'erreur du Moule
+            let k_total = trace.step_mold_logits.len().max(1);
+            let mut refl_mold_acc = tape.push_const(Tensor::zeros(1, 1));
+            for (k, &step_logits) in trace.step_mold_logits.iter().enumerate() {
+                let s_wbce = tape.weighted_bce_with_logits_loss(
+                    step_logits,
+                    perc.incidence.clone(),
+                    prefix_pos_weight,
+                    0.25,
+                );
+                let s_dice = tape.offdiag_dice_loss(step_logits, perc.incidence.clone());
+                let s_comb = tape.add(tape.scale(s_wbce, 0.55), tape.scale(s_dice, 0.45));
+                let step_weight = 0.25 * ((k + 1) as f32) / (k_total as f32);
+                refl_mold_acc = tape.add(refl_mold_acc, tape.scale(s_comb, step_weight));
+            }
+
+            // 3. Alignement trajectoire-workspace sur la fenêtre observée
+            let align_wbce = tape.weighted_bce_with_logits_loss(
+                trace.ws_align_logits,
+                perc.incidence.clone(),
+                prefix_pos_weight,
+                0.25,
+            );
+            let align_dice = tape.offdiag_dice_loss(trace.ws_align_logits, perc.incidence.clone());
+            let align_raw = tape.add(tape.scale(align_wbce, 0.55), tape.scale(align_dice, 0.45));
+            let align_loss = tape.scale(align_raw, 0.30);
+
+            // 4. Stabilité au point fixe réflexif et régularisation douce de C
+            let ws_diff = tape.sub(trace.workspace_final, trace.workspace_prev);
+            let scaled_refl = tape.scale(tape.mean_sq_norm(ws_diff), 0.08);
+            let scaled_reg = tape.scale(tape.mean_sq_norm(trace.causal_operator), 0.002);
+
+            let loss_1 = tape.add(mold_loss, refl_mold_acc);
+            let loss_2 = tape.add(loss_1, align_loss);
+            let aux_loss = tape.add(scaled_refl, scaled_reg);
+            let sample_loss = tape.add(loss_2, aux_loss);
+            let normalized_loss = tape.scale(sample_loss, inv_batch);
+
+            let raw_loss_val = tape.tensor(sample_loss).data[0];
+            let (_, r_eff_final) = model.calculate_memory_capacity(tape.tensor(trace.memory_final));
+            let report = evaluate_mold(
+                tape.tensor(trace.mold_logits),
+                tape.tensor(trace.mold_probs),
+                &target_inc,
+                model_cfg.mold_threshold,
+            );
+
+            batch_loss += raw_loss_val * inv_batch;
+            batch_acc += report.relational_accuracy * inv_batch;
+            batch_f1 += report.relational_f1 * inv_batch;
+            batch_rank += r_eff_final * inv_batch;
+
+            let mut params_slice = model.params_mut();
+            tape.backward(normalized_loss, &mut params_slice);
         }
 
-        // Décroissance cosinus douce du taux d'apprentissage
-        let progress = (step as f64) / (cfg.steps.max(1) as f64);
-        let lr = cfg.learning_rate * (0.15 + 0.85 * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos()));
-        agent.step_adamw(lr, step);
+        {
+            let mut params_slice = model.params_mut();
+            optimizer.step(&mut params_slice, train_cfg.max_grad_norm);
+        }
 
-        ema_regen = 0.92 * ema_regen + 0.08 * step_regen_loss;
-        ema_div = 0.92 * ema_div + 0.08 * step_div_loss;
+        if step == 1 {
+            ema_loss = batch_loss;
+            ema_acc = batch_acc;
+            ema_f1 = batch_f1;
+            ema_rank = batch_rank;
+        } else {
+            ema_loss = 0.94 * ema_loss + 0.06 * batch_loss;
+            ema_acc = 0.94 * ema_acc + 0.06 * batch_acc;
+            ema_f1 = 0.94 * ema_f1 + 0.06 * batch_f1;
+            ema_rank = 0.94 * ema_rank + 0.06 * batch_rank;
+        }
 
-        if cfg.log_every > 0 && (step == 1 || step % cfg.log_every == 0 || step == cfg.steps) {
+        if verbose && (step % train_cfg.log_every == 0 || step == train_cfg.steps) {
             eprintln!(
-                "[train {:>4}/{}] mold_regen_mse={:.6} (ema={:.6}) | hyp_div={:.6} | lr={:.2e}",
-                step, cfg.steps, step_regen_loss, ema_regen, ema_div, lr
+                "[phisharp:train] step {step:>5}/{} | loss={ema_loss:.4} | mold_acc={:.2}% | mold_F1={:.2}% | r_eff(M)={ema_rank:.2}",
+                train_cfg.steps,
+                ema_acc * 100.0,
+                ema_f1 * 100.0
             );
         }
     }
 
-    // Calibration automatique du seuil de vérification de Moule sur un lot de validation
-    let mut val_mses = Vec::with_capacity(32);
-    for _ in 0..32 {
-        agent.memory.reset_online_state();
-        let stream = sample_universal_effect(&mut rng, cap_len);
-        let view = RelationalView::from_bytes(&stream);
-        let trace = agent.forward_step(&view, 0.72, 0.45);
-        val_mses.push(trace.regen_g.mse_to(&view.target_meta_relation()));
-    }
-    val_mses.sort_by(|a, b| a.total_cmp(b));
-    let p90 = val_mses[(val_mses.len() * 9) / 10];
-    agent.mold_threshold = (p90 * 1.35).clamp(0.015, 0.085);
-    agent.memory.reset_online_state();
+    model
 }
