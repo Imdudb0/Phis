@@ -2,11 +2,20 @@
 name = "phisharp"
 version = "0.1.0"
 edition = "2024"
-description = "100% connectionist content-free reflexive abductive engine"
 
-[dependencies]
+[lib]
+name = "phisharp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ask"
+path = "src/bin/ask.rs"
+
+[[bin]]
+name = "train"
+path = "src/bin/train.rs"
 
 [profile.release]
 opt-level = 3
-lto = "fat"
+lto = "thin"
 codegen-units = 1
