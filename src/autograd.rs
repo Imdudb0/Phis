@@ -1,924 +1,961 @@
-#![forbid(unsafe_code)]
-use crate::tensor::{Tensor, sigmoid, silu};
+use crate::math::sigmoid_f32;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NodeId(pub usize);
-#[derive(Clone, Debug)]
-pub struct Param {
-    pub value: Tensor,
-    pub grad: Tensor,
-    pub m: Tensor,
-    pub v: Tensor,
+pub struct Var(pub usize);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ParamRef(pub usize);
+
+#[derive(Clone)]
+pub struct TensorData {
+    pub rows: usize,
+    pub cols: usize,
+    pub data: Vec<f32>,
 }
-impl Param {
-    pub fn new(value: Tensor) -> Self {
-        let rows = value.rows;
-        let cols = value.cols;
-        Self {
-            value,
-            grad: Tensor::zeros(rows, cols),
-            m: Tensor::zeros(rows, cols),
-            v: Tensor::zeros(rows, cols),
-        }
+
+impl TensorData {
+    pub fn zeros(rows: usize, cols: usize) -> Self {
+        Self { rows, cols, data: vec![0.0; rows * cols] }
     }
-    pub fn zero_grad(&mut self) {
-        self.grad.data.fill(0.0);
+
+    pub fn from_vec(rows: usize, cols: usize, data: Vec<f32>) -> Self {
+        assert_eq!(rows * cols, data.len());
+        Self { rows, cols, data }
     }
 }
-pub struct AdamW {
-    pub lr: f32,
+
+pub struct ParamStore {
+    pub tensors: Vec<TensorData>,
+}
+
+impl ParamStore {
+    pub fn new() -> Self {
+        Self { tensors: Vec::new() }
+    }
+
+    pub fn push(&mut self, rows: usize, cols: usize, data: Vec<f32>) -> ParamRef {
+        let id = self.tensors.len();
+        self.tensors.push(TensorData::from_vec(rows, cols, data));
+        ParamRef(id)
+    }
+
+    pub fn zero_grads(&self) -> Vec<Vec<f32>> {
+        self.tensors.iter().map(|t| vec![0.0; t.data.len()]).collect()
+    }
+}
+
+pub struct Adam {
+    pub m: Vec<Vec<f32>>,
+    pub v: Vec<Vec<f32>>,
+    pub step: usize,
     pub beta1: f32,
     pub beta2: f32,
     pub eps: f32,
-    pub weight_decay: f32,
-    pub step_count: u64,
 }
-impl AdamW {
-    pub fn new(lr: f32, weight_decay: f32) -> Self {
+
+impl Adam {
+    pub fn new(shapes: &[(usize, usize)]) -> Self {
         Self {
-            lr,
+            m: shapes.iter().map(|&(r, c)| vec![0.0; r * c]).collect(),
+            v: shapes.iter().map(|&(r, c)| vec![0.0; r * c]).collect(),
+            step: 0,
             beta1: 0.9,
             beta2: 0.999,
             eps: 1e-8,
-            weight_decay,
-            step_count: 0,
         }
     }
-    pub fn step(&mut self, params: &mut [&mut Param], max_grad_norm: f32) {
-        self.step_count += 1;
-        let mut total_sq = 0.0f32;
-        for p in params.iter() {
-            total_sq += p.grad.data.iter().map(|g| g * g).sum::<f32>();
+
+    pub fn step_params(&mut self, params: &mut [TensorData], grads: &[Vec<f32>], lr: f32, clip_norm: f32) {
+        self.step += 1;
+        let mut norm_sq = 0.0f32;
+        for g in grads {
+            for &v in g {
+                if v.is_finite() {
+                    norm_sq += v * v;
+                }
+            }
         }
-        let norm = total_sq.sqrt();
-        let clip_scale = if norm > max_grad_norm && norm > 0.0 {
-            max_grad_norm / norm
-        } else {
-            1.0
-        };
-        let b1_corr = 1.0 - self.beta1.powi(self.step_count as i32);
-        let b2_corr = 1.0 - self.beta2.powi(self.step_count as i32);
-        for p in params.iter_mut() {
-            let n = p.value.data.len();
-            for i in 0..n {
-                let g = p.grad.data[i] * clip_scale;
-                p.m.data[i] = self.beta1 * p.m.data[i] + (1.0 - self.beta1) * g;
-                p.v.data[i] = self.beta2 * p.v.data[i] + (1.0 - self.beta2) * g * g;
-                let m_hat = p.m.data[i] / b1_corr;
-                let v_hat = p.v.data[i] / b2_corr;
-                let decayed = p.value.data[i] * (1.0 - self.lr * self.weight_decay);
-                p.value.data[i] = decayed - self.lr * m_hat / (v_hat.sqrt() + self.eps);
+        let norm = norm_sq.sqrt();
+        let scale = if norm > clip_norm && norm > 0.0 { clip_norm / norm } else { 1.0 };
+        let b1_corr = 1.0 - self.beta1.powi(self.step as i32);
+        let b2_corr = 1.0 - self.beta2.powi(self.step as i32);
+
+        for (idx, p) in params.iter_mut().enumerate() {
+            let g = &grads[idx];
+            let m = &mut self.m[idx];
+            let v = &mut self.v[idx];
+            for i in 0..p.data.len() {
+                let gi = if g[i].is_finite() { g[i] * scale } else { 0.0 };
+                m[i] = self.beta1 * m[i] + (1.0 - self.beta1) * gi;
+                v[i] = self.beta2 * v[i] + (1.0 - self.beta2) * gi * gi;
+                let mh = m[i] / b1_corr;
+                let vh = v[i] / b2_corr;
+                p.data[i] -= lr * mh / (vh.sqrt() + self.eps);
             }
         }
     }
-}
-enum Op {
-    Leaf,
-    ParamLeaf(usize),
-    Add(NodeId, NodeId),
-    AddRowBias(NodeId, NodeId),
-    Sub(NodeId, NodeId),
-    Mul(NodeId, NodeId),
-    Scale(NodeId, f32),
-    MatMul(NodeId, NodeId),
-    MatMulT(NodeId, NodeId),
-    Transpose(NodeId),
-    SiLU(NodeId),
-    Tanh(NodeId),
-    Sigmoid(NodeId),
-    RowSoftmax(NodeId),
-    RmsNorm {
-        x: NodeId,
-        gamma: NodeId,
-        rms: Vec<f32>,
-    },
-    ConcatCols(NodeId, NodeId),
-    SliceCols {
-        x: NodeId,
-        c_start: usize,
-        c_end: usize,
-    },
-    SliceRows {
-        x: NodeId,
-        r_start: usize,
-        r_end: usize,
-    },
-    OuterProduct(NodeId, NodeId),
-    MseLoss {
-        pred: NodeId,
-        target: Tensor,
-    },
-    BceWithLogitsLoss {
-        logits: NodeId,
-        target: Tensor,
-    },
-    WeightedBceWithLogitsLoss {
-        logits: NodeId,
-        target: Tensor,
-        weights: Vec<f32>,
-        weight_sum: f32,
-    },
-    OffDiagDiceLoss {
-        logits: NodeId,
-        target: Tensor,
-        inter: f32,
-        union: f32,
-    },
-    L1Loss {
-        pred: NodeId,
-        target: Tensor,
-    },
-    MeanSqNorm(NodeId),
-}
-struct Node {
-    val: Tensor,
-    grad: Tensor,
-    op: Op,
-    requires_grad: bool,
-}
-pub struct Tape {
-    nodes: Vec<Node>,
-}
-impl Default for Tape {
-    fn default() -> Self {
-        Self::new()
+
+    pub fn step_single(&mut self, data: &mut [f32], grad: &[f32], lr: f32, clip_norm: f32) {
+        self.step += 1;
+        let mut norm_sq = 0.0f32;
+        for &v in grad {
+            if v.is_finite() {
+                norm_sq += v * v;
+            }
+        }
+        let norm = norm_sq.sqrt();
+        let scale = if norm > clip_norm && norm > 0.0 { clip_norm / norm } else { 1.0 };
+        let b1_corr = 1.0 - self.beta1.powi(self.step as i32);
+        let b2_corr = 1.0 - self.beta2.powi(self.step as i32);
+        let m = &mut self.m[0];
+        let v = &mut self.v[0];
+        for i in 0..data.len() {
+            let gi = if grad[i].is_finite() { grad[i] * scale } else { 0.0 };
+            m[i] = self.beta1 * m[i] + (1.0 - self.beta1) * gi;
+            v[i] = self.beta2 * v[i] + (1.0 - self.beta2) * gi * gi;
+            let mh = m[i] / b1_corr;
+            let vh = v[i] / b2_corr;
+            data[i] -= lr * mh / (vh.sqrt() + self.eps);
+        }
     }
 }
+
+#[derive(Clone)]
+pub enum Op {
+    Leaf,
+    Add(usize, usize),
+    Sub(usize, usize),
+    Mul(usize, usize),
+    Scale(usize, f32),
+    MatMul(usize, usize),
+    MatMulNT(usize, usize),
+    MatMulTN(usize, usize),
+    Transpose(usize),
+    Tanh(usize),
+    Sigmoid(usize),
+    Gelu(usize),
+    SoftmaxRows(usize),
+    LayerNormRows { x: usize, inv_std: Vec<f32> },
+    L2NormRows { x: usize, inv_norm: Vec<f32> },
+    ConcatCols(Vec<usize>),
+    ConcatRows(Vec<usize>),
+    SliceRows { x: usize, start: usize, len: usize },
+    SliceCols { x: usize, start: usize, len: usize },
+    SumRows(usize),
+    MeanRows(usize),
+    SumAll(usize),
+    DiagOffsets { x: usize, offsets: Vec<isize> },
+    ShiftPairwise { x: usize, shift: isize },
+    Mse(usize, Vec<f32>),
+    BceProb { x: usize, target: Vec<f32> },
+}
+
+pub struct Tape {
+    pub vals: Vec<TensorData>,
+    pub grads: Vec<Vec<f32>>,
+    pub ops: Vec<Op>,
+    pub param_links: Vec<(usize, ParamRef)>,
+}
+
 impl Tape {
     pub fn new() -> Self {
         Self {
-            nodes: Vec::with_capacity(512),
+            vals: Vec::with_capacity(256),
+            grads: Vec::with_capacity(256),
+            ops: Vec::with_capacity(256),
+            param_links: Vec::with_capacity(64),
         }
     }
-    pub fn clear(&mut self) {
-        self.nodes.clear();
+
+    fn push_node(&mut self, val: TensorData, op: Op) -> Var {
+        let id = self.vals.len();
+        self.grads.push(vec![0.0; val.data.len()]);
+        self.vals.push(val);
+        self.ops.push(op);
+        Var(id)
     }
-    pub fn tensor(&self, id: NodeId) -> &Tensor {
-        &self.nodes[id.0].val
+
+    pub fn input(&mut self, rows: usize, cols: usize, data: Vec<f32>) -> Var {
+        self.push_node(TensorData::from_vec(rows, cols, data), Op::Leaf)
     }
-    pub fn push_const(&mut self, val: Tensor) -> NodeId {
-        let grad = Tensor::zeros(val.rows, val.cols);
-        let id = NodeId(self.nodes.len());
-        self.nodes.push(Node {
-            val,
-            grad,
-            op: Op::Leaf,
-            requires_grad: false,
-        });
-        id
+
+    pub fn param(&mut self, store: &ParamStore, pref: ParamRef) -> Var {
+        let t = &store.tensors[pref.0];
+        let v = self.push_node(t.clone(), Op::Leaf);
+        self.param_links.push((v.0, pref));
+        v
     }
-    pub fn push_var(&mut self, val: Tensor) -> NodeId {
-        let grad = Tensor::zeros(val.rows, val.cols);
-        let id = NodeId(self.nodes.len());
-        self.nodes.push(Node {
-            val,
-            grad,
-            op: Op::Leaf,
-            requires_grad: true,
-        });
-        id
+
+    #[inline]
+    pub fn shape(&self, v: Var) -> (usize, usize) {
+        let t = &self.vals[v.0];
+        (t.rows, t.cols)
     }
-    pub fn push_param(&mut self, param_idx: usize, p: &Param) -> NodeId {
-        let grad = Tensor::zeros(p.value.rows, p.value.cols);
-        let id = NodeId(self.nodes.len());
-        self.nodes.push(Node {
-            val: p.value.clone(),
-            grad,
-            op: Op::ParamLeaf(param_idx),
-            requires_grad: true,
-        });
-        id
+
+    #[inline]
+    pub fn data(&self, v: Var) -> &[f32] {
+        &self.vals[v.0].data
     }
-    fn push_op(&mut self, val: Tensor, op: Op, requires_grad: bool) -> NodeId {
-        let grad = Tensor::zeros(val.rows, val.cols);
-        let id = NodeId(self.nodes.len());
-        self.nodes.push(Node {
-            val,
-            grad,
-            op,
-            requires_grad,
-        });
-        id
-    }
-    pub fn add(&mut self, a: NodeId, b: NodeId) -> NodeId {
-        let ta = &self.nodes[a.0].val;
-        let tb = &self.nodes[b.0].val;
-        assert_eq!((ta.rows, ta.cols), (tb.rows, tb.cols));
-        let mut out = ta.clone();
-        out.add_inplace(tb);
-        let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
-        self.push_op(out, Op::Add(a, b), req)
-    }
-    pub fn add_row_bias(&mut self, x: NodeId, bias: NodeId) -> NodeId {
-        let tx = &self.nodes[x.0].val;
-        let tb = &self.nodes[bias.0].val;
-        assert_eq!(tb.rows, 1);
-        assert_eq!(tx.cols, tb.cols);
-        let mut out = tx.clone();
-        for r in 0..tx.rows {
-            let row = out.row_mut(r);
-            for c in 0..tx.cols {
-                row[c] += tb.data[c];
+
+    pub fn add(&mut self, a: Var, b: Var) -> Var {
+        let (ar, ac) = self.shape(a);
+        let (br, bc) = self.shape(b);
+        let rr = ar.max(br);
+        let rc = ac.max(bc);
+        let mut out = vec![0.0; rr * rc];
+        let da = &self.vals[a.0].data;
+        let db = &self.vals[b.0].data;
+        for r in 0..rr {
+            let ra = if ar == 1 { 0 } else { r };
+            let rb = if br == 1 { 0 } else { r };
+            for c in 0..rc {
+                let ca = if ac == 1 { 0 } else { c };
+                let cb = if bc == 1 { 0 } else { c };
+                out[r * rc + c] = da[ra * ac + ca] + db[rb * bc + cb];
             }
         }
-        let req = self.nodes[x.0].requires_grad || self.nodes[bias.0].requires_grad;
-        self.push_op(out, Op::AddRowBias(x, bias), req)
+        self.push_node(TensorData::from_vec(rr, rc, out), Op::Add(a.0, b.0))
     }
-    pub fn sub(&mut self, a: NodeId, b: NodeId) -> NodeId {
-        let ta = &self.nodes[a.0].val;
-        let tb = &self.nodes[b.0].val;
-        assert_eq!((ta.rows, ta.cols), (tb.rows, tb.cols));
-        let data = ta
+
+    pub fn sub(&mut self, a: Var, b: Var) -> Var {
+        let (ar, ac) = self.shape(a);
+        let (br, bc) = self.shape(b);
+        let rr = ar.max(br);
+        let rc = ac.max(bc);
+        let mut out = vec![0.0; rr * rc];
+        let da = &self.vals[a.0].data;
+        let db = &self.vals[b.0].data;
+        for r in 0..rr {
+            let ra = if ar == 1 { 0 } else { r };
+            let rb = if br == 1 { 0 } else { r };
+            for c in 0..rc {
+                let ca = if ac == 1 { 0 } else { c };
+                let cb = if bc == 1 { 0 } else { c };
+                out[r * rc + c] = da[ra * ac + ca] - db[rb * bc + cb];
+            }
+        }
+        self.push_node(TensorData::from_vec(rr, rc, out), Op::Sub(a.0, b.0))
+    }
+
+    pub fn mul(&mut self, a: Var, b: Var) -> Var {
+        let (ar, ac) = self.shape(a);
+        let (br, bc) = self.shape(b);
+        let rr = ar.max(br);
+        let rc = ac.max(bc);
+        let mut out = vec![0.0; rr * rc];
+        let da = &self.vals[a.0].data;
+        let db = &self.vals[b.0].data;
+        for r in 0..rr {
+            let ra = if ar == 1 { 0 } else { r };
+            let rb = if br == 1 { 0 } else { r };
+            for c in 0..rc {
+                let ca = if ac == 1 { 0 } else { c };
+                let cb = if bc == 1 { 0 } else { c };
+                out[r * rc + c] = da[ra * ac + ca] * db[rb * bc + cb];
+            }
+        }
+        self.push_node(TensorData::from_vec(rr, rc, out), Op::Mul(a.0, b.0))
+    }
+
+    pub fn scale(&mut self, a: Var, s: f32) -> Var {
+        let (r, c) = self.shape(a);
+        let out: Vec<f32> = self.vals[a.0].data.iter().map(|&x| x * s).collect();
+        self.push_node(TensorData::from_vec(r, c, out), Op::Scale(a.0, s))
+    }
+
+    pub fn matmul(&mut self, a: Var, b: Var) -> Var {
+        let (m, k) = self.shape(a);
+        let (bk, n) = self.shape(b);
+        assert_eq!(k, bk, "matmul dim mismatch");
+        let da = &self.vals[a.0].data;
+        let db = &self.vals[b.0].data;
+        let mut out = vec![0.0; m * n];
+        for i in 0..m {
+            for p in 0..k {
+                let av = da[i * k + p];
+                if av != 0.0 {
+                    for j in 0..n {
+                        out[i * n + j] += av * db[p * n + j];
+                    }
+                }
+            }
+        }
+        self.push_node(TensorData::from_vec(m, n, out), Op::MatMul(a.0, b.0))
+    }
+
+    pub fn matmul_nt(&mut self, a: Var, b: Var) -> Var {
+        let (m, k) = self.shape(a);
+        let (n, bk) = self.shape(b);
+        assert_eq!(k, bk, "matmul_nt dim mismatch");
+        let da = &self.vals[a.0].data;
+        let db = &self.vals[b.0].data;
+        let mut out = vec![0.0; m * n];
+        for i in 0..m {
+            for j in 0..n {
+                let mut sum = 0.0;
+                for p in 0..k {
+                    sum += da[i * k + p] * db[j * k + p];
+                }
+                out[i * n + j] = sum;
+            }
+        }
+        self.push_node(TensorData::from_vec(m, n, out), Op::MatMulNT(a.0, b.0))
+    }
+
+    pub fn matmul_tn(&mut self, a: Var, b: Var) -> Var {
+        let (k, m) = self.shape(a);
+        let (bk, n) = self.shape(b);
+        assert_eq!(k, bk, "matmul_tn dim mismatch");
+        let da = &self.vals[a.0].data;
+        let db = &self.vals[b.0].data;
+        let mut out = vec![0.0; m * n];
+        for p in 0..k {
+            for i in 0..m {
+                let av = da[p * m + i];
+                if av != 0.0 {
+                    for j in 0..n {
+                        out[i * n + j] += av * db[p * n + j];
+                    }
+                }
+            }
+        }
+        self.push_node(TensorData::from_vec(m, n, out), Op::MatMulTN(a.0, b.0))
+    }
+
+    pub fn transpose(&mut self, a: Var) -> Var {
+        let (r, c) = self.shape(a);
+        let da = &self.vals[a.0].data;
+        let mut out = vec![0.0; r * c];
+        for i in 0..r {
+            for j in 0..c {
+                out[j * r + i] = da[i * c + j];
+            }
+        }
+        self.push_node(TensorData::from_vec(c, r, out), Op::Transpose(a.0))
+    }
+
+    pub fn tanh(&mut self, a: Var) -> Var {
+        let (r, c) = self.shape(a);
+        let out: Vec<f32> = self.vals[a.0].data.iter().map(|&x| x.tanh()).collect();
+        self.push_node(TensorData::from_vec(r, c, out), Op::Tanh(a.0))
+    }
+
+    pub fn sigmoid(&mut self, a: Var) -> Var {
+        let (r, c) = self.shape(a);
+        let out: Vec<f32> = self.vals[a.0].data.iter().map(|&x| sigmoid_f32(x)).collect();
+        self.push_node(TensorData::from_vec(r, c, out), Op::Sigmoid(a.0))
+    }
+
+    pub fn gelu(&mut self, a: Var) -> Var {
+        let (r, c) = self.shape(a);
+        let out: Vec<f32> = self.vals[a.0]
             .data
             .iter()
-            .zip(&tb.data)
-            .map(|(x, y)| x - y)
+            .map(|&x| x * sigmoid_f32(1.702 * x))
             .collect();
-        let out = Tensor::from_vec(ta.rows, ta.cols, data);
-        let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
-        self.push_op(out, Op::Sub(a, b), req)
+        self.push_node(TensorData::from_vec(r, c, out), Op::Gelu(a.0))
     }
-    pub fn mul(&mut self, a: NodeId, b: NodeId) -> NodeId {
-        let ta = &self.nodes[a.0].val;
-        let tb = &self.nodes[b.0].val;
-        assert_eq!((ta.rows, ta.cols), (tb.rows, tb.cols));
-        let data = ta
-            .data
-            .iter()
-            .zip(&tb.data)
-            .map(|(x, y)| x * y)
-            .collect();
-        let out = Tensor::from_vec(ta.rows, ta.cols, data);
-        let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
-        self.push_op(out, Op::Mul(a, b), req)
-    }
-    pub fn scale(&mut self, a: NodeId, factor: f32) -> NodeId {
-        let out = self.nodes[a.0].val.scale(factor);
-        let req = self.nodes[a.0].requires_grad;
-        self.push_op(out, Op::Scale(a, factor), req)
-    }
-    pub fn matmul(&mut self, a: NodeId, b: NodeId) -> NodeId {
-        let out = self.nodes[a.0].val.matmul(&self.nodes[b.0].val);
-        let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
-        self.push_op(out, Op::MatMul(a, b), req)
-    }
-    pub fn matmul_t(&mut self, a: NodeId, b: NodeId) -> NodeId {
-        let out = self.nodes[a.0].val.matmul_t(&self.nodes[b.0].val);
-        let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
-        self.push_op(out, Op::MatMulT(a, b), req)
-    }
-    pub fn transpose(&mut self, a: NodeId) -> NodeId {
-        let out = self.nodes[a.0].val.transpose();
-        let req = self.nodes[a.0].requires_grad;
-        self.push_op(out, Op::Transpose(a), req)
-    }
-    pub fn silu(&mut self, a: NodeId) -> NodeId {
-        let ta = &self.nodes[a.0].val;
-        let data = ta.data.iter().map(|&v| silu(v)).collect();
-        let out = Tensor::from_vec(ta.rows, ta.cols, data);
-        let req = self.nodes[a.0].requires_grad;
-        self.push_op(out, Op::SiLU(a), req)
-    }
-    pub fn tanh(&mut self, a: NodeId) -> NodeId {
-        let ta = &self.nodes[a.0].val;
-        let data = ta.data.iter().map(|&v| v.tanh()).collect();
-        let out = Tensor::from_vec(ta.rows, ta.cols, data);
-        let req = self.nodes[a.0].requires_grad;
-        self.push_op(out, Op::Tanh(a), req)
-    }
-    pub fn sigmoid(&mut self, a: NodeId) -> NodeId {
-        let ta = &self.nodes[a.0].val;
-        let data = ta.data.iter().map(|&v| sigmoid(v)).collect();
-        let out = Tensor::from_vec(ta.rows, ta.cols, data);
-        let req = self.nodes[a.0].requires_grad;
-        self.push_op(out, Op::Sigmoid(a), req)
-    }
-    pub fn row_softmax(&mut self, a: NodeId) -> NodeId {
-        let ta = &self.nodes[a.0].val;
-        let mut out = Tensor::zeros(ta.rows, ta.cols);
-        for r in 0..ta.rows {
-            let src = ta.row(r);
-            let dst = out.row_mut(r);
-            let max_v = src.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+
+    pub fn softmax_rows(&mut self, a: Var) -> Var {
+        let (r, c) = self.shape(a);
+        let da = &self.vals[a.0].data;
+        let mut out = vec![0.0; r * c];
+        for i in 0..r {
+            let row = &da[i * c..(i + 1) * c];
+            let max_v = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let mut sum = 0.0f32;
-            for c in 0..ta.cols {
-                let e = (src[c] - max_v).exp();
-                dst[c] = e;
+            for j in 0..c {
+                let e = (row[j] - max_v).exp();
+                out[i * c + j] = e;
                 sum += e;
             }
-            let inv = 1.0 / sum.max(1e-8);
-            for c in 0..ta.cols {
-                dst[c] *= inv;
+            let inv = if sum > 0.0 { 1.0 / sum } else { 0.0 };
+            for j in 0..c {
+                out[i * c + j] *= inv;
             }
         }
-        let req = self.nodes[a.0].requires_grad;
-        self.push_op(out, Op::RowSoftmax(a), req)
+        self.push_node(TensorData::from_vec(r, c, out), Op::SoftmaxRows(a.0))
     }
-    pub fn rms_norm(&mut self, x: NodeId, gamma: NodeId, eps: f32) -> NodeId {
-        let tx = &self.nodes[x.0].val;
-        let tg = &self.nodes[gamma.0].val;
-        assert_eq!(tg.rows, 1);
-        assert_eq!(tx.cols, tg.cols);
-        let mut out = Tensor::zeros(tx.rows, tx.cols);
-        let mut rms_vec = Vec::with_capacity(tx.rows);
-        let inv_d = 1.0 / (tx.cols as f32);
-        for r in 0..tx.rows {
-            let src = tx.row(r);
-            let dst = out.row_mut(r);
-            let sq_mean = src.iter().map(|v| v * v).sum::<f32>() * inv_d;
-            let rms = (sq_mean + eps).sqrt();
-            rms_vec.push(rms);
-            for c in 0..tx.cols {
-                dst[c] = (src[c] / rms) * tg.data[c];
+
+    pub fn layernorm_rows(&mut self, a: Var) -> Var {
+        let (r, c) = self.shape(a);
+        let da = &self.vals[a.0].data;
+        let mut out = vec![0.0; r * c];
+        let mut inv_std = vec![0.0; r];
+        let cf = c as f32;
+        for i in 0..r {
+            let row = &da[i * c..(i + 1) * c];
+            let mean = row.iter().sum::<f32>() / cf;
+            let var = row.iter().map(|&x| (x - mean) * (x - mean)).sum::<f32>() / cf;
+            let istd = 1.0 / (var + 1e-5).sqrt();
+            inv_std[i] = istd;
+            for j in 0..c {
+                out[i * c + j] = (row[j] - mean) * istd;
             }
         }
-        let req = self.nodes[x.0].requires_grad || self.nodes[gamma.0].requires_grad;
-        self.push_op(
-            out,
-            Op::RmsNorm {
-                x,
-                gamma,
-                rms: rms_vec,
-            },
-            req,
+        self.push_node(
+            TensorData::from_vec(r, c, out),
+            Op::LayerNormRows { x: a.0, inv_std },
         )
     }
-    pub fn concat_cols(&mut self, a: NodeId, b: NodeId) -> NodeId {
-        let ta = &self.nodes[a.0].val;
-        let tb = &self.nodes[b.0].val;
-        assert_eq!(ta.rows, tb.rows);
-        let cols = ta.cols + tb.cols;
-        let mut out = Tensor::zeros(ta.rows, cols);
-        for r in 0..ta.rows {
-            let dst = out.row_mut(r);
-            dst[..ta.cols].copy_from_slice(ta.row(r));
-            dst[ta.cols..].copy_from_slice(tb.row(r));
+
+    pub fn l2_norm_rows(&mut self, a: Var) -> Var {
+        let (r, c) = self.shape(a);
+        let da = &self.vals[a.0].data;
+        let mut out = vec![0.0; r * c];
+        let mut inv_norm = vec![0.0; r];
+        for i in 0..r {
+            let row = &da[i * c..(i + 1) * c];
+            let nsq: f32 = row.iter().map(|&x| x * x).sum();
+            let inorm = 1.0 / (nsq + 1e-6).sqrt();
+            inv_norm[i] = inorm;
+            for j in 0..c {
+                out[i * c + j] = row[j] * inorm;
+            }
         }
-        let req = self.nodes[a.0].requires_grad || self.nodes[b.0].requires_grad;
-        self.push_op(out, Op::ConcatCols(a, b), req)
-    }
-    pub fn slice_cols(&mut self, x: NodeId, c_start: usize, c_end: usize) -> NodeId {
-        let tx = &self.nodes[x.0].val;
-        assert!(c_start <= c_end && c_end <= tx.cols);
-        let width = c_end - c_start;
-        let mut out = Tensor::zeros(tx.rows, width);
-        for r in 0..tx.rows {
-            out.row_mut(r)
-                .copy_from_slice(&tx.row(r)[c_start..c_end]);
-        }
-        let req = self.nodes[x.0].requires_grad;
-        self.push_op(out, Op::SliceCols { x, c_start, c_end }, req)
-    }
-    pub fn slice_rows(&mut self, x: NodeId, r_start: usize, r_end: usize) -> NodeId {
-        let tx = &self.nodes[x.0].val;
-        assert!(r_start <= r_end && r_end <= tx.rows);
-        let height = r_end - r_start;
-        let mut out = Tensor::zeros(height, tx.cols);
-        for r in 0..height {
-            out.row_mut(r).copy_from_slice(tx.row(r_start + r));
-        }
-        let req = self.nodes[x.0].requires_grad;
-        self.push_op(out, Op::SliceRows { x, r_start, r_end }, req)
-    }
-    pub fn outer_product(&mut self, u: NodeId, v: NodeId) -> NodeId {
-        let tu = &self.nodes[u.0].val;
-        let tv = &self.nodes[v.0].val;
-        assert_eq!(tu.rows, 1);
-        assert_eq!(tv.rows, 1);
-        let out = tu.t_matmul(tv);
-        let req = self.nodes[u.0].requires_grad || self.nodes[v.0].requires_grad;
-        self.push_op(out, Op::OuterProduct(u, v), req)
-    }
-    pub fn mse_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
-        let tp = &self.nodes[pred.0].val;
-        assert_eq!((tp.rows, tp.cols), (target.rows, target.cols));
-        let n = tp.data.len() as f32;
-        let loss = tp
-            .data
-            .iter()
-            .zip(&target.data)
-            .map(|(p, t)| (p - t) * (p - t))
-            .sum::<f32>()
-            / n;
-        let req = self.nodes[pred.0].requires_grad;
-        self.push_op(
-            Tensor::from_vec(1, 1, vec![loss]),
-            Op::MseLoss { pred, target },
-            req,
+        self.push_node(
+            TensorData::from_vec(r, c, out),
+            Op::L2NormRows { x: a.0, inv_norm },
         )
     }
-    pub fn bce_with_logits_loss(&mut self, logits: NodeId, target: Tensor) -> NodeId {
-        let tz = &self.nodes[logits.0].val;
-        assert_eq!((tz.rows, tz.cols), (target.rows, target.cols));
-        let n = tz.data.len() as f32;
-        let loss = tz
-            .data
-            .iter()
-            .zip(&target.data)
-            .map(|(&z, &t)| z.max(0.0) - z * t + (1.0 + (-z.abs()).exp()).ln())
-            .sum::<f32>()
-            / n;
-        let req = self.nodes[logits.0].requires_grad;
-        self.push_op(
-            Tensor::from_vec(1, 1, vec![loss]),
-            Op::BceWithLogitsLoss { logits, target },
-            req,
+
+    pub fn concat_cols(&mut self, vars: &[Var]) -> Var {
+        let rows = self.shape(vars[0]).0;
+        let total_cols: usize = vars.iter().map(|&v| self.shape(v).1).sum();
+        let mut out = vec![0.0; rows * total_cols];
+        for r in 0..rows {
+            let mut col_off = 0;
+            for &v in vars {
+                let c = self.shape(v).1;
+                let src = &self.vals[v.0].data[r * c..(r + 1) * c];
+                out[r * total_cols + col_off..r * total_cols + col_off + c].copy_from_slice(src);
+                col_off += c;
+            }
+        }
+        let ids: Vec<usize> = vars.iter().map(|v| v.0).collect();
+        self.push_node(TensorData::from_vec(rows, total_cols, out), Op::ConcatCols(ids))
+    }
+
+    pub fn concat_rows(&mut self, vars: &[Var]) -> Var {
+        let cols = self.shape(vars[0]).1;
+        let total_rows: usize = vars.iter().map(|&v| self.shape(v).0).sum();
+        let mut out = Vec::with_capacity(total_rows * cols);
+        for &v in vars {
+            assert_eq!(self.shape(v).1, cols);
+            out.extend_from_slice(&self.vals[v.0].data);
+        }
+        let ids: Vec<usize> = vars.iter().map(|v| v.0).collect();
+        self.push_node(TensorData::from_vec(total_rows, cols, out), Op::ConcatRows(ids))
+    }
+
+    pub fn slice_rows(&mut self, a: Var, start: usize, len: usize) -> Var {
+        let (r, c) = self.shape(a);
+        assert!(start + len <= r);
+        let out = self.vals[a.0].data[start * c..(start + len) * c].to_vec();
+        self.push_node(
+            TensorData::from_vec(len, c, out),
+            Op::SliceRows { x: a.0, start, len },
         )
     }
-    pub fn weighted_bce_with_logits_loss(
-        &mut self,
-        logits: NodeId,
-        target: Tensor,
-        pos_weight: f32,
-        diag_weight: f32,
-    ) -> NodeId {
-        let tz = &self.nodes[logits.0].val;
-        assert_eq!((tz.rows, tz.cols), (target.rows, target.cols));
-        assert_eq!(tz.rows, tz.cols);
-        let n = tz.rows;
-        let mut weights = Vec::with_capacity(n * n);
-        let mut weight_sum = 0.0f32;
-        let mut loss_sum = 0.0f32;
+
+    pub fn slice_cols(&mut self, a: Var, start: usize, len: usize) -> Var {
+        let (r, c) = self.shape(a);
+        assert!(start + len <= c);
+        let da = &self.vals[a.0].data;
+        let mut out = vec![0.0; r * len];
+        for i in 0..r {
+            out[i * len..(i + 1) * len].copy_from_slice(&da[i * c + start..i * c + start + len]);
+        }
+        self.push_node(
+            TensorData::from_vec(r, len, out),
+            Op::SliceCols { x: a.0, start, len },
+        )
+    }
+
+    pub fn sum_rows(&mut self, a: Var) -> Var {
+        let (r, c) = self.shape(a);
+        let da = &self.vals[a.0].data;
+        let mut out = vec![0.0; c];
+        for i in 0..r {
+            for j in 0..c {
+                out[j] += da[i * c + j];
+            }
+        }
+        self.push_node(TensorData::from_vec(1, c, out), Op::SumRows(a.0))
+    }
+
+    pub fn mean_rows(&mut self, a: Var) -> Var {
+        let (r, c) = self.shape(a);
+        let da = &self.vals[a.0].data;
+        let mut out = vec![0.0; c];
+        let inv = 1.0 / (r.max(1) as f32);
+        for i in 0..r {
+            for j in 0..c {
+                out[j] += da[i * c + j] * inv;
+            }
+        }
+        self.push_node(TensorData::from_vec(1, c, out), Op::MeanRows(a.0))
+    }
+
+    pub fn sum_all(&mut self, a: Var) -> Var {
+        let s: f32 = self.vals[a.0].data.iter().sum();
+        self.push_node(TensorData::from_vec(1, 1, vec![s]), Op::SumAll(a.0))
+    }
+
+    pub fn diag_offsets(&mut self, eq: Var, offsets: &[isize]) -> Var {
+        let (n, m) = self.shape(eq);
+        assert_eq!(n, m);
+        let k = offsets.len();
+        let d = &self.vals[eq.0].data;
+        let mut out = vec![0.0; n * k];
         for i in 0..n {
-            for j in 0..n {
-                let idx = i * n + j;
-                let z = tz.data[idx];
-                let t = target.data[idx];
-                let mut w = if i == j { diag_weight } else { 1.0 };
-                if i != j && t > 0.5 {
-                    w *= pos_weight;
+            for (oi, &off) in offsets.iter().enumerate() {
+                let j = (i as isize) + off;
+                if j >= 0 && (j as usize) < n {
+                    out[i * k + oi] = d[i * n + (j as usize)];
                 }
-                let bce = z.max(0.0) - z * t + (1.0 + (-z.abs()).exp()).ln();
-                loss_sum += w * bce;
-                weight_sum += w;
-                weights.push(w);
             }
         }
-        let norm_sum = weight_sum.max(1e-8);
-        let loss = loss_sum / norm_sum;
-        let req = self.nodes[logits.0].requires_grad;
-        self.push_op(
-            Tensor::from_vec(1, 1, vec![loss]),
-            Op::WeightedBceWithLogitsLoss {
-                logits,
-                target,
-                weights,
-                weight_sum: norm_sum,
-            },
-            req,
+        self.push_node(
+            TensorData::from_vec(n, k, out),
+            Op::DiagOffsets { x: eq.0, offsets: offsets.to_vec() },
         )
     }
-    pub fn offdiag_dice_loss(&mut self, logits: NodeId, target: Tensor) -> NodeId {
-        let tz = &self.nodes[logits.0].val;
-        assert_eq!((tz.rows, tz.cols), (target.rows, target.cols));
-        assert_eq!(tz.rows, tz.cols);
-        let n = tz.rows;
-        let eps = 1e-4f32;
-        let mut dot_pt = 0.0f32;
-        let mut sum_p = 0.0f32;
-        let mut sum_t = 0.0f32;
+
+    pub fn shift_pairwise(&mut self, eq: Var, shift: isize) -> Var {
+        let (n, m) = self.shape(eq);
+        assert_eq!(n, m);
+        let d = &self.vals[eq.0].data;
+        let mut out = vec![0.0; n * n];
         for i in 0..n {
-            for j in 0..n {
-                if i == j {
-                    continue;
+            let si = (i as isize) + shift;
+            if si >= 0 && (si as usize) < n {
+                let sui = si as usize;
+                for j in 0..n {
+                    let sj = (j as isize) + shift;
+                    if sj >= 0 && (sj as usize) < n {
+                        out[i * n + j] = d[sui * n + (sj as usize)];
+                    }
                 }
-                let idx = i * n + j;
-                let p = sigmoid(tz.data[idx]);
-                let t = target.data[idx];
-                dot_pt += p * t;
-                sum_p += p;
-                sum_t += t;
             }
         }
-        let inter = 2.0 * dot_pt + eps;
-        let union = sum_p + sum_t + eps;
-        let loss = 1.0 - (inter / union);
-        let req = self.nodes[logits.0].requires_grad;
-        self.push_op(
-            Tensor::from_vec(1, 1, vec![loss]),
-            Op::OffDiagDiceLoss {
-                logits,
-                target,
-                inter,
-                union,
-            },
-            req,
+        self.push_node(
+            TensorData::from_vec(n, n, out),
+            Op::ShiftPairwise { x: eq.0, shift },
         )
     }
-    pub fn l1_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
-        let tp = &self.nodes[pred.0].val;
-        assert_eq!((tp.rows, tp.cols), (target.rows, target.cols));
-        let n = tp.data.len() as f32;
-        let loss = tp
-            .data
+
+    pub fn mse(&mut self, pred: Var, target: Vec<f32>) -> Var {
+        let dp = &self.vals[pred.0].data;
+        assert_eq!(dp.len(), target.len());
+        let n = dp.len().max(1) as f32;
+        let loss: f32 = dp
             .iter()
-            .zip(&target.data)
-            .map(|(p, t)| (p - t).abs())
+            .zip(target.iter())
+            .map(|(&p, &t)| (p - t) * (p - t))
             .sum::<f32>()
             / n;
-        let req = self.nodes[pred.0].requires_grad;
-        self.push_op(
-            Tensor::from_vec(1, 1, vec![loss]),
-            Op::L1Loss { pred, target },
-            req,
+        self.push_node(TensorData::from_vec(1, 1, vec![loss]), Op::Mse(pred.0, target))
+    }
+
+    pub fn bce_prob(&mut self, pred: Var, target: Vec<f32>) -> Var {
+        let dp = &self.vals[pred.0].data;
+        assert_eq!(dp.len(), target.len());
+        let n = dp.len().max(1) as f32;
+        let eps = 1e-3f32;
+        let loss: f32 = dp
+            .iter()
+            .zip(target.iter())
+            .map(|(&p, &t)| {
+                let pc = p.clamp(eps, 1.0 - eps);
+                -(t * pc.ln() + (1.0 - t) * (1.0 - pc).ln())
+            })
+            .sum::<f32>()
+            / n;
+        self.push_node(
+            TensorData::from_vec(1, 1, vec![loss]),
+            Op::BceProb { x: pred.0, target },
         )
     }
-    pub fn mean_sq_norm(&mut self, x: NodeId) -> NodeId {
-        let tx = &self.nodes[x.0].val;
-        let n = tx.data.len() as f32;
-        let loss = tx.data.iter().map(|v| v * v).sum::<f32>() / n;
-        let req = self.nodes[x.0].requires_grad;
-        self.push_op(Tensor::from_vec(1, 1, vec![loss]), Op::MeanSqNorm(x), req)
-    }
-    pub fn backward(&mut self, loss_id: NodeId, params: &mut [&mut Param]) {
-        assert_eq!(self.nodes[loss_id.0].val.data.len(), 1);
-        self.nodes[loss_id.0].grad.data[0] = 1.0;
-        for idx in (0..=loss_id.0).rev() {
-            if !self.nodes[idx].requires_grad {
+
+    pub fn backward(&mut self, loss: Var) {
+        for g in &mut self.grads {
+            g.fill(0.0);
+        }
+        self.grads[loss.0][0] = 1.0;
+
+        let Tape { vals, grads, ops, .. } = self;
+
+        for id in (0..=loss.0).rev() {
+            let dy = &grads[id];
+            if dy.iter().all(|&v| v == 0.0) {
                 continue;
             }
-            let grad_out = self.nodes[idx].grad.clone();
-            if grad_out.data.iter().all(|&g| g == 0.0) {
-                continue;
-            }
-            match &self.nodes[idx].op {
+            let dy = dy.clone();
+            let (out_r, out_c) = (vals[id].rows, vals[id].cols);
+
+            match &ops[id] {
                 Op::Leaf => {}
-                Op::ParamLeaf(p_idx) => {
-                    params[*p_idx].grad.add_inplace(&grad_out);
-                }
                 Op::Add(a, b) => {
-                    let (a, b) = (*a, *b);
-                    if self.nodes[a.0].requires_grad {
-                        self.nodes[a.0].grad.add_inplace(&grad_out);
-                    }
-                    if self.nodes[b.0].requires_grad {
-                        self.nodes[b.0].grad.add_inplace(&grad_out);
+                    let (ar, ac) = (vals[*a].rows, vals[*a].cols);
+                    let (br, bc) = (vals[*b].rows, vals[*b].cols);
+                    accum_broadcast(&mut grads[*a], ar, ac, &dy, out_r, out_c, 1.0);
+                    accum_broadcast(&mut grads[*b], br, bc, &dy, out_r, out_c, 1.0);
+                }
+                Op::Sub(a, b) => {
+                    let (ar, ac) = (vals[*a].rows, vals[*a].cols);
+                    let (br, bc) = (vals[*b].rows, vals[*b].cols);
+                    accum_broadcast(&mut grads[*a], ar, ac, &dy, out_r, out_c, 1.0);
+                    accum_broadcast(&mut grads[*b], br, bc, &dy, out_r, out_c, -1.0);
+                }
+                Op::Mul(a, b) => {
+                    let (ar, ac) = (vals[*a].rows, vals[*a].cols);
+                    let (br, bc) = (vals[*b].rows, vals[*b].cols);
+                    let va = &vals[*a].data;
+                    let vb = &vals[*b].data;
+                    for r in 0..out_r {
+                        let ra = if ar == 1 { 0 } else { r };
+                        let rb = if br == 1 { 0 } else { r };
+                        for c in 0..out_c {
+                            let ca = if ac == 1 { 0 } else { c };
+                            let cb = if bc == 1 { 0 } else { c };
+                            let d = dy[r * out_c + c];
+                            grads[*a][ra * ac + ca] += d * vb[rb * bc + cb];
+                            grads[*b][rb * bc + cb] += d * va[ra * ac + ca];
+                        }
                     }
                 }
-                Op::AddRowBias(x, bias) => {
-                    let (x, bias) = (*x, *bias);
-                    if self.nodes[x.0].requires_grad {
-                        self.nodes[x.0].grad.add_inplace(&grad_out);
+                Op::Scale(a, s) => {
+                    let ga = &mut grads[*a];
+                    for (g, &d) in ga.iter_mut().zip(dy.iter()) {
+                        *g += d * (*s);
                     }
-                    if self.nodes[bias.0].requires_grad {
-                        let bg = &mut self.nodes[bias.0].grad.data;
-                        for r in 0..grad_out.rows {
-                            let row = grad_out.row(r);
-                            for c in 0..grad_out.cols {
-                                bg[c] += row[c];
+                }
+                Op::MatMul(a, b) => {
+                    let (m, k) = (vals[*a].rows, vals[*a].cols);
+                    let n = vals[*b].cols;
+                    let va = &vals[*a].data;
+                    let vb = &vals[*b].data;
+                    {
+                        let ga = &mut grads[*a];
+                        for i in 0..m {
+                            for j in 0..n {
+                                let d = dy[i * n + j];
+                                if d != 0.0 {
+                                    for p in 0..k {
+                                        ga[i * k + p] += d * vb[p * n + j];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    {
+                        let gb = &mut grads[*b];
+                        for i in 0..m {
+                            for p in 0..k {
+                                let av = va[i * k + p];
+                                if av != 0.0 {
+                                    for j in 0..n {
+                                        gb[p * n + j] += av * dy[i * n + j];
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                Op::Sub(a, b) => {
-                    let (a, b) = (*a, *b);
-                    if self.nodes[a.0].requires_grad {
-                        self.nodes[a.0].grad.add_inplace(&grad_out);
+                Op::MatMulNT(a, b) => {
+                    let (m, k) = (vals[*a].rows, vals[*a].cols);
+                    let n = vals[*b].rows;
+                    let va = &vals[*a].data;
+                    let vb = &vals[*b].data;
+                    {
+                        let ga = &mut grads[*a];
+                        for i in 0..m {
+                            for j in 0..n {
+                                let d = dy[i * n + j];
+                                if d != 0.0 {
+                                    for p in 0..k {
+                                        ga[i * k + p] += d * vb[j * k + p];
+                                    }
+                                }
+                            }
+                        }
                     }
-                    if self.nodes[b.0].requires_grad {
-                        for (dst, &g) in self.nodes[b.0].grad.data.iter_mut().zip(&grad_out.data)
-                        {
-                            *dst -= g;
+                    {
+                        let gb = &mut grads[*b];
+                        for i in 0..m {
+                            for j in 0..n {
+                                let d = dy[i * n + j];
+                                if d != 0.0 {
+                                    for p in 0..k {
+                                        gb[j * k + p] += d * va[i * k + p];
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                Op::Mul(a, b) => {
-                    let (a, b) = (*a, *b);
-                    if self.nodes[a.0].requires_grad {
-                        let tb = self.nodes[b.0].val.data.clone();
-                        for (dst, (&g, &bv)) in self.nodes[a.0]
-                            .grad
-                            .data
-                            .iter_mut()
-                            .zip(grad_out.data.iter().zip(&tb))
-                        {
-                            *dst += g * bv;
+                Op::MatMulTN(a, b) => {
+                    let (k, m) = (vals[*a].rows, vals[*a].cols);
+                    let n = vals[*b].cols;
+                    let va = &vals[*a].data;
+                    let vb = &vals[*b].data;
+                    {
+                        let ga = &mut grads[*a];
+                        for p in 0..k {
+                            for i in 0..m {
+                                let mut s = 0.0;
+                                for j in 0..n {
+                                    s += vb[p * n + j] * dy[i * n + j];
+                                }
+                                ga[p * m + i] += s;
+                            }
                         }
                     }
-                    if self.nodes[b.0].requires_grad {
-                        let ta = self.nodes[a.0].val.data.clone();
-                        for (dst, (&g, &av)) in self.nodes[b.0]
-                            .grad
-                            .data
-                            .iter_mut()
-                            .zip(grad_out.data.iter().zip(&ta))
-                        {
-                            *dst += g * av;
+                    {
+                        let gb = &mut grads[*b];
+                        for p in 0..k {
+                            for i in 0..m {
+                                let av = va[p * m + i];
+                                if av != 0.0 {
+                                    for j in 0..n {
+                                        gb[p * n + j] += av * dy[i * n + j];
+                                    }
+                                }
+                            }
                         }
-                    }
-                }
-                Op::Scale(a, factor) => {
-                    let (a, factor) = (*a, *factor);
-                    if self.nodes[a.0].requires_grad {
-                        for (dst, &g) in self.nodes[a.0].grad.data.iter_mut().zip(&grad_out.data)
-                        {
-                            *dst += g * factor;
-                        }
-                    }
-                }
-                Op::MatMul(a, b) => {
-                    let (a, b) = (*a, *b);
-                    if self.nodes[a.0].requires_grad {
-                        let da = grad_out.matmul_t(&self.nodes[b.0].val);
-                        self.nodes[a.0].grad.add_inplace(&da);
-                    }
-                    if self.nodes[b.0].requires_grad {
-                        let db = self.nodes[a.0].val.t_matmul(&grad_out);
-                        self.nodes[b.0].grad.add_inplace(&db);
-                    }
-                }
-                Op::MatMulT(a, b) => {
-                    let (a, b) = (*a, *b);
-                    if self.nodes[a.0].requires_grad {
-                        let da = grad_out.matmul(&self.nodes[b.0].val);
-                        self.nodes[a.0].grad.add_inplace(&da);
-                    }
-                    if self.nodes[b.0].requires_grad {
-                        let db = grad_out.t_matmul(&self.nodes[a.0].val);
-                        self.nodes[b.0].grad.add_inplace(&db);
                     }
                 }
                 Op::Transpose(a) => {
-                    let a = *a;
-                    if self.nodes[a.0].requires_grad {
-                        let dt = grad_out.transpose();
-                        self.nodes[a.0].grad.add_inplace(&dt);
-                    }
-                }
-                Op::SiLU(a) => {
-                    let a = *a;
-                    if self.nodes[a.0].requires_grad {
-                        let xs = self.nodes[a.0].val.data.clone();
-                        for (dst, (&g, &x)) in self.nodes[a.0]
-                            .grad
-                            .data
-                            .iter_mut()
-                            .zip(grad_out.data.iter().zip(&xs))
-                        {
-                            let s = sigmoid(x);
-                            let d = s * (1.0 + x * (1.0 - s));
-                            *dst += g * d;
+                    let ga = &mut grads[*a];
+                    for i in 0..out_r {
+                        for j in 0..out_c {
+                            ga[j * out_r + i] += dy[i * out_c + j];
                         }
                     }
                 }
                 Op::Tanh(a) => {
-                    let a = *a;
-                    if self.nodes[a.0].requires_grad {
-                        let ys = self.nodes[idx].val.data.clone();
-                        for (dst, (&g, &y)) in self.nodes[a.0]
-                            .grad
-                            .data
-                            .iter_mut()
-                            .zip(grad_out.data.iter().zip(&ys))
-                        {
-                            *dst += g * (1.0 - y * y);
-                        }
+                    let y = &vals[id].data;
+                    let ga = &mut grads[*a];
+                    for i in 0..y.len() {
+                        ga[i] += dy[i] * (1.0 - y[i] * y[i]);
                     }
                 }
                 Op::Sigmoid(a) => {
-                    let a = *a;
-                    if self.nodes[a.0].requires_grad {
-                        let ys = self.nodes[idx].val.data.clone();
-                        for (dst, (&g, &y)) in self.nodes[a.0]
-                            .grad
-                            .data
-                            .iter_mut()
-                            .zip(grad_out.data.iter().zip(&ys))
-                        {
-                            *dst += g * y * (1.0 - y);
+                    let y = &vals[id].data;
+                    let ga = &mut grads[*a];
+                    for i in 0..y.len() {
+                        ga[i] += dy[i] * y[i] * (1.0 - y[i]);
+                    }
+                }
+                Op::Gelu(a) => {
+                    let x = &vals[*a].data;
+                    let ga = &mut grads[*a];
+                    for i in 0..x.len() {
+                        let s = sigmoid_f32(1.702 * x[i]);
+                        let deriv = s * (1.0 + 1.702 * x[i] * (1.0 - s));
+                        ga[i] += dy[i] * deriv;
+                    }
+                }
+                Op::SoftmaxRows(a) => {
+                    let y = &vals[id].data;
+                    let ga = &mut grads[*a];
+                    for r in 0..out_r {
+                        let mut dot = 0.0;
+                        for c in 0..out_c {
+                            dot += y[r * out_c + c] * dy[r * out_c + c];
+                        }
+                        for c in 0..out_c {
+                            let idx = r * out_c + c;
+                            ga[idx] += y[idx] * (dy[idx] - dot);
                         }
                     }
                 }
-                Op::RowSoftmax(a) => {
-                    let a = *a;
-                    if self.nodes[a.0].requires_grad {
-                        let probs = self.nodes[idx].val.clone();
-                        for r in 0..probs.rows {
-                            let p_row = probs.row(r);
-                            let g_row = grad_out.row(r);
-                            let dot: f32 =
-                                p_row.iter().zip(g_row.iter()).map(|(p, g)| p * g).sum();
-                            let dst = self.nodes[a.0].grad.row_mut(r);
-                            for c in 0..probs.cols {
-                                dst[c] += p_row[c] * (g_row[c] - dot);
+                Op::LayerNormRows { x, inv_std } => {
+                    let y = &vals[id].data;
+                    let gx = &mut grads[*x];
+                    let cf = out_c as f32;
+                    for r in 0..out_r {
+                        let mut sum_dy = 0.0;
+                        let mut sum_dy_y = 0.0;
+                        for c in 0..out_c {
+                            let idx = r * out_c + c;
+                            sum_dy += dy[idx];
+                            sum_dy_y += dy[idx] * y[idx];
+                        }
+                        let istd = inv_std[r];
+                        for c in 0..out_c {
+                            let idx = r * out_c + c;
+                            gx[idx] += istd * (dy[idx] - (sum_dy + y[idx] * sum_dy_y) / cf);
+                        }
+                    }
+                }
+                Op::L2NormRows { x, inv_norm } => {
+                    let y = &vals[id].data;
+                    let gx = &mut grads[*x];
+                    for r in 0..out_r {
+                        let mut dot = 0.0;
+                        for c in 0..out_c {
+                            let idx = r * out_c + c;
+                            dot += dy[idx] * y[idx];
+                        }
+                        let inorm = inv_norm[r];
+                        for c in 0..out_c {
+                            let idx = r * out_c + c;
+                            gx[idx] += inorm * (dy[idx] - y[idx] * dot);
+                        }
+                    }
+                }
+                Op::ConcatCols(ids) => {
+                    for r in 0..out_r {
+                        let mut col_off = 0;
+                        for &vid in ids {
+                            let c = vals[vid].cols;
+                            let gv = &mut grads[vid];
+                            for j in 0..c {
+                                gv[r * c + j] += dy[r * out_c + col_off + j];
+                            }
+                            col_off += c;
+                        }
+                    }
+                }
+                Op::ConcatRows(ids) => {
+                    let mut row_off = 0;
+                    for &vid in ids {
+                        let r = vals[vid].rows;
+                        let len = r * out_c;
+                        let gv = &mut grads[vid];
+                        for k in 0..len {
+                            gv[k] += dy[row_off + k];
+                        }
+                        row_off += len;
+                    }
+                }
+                Op::SliceRows { x, start, len } => {
+                    let c = vals[*x].cols;
+                    let gx = &mut grads[*x];
+                    for i in 0..(*len * c) {
+                        gx[*start * c + i] += dy[i];
+                    }
+                }
+                Op::SliceCols { x, start, len } => {
+                    let c = vals[*x].cols;
+                    let gx = &mut grads[*x];
+                    for r in 0..out_r {
+                        for j in 0..*len {
+                            gx[r * c + *start + j] += dy[r * *len + j];
+                        }
+                    }
+                }
+                Op::SumRows(a) => {
+                    let ar = vals[*a].rows;
+                    let ga = &mut grads[*a];
+                    for r in 0..ar {
+                        for c in 0..out_c {
+                            ga[r * out_c + c] += dy[c];
+                        }
+                    }
+                }
+                Op::MeanRows(a) => {
+                    let ar = vals[*a].rows;
+                    let inv = 1.0 / (ar.max(1) as f32);
+                    let ga = &mut grads[*a];
+                    for r in 0..ar {
+                        for c in 0..out_c {
+                            ga[r * out_c + c] += dy[c] * inv;
+                        }
+                    }
+                }
+                Op::SumAll(a) => {
+                    let d = dy[0];
+                    for g in &mut grads[*a] {
+                        *g += d;
+                    }
+                }
+                Op::DiagOffsets { x, offsets } => {
+                    let n = vals[*x].rows;
+                    let k = offsets.len();
+                    let gx = &mut grads[*x];
+                    for i in 0..n {
+                        for (oi, &off) in offsets.iter().enumerate() {
+                            let j = (i as isize) + off;
+                            if j >= 0 && (j as usize) < n {
+                                gx[i * n + (j as usize)] += dy[i * k + oi];
                             }
                         }
                     }
                 }
-                Op::RmsNorm { x, gamma, rms } => {
-                    let (x, gamma) = (*x, *gamma);
-                    let rms = rms.clone();
-                    let tx = self.nodes[x.0].val.clone();
-                    let tg = self.nodes[gamma.0].val.clone();
-                    let cols = tx.cols;
-                    let inv_d = 1.0 / (cols as f32);
-                    if self.nodes[gamma.0].requires_grad {
-                        let gg = &mut self.nodes[gamma.0].grad.data;
-                        for r in 0..tx.rows {
-                            let x_row = tx.row(r);
-                            let g_row = grad_out.row(r);
-                            let inv_rms = 1.0 / rms[r];
-                            for c in 0..cols {
-                                gg[c] += g_row[c] * (x_row[c] * inv_rms);
-                            }
-                        }
-                    }
-                    if self.nodes[x.0].requires_grad {
-                        for r in 0..tx.rows {
-                            let x_row = tx.row(r);
-                            let g_row = grad_out.row(r);
-                            let inv_rms = 1.0 / rms[r];
-                            let mut mean_gx_xhat = 0.0f32;
-                            for c in 0..cols {
-                                let x_hat = x_row[c] * inv_rms;
-                                let g_xhat = g_row[c] * tg.data[c];
-                                mean_gx_xhat += g_xhat * x_hat;
-                            }
-                            mean_gx_xhat *= inv_d;
-                            let dst = self.nodes[x.0].grad.row_mut(r);
-                            for c in 0..cols {
-                                let x_hat = x_row[c] * inv_rms;
-                                let g_xhat = g_row[c] * tg.data[c];
-                                dst[c] += inv_rms * (g_xhat - x_hat * mean_gx_xhat);
-                            }
-                        }
-                    }
-                }
-                Op::ConcatCols(a, b) => {
-                    let (a, b) = (*a, *b);
-                    let cols_a = self.nodes[a.0].val.cols;
-                    let total_cols = grad_out.cols;
-                    if self.nodes[a.0].requires_grad {
-                        for r in 0..grad_out.rows {
-                            let g_slice = &grad_out.row(r)[..cols_a];
-                            let dst = self.nodes[a.0].grad.row_mut(r);
-                            for c in 0..cols_a {
-                                dst[c] += g_slice[c];
-                            }
-                        }
-                    }
-                    if self.nodes[b.0].requires_grad {
-                        for r in 0..grad_out.rows {
-                            let g_slice = &grad_out.row(r)[cols_a..total_cols];
-                            let dst = self.nodes[b.0].grad.row_mut(r);
-                            for c in 0..(total_cols - cols_a) {
-                                dst[c] += g_slice[c];
-                            }
-                        }
-                    }
-                }
-                Op::SliceCols { x, c_start, c_end } => {
-                    let (x, c_start, c_end) = (*x, *c_start, *c_end);
-                    if self.nodes[x.0].requires_grad {
-                        for r in 0..grad_out.rows {
-                            let g_row = grad_out.row(r);
-                            let dst = &mut self.nodes[x.0].grad.row_mut(r)[c_start..c_end];
-                            for c in 0..(c_end - c_start) {
-                                dst[c] += g_row[c];
-                            }
-                        }
-                    }
-                }
-                Op::SliceRows { x, r_start, r_end } => {
-                    let (x, r_start, r_end) = (*x, *r_start, *r_end);
-                    if self.nodes[x.0].requires_grad {
-                        for r in 0..(r_end - r_start) {
-                            let g_row = grad_out.row(r);
-                            let dst = self.nodes[x.0].grad.row_mut(r_start + r);
-                            for c in 0..grad_out.cols {
-                                dst[c] += g_row[c];
-                            }
-                        }
-                    }
-                }
-                Op::OuterProduct(u, v) => {
-                    let (u, v) = (*u, *v);
-                    if self.nodes[u.0].requires_grad {
-                        let du = self.nodes[v.0].val.matmul_t(&grad_out);
-                        self.nodes[u.0].grad.add_inplace(&du);
-                    }
-                    if self.nodes[v.0].requires_grad {
-                        let dv = self.nodes[u.0].val.matmul(&grad_out);
-                        self.nodes[v.0].grad.add_inplace(&dv);
-                    }
-                }
-                Op::MseLoss { pred, target } => {
-                    let pred = *pred;
-                    let target_data = target.data.clone();
-                    if self.nodes[pred.0].requires_grad {
-                        let scale = 2.0 * grad_out.data[0] / (target_data.len() as f32);
-                        let p_val = self.nodes[pred.0].val.data.clone();
-                        for (dst, (&p, &t)) in self.nodes[pred.0]
-                            .grad
-                            .data
-                            .iter_mut()
-                            .zip(p_val.iter().zip(&target_data))
-                        {
-                            *dst += scale * (p - t);
-                        }
-                    }
-                }
-                Op::BceWithLogitsLoss { logits, target } => {
-                    let logits = *logits;
-                    let target_data = target.data.clone();
-                    if self.nodes[logits.0].requires_grad {
-                        let scale = grad_out.data[0] / (target_data.len() as f32);
-                        let z_val = self.nodes[logits.0].val.data.clone();
-                        for (dst, (&z, &t)) in self.nodes[logits.0]
-                            .grad
-                            .data
-                            .iter_mut()
-                            .zip(z_val.iter().zip(&target_data))
-                        {
-                            *dst += scale * (sigmoid(z) - t);
-                        }
-                    }
-                }
-                Op::WeightedBceWithLogitsLoss {
-                    logits,
-                    target,
-                    weights,
-                    weight_sum,
-                } => {
-                    let logits = *logits;
-                    let target_data = target.data.clone();
-                    let w_data = weights.clone();
-                    let inv_w = grad_out.data[0] / *weight_sum;
-                    if self.nodes[logits.0].requires_grad {
-                        let z_val = self.nodes[logits.0].val.data.clone();
-                        for (dst, ((&z, &t), &w)) in self.nodes[logits.0]
-                            .grad
-                            .data
-                            .iter_mut()
-                            .zip(z_val.iter().zip(&target_data).zip(&w_data))
-                        {
-                            *dst += inv_w * w * (sigmoid(z) - t);
-                        }
-                    }
-                }
-                Op::OffDiagDiceLoss {
-                    logits,
-                    target,
-                    inter,
-                    union,
-                } => {
-                    let logits = *logits;
-                    let n = target.rows;
-                    let inter_v = *inter;
-                    let union_v = *union;
-                    let inv_u2 = grad_out.data[0] / (union_v * union_v);
-                    let target_data = target.data.clone();
-                    if self.nodes[logits.0].requires_grad {
-                        let z_val = self.nodes[logits.0].val.data.clone();
-                        let dst = &mut self.nodes[logits.0].grad.data;
-                        for i in 0..n {
+                Op::ShiftPairwise { x, shift } => {
+                    let n = vals[*x].rows;
+                    let gx = &mut grads[*x];
+                    for i in 0..n {
+                        let si = (i as isize) + *shift;
+                        if si >= 0 && (si as usize) < n {
+                            let sui = si as usize;
                             for j in 0..n {
-                                if i == j {
-                                    continue;
+                                let sj = (j as isize) + *shift;
+                                if sj >= 0 && (sj as usize) < n {
+                                    gx[sui * n + (sj as usize)] += dy[i * n + j];
                                 }
-                                let k = i * n + j;
-                                let p = sigmoid(z_val[k]);
-                                let t = target_data[k];
-                                let d_loss_dp = -(2.0 * t * union_v - inter_v) * inv_u2;
-                                dst[k] += d_loss_dp * p * (1.0 - p);
                             }
                         }
                     }
                 }
-                Op::L1Loss { pred, target } => {
-                    let pred = *pred;
-                    let target_data = target.data.clone();
-                    if self.nodes[pred.0].requires_grad {
-                        let scale = grad_out.data[0] / (target_data.len() as f32);
-                        let p_val = self.nodes[pred.0].val.data.clone();
-                        for (dst, (&p, &t)) in self.nodes[pred.0]
-                            .grad
-                            .data
-                            .iter_mut()
-                            .zip(p_val.iter().zip(&target_data))
-                        {
-                            let diff = p - t;
-                            let sgn = if diff > 0.0 {
-                                1.0
-                            } else if diff < 0.0 {
-                                -1.0
-                            } else {
-                                0.0
-                            };
-                            *dst += scale * sgn;
-                        }
+                Op::Mse(x, target) => {
+                    let vx = &vals[*x].data;
+                    let n = vx.len().max(1) as f32;
+                    let s = 2.0 * dy[0] / n;
+                    let gx = &mut grads[*x];
+                    for i in 0..vx.len() {
+                        gx[i] += s * (vx[i] - target[i]);
                     }
                 }
-                Op::MeanSqNorm(x) => {
-                    let x = *x;
-                    if self.nodes[x.0].requires_grad {
-                        let x_val = self.nodes[x.0].val.data.clone();
-                        let scale = 2.0 * grad_out.data[0] / (x_val.len() as f32);
-                        for (dst, &v) in self.nodes[x.0].grad.data.iter_mut().zip(&x_val) {
-                            *dst += scale * v;
-                        }
+                Op::BceProb { x, target } => {
+                    let vx = &vals[*x].data;
+                    let n = vx.len().max(1) as f32;
+                    let eps = 1e-3f32;
+                    let s = dy[0] / n;
+                    let gx = &mut grads[*x];
+                    for i in 0..vx.len() {
+                        let pc = vx[i].clamp(eps, 1.0 - eps);
+                        gx[i] += s * ((1.0 - target[i]) / (1.0 - pc) - target[i] / pc);
                     }
                 }
             }
+        }
+    }
+
+    pub fn accumulate_param_grads(&self, out_grads: &mut [Vec<f32>]) {
+        for &(var_id, pref) in &self.param_links {
+            let g_src = &self.grads[var_id];
+            let g_dst = &mut out_grads[pref.0];
+            for (d, &s) in g_dst.iter_mut().zip(g_src.iter()) {
+                *d += s;
+            }
+        }
+    }
+}
+
+fn accum_broadcast(
+    dst: &mut [f32],
+    dr: usize,
+    dc: usize,
+    src: &[f32],
+    sr: usize,
+    sc: usize,
+    scale: f32,
+) {
+    if dr == sr && dc == sc {
+        for (d, &s) in dst.iter_mut().zip(src.iter()) {
+            *d += s * scale;
+        }
+        return;
+    }
+    for r in 0..sr {
+        let rr = if dr == 1 { 0 } else { r };
+        for c in 0..sc {
+            let cc = if dc == 1 { 0 } else { c };
+            dst[rr * dc + cc] += src[r * sc + c] * scale;
         }
     }
 }
