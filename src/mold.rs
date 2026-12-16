@@ -77,12 +77,18 @@ pub struct MoldStepGrads {
 
 impl MoldStepParams {
     pub fn new(rng: &mut Rng) -> Self {
+        let mut step_fc2 = LinearParams::new(STEP_HIDDEN, STEP_OUT_DIM, rng, 0.5);
+        step_fc2.b[1] = 1.5;  // Prior doux de lecture séquentielle (+1)
+        step_fc2.b[4] = 1.5;  // Prior doux branche directe
+        step_fc2.b[7] = -2.0; // Prior op_adv fermé par défaut
+        step_fc2.b[8] = -2.0; // Prior sub_adv fermé par défaut
+        step_fc2.b[9] = 1.0;  // Prior sub_reset ouvert par défaut
         Self {
             init_state_proj: LinearParams::new(D_MOLD, D_STATE, rng, 0.7),
             mode_hist_proj: LinearParams::new(D_MOLD, 1, rng, 0.5),
             state_in_proj: LinearParams::new(3 + D_MOLD, D_STATE, rng, 0.7),
             step_fc1: LinearParams::new(STEP_IN_DIM, STEP_HIDDEN, rng, 1.0),
-            step_fc2: LinearParams::new(STEP_HIDDEN, STEP_OUT_DIM, rng, 0.5),
+            step_fc2,
         }
     }
 
@@ -1283,11 +1289,18 @@ pub struct MentalMold {
     pub buf_len: usize,
     pub mem: OnlineMatrixMemory,
     pub mode_hist_override: Option<f32>,
+    pub verbatim: bool,
 }
 
 impl MentalMold {
     /// Exécute mentalement le Moule sur `target_len` pas et retourne la séquence de rôles prédits.
     pub fn generate_slots(&self, mold_step: &MoldStepParams, target_len: usize) -> Vec<usize> {
+        if self.verbatim {
+            if target_len <= self.buf_len {
+                return self.conclusion_slots[..target_len].to_vec();
+            }
+            return Vec::new();
+        }
         let (u_hats, _) = unroll_mold(
             mold_step,
             &self.mem,
