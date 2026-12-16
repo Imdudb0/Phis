@@ -29,8 +29,8 @@ jobs:
         run: |
           #RUST_BACKTRACE=1 cargo run --release --bin train -- --out out/sharp.phis --steps 3000 --batch 16 > out/train.txt 2>&1
           #cargo run --release -- test > out/self_test.txt 2>&1
-          cargo run --release -- ask --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
-          #cargo run --release -- ask benchmark --model out/sharp.phis --trials 50 --min-len 11 --max-len 13 > out/benchmark.txt 2>&1
+          #cargo run --release -- ask --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
+          cargo run --release -- ask benchmark --model out/sharp.phis --trials 10 --min-len 10 --max-len 10 > out/benchmark.txt 2>&1
           #cargo run --release > out/output.txt 2>&1
         env:
           RUSTFLAGS: "-C target-cpu=native"
