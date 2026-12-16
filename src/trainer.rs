@@ -302,9 +302,10 @@ pub fn train_procedural_abductor(
     let mut optimizer = AdamW::new(train_cfg.lr, train_cfg.weight_decay);
     let mut rng = Rng::from_seed(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
     let mut tape = Tape::new();
-    let hard_max_w = 20
+    let hard_max_w = 24
         .min(model_cfg.max_mem_rows)
         .max(model_cfg.initial_mem_rows);
+    let max_horizon = 48.max(hard_max_w);
     let min_w = 4.min(hard_max_w);
     let batch_size = train_cfg.batch_size.max(1);
     let inv_batch = 1.0 / (batch_size as f32);
@@ -327,12 +328,16 @@ pub fn train_procedural_abductor(
             let cosine = 0.5 * (1.0 + (std::f32::consts::PI * progress).cos());
             train_cfg.lr * (0.06 + 0.94 * cosine)
         };
-        let (cur_min_w, cur_max_w) = if step <= stage1_end {
-            (min_w, 8.min(hard_max_w).max(min_w))
+        let (cur_min_w, cur_max_w, stage_horizon) = if step <= stage1_end {
+            (min_w, 8.min(hard_max_w).max(min_w), 12.min(max_horizon))
         } else if step <= stage2_end {
-            (6.min(hard_max_w), 14.min(hard_max_w).max(min_w))
+            (
+                6.min(hard_max_w),
+                16.min(hard_max_w).max(min_w),
+                28.min(max_horizon),
+            )
         } else {
-            (6.min(hard_max_w), hard_max_w)
+            (6.min(hard_max_w), hard_max_w, max_horizon)
         };
         model.zero_grad();
         let mut batch_loss = 0.0f32;
@@ -346,12 +351,22 @@ pub fn train_procedural_abductor(
             }
             let family = family_deck[deck_cursor];
             deck_cursor += 1;
-            let target_len = if cur_max_w > cur_min_w {
+            let obs_w = if cur_max_w > cur_min_w {
                 cur_min_w + rng.next_usize(cur_max_w - cur_min_w + 1)
             } else {
                 cur_max_w
             };
-            let (effect, prefix_det) = ProceduralLaw::sample_family(family, target_len, &mut rng);
+            let is_mirror_family = (family % 9) == 3;
+            let target_len = if !is_mirror_family
+                && stage_horizon > obs_w
+                && ((step + b_idx) % 2 == 0)
+            {
+                obs_w + rng.next_usize(stage_horizon - obs_w + 1)
+            } else {
+                obs_w
+            };
+            let (effect, _prefix_det) =
+                ProceduralLaw::sample_family(family, target_len, &mut rng);
             let obs_w = if prefix_det && target_len > cur_min_w && ((step + b_idx) % 3 == 0) {
                 let low = ((target_len * 2) / 3).max(cur_min_w);
                 low + rng.next_usize(target_len - low + 1)
