@@ -122,24 +122,24 @@
     [1m[94m|[0m            [1m[33m^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 9 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
 === PHISHARP :: MOTEUR D'ABDUCTION CONNEXIONISTE ===
 Modèle                 : out/sharp.phis
-Perception (effet)     : perceived.eff (12 octets)
+Perception (effet)     : perceived.eff (24 octets)
 Capacité mémoire M     : longueur L_m=32 octets/coup | largeur latente W_m=32
-Équivariance Sigma_256 : écart max sous permutation = 2.220e-15
+Équivariance Sigma_256 : écart max sous permutation = 1.776e-15
 Seuil vérification Mold: MSE <= 0.085000
 
 --- Trace d'abduction réflexive & vérification par Moule ---
-[Fenêtre 1/1] octets [0..12] | perçu=12/12 | statut=CONJECTURE NON RETENUE (Moule hors seuil)
-  -> Moule (projection référentielle sur M) : MSE=0.193930 | fidélité méta-relationnelle=55.96% | cycles=3
+[Fenêtre 1/1] octets [0..24] | perçu=24/24 | statut=CONJECTURE NON RETENUE (Moule hors seuil)
+  -> Moule (projection référentielle sur M) : MSE=0.199496 | fidélité méta-relationnelle=55.33% | cycles=3
 
 --- État final de la conclusion abductive ---
 Statut final           : CONJECTURE NON RETENUE (Moule hors seuil)
-Régénération par Moule : MSE=0.193930 | fidélité=55.96%
+Régénération par Moule : MSE=0.199496 | fidélité=55.33%
 Cause abduite (signature latente invariante aux permutations) :
-    factor_0: norm=6.7695 vec=[-1.1556, -0.2768, +0.4655, -0.9502, -0.7895, +1.3926, +1.1183, +1.0906, ...]
-    factor_1: norm=9.3590 vec=[-2.6314, +2.2735, -0.2097, -1.3518, +0.4226, +1.4595, +0.3482, +0.5447, ...]
-    factor_2: norm=7.1788 vec=[-1.4623, -0.0581, +0.2152, -0.9621, -0.7045, +1.3469, +1.0147, +1.2055, ...]
-    factor_3: norm=9.5872 vec=[-2.6860, +2.5232, -0.1307, -1.4897, +0.5052, +1.4532, +0.3990, +0.8699, ...]
+    factor_0: norm=7.0301 vec=[-1.4314, -0.0411, +0.3830, -1.2194, -0.8406, +1.5318, +0.9751, +1.1958, ...]
+    factor_1: norm=9.3940 vec=[-2.7950, +2.2105, -0.1613, -1.4250, +0.4707, +1.6618, +0.1977, +0.6733, ...]
+    factor_2: norm=7.4292 vec=[-1.7207, +0.1764, +0.1448, -1.2161, -0.7564, +1.4636, +0.8658, +1.3035, ...]
+    factor_3: norm=9.6049 vec=[-2.8358, +2.4420, -0.0793, -1.5521, +0.5371, +1.6394, +0.2603, +1.0041, ...]
