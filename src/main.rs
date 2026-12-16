@@ -340,7 +340,7 @@ fn run_abduction(cli: CliArgs) {
         outcome.final_mold_report.relational_f1 * 100.0,
         outcome.final_mold_report.bce_loss
     );
-    let horizon = cli.horizon.unwrap_or(perceived_bytes.len() + 6);
+    let horizon = cli.horizon.unwrap_or(perceived_bytes.len());
     let transduction =
         model.transduce_self_explanation(&outcome.conclusion, &perceived_bytes, horizon);
     print!("{}", transduction.format_report());
