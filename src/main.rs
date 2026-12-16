@@ -340,10 +340,6 @@ fn run_abduction(cli: CliArgs) {
         outcome.final_mold_report.relational_f1 * 100.0,
         outcome.final_mold_report.bce_loss
     );
-    let horizon = cli.horizon.unwrap_or(perceived_bytes.len() + 1);
-    let transduction =
-        model.transduce_self_explanation(&outcome.conclusion, &perceived_bytes, horizon);
-    print!("{}", transduction.format_report());
     if cli.verbose_matrix {
         print!(
             "{}",
@@ -535,25 +531,5 @@ mod tests {
         assert_eq!(c1.operator.data, c2.operator.data);
         assert_eq!(c1.seed.data, c2.seed.data);
         assert_eq!(c1.calculated_capacity, c2.calculated_capacity);
-    }
-    #[test]
-    fn test_end_to_end_streaming_transduction_into_effect_alphabet() {
-        let cfg = ModelConfig {
-            initial_mem_rows: 10,
-            max_mem_rows: 32,
-            d_model: 16,
-            d_hidden: 32,
-            refl_steps: 4,
-            conv_eps: 1e-3,
-            mold_threshold: 0.85,
-        };
-        let model = PhisharpModel::new(cfg, 2026);
-        let effect = b"XYZXYZXYZXYZ";
-        let outcome = StreamingAbductionEngine::process_progressive_effect(&model, effect)
-            .expect("progressive abduction succeeds");
-        let trans = model.transduce_self_explanation(&outcome.conclusion, effect, effect.len() + 6);
-        assert_eq!(trans.alphabet.len(), 3);
-        assert_eq!(trans.transduced_bytes.len(), 18);
-        assert!(trans.transduced_bytes.iter().all(|b| b"XYZ".contains(b)));
     }
 }
