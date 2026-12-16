@@ -246,24 +246,42 @@ pub struct AlphabetSymbol {
     pub observed_positions: Vec<usize>,
 }
 #[derive(Clone, Debug)]
-pub struct TransducedStep {
-    pub step: usize,
-    pub is_extrapolated: bool,
+pub struct CausalStep {
+    pub causal_index: usize,
+    pub effect_index: usize,
     pub byte: u8,
     pub class_index: usize,
     pub posterior_prob: f32,
     pub mold_affinity: f32,
     pub is_novel_class: bool,
-    pub observed_byte: Option<u8>,
+    pub observed_byte: u8,
 }
 #[derive(Clone, Debug)]
-pub struct SelfExplanationTransduction {
+pub struct CausalTransition {
+    pub from_class: usize,
+    pub from_byte: u8,
+    pub to_class: usize,
+    pub to_byte: u8,
+    pub transition_affinity: f32,
+    pub posterior_prob: f32,
+    pub support_steps: usize,
+}
+#[derive(Clone, Debug)]
+pub struct CausalExpression {
     pub alphabet: Vec<AlphabetSymbol>,
-    pub steps: Vec<TransducedStep>,
-    pub transduced_bytes: Vec<u8>,
-    pub observed_width: usize,
-    pub horizon: usize,
-    pub observed_symbol_accuracy: f32,
+    pub anchor_offset: usize,
+    pub causal_width: usize,
+    pub is_complete_explanation: bool,
+    pub is_involution: bool,
+    pub involution_gate: f32,
+    pub seed_byte: u8,
+    pub seed_class: usize,
+    pub minimal_period: usize,
+    pub generator_bytes: Vec<u8>,
+    pub causal_sequence_bytes: Vec<u8>,
+    pub transitions: Vec<CausalTransition>,
+    pub steps: Vec<CausalStep>,
+    pub causal_fidelity: f32,
     pub mold_realization_accuracy: f32,
     pub mold_realization_f1: f32,
     pub novel_class_steps: usize,
@@ -1475,19 +1493,19 @@ impl PhisharpModel {
     ) -> MoldReport {
         self.verify_conclusion_since(conclusion, target_effect, 0)
     }
-    pub fn transduce_self_explanation(
+    pub fn express_cause_in_alphabet(
         &self,
         conclusion: &AbductiveConclusion,
         perceived_effect: &[u8],
-        horizon: usize,
-    ) -> SelfExplanationTransduction {
+    ) -> CausalExpression {
         use core::ops::Add;
         assert!(!perceived_effect.is_empty(), "Perceived effect must be non-empty");
-        assert!(horizon > 0, "Transduction horizon must be non-empty");
         let w = perceived_effect.len();
-        let eval_len = horizon.max(w);
-        let offset = conclusion.anchor_offset.min(eval_len.saturating_sub(1));
-        let rollout_len = eval_len - offset;
+        let offset = conclusion.anchor_offset.min(w.saturating_sub(1));
+        let causal_width = conclusion.active_width.max(1).min(w - offset);
+        let is_complete_explanation = !conclusion.is_conjecture && offset == 0 && causal_width == w;
+        let is_involution = conclusion.involution_gate >= 0.5;
+
         let mut alphabet: Vec<AlphabetSymbol> = Vec::new();
         for (pos, &b) in perceived_effect.iter().enumerate() {
             if let Some(entry) = alphabet.iter_mut().find(|sym| sym.byte == b) {
@@ -1501,6 +1519,7 @@ impl PhisharpModel {
                 });
             }
         }
+
         let mut tape = Tape::new();
         let c_node = tape.push_const(conclusion.operator.clone());
         let s_node = tape.push_const(conclusion.seed.clone());
@@ -1514,38 +1533,20 @@ impl PhisharpModel {
             sym_alpha,
             m_node,
             conclusion.active_width,
-            rollout_len,
+            causal_width,
         );
         let mold_logits = tape.tensor(logits_id);
         let mold_probs = tape.tensor(probs_id);
-        let mut steps = Vec::with_capacity(horizon);
-        let mut transduced_bytes = Vec::with_capacity(horizon);
+
+        let mut steps = Vec::with_capacity(causal_width);
+        let mut causal_sequence_bytes = Vec::with_capacity(causal_width);
+        let mut step_class_probs: Vec<Vec<f32>> = Vec::with_capacity(causal_width);
+        let mut step_class_affinities: Vec<Vec<f32>> = Vec::with_capacity(causal_width);
         let mut observed_correct = 0usize;
         let mut novel_class_steps = 0usize;
         let mut affinity_sum = 0.0f32;
-        for t in 0..horizon {
-            if t < offset {
-                let obs = perceived_effect[t];
-                let best_k = alphabet
-                    .iter()
-                    .position(|sym| sym.byte == obs)
-                    .unwrap_or(0);
-                observed_correct = observed_correct.saturating_add(1);
-                affinity_sum = affinity_sum.add(1.0);
-                transduced_bytes.push(obs);
-                steps.push(TransducedStep {
-                    step: t,
-                    is_extrapolated: false,
-                    byte: obs,
-                    class_index: best_k,
-                    posterior_prob: 1.0,
-                    mold_affinity: 1.0,
-                    is_novel_class: false,
-                    observed_byte: Some(obs),
-                });
-                continue;
-            }
-            let tau = t - offset;
+
+        for tau in 0..causal_width {
             let mut class_logits = Vec::with_capacity(alphabet.len());
             let mut class_affinities = Vec::with_capacity(alphabet.len());
             for sym in &alphabet {
@@ -1553,7 +1554,7 @@ impl PhisharpModel {
                 let mut prob_sum = 0.0f32;
                 let mut valid_anchors = 0usize;
                 for &anchor in &sym.observed_positions {
-                    if anchor < offset {
+                    if anchor < offset || anchor >= offset + causal_width {
                         continue;
                     }
                     let tau_anchor = anchor - offset;
@@ -1578,6 +1579,7 @@ impl PhisharpModel {
                     class_affinities.push(0.0);
                 }
             }
+
             let mut best_k = 0usize;
             let mut max_logit = f32::NEG_INFINITY;
             for (k, &lg) in class_logits.iter().enumerate() {
@@ -1587,35 +1589,44 @@ impl PhisharpModel {
                 }
             }
             let mut exp_sum = 0.0f32;
+            let mut probs_row = Vec::with_capacity(alphabet.len());
             for &lg in &class_logits {
-                exp_sum = exp_sum.add((lg - max_logit).exp());
+                let e = (lg - max_logit).exp();
+                probs_row.push(e);
+                exp_sum = exp_sum.add(e);
             }
-            let posterior_prob = if exp_sum > 0.0 {
-                ((class_logits[best_k] - max_logit).exp() / exp_sum).clamp(0.0, 1.0)
+            if exp_sum > 0.0 {
+                for p in &mut probs_row {
+                    *p = (*p / exp_sum).clamp(0.0, 1.0);
+                }
             } else {
-                1.0 / (alphabet.len().max(1) as f32)
-            };
+                let uni = 1.0 / (alphabet.len().max(1) as f32);
+                for p in &mut probs_row {
+                    *p = uni;
+                }
+            }
+
+            let posterior_prob = probs_row[best_k];
             let mold_affinity = class_affinities[best_k];
             let is_novel_class = mold_affinity < 0.5;
             if is_novel_class {
                 novel_class_steps = novel_class_steps.saturating_add(1);
             }
             affinity_sum = affinity_sum.add(mold_affinity);
+
             let byte = alphabet[best_k].byte;
-            let is_extrapolated = t >= w;
-            let observed_byte = if t < w {
-                let obs = perceived_effect[t];
-                if obs == byte {
-                    observed_correct = observed_correct.saturating_add(1);
-                }
-                Some(obs)
-            } else {
-                None
-            };
-            transduced_bytes.push(byte);
-            steps.push(TransducedStep {
-                step: t,
-                is_extrapolated,
+            let effect_index = offset + tau;
+            let observed_byte = perceived_effect[effect_index];
+            if observed_byte == byte {
+                observed_correct = observed_correct.saturating_add(1);
+            }
+
+            causal_sequence_bytes.push(byte);
+            step_class_probs.push(probs_row);
+            step_class_affinities.push(class_affinities);
+            steps.push(CausalStep {
+                causal_index: tau,
+                effect_index,
                 byte,
                 class_index: best_k,
                 posterior_prob,
@@ -1624,20 +1635,70 @@ impl PhisharpModel {
                 observed_byte,
             });
         }
-        let obs_compared = w.min(horizon).max(1);
-        let observed_symbol_accuracy = (observed_correct as f32) / (obs_compared as f32);
-        let eval_offset = offset.min(horizon.saturating_sub(1));
-        let rel_horizon = horizon - eval_offset;
-        let transduced_inc =
-            RelationalPerception::incidence_only(&transduced_bytes[eval_offset..horizon]);
+
+        let mut minimal_period = causal_width;
+        for p in 1..causal_width {
+            if (0..(causal_width - p))
+                .all(|i| causal_sequence_bytes[i] == causal_sequence_bytes[i + p])
+            {
+                minimal_period = p;
+                break;
+            }
+        }
+        let generator_bytes = if is_involution {
+            let half = (causal_width + 1) / 2;
+            causal_sequence_bytes[..half].to_vec()
+        } else {
+            causal_sequence_bytes[..minimal_period].to_vec()
+        };
+
+        let mut transitions = Vec::new();
+        for from_sym in &alphabet {
+            let mut next_prob_acc = vec![0.0f32; alphabet.len()];
+            let mut next_aff_acc = vec![0.0f32; alphabet.len()];
+            let mut support_steps = 0usize;
+            for tau in 0..causal_width.saturating_sub(1) {
+                if steps[tau].class_index == from_sym.class_index {
+                    for k in 0..alphabet.len() {
+                        next_prob_acc[k] = next_prob_acc[k].add(step_class_probs[tau + 1][k]);
+                        next_aff_acc[k] = next_aff_acc[k].add(step_class_affinities[tau + 1][k]);
+                    }
+                    support_steps = support_steps.saturating_add(1);
+                }
+            }
+            if support_steps > 0 {
+                let cnt = support_steps as f32;
+                let mut best_to = 0usize;
+                let mut best_p = -1.0f32;
+                for k in 0..alphabet.len() {
+                    let p_avg = next_prob_acc[k] / cnt;
+                    if p_avg > best_p {
+                        best_p = p_avg;
+                        best_to = k;
+                    }
+                }
+                transitions.push(CausalTransition {
+                    from_class: from_sym.class_index,
+                    from_byte: from_sym.byte,
+                    to_class: best_to,
+                    to_byte: alphabet[best_to].byte,
+                    transition_affinity: next_aff_acc[best_to] / cnt,
+                    posterior_prob: best_p,
+                    support_steps,
+                });
+            }
+        }
+
+        let causal_fidelity = (observed_correct as f32) / (causal_width.max(1) as f32);
+        let causal_inc = RelationalPerception::incidence_only(&causal_sequence_bytes);
         let mut rel_correct = 0usize;
         let mut rel_total = 0usize;
         let mut tp = 0usize;
         let mut fp = 0usize;
         let mut fn_count = 0usize;
-        for i in 0..rel_horizon {
-            for j in 0..rel_horizon {
-                let pred_eq = transduced_inc.get(i, j) >= 0.5;
+        for i in 0..causal_width {
+            for j in 0..causal_width {
+                let pred_eq = causal_inc.get(i, j) >= 0.5;
                 let mold_eq = mold_probs.get(i, j) >= 0.5;
                 if pred_eq == mold_eq {
                     rel_correct = rel_correct.saturating_add(1);
@@ -1660,14 +1721,23 @@ impl PhisharpModel {
         } else {
             (2 * tp) as f32 / (denom_f1 as f32)
         };
-        let mean_affinity = affinity_sum / (horizon as f32);
-        SelfExplanationTransduction {
+        let mean_affinity = affinity_sum / (causal_width as f32);
+
+        CausalExpression {
             alphabet,
+            anchor_offset: offset,
+            causal_width,
+            is_complete_explanation,
+            is_involution,
+            involution_gate: conclusion.involution_gate,
+            seed_byte: steps[0].byte,
+            seed_class: steps[0].class_index,
+            minimal_period,
+            generator_bytes,
+            causal_sequence_bytes,
+            transitions,
             steps,
-            transduced_bytes,
-            observed_width: w,
-            horizon,
-            observed_symbol_accuracy,
+            causal_fidelity,
             mold_realization_accuracy,
             mold_realization_f1,
             novel_class_steps,
