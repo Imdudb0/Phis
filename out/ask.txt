@@ -55,9 +55,9 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:2211:8
+    [1m[94m--> [0msrc/abductor.rs:2212:8
      [1m[94m|[0m
-[1m[94m2211[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m2212[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, and `L1Loss` are never constructed[0m
@@ -109,26 +109,46 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 10 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.04s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
+[phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
+[phisharp:train] step  2000/36000 | loss=0.3662 | mold_acc=91.68% | mold_F1=82.77% | r_eff(M)=9.60
+[phisharp:train] step  4000/36000 | loss=0.2703 | mold_acc=94.81% | mold_F1=90.38% | r_eff(M)=9.20
+[phisharp:train] step  6000/36000 | loss=0.1863 | mold_acc=97.08% | mold_F1=94.48% | r_eff(M)=9.00
+[phisharp:train] step  8000/36000 | loss=0.2797 | mold_acc=94.54% | mold_F1=89.84% | r_eff(M)=9.86
+[phisharp:train] step 10000/36000 | loss=0.1967 | mold_acc=97.02% | mold_F1=94.33% | r_eff(M)=9.77
+[phisharp:train] step 12000/36000 | loss=0.1745 | mold_acc=97.75% | mold_F1=95.90% | r_eff(M)=10.27
+[phisharp:train] step 14000/36000 | loss=0.1687 | mold_acc=97.51% | mold_F1=95.21% | r_eff(M)=9.98
+[phisharp:train] step 16000/36000 | loss=0.1466 | mold_acc=98.05% | mold_F1=96.54% | r_eff(M)=9.90
+[phisharp:train] step 18000/36000 | loss=0.1654 | mold_acc=97.15% | mold_F1=94.80% | r_eff(M)=10.32
+[phisharp:train] step 20000/36000 | loss=0.1196 | mold_acc=98.76% | mold_F1=97.42% | r_eff(M)=10.38
+[phisharp:train] step 22000/36000 | loss=0.1765 | mold_acc=96.93% | mold_F1=95.11% | r_eff(M)=10.71
+[phisharp:train] step 24000/36000 | loss=0.1294 | mold_acc=98.54% | mold_F1=97.23% | r_eff(M)=10.61
+[phisharp:train] step 26000/36000 | loss=0.1392 | mold_acc=97.85% | mold_F1=95.65% | r_eff(M)=10.82
+[phisharp:train] step 28000/36000 | loss=0.1153 | mold_acc=98.44% | mold_F1=97.46% | r_eff(M)=10.72
+[phisharp:train] step 30000/36000 | loss=0.1124 | mold_acc=98.81% | mold_F1=97.16% | r_eff(M)=10.74
+[phisharp:train] step 32000/36000 | loss=0.1202 | mold_acc=98.40% | mold_F1=96.73% | r_eff(M)=10.79
+[phisharp:train] step 34000/36000 | loss=0.1129 | mold_acc=98.42% | mold_F1=96.70% | r_eff(M)=10.91
+[phisharp:train] step 36000/36000 | loss=0.1175 | mold_acc=98.33% | mold_F1=96.23% | r_eff(M)=10.94
+[phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 41 octets | Capacité calculée W_cap(M) : 10 -> 18 lignes (r_eff=18.61, substrat=35x32)
+Largeur perçue   : 41 octets | Capacité calculée W_cap(M) : 10 -> 20 lignes (r_eff=20.18, substrat=41x32)
 Classes S_256    : 8 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=15 (r_eff=15.72) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
-[RÉVISION] effet[0.. 17] (fenêtre 2..17) | W_cap(M)=18 (r_eff=18.71) | Moule acc=98.22% F1=87.50% | régénère=OUI | statut=CONJECTURE
-[RÉVISION] effet[0.. 26] (fenêtre 8..26) | W_cap(M)=18 (r_eff=18.41) | Moule acc=98.15% F1=88.00% | régénère=OUI | statut=CONJECTURE
-[RÉVISION] effet[0.. 35] (fenêtre 17..35) | W_cap(M)=17 (r_eff=17.33) | Moule acc=97.53% F1=84.62% | régénère=OUI | statut=CONJECTURE
-[RÉVISION] effet[0.. 41] (fenêtre 24..41) | W_cap(M)=18 (r_eff=18.61) | Moule acc=98.62% F1=90.00% | régénère=OUI | statut=CONJECTURE
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=16 (r_eff=16.47) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[RÉVISION] effet[0.. 18] (fenêtre 2..18) | W_cap(M)=18 (r_eff=18.81) | Moule acc=95.31% F1=57.14% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 27] (fenêtre 9..27) | W_cap(M)=20 (r_eff=20.77) | Moule acc=97.53% F1=84.62% | régénère=OUI | statut=CONJECTURE
+[RÉVISION] effet[0.. 37] (fenêtre 17..37) | W_cap(M)=19 (r_eff=19.37) | Moule acc=92.00% F1=63.64% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 41] (fenêtre 22..41) | W_cap(M)=20 (r_eff=20.18) | Moule acc=94.46% F1=70.59% | régénère=NON | statut=CONJECTURE
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
-Statut           : CONJECTURE (capacité calculée W_cap(M)=18 < largeur réelle=41; l'effet dépasse la fenêtre littérale)
-Passes réflexives: 7 (delta point fixe = 0.004124) | Révisions de conjecture : 4
-Opérateur C      : forme (32x32), ||C||_F=11.5765, tr(C)=-0.7541, max|C|=0.9947, ||c_0||=3.8173
-Moule final      : précision relationnelle=98.62%, F1=90.00%, BCE=0.0534
+Statut           : CONJECTURE (capacité calculée W_cap(M)=20 < largeur réelle=41; l'effet dépasse la fenêtre littérale)
+Passes réflexives: 7 (delta point fixe = 0.003842) | Révisions de conjecture : 4
+Opérateur C      : forme (32x32), ||C||_F=11.3937, tr(C)=2.7236, max|C|=0.9542, ||c_0||=4.8260
+Moule final      : précision relationnelle=94.46%, F1=70.59%, BCE=0.1222
 
 --- TRANSDUCTION DE L'AUTO-EXPLICATION SUR L'ALPHABET DE L'EFFET ---
 Alphabet Sigma(E)   : 8 symbole(s) distinct(s) | Fenêtre observée : 41 | Horizon transduit : 47
@@ -141,8 +161,8 @@ Alphabet Sigma(E)   : 8 symbole(s) distinct(s) | Fenêtre observée : 41 | Horiz
   Classe C_6  -> 0x47 ('G') | ancres observées : [6, 14, 22, 30, 38]
   Classe C_7  -> 0x48 ('H') | ancres observées : [7, 15, 23, 31, 39]
 Séquence (0..41)   : 41 42 43 44 45 46 47 48 41 42 43 44 45 46 47 48 41 42 43 44 45 46 47 48 41 42 43 44 45 46 47 48 41 42 43 44 45 46 47 48 41 | ASCII: "ABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGHA"
-Continuation (41..47): 42 43 43 45 42 47 | ASCII: "BCCEBG"
-Fidélité effet (0..41): 100.00% | Réalisation moule R(E_hat) vs R_hat : acc=96.60%, F1=79.07% | Affinité moy.=0.9284 | Hors-alphabet=2
+Continuation (41..47): 48 47 48 47 47 43 | ASCII: "HGHGGC"
+Fidélité effet (0..41): 100.00% | Réalisation moule R(E_hat) vs R_hat : acc=91.04%, F1=58.82% | Affinité moy.=0.8721 | Hors-alphabet=4
 Pas | Zone    | Transduit     | Classe | Affinité R_hat | P(C_k|R_hat) | Vérification
 ----+---------+---------------+--------+----------------+--------------+------------------
   0 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         1.0000 |      100.00% | OK (= effet)
@@ -167,28 +187,28 @@ Pas | Zone    | Transduit     | Classe | Affinité R_hat | P(C_k|R_hat) | Vérif
  19 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         1.0000 |      100.00% | OK (= effet)
  20 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         1.0000 |      100.00% | OK (= effet)
  21 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         1.0000 |      100.00% | OK (= effet)
- 22 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         1.0000 |      100.00% | OK (= effet)
- 23 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         1.0000 |      100.00% | OK (= effet)
- 24 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         0.9994 |      100.00% | OK (= effet)
- 25 | OBSERVÉ | 0x42 ('B'   ) | C_1    |         0.9983 |      100.00% | OK (= effet)
- 26 | OBSERVÉ | 0x43 ('C'   ) | C_2    |         0.9864 |      100.00% | OK (= effet)
- 27 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         0.9303 |      100.00% | OK (= effet)
- 28 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         0.8709 |      100.00% | OK (= effet)
- 29 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         0.9781 |      100.00% | OK (= effet)
- 30 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         0.9977 |      100.00% | OK (= effet)
- 31 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         0.6144 |       99.97% | OK (= effet)
- 32 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         0.9998 |      100.00% | OK (= effet)
- 33 | OBSERVÉ | 0x42 ('B'   ) | C_1    |         0.9983 |      100.00% | OK (= effet)
- 34 | OBSERVÉ | 0x43 ('C'   ) | C_2    |         0.9864 |      100.00% | OK (= effet)
- 35 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         0.9303 |      100.00% | OK (= effet)
- 36 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         0.8709 |      100.00% | OK (= effet)
- 37 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         0.9781 |      100.00% | OK (= effet)
- 38 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         0.9977 |      100.00% | OK (= effet)
- 39 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         0.6144 |       99.95% | OK (= effet)
- 40 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         0.9994 |      100.00% | OK (= effet)
- 41 | EXTRAP. | 0x42 ('B'   ) | C_1    |         0.9315 |       99.71% | PROJETÉ
- 42 | EXTRAP. | 0x43 ('C'   ) | C_2    |         0.9660 |       99.90% | PROJETÉ
- 43 | EXTRAP. | 0x43 ('C'   ) | C_2    |         0.5793 |       48.61% | PROJETÉ
- 44 | EXTRAP. | 0x45 ('E'   ) | C_4    |         0.2113 |       82.07% | HORS-ALPHABET (<0.5)
- 45 | EXTRAP. | 0x42 ('B'   ) | C_1    |         0.4205 |       73.65% | HORS-ALPHABET (<0.5)
- 46 | EXTRAP. | 0x47 ('G'   ) | C_6    |         0.7758 |       97.98% | PROJETÉ
+ 22 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         0.9712 |      100.00% | OK (= effet)
+ 23 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         0.9438 |      100.00% | OK (= effet)
+ 24 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         0.7904 |      100.00% | OK (= effet)
+ 25 | OBSERVÉ | 0x42 ('B'   ) | C_1    |         0.9527 |      100.00% | OK (= effet)
+ 26 | OBSERVÉ | 0x43 ('C'   ) | C_2    |         0.9907 |      100.00% | OK (= effet)
+ 27 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         0.7894 |       99.99% | OK (= effet)
+ 28 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         0.8805 |       99.99% | OK (= effet)
+ 29 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         0.7496 |       99.93% | OK (= effet)
+ 30 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         0.9612 |      100.00% | OK (= effet)
+ 31 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         0.8944 |       99.99% | OK (= effet)
+ 32 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         0.8234 |      100.00% | OK (= effet)
+ 33 | OBSERVÉ | 0x42 ('B'   ) | C_1    |         0.9527 |      100.00% | OK (= effet)
+ 34 | OBSERVÉ | 0x43 ('C'   ) | C_2    |         0.9907 |      100.00% | OK (= effet)
+ 35 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         0.7894 |      100.00% | OK (= effet)
+ 36 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         0.8805 |       99.99% | OK (= effet)
+ 37 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         0.7496 |       99.94% | OK (= effet)
+ 38 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         0.9331 |       99.90% | OK (= effet)
+ 39 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         0.8660 |       99.97% | OK (= effet)
+ 40 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         0.6170 |       99.68% | OK (= effet)
+ 41 | EXTRAP. | 0x48 ('H'   ) | C_7    |         0.6621 |       97.02% | PROJETÉ
+ 42 | EXTRAP. | 0x47 ('G'   ) | C_6    |         0.3974 |       43.99% | HORS-ALPHABET (<0.5)
+ 43 | EXTRAP. | 0x48 ('H'   ) | C_7    |         0.6170 |       93.81% | PROJETÉ
+ 44 | EXTRAP. | 0x47 ('G'   ) | C_6    |         0.4118 |       53.29% | HORS-ALPHABET (<0.5)
+ 45 | EXTRAP. | 0x47 ('G'   ) | C_6    |         0.1714 |       32.51% | HORS-ALPHABET (<0.5)
+ 46 | EXTRAP. | 0x43 ('C'   ) | C_2    |         0.2033 |       30.98% | HORS-ALPHABET (<0.5)
