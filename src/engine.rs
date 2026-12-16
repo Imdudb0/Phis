@@ -80,6 +80,7 @@ impl<'a> StreamingAbductionEngine<'a> {
                 let mut conc =
                     self.model
                         .abduce_with_memory(active_slice, &mut self.memory, true);
+                conc.anchor_offset = win_start;
                 let cap_after = self.memory.literal_capacity;
                 let report = self.model.verify_conclusion(&conc, full_effect);
                 let capacity_exceeded = n > cap_after;
@@ -129,6 +130,7 @@ impl<'a> StreamingAbductionEngine<'a> {
                     let mut revised =
                         self.model
                             .abduce_with_memory(active_slice, &mut self.memory, true);
+                    revised.anchor_offset = win_start;
                     let cap_after = self.memory.literal_capacity;
                     let rev_report = self.model.verify_conclusion(&revised, full_effect);
                     let cap_exceeded_after = n > cap_after;
