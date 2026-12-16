@@ -1,451 +1,578 @@
-#![forbid(unsafe_code)]
-use crate::autograd::{NodeId, Param, Tape};
-use crate::tensor::{Rng, Tensor, sigmoid};
-pub const NODE_REL_DIM: usize = 10;
-pub const PAIR_REL_DIM: usize = 12;
-pub fn permute_bytes(bytes: &[u8], rng: &mut Rng) -> Vec<u8> {
-    let mut table: [u8; 256] = core::array::from_fn(|i| i as u8);
-    rng.shuffle(&mut table);
-    bytes.iter().map(|&b| table[b as usize]).collect()
-}
+use crate::math::{
+    softmax_backward, softmax_inplace, tanh_grad, LayerNormGrads, LayerNormParams, LinearGrads,
+    LinearParams, Rng,
+};
+use crate::{D_MODEL, D_MOLD, D_STATE, L_SUB};
+
 #[derive(Clone, Debug)]
-pub struct RelationalPerception {
-    pub width: usize,
-    pub incidence: Tensor,
-    pub node_features: Tensor,
-    pub pair_features: Tensor,
+pub struct MemoryProjectorParams {
+    pub k_proj: LinearParams,       // D_MODEL -> D_STATE
+    pub v_proj: LinearParams,       // D_MODEL -> D_STATE
+    pub op_q: LinearParams,         // D_MODEL -> D_STATE
+    pub op_k: LinearParams,         // D_MODEL -> D_STATE
+    pub sub_q: Vec<LinearParams>,   // L_SUB * (D_MODEL -> D_STATE)
+    pub sub_k: LinearParams,        // D_MODEL -> D_STATE
+    pub sub_stop: LinearParams,     // D_MODEL -> L_SUB
+    pub mold_ctx_proj: LinearParams, // D_MODEL -> D_MOLD
+    pub mold_ctx_ln: LayerNormParams,
 }
-impl RelationalPerception {
-    pub fn from_bytes(bytes: &[u8], w_cap: usize) -> Self {
-        let w = bytes.len();
-        assert!(w > 0, "Perception window must be non-empty");
-        assert!(
-            w <= w_cap,
-            "Perception width ({w}) exceeds literal matrix memory capacity ({w_cap})"
-        );
-        let inv_w = 1.0 / (w as f32);
-        let inv_cap = 1.0 / (w_cap.max(1) as f32);
-        let mut incidence = Tensor::zeros(w, w);
-        for i in 0..w {
-            for j in 0..w {
-                if bytes[i] == bytes[j] {
-                    incidence.set(i, j, 1.0);
-                }
+
+#[derive(Clone, Debug)]
+pub struct MemoryProjectorGrads {
+    pub k_proj: LinearGrads,
+    pub v_proj: LinearGrads,
+    pub op_q: LinearGrads,
+    pub op_k: LinearGrads,
+    pub sub_q: Vec<LinearGrads>,
+    pub sub_k: LinearGrads,
+    pub sub_stop: LinearGrads,
+    pub mold_ctx_proj: LinearGrads,
+    pub mold_ctx_ln: LayerNormGrads,
+}
+
+impl MemoryProjectorParams {
+    pub fn new(rng: &mut Rng) -> Self {
+        let mut sub_q = Vec::with_capacity(L_SUB);
+        for _ in 0..L_SUB {
+            sub_q.push(LinearParams::new(D_MODEL, D_STATE, rng, 1.0));
+        }
+        Self {
+            k_proj: LinearParams::new(D_MODEL, D_STATE, rng, 1.0),
+            v_proj: LinearParams::new(D_MODEL, D_STATE, rng, 1.0),
+            op_q: LinearParams::new(D_MODEL, D_STATE, rng, 1.0),
+            op_k: LinearParams::new(D_MODEL, D_STATE, rng, 1.0),
+            sub_q,
+            sub_k: LinearParams::new(D_MODEL, D_STATE, rng, 1.0),
+            sub_stop: LinearParams::new(D_MODEL, L_SUB, rng, 0.5),
+            mold_ctx_proj: LinearParams::new(D_MODEL, D_MOLD, rng, 1.0),
+            mold_ctx_ln: LayerNormParams::new(D_MOLD),
+        }
+    }
+
+    pub fn zeros_grad(&self) -> MemoryProjectorGrads {
+        MemoryProjectorGrads {
+            k_proj: self.k_proj.zeros_grad(),
+            v_proj: self.v_proj.zeros_grad(),
+            op_q: self.op_q.zeros_grad(),
+            op_k: self.op_k.zeros_grad(),
+            sub_q: self.sub_q.iter().map(|l| l.zeros_grad()).collect(),
+            sub_k: self.sub_k.zeros_grad(),
+            sub_stop: self.sub_stop.zeros_grad(),
+            mold_ctx_proj: self.mold_ctx_proj.zeros_grad(),
+            mold_ctx_ln: self.mold_ctx_ln.zeros_grad(),
+        }
+    }
+}
+
+impl MemoryProjectorGrads {
+    pub fn zero(&mut self) {
+        self.k_proj.zero();
+        self.v_proj.zero();
+        self.op_q.zero();
+        self.op_k.zero();
+        for l in &mut self.sub_q {
+            l.zero();
+        }
+        self.sub_k.zero();
+        self.sub_stop.zero();
+        self.mold_ctx_proj.zero();
+        self.mold_ctx_ln.zero();
+    }
+
+    pub fn add_assign(&mut self, other: &Self) {
+        self.k_proj.add_assign(&other.k_proj);
+        self.v_proj.add_assign(&other.v_proj);
+        self.op_q.add_assign(&other.op_q);
+        self.op_k.add_assign(&other.op_k);
+        for (a, b) in self.sub_q.iter_mut().zip(&other.sub_q) {
+            a.add_assign(b);
+        }
+        self.sub_k.add_assign(&other.sub_k);
+        self.sub_stop.add_assign(&other.sub_stop);
+        self.mold_ctx_proj.add_assign(&other.mold_ctx_proj);
+        self.mold_ctx_ln.add_assign(&other.mold_ctx_ln);
+    }
+}
+
+/// État en ligne de la mémoire matricielle associé à une perception active.
+#[derive(Clone, Debug)]
+pub struct OnlineMatrixMemory {
+    pub l_cap: usize,
+    pub w_cap: usize,
+    pub v_count: usize,
+    /// Transition causale rapide [D_STATE * D_STATE]
+    pub m_struct: Vec<f32>,
+    /// Liaison équivariante état -> rôle [D_STATE * v_count]
+    pub m_slot: Vec<f32>,
+    /// Opérateur de permutation/morphisme entre rôles [v_count * v_count]
+    pub m_op: Vec<f32>,
+    /// Tenseur de substitution / expansion [v_count * L_SUB * v_count]
+    pub m_sub: Vec<f32>,
+    /// Probabilité d'arrêt d'expansion par rôle [v_count * L_SUB]
+    pub m_sub_stop: Vec<f32>,
+    /// Descripteur global du Moule projeté depuis M [D_MOLD]
+    pub z_mold: Vec<f32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct MemoryCache {
+    pub n: usize,
+    pub v_count: usize,
+    pub temp: f32,
+    pub h_in: Vec<f32>,
+    pub k_pre: Vec<f32>,
+    pub k_vec: Vec<f32>,
+    pub v_pre: Vec<f32>,
+    pub v_vec: Vec<f32>,
+    pub op_q: Vec<f32>,
+    pub op_k: Vec<f32>,
+    pub op_attn: Vec<f32>,     // [n * n]
+    pub sub_q: Vec<Vec<f32>>,  // L_SUB * [n * D_STATE]
+    pub sub_k: Vec<f32>,       // [n * D_STATE]
+    pub sub_attn: Vec<Vec<f32>>, // L_SUB * [n * n]
+    pub stop_logits: Vec<f32>, // [n * L_SUB]
+    pub h_mean: Vec<f32>,      // [D_MODEL]
+    pub z_pre: Vec<f32>,       // [D_MOLD]
+    pub z_ln_cache: crate::math::LayerNormCache,
+}
+
+#[derive(Clone, Debug)]
+pub struct MemoryGradsOut {
+    pub d_m_struct: Vec<f32>,
+    pub d_m_slot: Vec<f32>,
+    pub d_m_op: Vec<f32>,
+    pub d_m_sub: Vec<f32>,
+    pub d_m_sub_stop: Vec<f32>,
+    pub d_z_mold: Vec<f32>,
+}
+
+impl OnlineMatrixMemory {
+    pub fn empty(l_cap: usize, w_cap: usize, v_count: usize) -> Self {
+        let vc = v_count.max(1);
+        Self {
+            l_cap,
+            w_cap,
+            v_count: vc,
+            m_struct: vec![0.0; D_STATE * D_STATE],
+            m_slot: vec![0.0; D_STATE * vc],
+            m_op: vec![0.0; vc * vc],
+            m_sub: vec![0.0; vc * L_SUB * vc],
+            m_sub_stop: vec![0.0; vc * L_SUB],
+            z_mold: vec![0.0; D_MOLD],
+        }
+    }
+
+    pub fn zeros_grad_out(&self) -> MemoryGradsOut {
+        MemoryGradsOut {
+            d_m_struct: vec![0.0; self.m_struct.len()],
+            d_m_slot: vec![0.0; self.m_slot.len()],
+            d_m_op: vec![0.0; self.m_op.len()],
+            d_m_sub: vec![0.0; self.m_sub.len()],
+            d_m_sub_stop: vec![0.0; self.m_sub_stop.len()],
+            d_z_mold: vec![0.0; self.z_mold.len()],
+        }
+    }
+
+    /// Projette et met à jour en ligne la mémoire matricielle depuis l'espace de travail final `h`.
+    pub fn build_from_workspace(
+        params: &MemoryProjectorParams,
+        h: &[f32],
+        slots: &[usize],
+        slot_counts: &[f32],
+        n: usize,
+        v_count: usize,
+        l_cap: usize,
+        w_cap: usize,
+        temp: f32,
+        prev_struct: Option<&[f32]>,
+    ) -> (Self, MemoryCache) {
+        let mut mem = Self::empty(l_cap, w_cap, v_count);
+        let inv_scale = 1.0 / (D_STATE as f32).sqrt();
+        let norm_n = (n.max(1) as f32).sqrt();
+
+        // 1. Clés et valeurs causales pour M_struct & M_slot
+        let mut k_pre = vec![0.0; n * D_STATE];
+        let mut v_pre = vec![0.0; n * D_STATE];
+        params.k_proj.forward(h, n, &mut k_pre);
+        params.v_proj.forward(h, n, &mut v_pre);
+
+        let k_vec: Vec<f32> = k_pre.iter().map(|&x| x.tanh()).collect();
+        let v_vec: Vec<f32> = v_pre.iter().map(|&x| x.tanh()).collect();
+
+        if let Some(prev) = prev_struct {
+            for i in 0..mem.m_struct.len() {
+                mem.m_struct[i] = 0.25 * prev[i];
             }
         }
-        let mut class_rank = vec![0usize; w];
-        let mut seen_bytes: Vec<u8> = Vec::with_capacity(w);
-        let mut is_first_occurrence = vec![false; w];
-        for (i, &b) in bytes.iter().enumerate() {
-            if let Some(rank) = seen_bytes.iter().position(|&s| s == b) {
-                class_rank[i] = rank;
-            } else {
-                let rank = seen_bytes.len();
-                seen_bytes.push(b);
-                class_rank[i] = rank;
-                is_first_occurrence[i] = true;
-            }
-        }
-        let mut prev_same: Vec<Option<usize>> = vec![None; w];
-        let mut next_same: Vec<Option<usize>> = vec![None; w];
-        let mut prev_ctx2: Vec<Option<usize>> = vec![None; w];
-        for i in 0..w {
-            for j in (0..i).rev() {
-                if bytes[j] == bytes[i] {
-                    prev_same[i] = Some(j);
-                    break;
-                }
-            }
-            for j in (i + 1)..w {
-                if bytes[j] == bytes[i] {
-                    next_same[i] = Some(j);
-                    break;
-                }
-            }
-            if i >= 1 {
-                for j in (1..i).rev() {
-                    if bytes[j] == bytes[i] && bytes[j - 1] == bytes[i - 1] {
-                        prev_ctx2[i] = Some(j);
-                        break;
+        if n > 1 {
+            let step_scale = 1.0 / ((n - 1) as f32);
+            for i in 0..(n - 1) {
+                let ki = &k_vec[i * D_STATE..(i + 1) * D_STATE];
+                let vp = &v_vec[(i + 1) * D_STATE..(i + 2) * D_STATE];
+                for r in 0..D_STATE {
+                    for c in 0..D_STATE {
+                        mem.m_struct[r * D_STATE + c] += step_scale * vp[r] * ki[c];
                     }
                 }
             }
         }
-        let mut node_features = Tensor::zeros(w, NODE_REL_DIM);
-        let mut current_run = 0usize;
-        for i in 0..w {
-            if i > 0 && bytes[i] == bytes[i - 1] {
-                current_run += 1;
-            } else {
-                current_run = 1;
-            }
-            let mut multiplicity = 0.0f32;
-            for j in 0..w {
-                multiplicity += incidence.get(i, j);
-            }
-            let prev_dist = prev_same[i].map(|p| (i - p) as f32 * inv_w).unwrap_or(0.0);
-            let next_dist = next_same[i].map(|n| (n - i) as f32 * inv_w).unwrap_or(0.0);
-            let ctx2_dist = prev_ctx2[i].map(|p| (i - p) as f32 * inv_w).unwrap_or(0.0);
-            let stride2_repeat = if i > 1 && bytes[i] == bytes[i - 2] {
-                1.0
-            } else {
-                0.0
-            };
-            let prev_pair_eq = if i > 1 && bytes[i - 1] == bytes[i - 2] {
-                1.0
-            } else {
-                0.0
-            };
-            let row = node_features.row_mut(i);
-            row[0] = (i as f32) * inv_cap;
-            row[1] = multiplicity * inv_w;
-            row[2] = (class_rank[i] as f32) * inv_w;
-            row[3] = if is_first_occurrence[i] { 1.0 } else { 0.0 };
-            row[4] = prev_dist;
-            row[5] = next_dist;
-            row[6] = (current_run as f32) * inv_w;
-            row[7] = stride2_repeat;
-            row[8] = ctx2_dist;
-            row[9] = prev_pair_eq;
-        }
-        let mut pair_features = Tensor::zeros(w * w, PAIR_REL_DIM);
-        for i in 0..w {
-            for j in 0..w {
-                let r_ij = incidence.get(i, j);
-                let is_next_rec = if next_same[i] == Some(j) { 1.0 } else { 0.0 };
-                let is_prev_rec = if prev_same[i] == Some(j) { 1.0 } else { 0.0 };
-                let pred_eq = if i > 0 && j > 0 && bytes[i - 1] == bytes[j - 1] {
-                    1.0
-                } else {
-                    0.0
-                };
-                let succ_eq = if i + 1 < w && j + 1 < w && bytes[i + 1] == bytes[j + 1] {
-                    1.0
-                } else {
-                    0.0
-                };
-                let pred2_eq = if i > 1 && j > 1 && bytes[i - 2] == bytes[j - 2] {
-                    1.0
-                } else {
-                    0.0
-                };
-                let succ2_eq = if i + 2 < w && j + 2 < w && bytes[i + 2] == bytes[j + 2] {
-                    1.0
-                } else {
-                    0.0
-                };
-                let causal_dir = if j < i { 1.0 } else { 0.0 };
-                let causal_adj = if j + 1 == i { 1.0 } else { 0.0 };
-                let delta = (j as f32) - (i as f32);
-                let anti_diag = ((i + j) as f32) * inv_w;
-                let row = pair_features.row_mut(i * w + j);
-                row[0] = r_ij;
-                row[1] = is_next_rec;
-                row[2] = is_prev_rec;
-                row[3] = pred_eq;
-                row[4] = succ_eq;
-                row[5] = causal_dir;
-                row[6] = causal_adj;
-                row[7] = delta * inv_cap;
-                row[8] = anti_diag;
-                row[9] = delta * inv_w;
-                row[10] = pred2_eq;
-                row[11] = succ2_eq;
-            }
-        }
-        Self {
-            width: w,
-            incidence,
-            node_features,
-            pair_features,
-        }
-    }
-    pub fn incidence_only(bytes: &[u8]) -> Tensor {
-        let n = bytes.len();
-        let mut inc = Tensor::zeros(n, n);
+
         for i in 0..n {
+            let s = slots[i];
+            let denom = slot_counts[s].max(1.0);
+            let ki = &k_vec[i * D_STATE..(i + 1) * D_STATE];
+            for r in 0..D_STATE {
+                mem.m_slot[r * v_count + s] += ki[r] / denom;
+            }
+        }
+        let _ = norm_n;
+
+        // 2. Opérateur équivariant M_op [v_count x v_count]
+        let mut op_q = vec![0.0; n * D_STATE];
+        let mut op_k = vec![0.0; n * D_STATE];
+        params.op_q.forward(h, n, &mut op_q);
+        params.op_k.forward(h, n, &mut op_k);
+
+        let mut op_attn = vec![0.0; n * n];
+        let mut logits_row = vec![0.0; n];
+        for i in 0..n {
+            let qi = &op_q[i * D_STATE..(i + 1) * D_STATE];
             for j in 0..n {
-                if bytes[i] == bytes[j] {
-                    inc.set(i, j, 1.0);
+                let kj = &op_k[j * D_STATE..(j + 1) * D_STATE];
+                let mut dot = 0.0;
+                for d in 0..D_STATE {
+                    dot += qi[d] * kj[d];
                 }
+                logits_row[j] = dot * inv_scale;
+            }
+            softmax_inplace(&logits_row, &mut op_attn[i * n..(i + 1) * n]);
+        }
+
+        let mut raw_op = vec![0.0; v_count * v_count];
+        for i in 0..n {
+            let a = slots[i];
+            let denom = slot_counts[a].max(1.0);
+            for j in 0..n {
+                let b = slots[j];
+                raw_op[a * v_count + b] += op_attn[i * n + j] / denom;
             }
         }
-        inc
-    }
-}
-#[derive(Clone, Debug)]
-pub struct DynamicMatrixMemory {
-    pub matrix: Tensor,
-    pub literal_capacity: usize,
-    pub effective_rank: f32,
-}
-#[derive(Clone, Copy, Debug)]
-pub struct MemoryParams {
-    pub m0: usize,
-    pub w_key: usize,
-    pub w_val: usize,
-    pub b_val: usize,
-    pub w_gate: usize,
-    pub b_gate: usize,
-    pub w_cap_gate: usize,
-    pub b_cap_gate: usize,
-}
-impl MemoryParams {
-    pub fn register(
-        params: &mut Vec<Param>,
-        init_rows: usize,
-        d_model: usize,
-        rng: &mut Rng,
-    ) -> Self {
-        let scale = (1.0 / (d_model as f32)).sqrt();
-        let m0 = params.len();
-        params.push(Param::new(Tensor::orthogonal(init_rows, d_model, 1.0, rng)));
-        let w_key = params.len();
-        params.push(Param::new(Tensor::orthogonal(d_model, d_model, scale, rng)));
-        let w_val = params.len();
-        params.push(Param::new(Tensor::orthogonal(d_model, d_model, scale, rng)));
-        let b_val = params.len();
-        params.push(Param::new(Tensor::zeros(1, d_model)));
-        let w_gate = params.len();
-        params.push(Param::new(Tensor::randn(d_model, d_model, scale * 0.4, rng)));
-        let b_gate = params.len();
-        params.push(Param::new(Tensor::from_vec(
-            1,
-            d_model,
-            vec![-1.75; d_model],
-        )));
-        let w_cap_gate = params.len();
-        params.push(Param::new(Tensor::randn(d_model, 1, scale * 0.2, rng)));
-        let b_cap_gate = params.len();
-        params.push(Param::new(Tensor::from_vec(1, 1, vec![3.0])));
-        Self {
-            m0,
-            w_key,
-            w_val,
-            b_val,
-            w_gate,
-            b_gate,
-            w_cap_gate,
-            b_cap_gate,
-        }
-    }
-    pub fn spawn_dynamic(&self, params: &[Param]) -> DynamicMatrixMemory {
-        let m = params[self.m0].value.clone();
-        self.wrap_with_capacity(params, m)
-    }
-    pub fn calculate_capacity(&self, params: &[Param], m: &Tensor) -> (usize, f32) {
-        let r = m.rows;
-        let d = m.cols;
-        if r == 0 {
-            return (0, 0.0);
-        }
-        let gram = m.matmul_t(m);
-        let welch_floor = 1.0 / (d.max(1) as f32);
-        let mut excess_coherence = 0.0f32;
-        for i in 0..r {
-            let ni = gram.get(i, i).max(1e-8);
-            for j in 0..r {
-                if i == j {
-                    continue;
-                }
-                let nj = gram.get(j, j).max(1e-8);
-                let g_ij = gram.get(i, j);
-                let cos_sq = (g_ij * g_ij) / (ni * nj);
-                if cos_sq > welch_floor {
-                    excess_coherence += cos_sq - welch_floor;
-                }
+        let mut row_tmp = vec![0.0; v_count];
+        for a in 0..v_count {
+            for b in 0..v_count {
+                row_tmp[b] = raw_op[a * v_count + b] * temp;
             }
+            softmax_inplace(&row_tmp, &mut mem.m_op[a * v_count..(a + 1) * v_count]);
         }
-        let redundancy = excess_coherence / (r as f32);
-        let effective_rank = (r as f32) / (1.0 + redundancy);
-        let w_cg = &params[self.w_cap_gate].value;
-        let b_cg = params[self.b_cap_gate].value.get(0, 0);
-        let mut mean_row = vec![0.0f32; d];
-        let inv_r = 1.0 / (r as f32);
-        for row_idx in 0..r {
-            let row = m.row(row_idx);
-            for c in 0..d {
-                mean_row[c] += row[c] * inv_r;
-            }
-        }
-        let mut gate_logit = b_cg;
-        for c in 0..d {
-            gate_logit += mean_row[c] * w_cg.get(c, 0);
-        }
-        let mod_factor = 0.5 + 0.5 * sigmoid(gate_logit);
-        let raw_cap = (effective_rank * mod_factor).round() as usize;
-        let min_cap = 2.min(r);
-        let literal_cap = raw_cap.clamp(min_cap, r);
-        (literal_cap, effective_rank)
-    }
-    pub fn wrap_with_capacity(&self, params: &[Param], m: Tensor) -> DynamicMatrixMemory {
-        let (literal_capacity, effective_rank) = self.calculate_capacity(params, &m);
-        DynamicMatrixMemory {
-            matrix: m,
-            literal_capacity,
-            effective_rank,
-        }
-    }
-    pub fn grow_on_novelty(
-        &self,
-        params: &[Param],
-        mem: &DynamicMatrixMemory,
-        workspace: &Tensor,
-        max_rows: usize,
-        novelty_threshold: f32,
-    ) -> DynamicMatrixMemory {
-        let mut m = mem.matrix.clone();
-        let d = m.cols;
-        if m.rows >= max_rows || d == 0 {
-            return self.wrap_with_capacity(params, m);
-        }
-        for w_idx in 0..workspace.rows {
-            if m.rows >= max_rows {
-                break;
-            }
-            let cand = workspace.row(w_idx);
-            let cand_norm: f32 = cand.iter().map(|v| v * v).sum::<f32>().sqrt();
-            if cand_norm < 1e-6 {
-                continue;
-            }
-            if m.rows < d {
-                let mut residual: Vec<f32> = cand.to_vec();
-                for _pass in 0..2 {
-                    for r in 0..m.rows {
-                        let basis = m.row(r);
-                        let b_norm_sq: f32 = basis.iter().map(|v| v * v).sum();
-                        if b_norm_sq < 1e-8 {
-                            continue;
-                        }
-                        let dot: f32 = residual.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
-                        let coeff = dot / b_norm_sq;
-                        for c in 0..d {
-                            residual[c] -= coeff * basis[c];
-                        }
+
+        // 3. Tenseur équivariant d'expansion / substitution M_sub [v_count x L_SUB x v_count]
+        let mut sub_k = vec![0.0; n * D_STATE];
+        params.sub_k.forward(h, n, &mut sub_k);
+        let mut sub_q = Vec::with_capacity(L_SUB);
+        let mut sub_attn = Vec::with_capacity(L_SUB);
+
+        for r in 0..L_SUB {
+            let mut sq = vec![0.0; n * D_STATE];
+            params.sub_q[r].forward(h, n, &mut sq);
+            let mut sa = vec![0.0; n * n];
+            for i in 0..n {
+                let qi = &sq[i * D_STATE..(i + 1) * D_STATE];
+                for j in 0..n {
+                    let kj = &sub_k[j * D_STATE..(j + 1) * D_STATE];
+                    let mut dot = 0.0;
+                    for d in 0..D_STATE {
+                        dot += qi[d] * kj[d];
                     }
+                    logits_row[j] = dot * inv_scale;
                 }
-                let res_norm: f32 = residual.iter().map(|v| v * v).sum::<f32>().sqrt();
-                if res_norm / cand_norm > novelty_threshold {
-                    let scale = 1.0 / res_norm;
-                    for v in &mut residual {
-                        *v *= scale;
-                    }
-                    let new_rows = m.rows + 1;
-                    let mut next_data = Vec::with_capacity(new_rows * d);
-                    next_data.extend_from_slice(&m.data);
-                    next_data.extend_from_slice(&residual);
-                    m = Tensor::from_vec(new_rows, d, next_data);
+                softmax_inplace(&logits_row, &mut sa[i * n..(i + 1) * n]);
+            }
+            let mut raw_sub_r = vec![0.0; v_count * v_count];
+            for i in 0..n {
+                let a = slots[i];
+                let denom = slot_counts[a].max(1.0);
+                for j in 0..n {
+                    let b = slots[j];
+                    raw_sub_r[a * v_count + b] += sa[i * n + j] / denom;
                 }
-            } else {
-                let inv_cand = 1.0 / cand_norm;
-                let mut unit_cand: Vec<f32> = cand.iter().map(|&v| v * inv_cand).collect();
-                let mut max_abs_cos = 0.0f32;
-                for r in 0..m.rows {
-                    let basis = m.row(r);
-                    let dot: f32 = unit_cand.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
-                    max_abs_cos = max_abs_cos.max(dot.abs());
+            }
+            for a in 0..v_count {
+                for b in 0..v_count {
+                    row_tmp[b] = raw_sub_r[a * v_count + b] * temp;
                 }
-                let max_allowed_cos = (1.0 - novelty_threshold).max(1.0 / (d as f32).sqrt());
-                if max_abs_cos < max_allowed_cos {
-                    let step = 0.25 / (m.rows as f32);
-                    for _pass in 0..2 {
-                        let mut grad = vec![0.0f32; d];
-                        for r in 0..m.rows {
-                            let basis = m.row(r);
-                            let dot: f32 =
-                                unit_cand.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
-                            for c in 0..d {
-                                grad[c] += dot * basis[c];
-                            }
-                        }
-                        for c in 0..d {
-                            unit_cand[c] -= step * grad[c];
-                        }
-                        let norm = unit_cand
-                            .iter()
-                            .map(|v| v * v)
-                            .sum::<f32>()
-                            .sqrt()
-                            .max(1e-8);
-                        for v in &mut unit_cand {
-                            *v /= norm;
-                        }
-                    }
-                    let new_rows = m.rows + 1;
-                    let mut next_data = Vec::with_capacity(new_rows * d);
-                    next_data.extend_from_slice(&m.data);
-                    next_data.extend_from_slice(&unit_cand);
-                    m = Tensor::from_vec(new_rows, d, next_data);
-                }
+                let offset = (a * L_SUB + r) * v_count;
+                softmax_inplace(&row_tmp, &mut mem.m_sub[offset..offset + v_count]);
+            }
+            sub_q.push(sq);
+            sub_attn.push(sa);
+        }
+
+        // 4. Arrêt d'expansion par rôle
+        let mut stop_logits = vec![0.0; n * L_SUB];
+        params.sub_stop.forward(h, n, &mut stop_logits);
+        let mut raw_stop = vec![0.0; v_count * L_SUB];
+        for i in 0..n {
+            let a = slots[i];
+            let denom = slot_counts[a].max(1.0);
+            for r in 0..L_SUB {
+                raw_stop[a * L_SUB + r] += stop_logits[i * L_SUB + r] / denom;
             }
         }
-        self.wrap_with_capacity(params, m)
-    }
-    pub fn read_active(&self, tape: &mut Tape, m_node: NodeId, w: usize) -> NodeId {
-        let m_rows = tape.tensor(m_node).rows;
-        assert!(
-            w > 0 && w <= m_rows,
-            "Active window ({w}) must satisfy 1 <= w <= memory rows ({m_rows})"
-        );
-        tape.slice_rows(m_node, 0, w)
-    }
-    pub fn update_online(
-        &self,
-        tape: &mut Tape,
-        params: &[Param],
-        m_node: NodeId,
-        workspace: NodeId,
-        w: usize,
-        d_model: usize,
-    ) -> NodeId {
-        let m_rows = tape.tensor(m_node).rows;
-        let m_active = self.read_active(tape, m_node, w);
-        let wk = tape.push_param(self.w_key, &params[self.w_key]);
-        let wv = tape.push_param(self.w_val, &params[self.w_val]);
-        let bv = tape.push_param(self.b_val, &params[self.b_val]);
-        let wg = tape.push_param(self.w_gate, &params[self.w_gate]);
-        let bg = tape.push_param(self.b_gate, &params[self.b_gate]);
-        let k = tape.matmul(workspace, wk);
-        let v_lin = tape.matmul(workspace, wv);
-        let v_biased = tape.add_row_bias(v_lin, bv);
-        let v = tape.tanh(v_biased);
-        let g_lin = tape.matmul(workspace, wg);
-        let g_biased = tape.add_row_bias(g_lin, bg);
-        let beta = tape.sigmoid(g_biased);
-        let inv_sqrt_d = 1.0 / (d_model as f32).sqrt();
-        let slot_scores = tape.matmul_t(m_active, k);
-        let scaled_scores = tape.scale(slot_scores, 4.0 * inv_sqrt_d);
-        let slot_attn = tape.row_softmax(scaled_scores);
-        let slot_updates = tape.matmul(slot_attn, v);
-        let ones = tape.push_const(Tensor::ones(w, d_model));
-        let keep_gate = tape.sub(ones, beta);
-        let kept = tape.mul(keep_gate, m_active);
-        let written = tape.mul(beta, slot_updates);
-        let m_cand = tape.add(kept, written);
-        let m_orth = if w > 1 {
-            let mut eye_data = vec![0.0f32; w * w];
-            for i in 0..w {
-                eye_data[i * w + i] = 1.0;
+        for a in 0..v_count {
+            softmax_inplace(
+                &raw_stop[a * L_SUB..(a + 1) * L_SUB],
+                &mut mem.m_sub_stop[a * L_SUB..(a + 1) * L_SUB],
+            );
+        }
+
+        // 5. Descripteur global z_mold
+        let mut h_mean = vec![0.0; D_MODEL];
+        let inv_n = 1.0 / (n.max(1) as f32);
+        for i in 0..n {
+            for d in 0..D_MODEL {
+                h_mean[d] += h[i * D_MODEL + d] * inv_n;
             }
-            let target_gram = tape.push_const(Tensor::from_vec(w, w, eye_data));
-            let gram = tape.matmul_t(m_cand, m_cand);
-            let overlap = tape.sub(gram, target_gram);
-            let repulsion = tape.matmul(overlap, m_cand);
-            let scaled_rep = tape.scale(repulsion, 0.50 / (w as f32));
-            tape.sub(m_cand, scaled_rep)
-        } else {
-            m_cand
+        }
+        let mut z_pre = vec![0.0; D_MOLD];
+        params.mold_ctx_proj.forward(&h_mean, 1, &mut z_pre);
+        let (z_ln, z_ln_cache) = params.mold_ctx_ln.forward(&z_pre, 1);
+        mem.z_mold = z_ln;
+
+        let cache = MemoryCache {
+            n,
+            v_count,
+            temp,
+            h_in: h.to_vec(),
+            k_pre,
+            k_vec,
+            v_pre,
+            v_vec,
+            op_q,
+            op_k,
+            op_attn,
+            sub_q,
+            sub_k,
+            sub_attn,
+            stop_logits,
+            h_mean,
+            z_pre,
+            z_ln_cache,
         };
-        let unit_gamma = tape.push_const(Tensor::from_vec(1, d_model, vec![inv_sqrt_d; d_model]));
-        let m_active_next = tape.rms_norm(m_orth, unit_gamma, 1e-6);
-        if w == m_rows {
-            m_active_next
-        } else {
-            let m_tail = tape.slice_rows(m_node, w, m_rows);
-            let head_t = tape.transpose(m_active_next);
-            let tail_t = tape.transpose(m_tail);
-            let full_t = tape.concat_cols(head_t, tail_t);
-            tape.transpose(full_t)
+        (mem, cache)
+    }
+
+    /// Rétropropagation exacte à travers la construction de la mémoire matricielle.
+    pub fn backward(
+        &self,
+        params: &MemoryProjectorParams,
+        cache: &MemoryCache,
+        slots: &[usize],
+        slot_counts: &[f32],
+        g_out: &MemoryGradsOut,
+        d_h_out: &mut [f32],
+        grads: &mut MemoryProjectorGrads,
+    ) {
+        let n = cache.n;
+        let v_count = cache.v_count;
+        let inv_scale = 1.0 / (D_STATE as f32).sqrt();
+
+        // 5. z_mold backward
+        let mut d_z_pre = vec![0.0; D_MOLD];
+        params.mold_ctx_ln.backward(
+            &cache.z_ln_cache,
+            &g_out.d_z_mold,
+            &mut d_z_pre,
+            &mut grads.mold_ctx_ln,
+        );
+        let mut d_h_mean = vec![0.0; D_MODEL];
+        params.mold_ctx_proj.backward(
+            &cache.h_mean,
+            1,
+            &d_z_pre,
+            &mut d_h_mean,
+            &mut grads.mold_ctx_proj,
+        );
+        let inv_n = 1.0 / (n.max(1) as f32);
+        for i in 0..n {
+            for d in 0..D_MODEL {
+                d_h_out[i * D_MODEL + d] += d_h_mean[d] * inv_n;
+            }
         }
+
+        // 4. m_sub_stop backward
+        let mut d_raw_stop = vec![0.0; v_count * L_SUB];
+        for a in 0..v_count {
+            softmax_backward(
+                &self.m_sub_stop[a * L_SUB..(a + 1) * L_SUB],
+                &g_out.d_m_sub_stop[a * L_SUB..(a + 1) * L_SUB],
+                &mut d_raw_stop[a * L_SUB..(a + 1) * L_SUB],
+            );
+        }
+        let mut d_stop_logits = vec![0.0; n * L_SUB];
+        for i in 0..n {
+            let a = slots[i];
+            let denom = slot_counts[a].max(1.0);
+            for r in 0..L_SUB {
+                d_stop_logits[i * L_SUB + r] = d_raw_stop[a * L_SUB + r] / denom;
+            }
+        }
+        params.sub_stop.backward(
+            &cache.h_in,
+            n,
+            &d_stop_logits,
+            d_h_out,
+            &mut grads.sub_stop,
+        );
+
+        // 3. m_sub backward
+        let mut d_sub_k = vec![0.0; n * D_STATE];
+        for r in 0..L_SUB {
+            let mut d_raw_sub = vec![0.0; v_count * v_count];
+            for a in 0..v_count {
+                let offset = (a * L_SUB + r) * v_count;
+                let mut d_row = vec![0.0; v_count];
+                softmax_backward(
+                    &self.m_sub[offset..offset + v_count],
+                    &g_out.d_m_sub[offset..offset + v_count],
+                    &mut d_row,
+                );
+                for b in 0..v_count {
+                    d_raw_sub[a * v_count + b] = d_row[b] * cache.temp;
+                }
+            }
+
+            let mut d_sa = vec![0.0; n * n];
+            for i in 0..n {
+                let a = slots[i];
+                let denom = slot_counts[a].max(1.0);
+                for j in 0..n {
+                    let b = slots[j];
+                    d_sa[i * n + j] += d_raw_sub[a * v_count + b] / denom;
+                }
+            }
+
+            let mut d_sub_q_r = vec![0.0; n * D_STATE];
+            let mut d_logits_row = vec![0.0; n];
+            for i in 0..n {
+                d_logits_row.fill(0.0);
+                softmax_backward(
+                    &cache.sub_attn[r][i * n..(i + 1) * n],
+                    &d_sa[i * n..(i + 1) * n],
+                    &mut d_logits_row,
+                );
+                let qi = &cache.sub_q[r][i * D_STATE..(i + 1) * D_STATE];
+                let dqi = &mut d_sub_q_r[i * D_STATE..(i + 1) * D_STATE];
+                for j in 0..n {
+                    let g = d_logits_row[j] * inv_scale;
+                    let kj = &cache.sub_k[j * D_STATE..(j + 1) * D_STATE];
+                    let dkj = &mut d_sub_k[j * D_STATE..(j + 1) * D_STATE];
+                    for d in 0..D_STATE {
+                        dqi[d] += g * kj[d];
+                        dkj[d] += g * qi[d];
+                    }
+                }
+            }
+            params.sub_q[r].backward(
+                &cache.h_in,
+                n,
+                &d_sub_q_r,
+                d_h_out,
+                &mut grads.sub_q[r],
+            );
+        }
+        params
+            .sub_k
+            .backward(&cache.h_in, n, &d_sub_k, d_h_out, &mut grads.sub_k);
+
+        // 2. m_op backward
+        let mut d_raw_op = vec![0.0; v_count * v_count];
+        for a in 0..v_count {
+            let mut d_row = vec![0.0; v_count];
+            softmax_backward(
+                &self.m_op[a * v_count..(a + 1) * v_count],
+                &g_out.d_m_op[a * v_count..(a + 1) * v_count],
+                &mut d_row,
+            );
+            for b in 0..v_count {
+                d_raw_op[a * v_count + b] = d_row[b] * cache.temp;
+            }
+        }
+        let mut d_op_attn = vec![0.0; n * n];
+        for i in 0..n {
+            let a = slots[i];
+            let denom = slot_counts[a].max(1.0);
+            for j in 0..n {
+                let b = slots[j];
+                d_op_attn[i * n + j] += d_raw_op[a * v_count + b] / denom;
+            }
+        }
+        let mut d_op_q = vec![0.0; n * D_STATE];
+        let mut d_op_k = vec![0.0; n * D_STATE];
+        let mut d_logits_row = vec![0.0; n];
+        for i in 0..n {
+            d_logits_row.fill(0.0);
+            softmax_backward(
+                &cache.op_attn[i * n..(i + 1) * n],
+                &d_op_attn[i * n..(i + 1) * n],
+                &mut d_logits_row,
+            );
+            let qi = &cache.op_q[i * D_STATE..(i + 1) * D_STATE];
+            let dqi = &mut d_op_q[i * D_STATE..(i + 1) * D_STATE];
+            for j in 0..n {
+                let g = d_logits_row[j] * inv_scale;
+                let kj = &cache.op_k[j * D_STATE..(j + 1) * D_STATE];
+                let dkj = &mut d_op_k[j * D_STATE..(j + 1) * D_STATE];
+                for d in 0..D_STATE {
+                    dqi[d] += g * kj[d];
+                    dkj[d] += g * qi[d];
+                }
+            }
+        }
+        params
+            .op_q
+            .backward(&cache.h_in, n, &d_op_q, d_h_out, &mut grads.op_q);
+        params
+            .op_k
+            .backward(&cache.h_in, n, &d_op_k, d_h_out, &mut grads.op_k);
+
+        // 1. m_struct & m_slot backward
+        let mut d_k_vec = vec![0.0; n * D_STATE];
+        let mut d_v_vec = vec![0.0; n * D_STATE];
+
+        for i in 0..n {
+            let s = slots[i];
+            let denom = slot_counts[s].max(1.0);
+            for r in 0..D_STATE {
+                d_k_vec[i * D_STATE + r] += g_out.d_m_slot[r * v_count + s] / denom;
+            }
+        }
+
+        if n > 1 {
+            let step_scale = 1.0 / ((n - 1) as f32);
+            for i in 0..(n - 1) {
+                let ki = &cache.k_vec[i * D_STATE..(i + 1) * D_STATE];
+                let vp = &cache.v_vec[(i + 1) * D_STATE..(i + 2) * D_STATE];
+                for r in 0..D_STATE {
+                    for c in 0..D_STATE {
+                        let g = g_out.d_m_struct[r * D_STATE + c] * step_scale;
+                        d_v_vec[(i + 1) * D_STATE + r] += g * ki[c];
+                        d_k_vec[i * D_STATE + c] += g * vp[r];
+                    }
+                }
+            }
+        }
+
+        let mut d_k_pre = vec![0.0; n * D_STATE];
+        let mut d_v_pre = vec![0.0; n * D_STATE];
+        for i in 0..(n * D_STATE) {
+            d_k_pre[i] = d_k_vec[i] * tanh_grad(cache.k_vec[i]);
+            d_v_pre[i] = d_v_vec[i] * tanh_grad(cache.v_vec[i]);
+        }
+        params
+            .k_proj
+            .backward(&cache.h_in, n, &d_k_pre, d_h_out, &mut grads.k_proj);
+        params
+            .v_proj
+            .backward(&cache.h_in, n, &d_v_pre, d_h_out, &mut grads.v_proj);
     }
 }
