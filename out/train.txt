@@ -1,63 +1,149 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.19s
-[1m[92m     Running[0m `target/release/train --rounds 1500 --eval 50`
-mémoire 16 × 24 · 1500 tours de 8 effets d'au plus 14 × 20 · pas 0.002 · graine 1
-avant l'apprentissage
-épreuve sur 50 effets inédits
-  hypothèses génératrices retrouvées : 15/72 (20.8 %), retenues à tort : 563
-  causes justes sous les vraies hypothèses : 4566/5172 (88.3 %) · « toujours graine » : 65.7 % · réparées par le Moule : 0
-  Moules qui régénèrent l'effet : 50/50
-  économie moyenne de description : 0.5 % (sous les vraies hypothèses : 2.9 %)
-tour 37/1500 · observateur 0.4781 · concluant 0.6727 · 1 s
-tour 74/1500 · observateur 0.2162 · concluant 0.2433 · 3 s
-tour 111/1500 · observateur 0.2791 · concluant 0.5320 · 4 s
-tour 148/1500 · observateur 0.2722 · concluant 0.4415 · 5 s
-tour 185/1500 · observateur 0.1902 · concluant 0.1998 · 7 s
-tour 222/1500 · observateur 0.2166 · concluant 0.2895 · 8 s
-tour 259/1500 · observateur 0.2522 · concluant 0.4002 · 9 s
-tour 296/1500 · observateur 0.1666 · concluant 0.2658 · 11 s
-tour 333/1500 · observateur 0.3366 · concluant 0.5693 · 12 s
-tour 370/1500 · observateur 0.2495 · concluant 0.3994 · 13 s
-tour 407/1500 · observateur 0.2877 · concluant 0.2457 · 14 s
-tour 444/1500 · observateur 0.2039 · concluant 0.4470 · 16 s
-tour 481/1500 · observateur 0.2758 · concluant 0.2847 · 17 s
-tour 518/1500 · observateur 0.3119 · concluant 0.6983 · 18 s
-tour 555/1500 · observateur 0.2067 · concluant 0.3581 · 20 s
-tour 592/1500 · observateur 0.1678 · concluant 0.2835 · 21 s
-tour 629/1500 · observateur 0.2365 · concluant 0.4249 · 22 s
-tour 666/1500 · observateur 0.2680 · concluant 0.2259 · 24 s
-tour 703/1500 · observateur 0.3087 · concluant 0.2559 · 25 s
-tour 740/1500 · observateur 0.2375 · concluant 0.3732 · 26 s
-tour 777/1500 · observateur 0.3675 · concluant 0.5139 · 28 s
-tour 814/1500 · observateur 0.2086 · concluant 0.3464 · 30 s
-tour 851/1500 · observateur 0.2038 · concluant 0.2363 · 31 s
-tour 888/1500 · observateur 0.2264 · concluant 0.1901 · 33 s
-tour 925/1500 · observateur 0.2010 · concluant 0.1359 · 35 s
-tour 962/1500 · observateur 0.2529 · concluant 0.4107 · 36 s
-tour 999/1500 · observateur 0.1551 · concluant 0.5792 · 38 s
-tour 1036/1500 · observateur 0.1314 · concluant 0.2249 · 40 s
-tour 1073/1500 · observateur 0.2391 · concluant 0.3747 · 41 s
-tour 1110/1500 · observateur 0.2220 · concluant 0.2604 · 43 s
-tour 1147/1500 · observateur 0.1363 · concluant 0.4174 · 45 s
-tour 1184/1500 · observateur 0.1935 · concluant 0.2939 · 47 s
-tour 1221/1500 · observateur 0.3072 · concluant 0.1886 · 48 s
-tour 1258/1500 · observateur 0.2217 · concluant 0.3000 · 50 s
-tour 1295/1500 · observateur 0.2095 · concluant 0.1464 · 52 s
-tour 1332/1500 · observateur 0.2952 · concluant 0.3278 · 53 s
-tour 1369/1500 · observateur 0.1988 · concluant 0.2575 · 55 s
-tour 1406/1500 · observateur 0.2755 · concluant 0.2427 · 57 s
-tour 1443/1500 · observateur 0.3748 · concluant 0.5474 · 58 s
-tour 1480/1500 · observateur 0.1143 · concluant 0.1578 · 60 s
-tour 1500/1500 · observateur 0.2987 · concluant 0.2612 · 61 s
-modèle écrit : out/sharp.phis
-après l'apprentissage
-épreuve sur 50 effets inédits
-  hypothèses génératrices retrouvées : 42/72 (58.3 %), retenues à tort : 12
-  causes justes sous les vraies hypothèses : 4783/5172 (92.5 %) · « toujours graine » : 65.7 % · réparées par le Moule : 0
-  Moules qui régénèrent l'effet : 50/50
-  économie moyenne de description : 5.4 % (sous les vraies hypothèses : 5.6 %)
-hors distribution : grilles de 15 × 21 à 28 × 40
-épreuve sur 100 effets inédits
-  hypothèses génératrices retrouvées : 123/199 (61.8 %), retenues à tort : 92
-  causes justes sous les vraies hypothèses : 56901/60364 (94.3 %) · « toujours graine » : 56.0 % · réparées par le Moule : 0
-  Moules qui régénèrent l'effet : 100/100
-  économie moyenne de description : 15.6 % (sous les vraies hypothèses : 16.0 %)
+[1m[33mwarning[0m[1m: unused imports: `matmul_nt_backward` and `matmul_nt`[0m
+ [1m[94m--> [0msrc/memory.rs:2:51
+  [1m[94m|[0m
+[1m[94m2[0m [1m[94m|[0m     gelu, gelu_backward, matmul, matmul_backward, matmul_nt, matmul_nt_backward, matmul_tn,
+  [1m[94m|[0m                                                   [1m[33m^^^^^^^^^[0m  [1m[33m^^^^^^^^^^^^^^^^^^[0m
+  [1m[94m|[0m
+  [1m[94m= [0m[1mnote[0m: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: fields `queries_in`, `workspace`, and `kv_norm` are never read[0m
+  [1m[94m--> [0msrc/abductor.rs:13:9
+   [1m[94m|[0m
+[1m[94m12[0m [1m[94m|[0m pub struct HypothesisCoreCache {
+   [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfields in this struct[0m
+[1m[94m13[0m [1m[94m|[0m     pub queries_in: Tensor2D,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^^[0m
+[1m[94m14[0m [1m[94m|[0m     pub workspace: Tensor2D,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m17[0m [1m[94m|[0m     pub kv_norm: Tensor2D,
+   [1m[94m|[0m         [1m[33m^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `HypothesisCoreCache` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: field `h_all` is never read[0m
+   [1m[94m--> [0msrc/abductor.rs:226:9
+    [1m[94m|[0m
+[1m[94m225[0m [1m[94m|[0m pub struct SynthesizerCache {
+    [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfield in this struct[0m
+[1m[94m226[0m [1m[94m|[0m     pub h_all: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `SynthesizerCache` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: field `mem_read` is never read[0m
+   [1m[94m--> [0msrc/abductor.rs:697:9
+    [1m[94m|[0m
+[1m[94m693[0m [1m[94m|[0m pub struct StepForwardTrace {
+    [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m697[0m [1m[94m|[0m     pub mem_read: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `StepForwardTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: fields `hypotheses_l1` and `meta_hypotheses_l2` are never read[0m
+   [1m[94m--> [0msrc/abductor.rs:734:9
+    [1m[94m|[0m
+[1m[94m721[0m [1m[94m|[0m pub struct WideningStepReport {
+    [1m[94m|[0m            [1m[94m------------------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m734[0m [1m[94m|[0m     pub hypotheses_l1: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^[0m
+[1m[94m735[0m [1m[94m|[0m     pub meta_hypotheses_l2: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `WideningStepReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: multiple fields are never read[0m
+   [1m[94m--> [0msrc/memory.rs:177:9
+    [1m[94m|[0m
+[1m[94m174[0m [1m[94m|[0m pub struct EncoderCache {
+    [1m[94m|[0m            [1m[94m------------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m177[0m [1m[94m|[0m     pub sym_act1: Tensor2D,         // (256, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m182[0m [1m[94m|[0m     pub sym_act2: Tensor2D,         // (256, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m186[0m [1m[94m|[0m     pub msg_eq: Tensor2D,           // (k, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^[0m
+[1m[94m187[0m [1m[94m|[0m     pub msg_p1: Tensor2D,           // (k, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^[0m
+[1m[94m188[0m [1m[94m|[0m     pub msg_m1: Tensor2D,           // (k, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^[0m
+[1m[94m189[0m [1m[94m|[0m     pub msg_pos: Tensor2D,          // (k, sym_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m192[0m [1m[94m|[0m     pub out_act: Tensor2D,          // (k, model_dim)
+    [1m[94m|[0m         [1m[33m^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `EncoderCache` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: fields `k_pre`, `v_pre`, `m_before`, and `decay` are never read[0m
+   [1m[94m--> [0msrc/memory.rs:485:9
+    [1m[94m|[0m
+[1m[94m484[0m [1m[94m|[0m pub struct MemoryWriteCache {
+    [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfields in this struct[0m
+[1m[94m485[0m [1m[94m|[0m     pub k_pre: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+[1m[94m486[0m [1m[94m|[0m     pub keys: Tensor2D,
+[1m[94m487[0m [1m[94m|[0m     pub v_pre: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+[1m[94m488[0m [1m[94m|[0m     pub vals: Tensor2D,
+[1m[94m489[0m [1m[94m|[0m     pub m_before: Tensor2D,
+    [1m[94m|[0m         [1m[33m^^^^^^^^[0m
+[1m[94m490[0m [1m[94m|[0m     pub decay: f64,
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `MemoryWriteCache` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: method `next_gaussian` is never used[0m
+  [1m[94m--> [0msrc/tensor.rs:42:12
+   [1m[94m|[0m
+[1m[94m 9[0m [1m[94m|[0m impl Rng {
+   [1m[94m|[0m [1m[94m--------[0m [1m[94mmethod in this implementation[0m
+[1m[94m...[0m
+[1m[94m42[0m [1m[94m|[0m     pub fn next_gaussian(&mut self) -> f64 {
+   [1m[94m|[0m            [1m[33m^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: methods `add_scaled_inplace` and `l2_norm` are never used[0m
+   [1m[94m--> [0msrc/tensor.rs:131:12
+    [1m[94m|[0m
+[1m[94m 70[0m [1m[94m|[0m impl Tensor2D {
+    [1m[94m|[0m [1m[94m-------------[0m [1m[94mmethods in this implementation[0m
+[1m[94m...[0m
+[1m[94m131[0m [1m[94m|[0m     pub fn add_scaled_inplace(&mut self, other: &Tensor2D, scale: f64) {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m144[0m [1m[94m|[0m     pub fn l2_norm(&self) -> f64 {
+    [1m[94m|[0m            [1m[33m^^^^^^^[0m
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 9 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m     Running[0m `target/release/phisharp train --out out/sharp.phis --steps 1000 --cap-len 32 --cap-width 32`
+Initialisation Phisharp (L_m=32, W_m=32, paramètres=29856)...
+[train    1/1000] mold_regen_mse=0.502872 (ema=0.270230) | hyp_div=0.002200 | lr=2.50e-3
+[train   50/1000] mold_regen_mse=0.197528 (ema=0.219820) | hyp_div=0.029170 | lr=2.49e-3
+[train  100/1000] mold_regen_mse=0.228254 (ema=0.217417) | hyp_div=0.004189 | lr=2.45e-3
+[train  150/1000] mold_regen_mse=0.193969 (ema=0.204378) | hyp_div=0.000441 | lr=2.38e-3
+[train  200/1000] mold_regen_mse=0.226739 (ema=0.213907) | hyp_div=0.000120 | lr=2.30e-3
+[train  250/1000] mold_regen_mse=0.201434 (ema=0.206130) | hyp_div=0.000462 | lr=2.19e-3
+[train  300/1000] mold_regen_mse=0.183282 (ema=0.201528) | hyp_div=0.000833 | lr=2.06e-3
+[train  350/1000] mold_regen_mse=0.224299 (ema=0.201521) | hyp_div=0.000323 | lr=1.92e-3
+[train  400/1000] mold_regen_mse=0.192318 (ema=0.197748) | hyp_div=0.000545 | lr=1.77e-3
+[train  450/1000] mold_regen_mse=0.191813 (ema=0.196017) | hyp_div=0.000223 | lr=1.60e-3
+[train  500/1000] mold_regen_mse=0.205037 (ema=0.181288) | hyp_div=0.000627 | lr=1.44e-3
+[train  550/1000] mold_regen_mse=0.215276 (ema=0.186571) | hyp_div=0.000526 | lr=1.27e-3
+[train  600/1000] mold_regen_mse=0.210131 (ema=0.172581) | hyp_div=0.000343 | lr=1.11e-3
+[train  650/1000] mold_regen_mse=0.215296 (ema=0.168373) | hyp_div=0.000642 | lr=9.55e-4
+[train  700/1000] mold_regen_mse=0.212936 (ema=0.175717) | hyp_div=0.002810 | lr=8.13e-4
+[train  750/1000] mold_regen_mse=0.009599 (ema=0.144756) | hyp_div=0.001065 | lr=6.86e-4
+[train  800/1000] mold_regen_mse=0.075788 (ema=0.172384) | hyp_div=0.000427 | lr=5.78e-4
+[train  850/1000] mold_regen_mse=0.207477 (ema=0.170465) | hyp_div=0.000292 | lr=4.91e-4
+[train  900/1000] mold_regen_mse=0.071534 (ema=0.173642) | hyp_div=0.000205 | lr=4.27e-4
+[train  950/1000] mold_regen_mse=0.276481 (ema=0.158672) | hyp_div=0.000704 | lr=3.88e-4
+[train 1000/1000] mold_regen_mse=0.196521 (ema=0.160636) | hyp_div=0.000695 | lr=3.75e-4
+Modèle Phisharp sauvegardé dans out/sharp.phis (seuil Mold calibrated=0.085000)
