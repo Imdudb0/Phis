@@ -65,6 +65,7 @@ pub struct AbductiveConclusion {
     pub calculated_capacity: usize,
     pub effective_memory_rank: f32,
     pub active_width: usize,
+    pub anchor_offset: usize,
     pub reflexive_steps: usize,
     pub convergence_delta: f32,
     pub is_conjecture: bool,
@@ -1474,6 +1475,7 @@ impl PhisharpModel {
             calculated_capacity: mem.literal_capacity,
             effective_memory_rank: mem.effective_rank,
             active_width: w,
+            anchor_offset: 0,
             reflexive_steps: executed_steps,
             convergence_delta: delta,
             is_conjecture,
@@ -1487,6 +1489,8 @@ impl PhisharpModel {
     ) -> MoldReport {
         let target_len = target_effect.len();
         assert!(target_len > 0, "Target effect must be non-empty");
+        let offset = conclusion.anchor_offset.min(target_len.saturating_sub(1));
+        let rollout_len = target_len - offset;
         let mut tape = Tape::new();
         let c_node = tape.push_const(conclusion.operator.clone());
         let s_node = tape.push_const(conclusion.seed.clone());
@@ -1500,17 +1504,18 @@ impl PhisharpModel {
             sym_alpha,
             m_node,
             conclusion.active_width,
-            target_len,
+            rollout_len,
         );
         let mold_logits = tape.tensor(logits_id).clone();
         let mold_probs = tape.tensor(probs_id).clone();
-        let target_inc = RelationalPerception::incidence_only(target_effect);
+        let target_inc = RelationalPerception::incidence_only(&target_effect[offset..target_len]);
+        let prev_len_rel = prev_len.saturating_sub(offset);
         evaluate_mold_since(
             &mold_logits,
             &mold_probs,
             &target_inc,
             self.config.mold_threshold,
-            prev_len,
+            prev_len_rel,
         )
     }
     pub fn verify_conclusion(
@@ -1526,10 +1531,13 @@ impl PhisharpModel {
         perceived_effect: &[u8],
         horizon: usize,
     ) -> SelfExplanationTransduction {
+        use core::ops::Add;
         assert!(!perceived_effect.is_empty(), "Perceived effect must be non-empty");
         assert!(horizon > 0, "Transduction horizon must be non-empty");
         let w = perceived_effect.len();
         let eval_len = horizon.max(w);
+        let offset = conclusion.anchor_offset.min(eval_len.saturating_sub(1));
+        let rollout_len = eval_len - offset;
         let mut alphabet: Vec<AlphabetSymbol> = Vec::new();
         for (pos, &b) in perceived_effect.iter().enumerate() {
             if let Some(entry) = alphabet.iter_mut().find(|sym| sym.byte == b) {
@@ -1556,7 +1564,7 @@ impl PhisharpModel {
             sym_alpha,
             m_node,
             conclusion.active_width,
-            eval_len,
+            rollout_len,
         );
         let mold_logits = tape.tensor(logits_id);
         let mold_probs = tape.tensor(probs_id);
@@ -1566,20 +1574,59 @@ impl PhisharpModel {
         let mut novel_class_steps = 0usize;
         let mut affinity_sum = 0.0f32;
         for t in 0..horizon {
+            if t < offset {
+                let obs = perceived_effect[t];
+                let best_k = alphabet
+                    .iter()
+                    .position(|sym| sym.byte == obs)
+                    .unwrap_or(0);
+                observed_correct = observed_correct.saturating_add(1);
+                affinity_sum = affinity_sum.add(1.0);
+                transduced_bytes.push(obs);
+                steps.push(TransducedStep {
+                    step: t,
+                    is_extrapolated: false,
+                    byte: obs,
+                    class_index: best_k,
+                    posterior_prob: 1.0,
+                    mold_affinity: 1.0,
+                    is_novel_class: false,
+                    observed_byte: Some(obs),
+                });
+                continue;
+            }
+            let tau = t - offset;
             let mut class_logits = Vec::with_capacity(alphabet.len());
             let mut class_affinities = Vec::with_capacity(alphabet.len());
             for sym in &alphabet {
                 let mut logit_sum = 0.0f32;
                 let mut prob_sum = 0.0f32;
-                let cnt = sym.observed_positions.len() as f32;
+                let mut valid_anchors = 0usize;
                 for &anchor in &sym.observed_positions {
-                    let sym_l = 0.5 * (mold_logits.get(t, anchor) + mold_logits.get(anchor, t));
-                    let sym_p = 0.5 * (mold_probs.get(t, anchor) + mold_probs.get(anchor, t));
-                    logit_sum += sym_l;
-                    prob_sum += sym_p;
+                    if anchor < offset {
+                        continue;
+                    }
+                    let tau_anchor = anchor - offset;
+                    let sym_l = 0.5
+                        * mold_logits
+                            .get(tau, tau_anchor)
+                            .add(mold_logits.get(tau_anchor, tau));
+                    let sym_p = 0.5
+                        * mold_probs
+                            .get(tau, tau_anchor)
+                            .add(mold_probs.get(tau_anchor, tau));
+                    logit_sum = logit_sum.add(sym_l);
+                    prob_sum = prob_sum.add(sym_p);
+                    valid_anchors = valid_anchors.saturating_add(1);
                 }
-                class_logits.push(logit_sum / cnt);
-                class_affinities.push(prob_sum / cnt);
+                if valid_anchors > 0 {
+                    let cnt = valid_anchors as f32;
+                    class_logits.push(logit_sum / cnt);
+                    class_affinities.push(prob_sum / cnt);
+                } else {
+                    class_logits.push(-16.0);
+                    class_affinities.push(0.0);
+                }
             }
             let mut best_k = 0usize;
             let mut max_logit = f32::NEG_INFINITY;
@@ -1591,7 +1638,7 @@ impl PhisharpModel {
             }
             let mut exp_sum = 0.0f32;
             for &lg in &class_logits {
-                exp_sum += (lg - max_logit).exp();
+                exp_sum = exp_sum.add((lg - max_logit).exp());
             }
             let posterior_prob = if exp_sum > 0.0 {
                 ((class_logits[best_k] - max_logit).exp() / exp_sum).clamp(0.0, 1.0)
@@ -1601,15 +1648,15 @@ impl PhisharpModel {
             let mold_affinity = class_affinities[best_k];
             let is_novel_class = mold_affinity < 0.5;
             if is_novel_class {
-                novel_class_steps += 1;
+                novel_class_steps = novel_class_steps.saturating_add(1);
             }
-            affinity_sum += mold_affinity;
+            affinity_sum = affinity_sum.add(mold_affinity);
             let byte = alphabet[best_k].byte;
             let is_extrapolated = t >= w;
             let observed_byte = if t < w {
                 let obs = perceived_effect[t];
                 if obs == byte {
-                    observed_correct += 1;
+                    observed_correct = observed_correct.saturating_add(1);
                 }
                 Some(obs)
             } else {
@@ -1629,32 +1676,35 @@ impl PhisharpModel {
         }
         let obs_compared = w.min(horizon).max(1);
         let observed_symbol_accuracy = (observed_correct as f32) / (obs_compared as f32);
-        let transduced_inc = RelationalPerception::incidence_only(&transduced_bytes);
+        let eval_offset = offset.min(horizon.saturating_sub(1));
+        let rel_horizon = horizon - eval_offset;
+        let transduced_inc =
+            RelationalPerception::incidence_only(&transduced_bytes[eval_offset..horizon]);
         let mut rel_correct = 0usize;
         let mut rel_total = 0usize;
         let mut tp = 0usize;
         let mut fp = 0usize;
         let mut fn_count = 0usize;
-        for i in 0..horizon {
-            for j in 0..horizon {
+        for i in 0..rel_horizon {
+            for j in 0..rel_horizon {
                 let pred_eq = transduced_inc.get(i, j) >= 0.5;
                 let mold_eq = mold_probs.get(i, j) >= 0.5;
                 if pred_eq == mold_eq {
-                    rel_correct += 1;
+                    rel_correct = rel_correct.saturating_add(1);
                 }
-                rel_total += 1;
+                rel_total = rel_total.saturating_add(1);
                 if i != j {
                     match (pred_eq, mold_eq) {
-                        (true, true) => tp += 1,
-                        (true, false) => fp += 1,
-                        (false, true) => fn_count += 1,
+                        (true, true) => tp = tp.saturating_add(1),
+                        (true, false) => fp = fp.saturating_add(1),
+                        (false, true) => fn_count = fn_count.saturating_add(1),
                         (false, false) => {}
                     }
                 }
             }
         }
         let mold_realization_accuracy = (rel_correct as f32) / (rel_total.max(1) as f32);
-        let denom_f1 = 2 * tp + fp + fn_count;
+        let denom_f1 = (2 * tp).saturating_add(fp).saturating_add(fn_count);
         let mold_realization_f1 = if denom_f1 == 0 {
             1.0
         } else {
