@@ -100,53 +100,70 @@ pub fn abduce_stream(params: &PhisharpParams, bytes: &[u8]) -> AbductionResult {
     let mut segments = vec![VerifiedSegment {
         start: 0,
         end: first_len,
-        conclusion_bytes: first_conc.clone(),
+        conclusion_bytes: first_conc,
         mold: first_mold,
     }];
 
     let mut cursor = first_len;
     while cursor < bytes.len() {
-        // Élargissement progressif de l'effet perçu
         let step_len = fit_frame_len(&bytes[cursor..], params.l_cap, params.w_cap).max(1);
         let next_end = cursor + step_len;
 
-        // 1. Tester si le Moule du segment actif courant régénère encore l'effet élargi !
-        let last_seg = segments.last().expect("segment actif présent");
-        let enlarged_slice = &bytes[last_seg.start..next_end];
-        let enlarged_pred = last_seg
-            .mold
-            .generate_slots(&params.mold_step, enlarged_slice.len());
+        // 1. Tester si le Moule du segment actif courant régénère encore l'effet élargi
+        let (seg_start, enlarged_pass) = {
+            let last_seg = segments.last().expect("segment actif présent");
+            let enlarged_slice = &bytes[last_seg.start..next_end];
+            let enlarged_pred = last_seg
+                .mold
+                .generate_slots(&params.mold_step, enlarged_slice.len());
+            (
+                last_seg.start,
+                is_relationally_isomorphic(&enlarged_pred, enlarged_slice),
+            )
+        };
 
-        if is_relationally_isomorphic(&enlarged_pred, enlarged_slice) {
+        if enlarged_pass {
             let last_mut = segments.last_mut().expect("segment actif présent");
             last_mut.end = next_end;
             cursor = next_end;
             continue;
         }
 
-        // 2. Le Moule ne régénère plus l'effet élargi -> révision de la conjecture !
-        // Chercher la frontière exacte où le Moule actif a cessé de régénérer
-        let mut valid_len = cursor - last_seg.start;
-        for probe in (cursor + 1)..=next_end {
-            let sub_slice = &bytes[last_seg.start..probe];
-            let sub_pred = last_seg.mold.generate_slots(&params.mold_step, sub_slice.len());
-            if is_relationally_isomorphic(&sub_pred, sub_slice) {
-                valid_len = sub_slice.len();
-            } else {
-                break;
+        // 2. Le Moule ne régénère plus l'effet élargi -> révision de la conjecture
+        let valid_len = {
+            let last_seg = segments.last().expect("segment actif présent");
+            let mut vl = cursor - last_seg.start;
+            for probe in (cursor + 1)..=next_end {
+                let sub_slice = &bytes[last_seg.start..probe];
+                let sub_pred = last_seg
+                    .mold
+                    .generate_slots(&params.mold_step, sub_slice.len());
+                if is_relationally_isomorphic(&sub_pred, sub_slice) {
+                    vl = sub_slice.len();
+                } else {
+                    break;
+                }
             }
-        }
+            vl
+        };
 
-        let break_pos = last_seg.start + valid_len;
+        let break_pos = seg_start + valid_len;
         segments.last_mut().expect("segment").end = break_pos;
 
-        // Tenter une abduction sur la nouvelle fenêtre tout en gardant le contexte mémoriel
-        let prev_struct = segments.last().map(|s| s.mold.mem.m_struct.as_slice());
+        // Copie indépendante de m_struct pour le contexte mémoriel (aucun emprunt persistant sur `segments`)
+        let prev_struct: Option<Vec<f32>> =
+            segments.last().map(|s| s.mold.mem.m_struct.clone());
+
         let new_len = fit_frame_len(&bytes[break_pos..], params.l_cap, params.w_cap).max(1);
         let new_end = (break_pos + new_len).min(bytes.len());
         let new_slice = &bytes[break_pos..new_end];
         let new_frame = encode_perception(new_slice, params.l_cap, params.w_cap);
-        let (new_mold, _) = abduce_frame_mental(params, &new_frame, new_slice, prev_struct);
+        let (new_mold, _) = abduce_frame_mental(
+            params,
+            &new_frame,
+            new_slice,
+            prev_struct.as_deref(),
+        );
         let new_pred = new_mold.generate_slots(&params.mold_step, new_slice.len());
         let new_conc =
             transduce_to_effect_alphabet(&new_pred, &new_mold.conclusion_slots, new_slice);
@@ -158,9 +175,8 @@ pub fn abduce_stream(params: &PhisharpParams, bytes: &[u8]) -> AbductionResult {
             mold: new_mold,
         });
 
-        // 3. Réflexivité entre segments: l'espace des conclusions de segments devient une
-        // perception pour la même procédure neuronale afin de découvrir une éventuelle
-        // loi globale (ex: morphisme ou permutation de blocs dépassant l_cap).
+        // 3. Réflexivité entre segments: les conclusions des segments forment une perception
+        // pour la même procédure neuronale afin de découvrir une éventuelle méta-loi globale.
         if segments.len() >= 2 {
             let mut workspace_conc = Vec::new();
             for s in &segments {
@@ -174,7 +190,7 @@ pub fn abduce_stream(params: &PhisharpParams, bytes: &[u8]) -> AbductionResult {
                         params,
                         &ws_frame,
                         &workspace_conc,
-                        prev_struct,
+                        prev_struct.as_deref(),
                     );
                     let full_pred = meta_mold.generate_slots(&params.mold_step, new_end);
                     if is_relationally_isomorphic(&full_pred, &bytes[..new_end]) {
