@@ -6,7 +6,7 @@ use crate::memory::{
 };
 use crate::tensor::{Rng, Tensor, sigmoid};
 const EQUIV_DIM: usize = 12;
-const REL_GEOM_DIM: usize = 6;
+const REL_GEOM_DIM: usize = 8;
 #[derive(Clone, Copy, Debug)]
 pub struct ComplexF64 {
     pub re: f64,
