@@ -1484,6 +1484,7 @@ pub fn abduce_frame_mental(
                 buf_len: m,
                 mem: base_mem.clone(),
                 mode_hist_override: h_mode,
+                verbatim: false,
             };
             let pred = direct_mold.generate_slots(&params.mold_step, n);
             if is_relationally_isomorphic(&pred, raw_bytes) {
@@ -1525,6 +1526,7 @@ pub fn abduce_frame_mental(
         buf_len: n,
         mem: base_mem,
         mode_hist_override: Some(0.0),
+        verbatim: true,
     };
     (fallback, g_scores)
 }
@@ -1614,6 +1616,7 @@ fn settle_fast_memory_mold(
                 buf_len,
                 mem,
                 mode_hist_override: hist_override,
+                verbatim: false,
             });
         }
         if iter == 0 && ce > 1.8 * (n as f32) {
