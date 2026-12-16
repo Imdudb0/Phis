@@ -452,15 +452,24 @@ pub struct PhisharpModel {
     pub w_cause_q1: usize,
     pub w_cause_k1: usize,
     pub w_cause_v_h1: usize,
-    pub w_cause_b1: usize,
+    pub w_cause_b1_1: usize,
+    pub b_cause_b1_1: usize,
+    pub w_cause_b1_2: usize,
+    pub b_cause_b1_2: usize,
     pub w_cause_q2: usize,
     pub w_cause_k2: usize,
     pub w_cause_v_h2: usize,
-    pub w_cause_b2: usize,
+    pub w_cause_b2_1: usize,
+    pub b_cause_b2_1: usize,
+    pub w_cause_b2_2: usize,
+    pub b_cause_b2_2: usize,
     pub w_cause_q3: usize,
     pub w_cause_k3: usize,
     pub w_cause_v_h3: usize,
-    pub w_cause_b3: usize,
+    pub w_cause_b3_1: usize,
+    pub b_cause_b3_1: usize,
+    pub w_cause_b3_2: usize,
+    pub b_cause_b3_2: usize,
     pub w_cause_glob: usize,
     pub w_seed_pool: usize,
     pub w_seed_q: usize,
@@ -559,15 +568,24 @@ impl PhisharpModel {
         let w_cause_q1 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_k1 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_v_h1 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_b1 = push_param(&mut params, Tensor::randn(REL_GEOM_DIM, 1, s_geom, &mut rng));
+        let w_cause_b1_1 = push_param(&mut params, Tensor::randn(REL_GEOM_DIM, h, s_geom, &mut rng));
+        let b_cause_b1_1 = push_param(&mut params, Tensor::zeros(1, h));
+        let w_cause_b1_2 = push_param(&mut params, Tensor::randn(h, 1, s_h, &mut rng));
+        let b_cause_b1_2 = push_param(&mut params, Tensor::zeros(1, 1));
         let w_cause_q2 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_k2 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_v_h2 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_b2 = push_param(&mut params, Tensor::randn(REL_GEOM_DIM, 1, s_geom, &mut rng));
+        let w_cause_b2_1 = push_param(&mut params, Tensor::randn(REL_GEOM_DIM, h, s_geom, &mut rng));
+        let b_cause_b2_1 = push_param(&mut params, Tensor::zeros(1, h));
+        let w_cause_b2_2 = push_param(&mut params, Tensor::randn(h, 1, s_h, &mut rng));
+        let b_cause_b2_2 = push_param(&mut params, Tensor::zeros(1, 1));
         let w_cause_q3 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_k3 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_v_h3 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_b3 = push_param(&mut params, Tensor::randn(REL_GEOM_DIM, 1, s_geom, &mut rng));
+        let w_cause_b3_1 = push_param(&mut params, Tensor::randn(REL_GEOM_DIM, h, s_geom, &mut rng));
+        let b_cause_b3_1 = push_param(&mut params, Tensor::zeros(1, h));
+        let w_cause_b3_2 = push_param(&mut params, Tensor::randn(h, 1, s_h, &mut rng));
+        let b_cause_b3_2 = push_param(&mut params, Tensor::zeros(1, 1));
         let w_cause_glob = push_param(&mut params, Tensor::randn(d, d, s_d * 0.4, &mut rng));
 
         let w_seed_pool = push_param(&mut params, Tensor::randn(d, 1, s_d, &mut rng));
@@ -657,15 +675,24 @@ impl PhisharpModel {
             w_cause_q1,
             w_cause_k1,
             w_cause_v_h1,
-            w_cause_b1,
+            w_cause_b1_1,
+            b_cause_b1_1,
+            w_cause_b1_2,
+            b_cause_b1_2,
             w_cause_q2,
             w_cause_k2,
             w_cause_v_h2,
-            w_cause_b2,
+            w_cause_b2_1,
+            b_cause_b2_1,
+            w_cause_b2_2,
+            b_cause_b2_2,
             w_cause_q3,
             w_cause_k3,
             w_cause_v_h3,
-            w_cause_b3,
+            w_cause_b3_1,
+            b_cause_b3_1,
+            w_cause_b3_2,
+            b_cause_b3_2,
             w_cause_glob,
             w_seed_pool,
             w_seed_q,
@@ -888,11 +915,15 @@ impl PhisharpModel {
         tape: &mut Tape,
         w_norm: NodeId,
         rel_geom: NodeId,
+        diag_mask: NodeId,
         w: usize,
         wq_idx: usize,
         wk_idx: usize,
         wv_idx: usize,
-        wb_idx: usize,
+        wb1_idx: usize,
+        bb1_idx: usize,
+        wb2_idx: usize,
+        bb2_idx: usize,
         gq_idx: usize,
         gk_idx: usize,
         gv_idx: usize,
@@ -905,18 +936,30 @@ impl PhisharpModel {
         let wq = tape.push_param(wq_idx, &self.params[wq_idx]);
         let wk = tape.push_param(wk_idx, &self.params[wk_idx]);
         let wv = tape.push_param(wv_idx, &self.params[wv_idx]);
-        let wb = tape.push_param(wb_idx, &self.params[wb_idx]);
+        let wb1 = tape.push_param(wb1_idx, &self.params[wb1_idx]);
+        let bb1 = tape.push_param(bb1_idx, &self.params[bb1_idx]);
+        let wb2 = tape.push_param(wb2_idx, &self.params[wb2_idx]);
+        let bb2 = tape.push_param(bb2_idx, &self.params[bb2_idx]);
+
         let q_lin = tape.matmul(w_norm, wq);
         let q = tape.rms_norm(q_lin, gq, 1e-5);
         let k_lin = tape.matmul(w_norm, wk);
         let k = tape.rms_norm(k_lin, gk, 1e-5);
         let v_lin = tape.matmul(w_norm, wv);
         let v = tape.rms_norm(v_lin, gv, 1e-5);
+
         let scores_raw = tape.matmul_t(q, k);
         let scores_scaled = tape.scale(scores_raw, inv_sqrt_d);
-        let disp_flat = tape.matmul(rel_geom, wb);
+
+        let disp_h1 = tape.matmul(rel_geom, wb1);
+        let disp_h2 = tape.add_row_bias(disp_h1, bb1);
+        let disp_act = tape.silu(disp_h2);
+        let disp_out1 = tape.matmul(disp_act, wb2);
+        let disp_flat = tape.add_row_bias(disp_out1, bb2);
         let disp_mat = reshape_flat_to_square(tape, disp_flat, w);
-        let scores = tape.add(scores_scaled, disp_mat);
+
+        let scores_biased = tape.add(scores_scaled, disp_mat);
+        let scores = tape.add(scores_biased, diag_mask);
         let attn = tape.row_softmax(scores);
         let ctx = tape.matmul(attn, v);
         let q_t = tape.transpose(q);
@@ -962,29 +1005,39 @@ impl PhisharpModel {
         };
 
         let mut rel_data = vec![0.0f32; w * w * REL_GEOM_DIM];
+        let mut diag_mask_vec = vec![0.0f32; w * w];
         for i in 0..w {
+            diag_mask_vec[i * w + i] = -1e9;
             for j in 0..w {
                 let diff = (j as f32) - (i as f32);
+                let abs_diff = diff.abs();
                 let base = (i * w + j) * REL_GEOM_DIM;
                 rel_data[base] = diff * inv_w;
-                rel_data[base + 1] = diff.abs() * inv_w;
-                rel_data[base + 2] = if j > i { 1.0 } else { 0.0 };
-                rel_data[base + 3] = if j < i { 1.0 } else { 0.0 };
-                rel_data[base + 4] = ((i + j) as f32) * (0.5 * inv_w);
-                rel_data[base + 5] = if i == j { 1.0 } else { 0.0 };
+                rel_data[base + 1] = abs_diff * inv_w;
+                rel_data[base + 2] = (diff * 0.25).tanh();
+                rel_data[base + 3] = (abs_diff * 0.25).tanh();
+                rel_data[base + 4] = 1.0 / (1.0 + abs_diff);
+                rel_data[base + 5] = if j > i { 1.0 } else { 0.0 };
+                rel_data[base + 6] = if j < i { 1.0 } else { 0.0 };
+                rel_data[base + 7] = ((i + j) as f32) * (0.5 * inv_w);
             }
         }
         let rel_geom = tape.push_const(Tensor::from_vec(w * w, REL_GEOM_DIM, rel_data));
+        let diag_mask = tape.push_const(Tensor::from_vec(w, w, diag_mask_vec));
 
         let head1 = self.synthesize_relational_head(
             tape,
             w_norm,
             rel_geom,
+            diag_mask,
             w,
             self.w_cause_q1,
             self.w_cause_k1,
             self.w_cause_v_h1,
-            self.w_cause_b1,
+            self.w_cause_b1_1,
+            self.b_cause_b1_1,
+            self.w_cause_b1_2,
+            self.b_cause_b1_2,
             self.gamma_cq1,
             self.gamma_ck1,
             self.gamma_cv_h1,
@@ -994,11 +1047,15 @@ impl PhisharpModel {
             tape,
             w_norm,
             rel_geom,
+            diag_mask,
             w,
             self.w_cause_q2,
             self.w_cause_k2,
             self.w_cause_v_h2,
-            self.w_cause_b2,
+            self.w_cause_b2_1,
+            self.b_cause_b2_1,
+            self.w_cause_b2_2,
+            self.b_cause_b2_2,
             self.gamma_cq2,
             self.gamma_ck2,
             self.gamma_cv_h2,
@@ -1008,11 +1065,15 @@ impl PhisharpModel {
             tape,
             w_norm,
             rel_geom,
+            diag_mask,
             w,
             self.w_cause_q3,
             self.w_cause_k3,
             self.w_cause_v_h3,
-            self.w_cause_b3,
+            self.w_cause_b3_1,
+            self.b_cause_b3_1,
+            self.w_cause_b3_2,
+            self.b_cause_b3_2,
             self.gamma_cq3,
             self.gamma_ck3,
             self.gamma_cv_h3,
@@ -1031,7 +1092,6 @@ impl PhisharpModel {
         let glob_outer = tape.scale(glob_outer_raw, inv_sqrt_d);
         let c_raw = tape.add(trans_all, glob_outer);
         let causal_op = tape.tanh(c_raw);
-        
         let wsp = tape.push_param(self.w_seed_pool, &self.params[self.w_seed_pool]);
         let pool_logits = tape.matmul(w_norm, wsp);
         let pool_logits_t = tape.transpose(pool_logits);
