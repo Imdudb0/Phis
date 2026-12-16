@@ -1,67 +1,30 @@
 #![forbid(unsafe_code)]
 use crate::autograd::{NodeId, Param, Tape};
 use crate::tensor::{Rng, Tensor, sigmoid};
-
 pub const NODE_REL_DIM: usize = 10;
 pub const PAIR_REL_DIM: usize = 12;
-
 pub fn permute_bytes(bytes: &[u8], rng: &mut Rng) -> Vec<u8> {
     let mut table: [u8; 256] = core::array::from_fn(|i| i as u8);
     rng.shuffle(&mut table);
     bytes.iter().map(|&b| table[b as usize]).collect()
 }
-
 #[derive(Clone, Debug)]
 pub struct RelationalPerception {
     pub width: usize,
-    pub positions: Vec<usize>,
-    pub total_span: usize,
     pub incidence: Tensor,
     pub node_features: Tensor,
     pub pair_features: Tensor,
 }
-
 impl RelationalPerception {
     pub fn from_bytes(bytes: &[u8], w_cap: usize) -> Self {
-        let positions: Vec<usize> = (0..bytes.len()).collect();
-        Self::from_indexed_bytes(bytes, &positions, bytes.len(), w_cap)
-    }
-
-    pub fn from_indexed_bytes(
-        bytes: &[u8],
-        positions: &[usize],
-        total_span: usize,
-        w_cap: usize,
-    ) -> Self {
         let w = bytes.len();
         assert!(w > 0, "Perception window must be non-empty");
-        assert_eq!(
-            w,
-            positions.len(),
-            "Byte slice length ({w}) must match positions length ({})",
-            positions.len()
-        );
         assert!(
             w <= w_cap,
             "Perception width ({w}) exceeds literal matrix memory capacity ({w_cap})"
         );
-        for k in 1..w {
-            assert!(
-                positions[k] > positions[k - 1],
-                "Temporal coordinates must be strictly increasing"
-            );
-        }
-        let span = total_span.max(positions[w - 1] + 1).max(w);
-        assert!(
-            positions[w - 1] < span,
-            "Last coordinate ({}) must lie within total_span ({span})",
-            positions[w - 1]
-        );
-
         let inv_w = 1.0 / (w as f32);
-        let inv_span = 1.0 / (span as f32);
-        let pos_scale = 1.0 / (w_cap.max(span).max(1) as f32);
-
+        let inv_cap = 1.0 / (w_cap.max(1) as f32);
         let mut incidence = Tensor::zeros(w, w);
         for i in 0..w {
             for j in 0..w {
@@ -70,7 +33,6 @@ impl RelationalPerception {
                 }
             }
         }
-
         let mut class_rank = vec![0usize; w];
         let mut seen_bytes: Vec<u8> = Vec::with_capacity(w);
         let mut is_first_occurrence = vec![false; w];
@@ -84,7 +46,6 @@ impl RelationalPerception {
                 is_first_occurrence[i] = true;
             }
         }
-
         let mut prev_same: Vec<Option<usize>> = vec![None; w];
         let mut next_same: Vec<Option<usize>> = vec![None; w];
         let mut prev_ctx2: Vec<Option<usize>> = vec![None; w];
@@ -101,69 +62,42 @@ impl RelationalPerception {
                     break;
                 }
             }
-            if i >= 1 && positions[i] == positions[i - 1] + 1 {
+            if i >= 1 {
                 for j in (1..i).rev() {
-                    if positions[j] == positions[j - 1] + 1
-                        && bytes[j] == bytes[i]
-                        && bytes[j - 1] == bytes[i - 1]
-                    {
+                    if bytes[j] == bytes[i] && bytes[j - 1] == bytes[i - 1] {
                         prev_ctx2[i] = Some(j);
                         break;
                     }
                 }
             }
         }
-
         let mut node_features = Tensor::zeros(w, NODE_REL_DIM);
         let mut current_run = 0usize;
         for i in 0..w {
-            let t_i = positions[i];
-            if i > 0 && t_i == positions[i - 1] + 1 && bytes[i] == bytes[i - 1] {
+            if i > 0 && bytes[i] == bytes[i - 1] {
                 current_run += 1;
             } else {
                 current_run = 1;
             }
-
             let mut multiplicity = 0.0f32;
             for j in 0..w {
                 multiplicity += incidence.get(i, j);
             }
-
-            let prev_dist = prev_same[i]
-                .map(|p| (t_i - positions[p]) as f32 * inv_span)
-                .unwrap_or(0.0);
-            let next_dist = next_same[i]
-                .map(|nxt| (positions[nxt] - t_i) as f32 * inv_span)
-                .unwrap_or(0.0);
-            let ctx2_dist = prev_ctx2[i]
-                .map(|p| (t_i - positions[p]) as f32 * inv_span)
-                .unwrap_or(0.0);
-
-            let mut stride2_repeat = 0.0f32;
-            for p in (0..i).rev() {
-                let dt = t_i - positions[p];
-                if dt == 2 {
-                    if bytes[i] == bytes[p] {
-                        stride2_repeat = 1.0;
-                    }
-                    break;
-                } else if dt > 2 {
-                    break;
-                }
-            }
-
-            let prev_pair_eq = if i >= 2
-                && t_i == positions[i - 1] + 1
-                && positions[i - 1] == positions[i - 2] + 1
-                && bytes[i - 1] == bytes[i - 2]
-            {
+            let prev_dist = prev_same[i].map(|p| (i - p) as f32 * inv_w).unwrap_or(0.0);
+            let next_dist = next_same[i].map(|n| (n - i) as f32 * inv_w).unwrap_or(0.0);
+            let ctx2_dist = prev_ctx2[i].map(|p| (i - p) as f32 * inv_w).unwrap_or(0.0);
+            let stride2_repeat = if i > 1 && bytes[i] == bytes[i - 2] {
                 1.0
             } else {
                 0.0
             };
-
+            let prev_pair_eq = if i > 1 && bytes[i - 1] == bytes[i - 2] {
+                1.0
+            } else {
+                0.0
+            };
             let row = node_features.row_mut(i);
-            row[0] = (t_i as f32) * pos_scale;
+            row[0] = (i as f32) * inv_cap;
             row[1] = multiplicity * inv_w;
             row[2] = (class_rank[i] as f32) * inv_w;
             row[3] = if is_first_occurrence[i] { 1.0 } else { 0.0 };
@@ -174,63 +108,36 @@ impl RelationalPerception {
             row[8] = ctx2_dist;
             row[9] = prev_pair_eq;
         }
-
         let mut pair_features = Tensor::zeros(w * w, PAIR_REL_DIM);
         for i in 0..w {
-            let t_i = positions[i];
-            let has_pred1_i = i > 0 && positions[i - 1] + 1 == t_i;
-            let has_succ1_i = i + 1 < w && positions[i + 1] == t_i + 1;
-            let has_pred2_i = i > 1 && positions[i - 2] + 2 == t_i;
-            let has_succ2_i = i + 2 < w && positions[i + 2] == t_i + 2;
-
             for j in 0..w {
-                let t_j = positions[j];
                 let r_ij = incidence.get(i, j);
                 let is_next_rec = if next_same[i] == Some(j) { 1.0 } else { 0.0 };
                 let is_prev_rec = if prev_same[i] == Some(j) { 1.0 } else { 0.0 };
-
-                let pred_eq = if has_pred1_i
-                    && j > 0
-                    && positions[j - 1] + 1 == t_j
-                    && bytes[i - 1] == bytes[j - 1]
-                {
+                let pred_eq = if i > 0 && j > 0 && bytes[i - 1] == bytes[j - 1] {
                     1.0
                 } else {
                     0.0
                 };
-                let succ_eq = if has_succ1_i
-                    && j + 1 < w
-                    && positions[j + 1] == t_j + 1
-                    && bytes[i + 1] == bytes[j + 1]
-                {
+                let succ_eq = if i + 1 < w && j + 1 < w && bytes[i + 1] == bytes[j + 1] {
                     1.0
                 } else {
                     0.0
                 };
-                let pred2_eq = if has_pred2_i
-                    && j > 1
-                    && positions[j - 2] + 2 == t_j
-                    && bytes[i - 2] == bytes[j - 2]
-                {
+                let pred2_eq = if i > 1 && j > 1 && bytes[i - 2] == bytes[j - 2] {
                     1.0
                 } else {
                     0.0
                 };
-                let succ2_eq = if has_succ2_i
-                    && j + 2 < w
-                    && positions[j + 2] == t_j + 2
-                    && bytes[i + 2] == bytes[j + 2]
-                {
+                let succ2_eq = if i + 2 < w && j + 2 < w && bytes[i + 2] == bytes[j + 2] {
                     1.0
                 } else {
                     0.0
                 };
-
-                let causal_dir = if t_j < t_i { 1.0 } else { 0.0 };
-                let causal_adj = if t_j + 1 == t_i { 1.0 } else { 0.0 };
-                let delta = (t_j as f32) - (t_i as f32);
-                let anti_diag = ((t_i + t_j) as f32) * inv_span;
-
+                let causal_dir = if j < i { 1.0 } else { 0.0 };
+                let causal_adj = if j + 1 == i { 1.0 } else { 0.0 };
+                let delta = (j as f32) - (i as f32);
+                let anti_diag = ((i + j) as f32) * inv_w;
                 let row = pair_features.row_mut(i * w + j);
                 row[0] = r_ij;
                 row[1] = is_next_rec;
@@ -239,24 +146,20 @@ impl RelationalPerception {
                 row[4] = succ_eq;
                 row[5] = causal_dir;
                 row[6] = causal_adj;
-                row[7] = delta * pos_scale;
+                row[7] = delta * inv_cap;
                 row[8] = anti_diag;
-                row[9] = delta * inv_span;
+                row[9] = delta * inv_w;
                 row[10] = pred2_eq;
                 row[11] = succ2_eq;
             }
         }
-
         Self {
             width: w,
-            positions: positions.to_vec(),
-            total_span: span,
             incidence,
             node_features,
             pair_features,
         }
     }
-
     pub fn incidence_only(bytes: &[u8]) -> Tensor {
         let n = bytes.len();
         let mut inc = Tensor::zeros(n, n);
@@ -270,14 +173,12 @@ impl RelationalPerception {
         inc
     }
 }
-
 #[derive(Clone, Debug)]
 pub struct DynamicMatrixMemory {
     pub matrix: Tensor,
     pub literal_capacity: usize,
     pub effective_rank: f32,
 }
-
 #[derive(Clone, Copy, Debug)]
 pub struct MemoryParams {
     pub m0: usize,
@@ -289,7 +190,6 @@ pub struct MemoryParams {
     pub w_cap_gate: usize,
     pub b_cap_gate: usize,
 }
-
 impl MemoryParams {
     pub fn register(
         params: &mut Vec<Param>,
@@ -329,12 +229,10 @@ impl MemoryParams {
             b_cap_gate,
         }
     }
-
     pub fn spawn_dynamic(&self, params: &[Param]) -> DynamicMatrixMemory {
         let m = params[self.m0].value.clone();
         self.wrap_with_capacity(params, m)
     }
-
     pub fn calculate_capacity(&self, params: &[Param], m: &Tensor) -> (usize, f32) {
         let r = m.rows;
         let d = m.cols;
@@ -380,7 +278,6 @@ impl MemoryParams {
         let literal_cap = raw_cap.clamp(min_cap, r);
         (literal_cap, effective_rank)
     }
-
     pub fn wrap_with_capacity(&self, params: &[Param], m: Tensor) -> DynamicMatrixMemory {
         let (literal_capacity, effective_rank) = self.calculate_capacity(params, &m);
         DynamicMatrixMemory {
@@ -389,7 +286,6 @@ impl MemoryParams {
             effective_rank,
         }
     }
-
     pub fn grow_on_novelty(
         &self,
         params: &[Param],
@@ -485,7 +381,6 @@ impl MemoryParams {
         }
         self.wrap_with_capacity(params, m)
     }
-
     pub fn read_active(&self, tape: &mut Tape, m_node: NodeId, w: usize) -> NodeId {
         let m_rows = tape.tensor(m_node).rows;
         assert!(
@@ -494,7 +389,6 @@ impl MemoryParams {
         );
         tape.slice_rows(m_node, 0, w)
     }
-
     pub fn update_online(
         &self,
         tape: &mut Tape,
@@ -511,7 +405,6 @@ impl MemoryParams {
         let bv = tape.push_param(self.b_val, &params[self.b_val]);
         let wg = tape.push_param(self.w_gate, &params[self.w_gate]);
         let bg = tape.push_param(self.b_gate, &params[self.b_gate]);
-
         let k = tape.matmul(workspace, wk);
         let v_lin = tape.matmul(workspace, wv);
         let v_biased = tape.add_row_bias(v_lin, bv);
@@ -519,20 +412,17 @@ impl MemoryParams {
         let g_lin = tape.matmul(workspace, wg);
         let g_biased = tape.add_row_bias(g_lin, bg);
         let beta = tape.sigmoid(g_biased);
-
         let inv_sqrt_d = 1.0 / (d_model as f32).sqrt();
         let slot_scores = tape.matmul_t(m_active, k);
         let scaled_scores = tape.scale(slot_scores, 4.0 * inv_sqrt_d);
         let slot_attn = tape.row_softmax(scaled_scores);
         let slot_updates = tape.matmul(slot_attn, v);
-
         let ones = tape.push_const(Tensor::ones(w, d_model));
         let keep_gate = tape.sub(ones, beta);
         let kept = tape.mul(keep_gate, m_active);
         let written = tape.mul(beta, slot_updates);
         let m_cand = tape.add(kept, written);
-
-        let m_orth_local = if w > 1 {
+        let m_orth = if w > 1 {
             let mut eye_data = vec![0.0f32; w * w];
             for i in 0..w {
                 eye_data[i * w + i] = 1.0;
@@ -546,28 +436,16 @@ impl MemoryParams {
         } else {
             m_cand
         };
-
-        let (m_orth, opt_tail) = if m_rows > w {
-            let m_tail = tape.slice_rows(m_node, w, m_rows);
-            let cross_gram = tape.matmul_t(m_orth_local, m_tail);
-            let tail_repulsion = tape.matmul(cross_gram, m_tail);
-            let scaled_tail_rep = tape.scale(tail_repulsion, 0.50 / (m_rows as f32));
-            (tape.sub(m_orth_local, scaled_tail_rep), Some(m_tail))
-        } else {
-            (m_orth_local, None)
-        };
-
         let unit_gamma = tape.push_const(Tensor::from_vec(1, d_model, vec![inv_sqrt_d; d_model]));
         let m_active_next = tape.rms_norm(m_orth, unit_gamma, 1e-6);
-
-        match opt_tail {
-            None => m_active_next,
-            Some(m_tail) => {
-                let head_t = tape.transpose(m_active_next);
-                let tail_t = tape.transpose(m_tail);
-                let full_t = tape.concat_cols(head_t, tail_t);
-                tape.transpose(full_t)
-            }
+        if w == m_rows {
+            m_active_next
+        } else {
+            let m_tail = tape.slice_rows(m_node, w, m_rows);
+            let head_t = tape.transpose(m_active_next);
+            let tail_t = tape.transpose(m_tail);
+            let full_t = tape.concat_cols(head_t, tail_t);
+            tape.transpose(full_t)
         }
     }
 }
