@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Result as IoResult, Write, Error, ErrorKind};
+use std::io::{BufReader, BufWriter, Error, ErrorKind, Read, Result as IoResult, Write};
 use std::path::Path;
 
 use crate::autograd::{ParamRef, ParamStore, Tape, TensorData, Var};
@@ -60,7 +60,7 @@ pub struct ObsLayer {
     pub v_proj: Linear,
     pub ff1: Linear,
     pub ff2: Linear,
-    pub edge_w: ParamRef, // (1, 11)
+    pub edge_w: ParamRef,
 }
 
 impl ObsLayer {
@@ -77,13 +77,12 @@ impl ObsLayer {
     }
 }
 
-/// Observateur d'hypothèses réflexif : opère exclusivement sur la structure relationnelle eq (L×L).
 pub struct ObsNet {
     pub node_in: Linear,
     pub node_hid: Linear,
     pub layers: Vec<ObsLayer>,
-    pub ws_proj: Linear,   // -> cap_width (espace de travail réflexif)
-    pub gate_proj: Linear, // -> 1 (porte d'écriture mémoire)
+    pub ws_proj: Linear,
+    pub gate_proj: Linear,
 }
 
 impl ObsNet {
@@ -92,16 +91,12 @@ impl ObsNet {
         Self {
             node_in: Linear::new(store, rng, 12, d, 1.2),
             node_hid: Linear::new(store, rng, d, d, 1.0),
-            layers: vec![
-                ObsLayer::new(store, rng, d),
-                ObsLayer::new(store, rng, d),
-            ],
+            layers: vec![ObsLayer::new(store, rng, d), ObsLayer::new(store, rng, d)],
             ws_proj: Linear::new(store, rng, d, cfg.cap_width, 1.0),
             gate_proj: Linear::new(store, rng, d, 1, 1.0),
         }
     }
 
-    /// Observe les hypothèses relationnelles sur `eq` (L×L) et projette l'espace de travail suivant (L×cap_width).
     pub fn forward(
         &self,
         tape: &mut Tape,
@@ -143,28 +138,42 @@ impl ObsNet {
         let lower_mask = tape.input(len, len, lower_data);
         let anti_mask = tape.input(len, len, anti_data);
         let orig_mask = tape.input(len, len, orig_data);
-        let geom_vars: Vec<Var> = geom_vecs
-            .into_iter()
-            .map(|g| tape.input(len, len, g))
-            .collect();
+        let geom_vars: Vec<Var> = geom_vecs.into_iter().map(|g| tape.input(len, len, g)).collect();
 
         let lags = tape.diag_offsets(eq, &[-1, -2, -3, -4, 1, 2]);
-        let freq = tape.scale(tape.matmul(eq, ones_col), 1.0 / lf);
-        let past_freq = tape.matmul(tape.mul(eq, lower_mask), ones_col);
-        let mirror_eq = tape.matmul(tape.mul(eq, anti_mask), ones_col);
-        let orig_eq = tape.matmul(tape.mul(eq, orig_mask), ones_col);
+        let freq_raw = tape.matmul(eq, ones_col);
+        let freq = tape.scale(freq_raw, 1.0 / lf);
+
+        let past_eq = tape.mul(eq, lower_mask);
+        let past_freq = tape.matmul(past_eq, ones_col);
+
+        let mirror_eq_m = tape.mul(eq, anti_mask);
+        let mirror_eq = tape.matmul(mirror_eq_m, ones_col);
+
+        let orig_eq_m = tape.mul(eq, orig_mask);
+        let orig_eq = tape.matmul(orig_eq_m, ones_col);
 
         let eq_next = tape.shift_pairwise(eq, 1);
         let eq_prev = tape.shift_pairwise(eq, -1);
-        let succ_agree = tape.scale(tape.matmul(tape.mul(eq, eq_next), ones_col), 1.0 / lf);
-        let pred_agree = tape.scale(tape.matmul(tape.mul(eq, eq_prev), ones_col), 1.0 / lf);
+
+        let eq_succ_m = tape.mul(eq, eq_next);
+        let succ_raw = tape.matmul(eq_succ_m, ones_col);
+        let succ_agree = tape.scale(succ_raw, 1.0 / lf);
+
+        let eq_pred_m = tape.mul(eq, eq_prev);
+        let pred_raw = tape.matmul(eq_pred_m, ones_col);
+        let pred_agree = tape.scale(pred_raw, 1.0 / lf);
 
         let node_feats = tape.concat_cols(&[
             lags, freq, past_freq, mirror_eq, orig_eq, succ_agree, pred_agree,
         ]);
 
-        let h0 = tape.gelu(self.node_in.apply(tape, store, node_feats));
-        let mut u = tape.layernorm_rows(tape.add(h0, tape.gelu(self.node_hid.apply(tape, store, h0))));
+        let h0_lin = self.node_in.apply(tape, store, node_feats);
+        let h0 = tape.gelu(h0_lin);
+        let h0_hid_lin = self.node_hid.apply(tape, store, h0);
+        let h0_hid = tape.gelu(h0_hid_lin);
+        let h0_sum = tape.add(h0, h0_hid);
+        let mut u = tape.layernorm_rows(h0_sum);
 
         let inv_sqrt_d = 1.0 / (d_model as f32).sqrt();
         let rel_bases = [
@@ -175,7 +184,8 @@ impl ObsNet {
 
         for layer in &self.layers {
             let ew = tape.param(store, layer.edge_w);
-            let mut edge_bias = tape.mul(rel_bases[0], tape.slice_cols(ew, 0, 1));
+            let w0 = tape.slice_cols(ew, 0, 1);
+            let mut edge_bias = tape.mul(rel_bases[0], w0);
             for (k, &base) in rel_bases.iter().enumerate().skip(1) {
                 let wk = tape.slice_cols(ew, k, 1);
                 let term = tape.mul(base, wk);
@@ -186,18 +196,25 @@ impl ObsNet {
             let k = layer.k_proj.apply(tape, store, u);
             let v = layer.v_proj.apply(tape, store, u);
 
-            let qk = tape.scale(tape.matmul_nt(q, k), inv_sqrt_d);
+            let qk_raw = tape.matmul_nt(q, k);
+            let qk = tape.scale(qk_raw, inv_sqrt_d);
             let scores = tape.add(qk, edge_bias);
             let attn = tape.softmax_rows(scores);
             let agg = tape.matmul(attn, v);
-            let u1 = tape.layernorm_rows(tape.add(u, agg));
+            let u_agg = tape.add(u, agg);
+            let u1 = tape.layernorm_rows(u_agg);
 
-            let ff = layer.ff2.apply(tape, store, tape.gelu(layer.ff1.apply(tape, store, u1)));
-            u = tape.layernorm_rows(tape.add(u1, ff));
+            let ff1_out = layer.ff1.apply(tape, store, u1);
+            let ff1_act = tape.gelu(ff1_out);
+            let ff = layer.ff2.apply(tape, store, ff1_act);
+            let u_ff = tape.add(u1, ff);
+            u = tape.layernorm_rows(u_ff);
         }
 
-        let next_slots = tape.softmax_rows(self.ws_proj.apply(tape, store, u));
-        let mem_gate = tape.sigmoid(self.gate_proj.apply(tape, store, u));
+        let ws_logits = self.ws_proj.apply(tape, store, u);
+        let next_slots = tape.softmax_rows(ws_logits);
+        let gate_logits = self.gate_proj.apply(tape, store, u);
+        let mem_gate = tape.sigmoid(gate_logits);
         (u, next_slots, mem_gate)
     }
 }
@@ -229,17 +246,28 @@ impl ConcludeNet {
     ) -> Var {
         let mut parts = Vec::with_capacity(depth_h.len() * 2 + 1);
         for &h in depth_h {
-            parts.push(tape.mean_rows(h));
-            parts.push(tape.slice_rows(h, len - 1, 1));
+            let mh = tape.mean_rows(h);
+            let lh = tape.slice_rows(h, len - 1, 1);
+            parts.push(mh);
+            parts.push(lh);
         }
-        parts.push(tape.input(1, mem_summary.len(), mem_summary.to_vec()));
+        let mem_in = tape.input(1, mem_summary.len(), mem_summary.to_vec());
+        parts.push(mem_in);
         let pooled = tape.concat_cols(&parts);
-        let h1 = tape.layernorm_rows(tape.gelu(self.fc1.apply(tape, store, pooled)));
-        let h2 = tape.layernorm_rows(tape.add(h1, tape.gelu(self.fc2.apply(tape, store, h1))));
+
+        let h1_lin = self.fc1.apply(tape, store, pooled);
+        let h1_act = tape.gelu(h1_lin);
+        let h1 = tape.layernorm_rows(h1_act);
+
+        let h2_lin = self.fc2.apply(tape, store, h1);
+        let h2_act = tape.gelu(h2_lin);
+        let h2_sum = tape.add(h1, h2_act);
+        let h2 = tape.layernorm_rows(h2_sum);
         self.fc3.apply(tape, store, h2)
     }
 }
 
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub struct CausalStepInfo {
     pub step: usize,
@@ -290,7 +318,6 @@ impl MoldNet {
         }
     }
 
-    /// Projette référentiellement la Conclusion Z sur la mémoire matricielle M pour dérouler le Moule causal.
     pub fn rollout(
         &self,
         tape: &mut Tape,
@@ -304,27 +331,37 @@ impl MoldNet {
     ) -> (Var, Vec<CausalStepInfo>) {
         assert!(target_len >= 1);
         let w = cap_width;
-        let h0 = tape.tanh(self.z_to_h0.apply(tape, store, z));
+        let h0_lin = self.z_to_h0.apply(tape, store, z);
+        let h0 = tape.tanh(h0_lin);
         let ones_ds = tape.input(1, d_state, vec![1.0; d_state]);
-        let half_scale = tape.scale(tape.tanh(self.z_to_scale.apply(tape, store, z)), 0.5);
+        let zs_lin = self.z_to_scale.apply(tape, store, z);
+        let zs_tanh = tape.tanh(zs_lin);
+        let half_scale = tape.scale(zs_tanh, 0.5);
         let z_scale = tape.add(ones_ds, half_scale);
+
         let z_bias = self.z_to_bias.apply(tape, store, z);
         let z_lag = self.z_to_lag.apply(tape, store, z);
         let z_ugate = self.z_to_ugate.apply(tape, store, z);
         let z_emit = self.z_to_emit.apply(tape, store, z);
 
-        // Projection référentielle de Z sur les opérateurs associatifs extraits de MatrixMemory
-        let z_trans_w = tape.softmax_rows(self.z_to_trans.apply(tape, store, z));
+        let z_trans_lin = self.z_to_trans.apply(tape, store, z);
+        let z_trans_w = tape.softmax_rows(z_trans_lin);
         let op_id_v = tape.input(w, w, ref_ops.op_id.clone());
         let op_l1_v = tape.input(w, w, ref_ops.op_lag1.clone());
         let op_l2_v = tape.input(w, w, ref_ops.op_lag2.clone());
         let op_col_v = tape.input(w, w, ref_ops.op_col.clone());
 
-        let m0 = tape.mul(op_id_v, tape.slice_cols(z_trans_w, 0, 1));
-        let m1 = tape.mul(op_l1_v, tape.slice_cols(z_trans_w, 1, 1));
-        let m2 = tape.mul(op_l2_v, tape.slice_cols(z_trans_w, 2, 1));
-        let m3 = tape.mul(op_col_v, tape.slice_cols(z_trans_w, 3, 1));
-        let op_m = tape.add(tape.add(m0, m1), tape.add(m2, m3));
+        let zw0 = tape.slice_cols(z_trans_w, 0, 1);
+        let zw1 = tape.slice_cols(z_trans_w, 1, 1);
+        let zw2 = tape.slice_cols(z_trans_w, 2, 1);
+        let zw3 = tape.slice_cols(z_trans_w, 3, 1);
+        let m0 = tape.mul(op_id_v, zw0);
+        let m1 = tape.mul(op_l1_v, zw1);
+        let m2 = tape.mul(op_l2_v, zw2);
+        let m3 = tape.mul(op_col_v, zw3);
+        let m01 = tape.add(m0, m1);
+        let m23 = tape.add(m2, m3);
+        let op_m = tape.add(m01, m23);
 
         let mut e0_vec = vec![0.0f32; w];
         e0_vec[0] = 1.0;
@@ -342,7 +379,8 @@ impl MoldNet {
         let mut y_list = Vec::with_capacity(target_len);
         let mut k_list = Vec::with_capacity(target_len);
         y_list.push(y0);
-        k_list.push(self.h_to_k.apply(tape, store, h0));
+        let k0 = self.h_to_k.apply(tape, store, h0);
+        k_list.push(k0);
 
         let mut used_mass = y0;
         let mut streak_prev = const_0;
@@ -364,57 +402,64 @@ impl MoldNet {
             if t >= 2 {
                 used_mass = tape.add(used_mass, y_prev);
             }
-            let used_sat = tape.tanh(tape.scale(used_mass, 3.0));
+            let used_scaled = tape.scale(used_mass, 3.0);
+            let used_sat = tape.tanh(used_scaled);
 
             let eq1 = if t >= 2 {
-                tape.sum_all(tape.mul(y_prev, y_list[t - 2]))
+                let prod = tape.mul(y_prev, y_list[t - 2]);
+                tape.sum_all(prod)
             } else {
                 const_0
             };
             let eq2 = if t >= 3 {
-                tape.sum_all(tape.mul(y_prev, y_list[t - 3]))
+                let prod = tape.mul(y_prev, y_list[t - 3]);
+                tape.sum_all(prod)
             } else {
                 const_0
             };
-            let eq0 = tape.sum_all(tape.mul(y_prev, y0));
+            let eq0_prod = tape.mul(y_prev, y0);
+            let eq0 = tape.sum_all(eq0_prod);
+
             let streak = if t >= 2 {
-                tape.mul(tape.add(streak_prev, const_1), eq1)
+                let st_inc = tape.add(streak_prev, const_1);
+                tape.mul(st_inc, eq1)
             } else {
                 const_0
             };
             streak_prev = streak;
             let streak_norm = tape.scale(streak, 1.0 / 8.0);
-            let seen_freq = tape.scale(tape.sum_all(tape.mul(y_prev, used_mass)), 1.0 / (t as f32));
-            let distinct_norm = tape.scale(tape.sum_all(used_sat), 1.0 / (w as f32));
+            let seen_prod = tape.mul(y_prev, used_mass);
+            let seen_sum = tape.sum_all(seen_prod);
+            let seen_freq = tape.scale(seen_sum, 1.0 / (t as f32));
+            let dist_sum = tape.sum_all(used_sat);
+            let distinct_norm = tape.scale(dist_sum, 1.0 / (w as f32));
 
             let obs_feat = tape.concat_cols(&[
                 eq1, eq2, eq0, streak_norm, seen_freq, distinct_norm,
             ]);
 
-            let cand_pre = tape.add(
-                tape.add(
-                    self.h_to_cand.apply(tape, store, h_prev),
-                    self.obs_to_cand.apply(tape, store, obs_feat),
-                ),
-                z_bias,
-            );
-            let cand = tape.mul(tape.tanh(cand_pre), z_scale);
+            let cand_h = self.h_to_cand.apply(tape, store, h_prev);
+            let cand_o = self.obs_to_cand.apply(tape, store, obs_feat);
+            let cand_ho = tape.add(cand_h, cand_o);
+            let cand_pre = tape.add(cand_ho, z_bias);
+            let cand_t = tape.tanh(cand_pre);
+            let cand = tape.mul(cand_t, z_scale);
 
-            let ug_pre = tape.add(
-                tape.add(
-                    self.h_to_ugate.apply(tape, store, h_prev),
-                    self.obs_to_ugate.apply(tape, store, obs_feat),
-                ),
-                z_ugate,
-            );
+            let ug_h = self.h_to_ugate.apply(tape, store, h_prev);
+            let ug_o = self.obs_to_ugate.apply(tape, store, obs_feat);
+            let ug_ho = tape.add(ug_h, ug_o);
+            let ug_pre = tape.add(ug_ho, z_ugate);
             let ug = tape.sigmoid(ug_pre);
-            let keep = tape.sub(ones_ds, ug);
-            let h_t = tape.add(tape.mul(keep, h_prev), tape.mul(ug, cand));
 
-            // 1) Rappel référentiel sur l'historique généré
+            let keep = tape.sub(ones_ds, ug);
+            let keep_h = tape.mul(keep, h_prev);
+            let upd_c = tape.mul(ug, cand);
+            let h_t = tape.add(keep_h, upd_c);
+
             let q_t = self.h_to_q.apply(tape, store, h_t);
             let keys_prev = tape.concat_rows(&k_list);
-            let qk = tape.scale(tape.matmul_nt(q_t, keys_prev), inv_sqrt_ds);
+            let qk_raw = tape.matmul_nt(q_t, keys_prev);
+            let qk = tape.scale(qk_raw, inv_sqrt_ds);
 
             let mut lag_mat = Vec::with_capacity(t * 14);
             for j in 0..t {
@@ -422,27 +467,29 @@ impl MoldNet {
             }
             let lag_var = tape.input(t, 14, lag_mat);
             let lag_bias = tape.matmul_nt(z_lag, lag_var);
-            let alpha = tape.softmax_rows(tape.add(qk, lag_bias));
+            let scores = tape.add(qk, lag_bias);
+            let alpha = tape.softmax_rows(scores);
             let y_prev_mat = tape.concat_rows(&y_list);
             let y_recall = tape.matmul(alpha, y_prev_mat);
 
-            // 2) Allocation équivariante d'un nouveau symbole frais
-            let fresh_logits = tape.add(tape.scale(used_sat, pen_scale), tie_var);
+            let used_pen = tape.scale(used_sat, pen_scale);
+            let fresh_logits = tape.add(used_pen, tie_var);
             let y_fresh = tape.softmax_rows(fresh_logits);
 
-            // 3) Transition associative sur la mémoire matricielle M
             let y_shift = tape.matmul(y_prev, op_m);
 
-            // Mélange causal contrôlé
-            let gates = tape.softmax_rows(tape.add(self.h_to_emit.apply(tape, store, h_t), z_emit));
+            let emit_h = self.h_to_emit.apply(tape, store, h_t);
+            let emit_logits = tape.add(emit_h, z_emit);
+            let gates = tape.softmax_rows(emit_logits);
             let g0 = tape.slice_cols(gates, 0, 1);
             let g1 = tape.slice_cols(gates, 1, 1);
             let g2 = tape.slice_cols(gates, 2, 1);
 
-            let y_t = tape.add(
-                tape.add(tape.mul(y_recall, g0), tape.mul(y_fresh, g1)),
-                tape.mul(y_shift, g2),
-            );
+            let p0 = tape.mul(y_recall, g0);
+            let p1 = tape.mul(y_fresh, g1);
+            let p2 = tape.mul(y_shift, g2);
+            let p01 = tape.add(p0, p1);
+            let y_t = tape.add(p01, p2);
 
             if collect_trace {
                 let gd = tape.data(gates);
@@ -473,12 +520,14 @@ impl MoldNet {
                 });
             }
 
-            k_list.push(self.h_to_k.apply(tape, store, h_t));
+            let k_t = self.h_to_k.apply(tape, store, h_t);
+            k_list.push(k_t);
             y_list.push(y_t);
             h_prev = h_t;
         }
 
-        (tape.concat_rows(&y_list), trace)
+        let all_y = tape.concat_rows(&y_list);
+        (all_y, trace)
     }
 }
 
@@ -521,10 +570,10 @@ impl PhisModel {
     }
 
     pub fn save_to_file<P: AsRef<Path>>(&self, path: P) -> IoResult<()> {
-        if let Some(parent) = path.as_ref().parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
+        if let Some(parent) = path.as_ref().parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
         let mut w = BufWriter::new(File::create(path)?);
         w.write_all(b"PHISARP1")?;
