@@ -1,492 +1,263 @@
-#![forbid(unsafe_code)]
-use crate::abductor::{ModelConfig, PhisharpModel, evaluate_mold};
-use crate::autograd::{AdamW, Tape};
-use crate::memory::{RelationalPerception, permute_bytes};
-use crate::tensor::{Rng, Tensor};
+use crate::abducer::verify_mold;
+use crate::autograd::{Adam, Tape};
+use crate::math::{Rng, canonicalize_bytes, equality_matrix};
+use crate::memory::{MatrixMemory, PerceptionWindow};
+use crate::neural::{ModelConfig, PhisModel};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct TrainConfig {
     pub steps: usize,
-    pub batch_size: usize,
     pub lr: f32,
-    pub weight_decay: f32,
-    pub max_grad_norm: f32,
     pub seed: u64,
-    pub log_every: usize,
 }
 
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 36_000,
-            batch_size: 6,
-            lr: 3.8e-3,
-            weight_decay: 1e-4,
-            max_grad_norm: 1.0,
-            seed: 0x5048_4953_4841_5250,
-            log_every: 2000,
+            steps: 700,
+            lr: 0.0025,
+            seed: 2025_0117,
         }
     }
 }
 
-struct ProceduralLaw;
+/// Génère des effets relationnels arbitraires sous permutation aléatoire complète des valeurs (S_256).
+/// L'agent n'apprend aucun contenu ni motif fixe : il apprend la procédure d'abduction et la révision.
+fn sample_arbitrary_perception(rng: &mut Rng, len: usize, cap_width: usize) -> Vec<u8> {
+    let kind = rng.usize(8);
+    let max_k = cap_width.min(12).max(2);
+    let mut seq = Vec::with_capacity(len);
 
-impl ProceduralLaw {
-    fn sample_family(family: usize, len: usize, rng: &mut Rng) -> (Vec<u8>, bool) {
-        let (raw, prefix_det) = match family % 10 {
-            0 => (Self::periodic_law(len, rng), true),
-            1 => (Self::order2_alternating_law(len, rng), true),
-            2 => (Self::block_run_law(len, rng), true),
-            3 => (Self::mirror_symmetry_law(len, rng), false),
-            4 => (Self::modular_recurrence_law(len, rng), true),
-            5 => (Self::recursive_substitution_law(len, rng), true),
-            6 => (Self::interleaved_dual_law(len, rng), true),
-            7 => (Self::constant_law(len), true),
-            8 => (Self::acyclic_distinct_law(len), true),
-            _ => (Self::general_shift_register_law(len, rng), true),
-        };
-        (permute_bytes(&raw, rng), prefix_det)
-    }
-
-    fn periodic_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let max_p = (len / 2).clamp(2, 11);
-        let period = 2 + rng.next_usize(max_p - 1);
-        let alphabet = period.min(8).max(2);
-        let mut motif: Vec<u8> = (0..period)
-            .map(|_| rng.next_usize(alphabet) as u8)
-            .collect();
-        if motif.iter().all(|&x| x == motif[0]) {
-            motif[1] = (motif[0] + 1) % (alphabet as u8);
-        }
-        let phase = rng.next_usize(period);
-        (0..len).map(|i| motif[(i + phase) % period]).collect()
-    }
-
-    fn order2_alternating_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let variant = rng.next_usize(3);
-        let motif: &[u8] = match variant {
-            0 => &[0, 1, 0, 2],
-            1 => &[0, 0, 1, 0, 0, 2],
-            _ => &[0, 1, 2, 1],
-        };
-        let phase = rng.next_usize(motif.len());
-        (0..len).map(|i| motif[(i + phase) % motif.len()]).collect()
-    }
-
-    fn block_run_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let max_run = (len / 3).clamp(2, 5);
-        let run_len = 2 + rng.next_usize(max_run - 1);
-        let alphabet = 2 + rng.next_usize(3);
-        let step = 1 + rng.next_usize(alphabet - 1);
-        let mut state = rng.next_usize(alphabet);
-        let mut out = Vec::with_capacity(len);
-        while out.len() < len {
-            for _ in 0..run_len {
-                if out.len() == len {
-                    break;
-                }
-                out.push(state as u8);
+    match kind {
+        0 => {
+            // Cycle périodique avec motif relationnel interne quelconque
+            let p = 1 + rng.usize(7);
+            let k = 2 + rng.usize(max_k - 1);
+            let mut motif = Vec::with_capacity(p);
+            for _ in 0..p {
+                motif.push(rng.usize(k));
             }
-            state = (state + step) % alphabet;
+            for i in 0..len {
+                seq.push(motif[i % p]);
+            }
         }
-        out
-    }
-
-    fn mirror_symmetry_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let half = len.div_ceil(2);
-        let alphabet = 2 + rng.next_usize(4);
-        let mut left: Vec<u8> = (0..half)
-            .map(|_| rng.next_usize(alphabet) as u8)
-            .collect();
-        if half >= 2 && left.iter().all(|&x| x == left[0]) {
-            left[half - 1] = (left[0] + 1) % (alphabet as u8);
+        1 => {
+            // Plages répétées de taille constante b
+            let b = 2 + rng.usize(4);
+            let k = 2 + rng.usize(max_k - 1);
+            for i in 0..len {
+                seq.push((i / b) % k);
+            }
         }
-        let mut out = Vec::with_capacity(len);
-        for i in 0..len {
-            let idx = if i < half { i } else { len - 1 - i };
-            out.push(left[idx]);
-        }
-        out
-    }
-
-    fn modular_recurrence_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let m = 2 + rng.next_usize(4);
-        let a = 1 + rng.next_usize(m - 1);
-        let b = rng.next_usize(m);
-        let c = rng.next_usize(m);
-        let mut out = Vec::with_capacity(len);
-        let mut s0 = rng.next_usize(m);
-        let mut s1 = rng.next_usize(m);
-        out.push(s0 as u8);
-        if len > 1 {
-            out.push(s1 as u8);
-        }
-        while out.len() < len {
-            let next = (a * s1 + b * s0 + c) % m;
-            out.push(next as u8);
-            s0 = s1;
-            s1 = next;
-        }
-        out
-    }
-
-    fn recursive_substitution_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let variant = rng.next_usize(3);
-        let mut seq = vec![0u8];
-        while seq.len() < len {
-            let mut next = Vec::with_capacity(seq.len() * 2);
-            for &sym in &seq {
-                match variant {
-                    0 => {
-                        if sym == 0 {
-                            next.extend_from_slice(&[0, 1]);
-                        } else {
-                            next.extend_from_slice(&[1, 0]);
-                        }
-                    }
-                    1 => {
-                        if sym == 0 {
-                            next.extend_from_slice(&[0, 1]);
-                        } else {
-                            next.push(0);
-                        }
-                    }
-                    _ => {
-                        let nxt = (sym + 1) % 3;
-                        next.extend_from_slice(&[sym, nxt]);
+        2 => {
+            // Plages à croissance arithmétique (1, 2, 3, ...)
+            let mut cur_val = 0usize;
+            let mut run = 1usize;
+            while seq.len() < len {
+                for _ in 0..run {
+                    if seq.len() < len {
+                        seq.push(cur_val);
                     }
                 }
-            }
-            seq = next;
-        }
-        seq.truncate(len);
-        seq
-    }
-
-    fn interleaved_dual_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let half = len.div_ceil(2);
-        let stream_a = Self::periodic_law(half, rng);
-        let stream_b = Self::block_run_law(half, rng);
-        let mut out = Vec::with_capacity(len);
-        for i in 0..len {
-            if i % 2 == 0 {
-                out.push((stream_a[i / 2] % 3) * 2);
-            } else {
-                out.push((stream_b[i / 2] % 3) * 2 + 1);
+                cur_val = (cur_val + 1) % max_k;
+                run += 1;
             }
         }
-        out
+        3 => {
+            // Symétrie miroir / palindrome périodique
+            let half = 3 + rng.usize(6);
+            let k = 2 + rng.usize(max_k - 1);
+            let mut seed_half: Vec<usize> = (0..half).map(|_| rng.usize(k)).collect();
+            let mut full = seed_half.clone();
+            seed_half.reverse();
+            full.extend(seed_half);
+            for i in 0..len {
+                seq.push(full[i % full.len()]);
+            }
+        }
+        4 => {
+            // Hiérarchie / fractale (motif règle-de-mesure)
+            for i in 0..len {
+                let tz = (i + 1).trailing_zeros() as usize;
+                seq.push(tz % max_k);
+            }
+        }
+        5 => {
+            // Automate relationnel déterministe (table de transition sur classes)
+            let k = 3 + rng.usize(max_k.saturating_sub(2).max(1));
+            let mut trans = vec![0usize; k];
+            for (s, dst) in trans.iter_mut().enumerate() {
+                *dst = (s + 1 + rng.usize(k - 1)) % k;
+            }
+            let mut state = rng.usize(k);
+            for _ in 0..len {
+                seq.push(state);
+                state = trans[state];
+            }
+        }
+        6 => {
+            // Grille 2D aplatie (largeur w_grid)
+            let w_grid = 2 + rng.usize(5);
+            let k = 2 + rng.usize(max_k - 1);
+            let a = 1 + rng.usize(k);
+            let b = 1 + rng.usize(k);
+            for i in 0..len {
+                let r = i / w_grid;
+                let c = i % w_grid;
+                seq.push((a * r + b * c) % k);
+            }
+        }
+        _ => {
+            // Épisode à changement de loi (falsification de conjecture à mi-parcours)
+            let split = (len / 2).max(4);
+            let p1 = 2 + rng.usize(3);
+            let p2 = 2 + rng.usize(4);
+            for i in 0..len {
+                if i < split {
+                    seq.push(i % p1);
+                } else {
+                    seq.push(p1 + ((i - split) % p2));
+                }
+            }
+        }
     }
 
-    fn general_shift_register_law(len: usize, rng: &mut Rng) -> Vec<u8> {
-        let period = 5 + rng.next_usize(5);
-        let mut reg: Vec<u8> = (0..period).map(|i| (i % 6) as u8).collect();
-        rng.shuffle(&mut reg);
-        let phase = rng.next_usize(period);
-        (0..len).map(|i| reg[(i + phase) % period]).collect()
-    }
-
-    fn constant_law(len: usize) -> Vec<u8> {
-        vec![0u8; len]
-    }
-
-    fn acyclic_distinct_law(len: usize) -> Vec<u8> {
-        (0..len).map(|i| (i & 0xFF) as u8).collect()
-    }
+    // Permutation aléatoire totale des valeurs dans S_256 à chaque épisode
+    let perm = rng.permute_bytes();
+    seq.into_iter().map(|c| perm[c % 256]).collect()
 }
 
-fn pad_frame_rows(base_m: &Tensor, req_rows: usize, max_rows: usize, rng: &mut Rng) -> Tensor {
-    let d = base_m.cols;
-    let rows = req_rows.max(base_m.rows).min(max_rows);
-    if rows <= base_m.rows || d == 0 {
-        return base_m.clone();
-    }
-    let mut data = Vec::with_capacity(rows * d);
-    data.extend_from_slice(&base_m.data);
-    for r in base_m.rows..rows {
-        let mut vec: Vec<f32> = (0..d).map(|_| rng.next_normal()).collect();
-        if r < d {
-            for _pass in 0..2 {
-                for prev in 0..r {
-                    let basis = &data[prev * d..(prev + 1) * d];
-                    let b_norm_sq: f32 = basis.iter().map(|v| v * v).sum();
-                    if b_norm_sq < 1e-8 {
-                        continue;
-                    }
-                    let dot: f32 = vec.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
-                    let coeff = dot / b_norm_sq;
-                    for c in 0..d {
-                        vec[c] -= coeff * basis[c];
-                    }
-                }
-            }
+pub fn train_model(model_cfg: ModelConfig, train_cfg: TrainConfig) -> PhisModel {
+    let mut model = PhisModel::new(model_cfg.clone(), train_cfg.seed);
+    let shapes: Vec<(usize, usize)> = model
+        .store
+        .tensors
+        .iter()
+        .map(|t| (t.rows, t.cols))
+        .collect();
+    let mut adam = Adam::new(&shapes);
+    let mut rng = Rng::new(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
+
+    let max_train_len = model_cfg.cap_len.min(24).max(10);
+    let mut mem = MatrixMemory::new(model_cfg.cap_len, model_cfg.cap_width);
+    let mut avg_loss = 0.0f32;
+    let mut avg_perm = 0.0f32;
+
+    for step in 0..train_cfg.steps {
+        let len = 8 + rng.usize(max_train_len - 7);
+        let bytes = sample_arbitrary_perception(&mut rng, len, model_cfg.cap_width);
+        let enlarge_episode = step % 4 == 3 && len >= 12;
+
+        mem.reset();
+        let mut grads = model.store.zero_grads();
+
+        let (loss_val, perm_val) = if enlarge_episode {
+            // Phase 1 : conjecture sur préfixe L1
+            let l1 = len / 2;
+            let win1 = PerceptionWindow::from_bytes(&bytes[..l1], model_cfg.cap_width);
+            let _ = train_single_pass(&model, &mut mem, &win1, &mut grads, false);
+
+            // Phase 2 : élargissement sur 0..L -> révision avec mémoire matricielle conservée
+            mem.decay_for_stream(0.35);
+            let win2 = PerceptionWindow::from_bytes(&bytes, model_cfg.cap_width);
+            train_single_pass(&model, &mut mem, &win2, &mut grads, true)
         } else {
-            let init_norm = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-            for v in &mut vec {
-                *v /= init_norm;
-            }
-            let step = 0.25 / (r as f32);
-            for _pass in 0..2 {
-                let mut grad = vec![0.0f32; d];
-                for prev in 0..r {
-                    let basis = &data[prev * d..(prev + 1) * d];
-                    let dot: f32 = vec.iter().zip(basis.iter()).map(|(a, b)| a * b).sum();
-                    for c in 0..d {
-                        grad[c] += dot * basis[c];
-                    }
-                }
-                for c in 0..d {
-                    vec[c] -= step * grad[c];
-                }
-                let nrm = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-                for v in &mut vec {
-                    *v /= nrm;
-                }
-            }
-        }
-        let norm: f32 = vec.iter().map(|v| v * v).sum::<f32>().sqrt().max(1e-6);
-        let scale = 1.0 / norm;
-        for v in &mut vec {
-            *v *= scale;
-        }
-        data.extend_from_slice(&vec);
-    }
-    Tensor::from_vec(rows, d, data)
-}
-
-fn compute_offdiag_pos_weight(inc: &Tensor) -> f32 {
-    let n = inc.rows;
-    let mut pos = 0.0f32;
-    let mut neg = 0.0f32;
-    for i in 0..n {
-        for j in 0..n {
-            if i == j {
-                continue;
-            }
-            if inc.get(i, j) > 0.5 {
-                pos += 1.0;
-            } else {
-                neg += 1.0;
-            }
-        }
-    }
-    if pos < 1.0 {
-        1.0
-    } else {
-        (neg / pos).sqrt().clamp(1.0, 2.0)
-    }
-}
-
-pub fn train_procedural_abductor(
-    model_cfg: ModelConfig,
-    train_cfg: TrainConfig,
-    verbose: bool,
-) -> PhisharpModel {
-    let mut model = PhisharpModel::new(model_cfg, train_cfg.seed);
-    let mut optimizer = AdamW::new(train_cfg.lr, train_cfg.weight_decay);
-    let mut rng = Rng::from_seed(train_cfg.seed ^ 0xA5A5_5A5A_1234_5678);
-    let mut tape = Tape::new();
-
-    let max_obs_w = 20
-        .min(model_cfg.max_mem_rows)
-        .max(model_cfg.initial_mem_rows);
-    let min_w = 4.min(max_obs_w);
-    let batch_size = train_cfg.batch_size.max(1);
-    let inv_batch = 1.0 / (batch_size as f32);
-    let warmup_steps = (train_cfg.steps / 20).max(1);
-    let stage1_end = train_cfg.steps / 5;
-    let stage2_end = (train_cfg.steps * 3) / 5;
-
-    // Deck équilibré sur 10 générateurs relationnels sans supervision de famille
-    let mut family_deck: [usize; 14] = [0, 0, 1, 2, 3, 3, 4, 4, 5, 6, 7, 8, 9, 9];
-    rng.shuffle(&mut family_deck);
-    let mut deck_cursor = 0usize;
-
-    let mut ema_loss = 0.0f32;
-    let mut ema_acc = 0.0f32;
-    let mut ema_f1 = 0.0f32;
-    let mut ema_rank = 0.0f32;
-
-    for step in 1..=train_cfg.steps {
-        optimizer.lr = if step <= warmup_steps {
-            train_cfg.lr * (step as f32) / (warmup_steps as f32)
-        } else {
-            let progress = ((step - warmup_steps) as f32)
-                / ((train_cfg.steps - warmup_steps).max(1) as f32);
-            let cosine = 0.5 * (1.0 + (std::f32::consts::PI * progress).cos());
-            train_cfg.lr * (0.06 + 0.94 * cosine)
+            let win = PerceptionWindow::from_bytes(&bytes, model_cfg.cap_width);
+            train_single_pass(&model, &mut mem, &win, &mut grads, true)
         };
 
-        // Entraînement multi-horizon autonome : le déroulement s'étend jusqu'à L = 44
-        // bien au-delà de la fenêtre d'observation max_obs_w = 20.
-        let (cur_min_len, cur_max_len) = if step <= stage1_end {
-            (min_w, 10.max(min_w))
-        } else if step <= stage2_end {
-            (6.min(max_obs_w), 22.max(min_w))
-        } else {
-            (6.min(max_obs_w), 44.max(max_obs_w))
-        };
+        let lr = train_cfg.lr * (0.5 + 0.5 * (std::f32::consts::PI * (step as f32) / (train_cfg.steps as f32)).cos());
+        adam.step_params(&mut model.store.tensors, &grads, lr.max(2e-4), 4.0);
 
-        model.zero_grad();
-        let mut batch_loss = 0.0f32;
-        let mut batch_acc = 0.0f32;
-        let mut batch_f1 = 0.0f32;
-        let mut batch_rank = 0.0f32;
+        avg_loss = if step == 0 { loss_val } else { 0.95 * avg_loss + 0.05 * loss_val };
+        avg_perm = if step == 0 { perm_val } else { 0.95 * avg_perm + 0.05 * perm_val };
 
-        for b_idx in 0..batch_size {
-            if deck_cursor >= family_deck.len() {
-                rng.shuffle(&mut family_deck);
-                deck_cursor = 0;
-            }
-            let family = family_deck[deck_cursor];
-            deck_cursor += 1;
-
-            let raw_target_len = if cur_max_len > cur_min_len {
-                cur_min_len + rng.next_usize(cur_max_len - cur_min_len + 1)
-            } else {
-                cur_max_len
-            };
-
-            let (effect, prefix_det) =
-                ProceduralLaw::sample_family(family, raw_target_len, &mut rng);
-
-            // Une symétrie miroir exige d'observer la totalité de sa fenêtre finie (<= max_obs_w)
-            let target_len = if prefix_det {
-                raw_target_len
-            } else {
-                raw_target_len.min(max_obs_w)
-            };
-
-            let obs_cap = target_len.min(max_obs_w);
-            let obs_w = if prefix_det && obs_cap > min_w && ((step + b_idx) % 2 == 0) {
-                let low = ((obs_cap * 2) / 3).max(min_w);
-                low + rng.next_usize(obs_cap - low + 1)
-            } else {
-                obs_cap
-            };
-
-            let m_init = if step > stage1_end && obs_w >= 8 && ((step + b_idx) % 5 < 2) {
-                let mut live_mem = model.spawn_memory();
-                let prefix_w = ((obs_w * 3) / 4)
-                    .max(min_w)
-                    .min(live_mem.literal_capacity)
-                    .min(obs_w - 1);
-                if prefix_w >= 2 && prefix_w <= live_mem.literal_capacity {
-                    let _ = model.abduce_with_memory(&effect[..prefix_w], &mut live_mem, true);
-                }
-                pad_frame_rows(&live_mem.matrix, obs_w, model_cfg.max_mem_rows, &mut rng)
-            } else {
-                pad_frame_rows(
-                    &model.params[model.mem.m0].value,
-                    obs_w,
-                    model_cfg.max_mem_rows,
-                    &mut rng,
-                )
-            };
-
-            let (calc_cap, _) = model.calculate_memory_capacity(&m_init);
-            let norm_cap = calc_cap.max(obs_w);
-            let perc = RelationalPerception::from_bytes(&effect[..obs_w], norm_cap);
-            let target_inc = RelationalPerception::incidence_only(&effect[..target_len]);
-
-            let pos_weight = compute_offdiag_pos_weight(&target_inc);
-            let prefix_pos_weight = compute_offdiag_pos_weight(&perc.incidence);
-
-            tape.clear();
-            let trace = model.forward_trace(&mut tape, &perc, &m_init, target_len);
-
-            // 1. Perte principale sur le Moule final (horizon complet target_len)
-            let wbce_loss = tape.weighted_bce_with_logits_loss(
-                trace.mold_logits,
-                target_inc.clone(),
-                pos_weight,
-                0.25,
-            );
-            let dice_loss = tape.offdiag_dice_loss(trace.mold_logits, target_inc.clone());
-            let mold_loss = tape.add(tape.scale(wbce_loss, 0.55), tape.scale(dice_loss, 0.45));
-
-            // 2. Supervision réflexive profonde : chaque passe fermée k doit réduire l'erreur du Moule
-            let k_total = trace.step_mold_logits.len().max(1);
-            let mut refl_mold_acc = tape.push_const(Tensor::zeros(1, 1));
-            for (k, &step_logits) in trace.step_mold_logits.iter().enumerate() {
-                let s_wbce = tape.weighted_bce_with_logits_loss(
-                    step_logits,
-                    perc.incidence.clone(),
-                    prefix_pos_weight,
-                    0.25,
-                );
-                let s_dice = tape.offdiag_dice_loss(step_logits, perc.incidence.clone());
-                let s_comb = tape.add(tape.scale(s_wbce, 0.55), tape.scale(s_dice, 0.45));
-                let step_weight = 0.25 * ((k + 1) as f32) / (k_total as f32);
-                refl_mold_acc = tape.add(refl_mold_acc, tape.scale(s_comb, step_weight));
-            }
-
-            // 3. Alignement trajectoire-workspace sur la fenêtre observée
-            let align_wbce = tape.weighted_bce_with_logits_loss(
-                trace.ws_align_logits,
-                perc.incidence.clone(),
-                prefix_pos_weight,
-                0.25,
-            );
-            let align_dice = tape.offdiag_dice_loss(trace.ws_align_logits, perc.incidence.clone());
-            let align_raw = tape.add(tape.scale(align_wbce, 0.55), tape.scale(align_dice, 0.45));
-            let align_loss = tape.scale(align_raw, 0.30);
-
-            // 4. Stabilité au point fixe réflexif et régularisation douce de C
-            let ws_diff = tape.sub(trace.workspace_final, trace.workspace_prev);
-            let scaled_refl = tape.scale(tape.mean_sq_norm(ws_diff), 0.08);
-            let scaled_reg = tape.scale(tape.mean_sq_norm(trace.causal_operator), 0.002);
-
-            let loss_1 = tape.add(mold_loss, refl_mold_acc);
-            let loss_2 = tape.add(loss_1, align_loss);
-            let aux_loss = tape.add(scaled_refl, scaled_reg);
-            let sample_loss = tape.add(loss_2, aux_loss);
-            let normalized_loss = tape.scale(sample_loss, inv_batch);
-
-            let raw_loss_val = tape.tensor(sample_loss).data[0];
-            let (_, r_eff_final) = model.calculate_memory_capacity(tape.tensor(trace.memory_final));
-            let report = evaluate_mold(
-                tape.tensor(trace.mold_logits),
-                tape.tensor(trace.mold_probs),
-                &target_inc,
-                model_cfg.mold_threshold,
-            );
-
-            batch_loss += raw_loss_val * inv_batch;
-            batch_acc += report.relational_accuracy * inv_batch;
-            batch_f1 += report.relational_f1 * inv_batch;
-            batch_rank += r_eff_final * inv_batch;
-
-            let mut params_slice = model.params_mut();
-            tape.backward(normalized_loss, &mut params_slice);
-        }
-
-        {
-            let mut params_slice = model.params_mut();
-            optimizer.step(&mut params_slice, train_cfg.max_grad_norm);
-        }
-
-        if step == 1 {
-            ema_loss = batch_loss;
-            ema_acc = batch_acc;
-            ema_f1 = batch_f1;
-            ema_rank = batch_rank;
-        } else {
-            ema_loss = 0.94 * ema_loss + 0.06 * batch_loss;
-            ema_acc = 0.94 * ema_acc + 0.06 * batch_acc;
-            ema_f1 = 0.94 * ema_f1 + 0.06 * batch_f1;
-            ema_rank = 0.94 * ema_rank + 0.06 * batch_rank;
-        }
-
-        if verbose && (step % train_cfg.log_every == 0 || step == train_cfg.steps) {
+        if (step + 1) % 100 == 0 || step + 1 == train_cfg.steps {
             eprintln!(
-                "[phisharp:train] step {step:>5}/{} | loss={ema_loss:.4} | mold_acc={:.2}% | mold_F1={:.2}% | r_eff(M)={ema_rank:.2}",
+                "[train {}/{}] loss={:.4} perm_match={:.3}",
+                step + 1,
                 train_cfg.steps,
-                ema_acc * 100.0,
-                ema_f1 * 100.0
+                avg_loss,
+                avg_perm
             );
         }
     }
 
     model
+}
+
+fn train_single_pass(
+    model: &PhisModel,
+    mem: &mut MatrixMemory,
+    win: &PerceptionWindow,
+    acc_grads: &mut [Vec<f32>],
+    do_backward: bool,
+) -> (f32, f32) {
+    let mut tape = Tape::new();
+    let len = win.len;
+    let mut eq_var = tape.input(len, len, win.eq_matrix.clone());
+    let mut depth_h = Vec::with_capacity(model.cfg.reflex_depth);
+    let mut ws_vars = Vec::with_capacity(model.cfg.reflex_depth);
+
+    for d in 0..model.cfg.reflex_depth {
+        let (h_var, next_ws, gate_var) =
+            model.obs.forward(&mut tape, &model.store, eq_var, len, model.cfg.d_model);
+        let gates = tape.data(gate_var).to_vec();
+        if d == 0 {
+            mem.write_online(len, &win.slots, &gates, 0.85);
+        } else {
+            let ws_data = tape.data(next_ws).to_vec();
+            mem.write_online(len, &ws_data, &gates, 0.10);
+        }
+        depth_h.push(h_var);
+        ws_vars.push(next_ws);
+        eq_var = tape.matmul_nt(next_ws, next_ws);
+    }
+
+    let ref_ops = mem.referential_ops(len);
+    let z_var = model
+        .conclude
+        .forward(&mut tape, &model.store, &depth_h, &ref_ops.summary, len);
+    let (y_hat, _) = model.mold.rollout(
+        &mut tape,
+        &model.store,
+        z_var,
+        &ref_ops,
+        len,
+        model.cfg.cap_width,
+        model.cfg.d_state,
+        false,
+    );
+
+    let e_hat = tape.matmul_nt(y_hat, y_hat);
+    let l_mse = tape.mse(e_hat, win.eq_matrix.clone());
+    let l_bce = tape.bce_prob(e_hat, win.eq_matrix.clone());
+    let mut total_loss = tape.add(l_mse, tape.scale(l_bce, 0.15));
+
+    // Anti-effondrement de l'espace de travail réflexif (préserve la richesse des hypothèses)
+    for &ws in &ws_vars {
+        let mean_col = tape.mean_rows(ws);
+        let collapse_pen = tape.sum_all(tape.mul(mean_col, mean_col));
+        total_loss = tape.add(total_loss, tape.scale(collapse_pen, 0.08));
+    }
+
+    // Cohérence méta-relationnelle abstraite : ObsNet(Moule) ≈ ObsNet(Effet)
+    let (_, ws_mold, _) = model.obs.forward(&mut tape, &model.store, e_hat, len, model.cfg.d_model);
+    let eq_meta_mold = tape.matmul_nt(ws_mold, ws_mold);
+    let eq_meta_eff_target = tape.data(tape.matmul_nt(ws_vars[0], ws_vars[0])).to_vec();
+    let l_meta = tape.mse(eq_meta_mold, eq_meta_eff_target);
+    total_loss = tape.add(total_loss, tape.scale(l_meta, 0.25));
+
+    let loss_val = tape.data(total_loss)[0];
+    if do_backward {
+        tape.backward(total_loss);
+        tape.accumulate_param_grads(acc_grads);
+    }
+
+    let z_vec = tape.data(z_var).to_vec();
+    let fake_bytes: Vec<u8> = win.canon_ids.iter().map(|&c| (c % 256) as u8).collect();
+    let (metrics, _, _) = verify_mold(model, &z_vec, &ref_ops, &fake_bytes, win.width_overflow);
+    let _ = canonicalize_bytes(&fake_bytes);
+
+    (loss_val, metrics.perm_score)
 }
