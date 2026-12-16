@@ -46,9 +46,9 @@
     [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
-    [1m[94m--> [0msrc/abductor.rs:2071:8
+    [1m[94m--> [0msrc/abductor.rs:2131:8
      [1m[94m|[0m
-[1m[94m2071[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+[1m[94m2131[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
      [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m[1m: variants `SliceCols`, `MseLoss`, and `L1Loss` are never constructed[0m
@@ -100,23 +100,10 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 9 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
 [phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  2000/72000 | loss=0.4146 | mold_acc=91.48% | mold_F1=85.15% | r_eff(M)=8.27
-[phisharp:train] step  4000/72000 | loss=0.2651 | mold_acc=95.63% | mold_F1=90.83% | r_eff(M)=8.72
-[phisharp:train] step  6000/72000 | loss=0.1741 | mold_acc=98.62% | mold_F1=97.01% | r_eff(M)=8.68
-[phisharp:train] step  8000/72000 | loss=0.1513 | mold_acc=98.57% | mold_F1=96.47% | r_eff(M)=8.88
-[phisharp:train] step 10000/72000 | loss=0.1305 | mold_acc=98.39% | mold_F1=96.55% | r_eff(M)=8.98
-[phisharp:train] step 12000/72000 | loss=0.1354 | mold_acc=98.83% | mold_F1=97.13% | r_eff(M)=8.77
-[phisharp:train] step 14000/72000 | loss=0.1199 | mold_acc=99.22% | mold_F1=98.02% | r_eff(M)=8.41
-[phisharp:train] step 16000/72000 | loss=0.2334 | mold_acc=96.47% | mold_F1=92.78% | r_eff(M)=8.75
-[phisharp:train] step 18000/72000 | loss=0.2105 | mold_acc=97.11% | mold_F1=94.30% | r_eff(M)=8.83
-[phisharp:train] step 20000/72000 | loss=0.1556 | mold_acc=98.53% | mold_F1=96.97% | r_eff(M)=8.68
-[phisharp:train] step 22000/72000 | loss=0.1681 | mold_acc=98.41% | mold_F1=97.17% | r_eff(M)=8.77
-[phisharp:train] step 24000/72000 | loss=0.1264 | mold_acc=99.14% | mold_F1=97.93% | r_eff(M)=8.83
-[phisharp:train] step 26000/72000 | loss=0.1315 | mold_acc=99.11% | mold_F1=97.84% | r_eff(M)=9.35
-[phisharp:train] step 28000/72000 | loss=0.1390 | mold_acc=98.65% | mold_F1=97.02% | r_eff(M)=9.39
-[phisharp:train] step 30000/72000 | loss=0.1488 | mold_acc=98.81% | mold_F1=97.01% | r_eff(M)=9.67
-[phisharp:train] step 32000/72000 | loss=0.1494 | mold_acc=98.54% | mold_F1=96.50% | r_eff(M)=9.51
-[phisharp:train] step 34000/72000 | loss=0.1100 | mold_acc=99.32% | mold_F1=98.59% | r_eff(M)=9.55
+
+thread 'main' (2897) panicked at src/abductor.rs:1021:25:
+index out of bounds: the len is 294 but the index is 294
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
