@@ -405,7 +405,36 @@ pub struct PhisharpModel {
     pub config: ModelConfig,
     pub params: Vec<Param>,
     pub mem: MemoryParams,
-    
+    pub w_node1: usize,
+    pub b_node1: usize,
+    pub w_node2: usize,
+    pub b_node2: usize,
+    pub w_edge1: usize,
+    pub b_edge1: usize,
+    pub w_edge_bias: usize,
+    pub b_edge_bias: usize,
+    pub w_edge_msg: usize,
+    pub b_edge_msg: usize,
+    pub gamma_init: usize,
+    pub gamma_refl1: usize,
+    pub w_rel_q: usize,
+    pub w_rel_k: usize,
+    pub w_qw: usize,
+    pub w_kw: usize,
+    pub w_vw: usize,
+    pub w_qm: usize,
+    pub w_km: usize,
+    pub w_vm: usize,
+    pub w_attn_out: usize,
+    pub b_attn_out: usize,
+    pub gamma_refl2: usize,
+    pub w_ff1: usize,
+    pub b_ff1: usize,
+    pub w_ff2: usize,
+    pub b_ff2: usize,
+    pub w_ff3: usize,
+    pub b_ff3: usize,
+    pub gamma_refl_out: usize,
     pub gamma_cause: usize,
     pub gamma_cu1: usize,
     pub gamma_cv1: usize,
@@ -466,112 +495,6 @@ pub struct PhisharpModel {
     pub gamma_mold2: usize,
     pub gamma_mold3: usize,
     pub b_mold: usize,
-    
-    /*pub w_node1: usize,
-    pub b_node1: usize,
-    pub w_node2: usize,
-    pub b_node2: usize,
-    pub w_edge1: usize,
-    pub b_edge1: usize,
-    pub w_edge_bias: usize,
-    pub b_edge_bias: usize,
-    pub w_edge_msg: usize,
-    pub b_edge_msg: usize,
-    pub gamma_init: usize,
-    pub gamma_refl1: usize,
-    pub w_rel_q: usize,
-    pub w_rel_k: usize,
-    pub w_qw: usize,
-    pub w_kw: usize,
-    pub w_vw: usize,
-    pub w_qm: usize,
-    pub w_km: usize,
-    pub w_vm: usize,
-    pub w_attn_out: usize,
-    pub b_attn_out: usize,
-    pub gamma_refl2: usize,
-    pub w_ff1: usize,
-    pub b_ff1: usize,
-    pub w_ff2: usize,
-    pub b_ff2: usize,
-    pub w_ff3: usize,
-    pub b_ff3: usize,
-    pub gamma_refl_out: usize,
-    pub gamma_cause: usize,
-    pub gamma_cu1: usize,
-    pub gamma_cv1: usize,
-    pub gamma_cu2: usize,
-    pub gamma_cv2: usize,
-    pub gamma_cu3: usize,
-    pub gamma_cv3: usize,
-    pub gamma_cu4: usize,
-    pub gamma_cv4: usize,
-    pub gamma_cu5: usize,
-    pub gamma_cv5: usize,
-    pub gamma_cu6: usize,
-    pub gamma_cv6: usize,
-    pub gamma_cu8: usize,
-    pub gamma_cv8: usize,
-    pub gamma_cu_inv: usize,
-    pub gamma_cv_inv: usize,
-    pub gamma_cqa: usize,
-    pub gamma_cka: usize,
-    pub gamma_cva: usize,
-    pub w_cause_u1: usize,
-    pub w_cause_v1: usize,
-    pub w_cause_u2: usize,
-    pub w_cause_v2: usize,
-    pub w_cause_u3: usize,
-    pub w_cause_v3: usize,
-    pub w_cause_u4: usize,
-    pub w_cause_v4: usize,
-    pub w_cause_u5: usize,
-    pub w_cause_v5: usize,
-    pub w_cause_u6: usize,
-    pub w_cause_v6: usize,
-    pub w_cause_u8: usize,
-    pub w_cause_v8: usize,
-    pub w_cause_u_inv: usize,
-    pub w_cause_v_inv: usize,
-    pub w_cause_qa: usize,
-    pub w_cause_ka: usize,
-    pub w_cause_va: usize,
-    pub w_cause_glob: usize,
-    pub w_seed_pool: usize,
-    pub w_seed_q: usize,
-    pub b_seed_q: usize,
-    pub gamma_seed: usize,
-    pub w_inv_q: usize,
-    pub gamma_inv_q: usize,
-    pub w_sym_gate: usize,
-    pub b_sym_gate: usize,
-    pub gamma_z: usize,
-    pub gamma_h: usize,
-    pub w_h0: usize,
-    pub b_h0: usize,
-    pub w_zh: usize,
-    pub w_z2h: usize,
-    pub w_pos_h: usize,
-    pub w_pos_g: usize,
-    pub wh_g: usize,
-    pub bh_g: usize,
-    pub b_proj: usize,
-    pub w_z2_proj: usize,
-    pub w_proj_q: usize,
-    pub w_proj_k: usize,
-    pub w_proj_v: usize,
-    pub gamma_mem_q: usize,
-    pub gamma_mem_k: usize,
-    pub w_step_g: usize,
-    pub b_step_g: usize,
-    pub gamma_traj_out: usize,
-    pub w_mold_q1: usize,
-    pub w_mold_q2: usize,
-    pub w_mold_q3: usize,
-    pub gamma_mold1: usize,
-    pub gamma_mold2: usize,
-    pub gamma_mold3: usize,
-    pub b_mold: usize,*/
 }
 impl PhisharpModel {
     pub fn new(config: ModelConfig, seed: u64) -> Self {
@@ -582,15 +505,13 @@ impl PhisharpModel {
         let eq_dim = EQUIV_DIM.min(d);
         let s_node = (1.0 / (NODE_REL_DIM as f32)).sqrt();
         let s_pair = (1.0 / (PAIR_REL_DIM as f32)).sqrt();
-        let s_pos = (1.0 / (POS_PHASE_DIM as f32)).sqrt();
-        let s_d = (1.0 / (d as f32)).sqrt();
-        let s_h = (1.0 / (h as f32)).sqrt();
-        let mem = MemoryParams::register(&mut params, config.initial_mem_rows, d, &mut rng);
         let s_geom = (1.0 / (REL_GEOM_DIM as f32)).sqrt();
         let s_d = (1.0 / (d as f32)).sqrt();
         let s_h = (1.0 / (h as f32)).sqrt();
 
-        /*let w_node1 = push_param(&mut params, Tensor::randn(NODE_REL_DIM, h, s_node, &mut rng));
+        let mem = MemoryParams::register(&mut params, config.initial_mem_rows, d, &mut rng);
+
+        let w_node1 = push_param(&mut params, Tensor::randn(NODE_REL_DIM, h, s_node, &mut rng));
         let b_node1 = push_param(&mut params, Tensor::zeros(1, h));
         let w_node2 = push_param(&mut params, Tensor::randn(h, d, s_h, &mut rng));
         let b_node2 = push_param(&mut params, Tensor::zeros(1, d));
@@ -620,81 +541,7 @@ impl PhisharpModel {
         let w_ff3 = push_param(&mut params, Tensor::randn(h, d, s_h * 0.7, &mut rng));
         let b_ff3 = push_param(&mut params, Tensor::zeros(1, d));
         let gamma_refl_out = push_param(&mut params, Tensor::ones(1, d));
-        let gamma_cause = push_param(&mut params, Tensor::ones(1, d));
-        let gamma_cu1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.10; d]));
-        let gamma_cv1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.10; d]));
-        let gamma_cu2 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.05; d]));
-        let gamma_cv2 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.05; d]));
-        let gamma_cu3 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.00; d]));
-        let gamma_cv3 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.00; d]));
-        let gamma_cu4 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
-        let gamma_cv4 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
-        let gamma_cu5 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
-        let gamma_cv5 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.90; d]));
-        let gamma_cu6 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.88; d]));
-        let gamma_cv6 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.88; d]));
-        let gamma_cu8 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.85; d]));
-        let gamma_cv8 = push_param(&mut params, Tensor::from_vec(1, d, vec![0.85; d]));
-        let gamma_cu_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
-        let gamma_cv_inv = push_param(&mut params, Tensor::from_vec(1, d, vec![0.95; d]));
-        let gamma_cqa = push_param(&mut params, Tensor::from_vec(1, d, vec![1.0; d]));
-        let gamma_cka = push_param(&mut params, Tensor::from_vec(1, d, vec![1.0; d]));
-        let gamma_cva = push_param(&mut params, Tensor::from_vec(1, d, vec![1.0; d]));
-        let w_cause_u1 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_v1 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_u2 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_v2 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_u3 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_v3 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_u4 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_v4 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_u5 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_v5 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_u6 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
-        let w_cause_v6 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
-        let w_cause_u8 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
-        let w_cause_v8 = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.9, &mut rng));
-        let w_cause_u_inv = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_v_inv = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_qa = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_ka = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_va = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_cause_glob = push_param(&mut params, Tensor::randn(d, d, s_d * 0.4, &mut rng));
-        let w_seed_pool = push_param(&mut params, Tensor::randn(d, 1, s_d, &mut rng));
-        let w_seed_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let b_seed_q = push_param(&mut params, Tensor::zeros(1, d));
-        let gamma_seed = push_param(&mut params, Tensor::ones(1, d));
-        let w_inv_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let gamma_inv_q = push_param(&mut params, Tensor::ones(1, d));
-        let w_sym_gate = push_param(&mut params, Tensor::randn(d, 1, s_d * 0.25, &mut rng));
-        let b_sym_gate = push_param(&mut params, Tensor::zeros(1, 1));
-        let gamma_z = push_param(&mut params, Tensor::ones(1, d));
-        let gamma_h = push_param(&mut params, Tensor::ones(1, d));
-        let w_h0 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let b_h0 = push_param(&mut params, Tensor::zeros(1, d));
-        let w_zh = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.8, &mut rng));
-        let w_z2h = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.65, &mut rng));
-        let w_pos_h = push_param(&mut params, Tensor::randn(POS_PHASE_DIM, d, s_pos * 0.5, &mut rng));
-        let w_pos_g = push_param(&mut params, Tensor::randn(POS_PHASE_DIM, d, s_pos * 0.5, &mut rng));
-        let wh_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
-        let bh_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.7; d]));
-        let b_proj = push_param(&mut params, Tensor::zeros(1, d));
-        let w_z2_proj = push_param(&mut params, Tensor::orthogonal(d, d, s_d * 0.55, &mut rng));
-        let w_proj_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_proj_k = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let w_proj_v = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
-        let gamma_mem_q = push_param(&mut params, Tensor::from_vec(1, d, vec![2.4; d]));
-        let gamma_mem_k = push_param(&mut params, Tensor::from_vec(1, d, vec![2.4; d]));
-        let w_step_g = push_param(&mut params, Tensor::randn(d, d, s_d * 0.5, &mut rng));
-        let b_step_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.6; d]));
-        let gamma_traj_out = push_param(&mut params, Tensor::ones(1, d));
-        let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
-        let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
-        let w_mold_q3 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
-        let gamma_mold1 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
-        let gamma_mold2 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
-        let gamma_mold3 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
-        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-3.10]));*/
+
         let gamma_cause = push_param(&mut params, Tensor::ones(1, d));
         let gamma_cu1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.10; d]));
         let gamma_cv1 = push_param(&mut params, Tensor::from_vec(1, d, vec![1.10; d]));
@@ -722,6 +569,7 @@ impl PhisharpModel {
         let w_cause_v_h3 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let w_cause_b3 = push_param(&mut params, Tensor::randn(REL_GEOM_DIM, 1, s_geom, &mut rng));
         let w_cause_glob = push_param(&mut params, Tensor::randn(d, d, s_d * 0.4, &mut rng));
+
         let w_seed_pool = push_param(&mut params, Tensor::randn(d, 1, s_d, &mut rng));
         let w_seed_q = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
         let b_seed_q = push_param(&mut params, Tensor::zeros(1, d));
@@ -730,6 +578,7 @@ impl PhisharpModel {
         let gamma_inv_q = push_param(&mut params, Tensor::ones(1, d));
         let w_sym_gate = push_param(&mut params, Tensor::randn(d, 1, s_d * 0.25, &mut rng));
         let b_sym_gate = push_param(&mut params, Tensor::zeros(1, 1));
+
         let gamma_z = push_param(&mut params, Tensor::ones(1, d));
         let gamma_h = push_param(&mut params, Tensor::ones(1, d));
         let w_h0 = push_param(&mut params, Tensor::orthogonal(d, d, s_d, &mut rng));
@@ -749,11 +598,19 @@ impl PhisharpModel {
         let b_step_g = push_param(&mut params, Tensor::from_vec(1, d, vec![0.6; d]));
         let gamma_traj_out = push_param(&mut params, Tensor::ones(1, d));
 
+        let w_mold_q1 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
+        let w_mold_q2 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
+        let w_mold_q3 = push_param(&mut params, Tensor::orthogonal(d, eq_dim, 1.0, &mut rng));
+        let gamma_mold1 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
+        let gamma_mold2 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
+        let gamma_mold3 = push_param(&mut params, Tensor::from_vec(1, eq_dim, vec![2.35; eq_dim]));
+        let b_mold = push_param(&mut params, Tensor::from_vec(1, 1, vec![-3.10]));
+
         Self {
             config,
             params,
             mem,
-            /*w_node1,
+            w_node1,
             b_node1,
             w_node2,
             b_node2,
@@ -782,46 +639,33 @@ impl PhisharpModel {
             b_ff2,
             w_ff3,
             b_ff3,
-            gamma_refl_out,*/
+            gamma_refl_out,
             gamma_cause,
             gamma_cu1,
             gamma_cv1,
-            gamma_cu2,
-            gamma_cv2,
-            gamma_cu3,
-            gamma_cv3,
-            gamma_cu4,
-            gamma_cv4,
-            gamma_cu5,
-            gamma_cv5,
-            gamma_cu6,
-            gamma_cv6,
-            gamma_cu8,
-            gamma_cv8,
-            gamma_cu_inv,
-            gamma_cv_inv,
-            gamma_cqa,
-            gamma_cka,
-            gamma_cva,
+            gamma_cq1,
+            gamma_ck1,
+            gamma_cv_h1,
+            gamma_cq2,
+            gamma_ck2,
+            gamma_cv_h2,
+            gamma_cq3,
+            gamma_ck3,
+            gamma_cv_h3,
             w_cause_u1,
             w_cause_v1,
-            w_cause_u2,
-            w_cause_v2,
-            w_cause_u3,
-            w_cause_v3,
-            w_cause_u4,
-            w_cause_v4,
-            w_cause_u5,
-            w_cause_v5,
-            w_cause_u6,
-            w_cause_v6,
-            w_cause_u8,
-            w_cause_v8,
-            w_cause_u_inv,
-            w_cause_v_inv,
-            w_cause_qa,
-            w_cause_ka,
-            w_cause_va,
+            w_cause_q1,
+            w_cause_k1,
+            w_cause_v_h1,
+            w_cause_b1,
+            w_cause_q2,
+            w_cause_k2,
+            w_cause_v_h2,
+            w_cause_b2,
+            w_cause_q3,
+            w_cause_k3,
+            w_cause_v_h3,
+            w_cause_b3,
             w_cause_glob,
             w_seed_pool,
             w_seed_q,
@@ -837,8 +681,6 @@ impl PhisharpModel {
             b_h0,
             w_zh,
             w_z2h,
-            w_pos_h,
-            w_pos_g,
             wh_g,
             bh_g,
             b_proj,
