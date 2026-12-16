@@ -16,7 +16,7 @@ pub struct TrainConfig {
 impl Default for TrainConfig {
     fn default() -> Self {
         Self {
-            steps: 72_000,
+            steps: 36_000,
             batch_size: 6,
             lr: 3.8e-3,
             weight_decay: 1e-4,
