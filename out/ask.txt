@@ -1,18 +1,203 @@
-[1m[33mwarning[0m[1m: unused import: `ReflexiveTrajectoryCache`[0m
- [1m[94m--> [0msrc/mold.rs:1:89
+[1m[33mwarning[0m[1m: unused import: `crate::Tensor`[0m
+ [1m[94m--> [0msrc/engine.rs:4:5
   [1m[94m|[0m
-[1m[94m1[0m [1m[94m|[0m use crate::core::{EncoderGrads, EncoderParams, ReflexiveCoreGrads, ReflexiveCoreParams, ReflexiveTrajectoryCache};
-  [1m[94m|[0m                                                                                         [1m[33m^^^^^^^^^^^^^^^^^^^^^^^^[0m
+[1m[94m4[0m [1m[94m|[0m use crate::Tensor;
+  [1m[94m|[0m     [1m[33m^^^^^^^^^^^^^[0m
   [1m[94m|[0m
   [1m[94m= [0m[1mnote[0m: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m[1m: unused import: `MemoryCache`[0m
- [1m[94m--> [0msrc/mold.rs:6:21
-  [1m[94m|[0m
-[1m[94m6[0m [1m[94m|[0m use crate::memory::{MemoryCache, MemoryGradsOut, MemoryProjectorGrads, MemoryProjectorParams, OnlineMatrixMemory};
-  [1m[94m|[0m                     [1m[33m^^^^^^^^^^^[0m
+[1m[33mwarning[0m[1m: field `calculated_capacity` is never read[0m
+  [1m[94m--> [0msrc/abductor.rs:66:9
+   [1m[94m|[0m
+[1m[94m61[0m [1m[94m|[0m pub struct AbductiveConclusion {
+   [1m[94m|[0m            [1m[94m-------------------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m66[0m [1m[94m|[0m     pub calculated_capacity: usize,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `AbductiveConclusion` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m: `phisharp` (lib) generated 2 warnings (run `cargo fix --lib -p phisharp` to apply 2 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/ask --model out/sharp.phis --file perceived.eff`
-ABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGH
+[1m[33mwarning[0m[1m: fields `mold_logits`, `incremental_accuracy`, and `incremental_f1` are never read[0m
+   [1m[94m--> [0msrc/abductor.rs:235:9
+    [1m[94m|[0m
+[1m[94m233[0m [1m[94m|[0m pub struct MoldReport {
+    [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
+[1m[94m234[0m [1m[94m|[0m     pub mold_probs: Tensor,
+[1m[94m235[0m [1m[94m|[0m     pub mold_logits: Tensor,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m238[0m [1m[94m|[0m     pub incremental_accuracy: f32,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^^^^^[0m
+[1m[94m239[0m [1m[94m|[0m     pub incremental_f1: f32,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `MoldReport` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: field `causal_seed` is never read[0m
+   [1m[94m--> [0msrc/abductor.rs:398:9
+    [1m[94m|[0m
+[1m[94m393[0m [1m[94m|[0m pub struct AbductionTrace {
+    [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m398[0m [1m[94m|[0m     pub causal_seed: NodeId,
+    [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `AbductionTrace` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: method `rollout_step_directed` is never used[0m
+   [1m[94m--> [0msrc/abductor.rs:920:8
+    [1m[94m|[0m
+[1m[94m513[0m [1m[94m|[0m impl PhisharpModel {
+    [1m[94m|[0m [1m[94m------------------[0m [1m[94mmethod in this implementation[0m
+[1m[94m...[0m
+[1m[94m920[0m [1m[94m|[0m     fn rollout_step_directed(
+    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `tensor_sigmoid` is never used[0m
+    [1m[94m--> [0msrc/abductor.rs:2220:8
+     [1m[94m|[0m
+[1m[94m2220[0m [1m[94m|[0m pub fn tensor_sigmoid(t: &Tensor) -> Tensor {
+     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: variants `MseLoss` and `L1Loss` are never constructed[0m
+   [1m[94m--> [0msrc/autograd.rs:106:5
+    [1m[94m|[0m
+[1m[94m 74[0m [1m[94m|[0m enum Op {
+    [1m[94m|[0m      [1m[94m--[0m [1m[94mvariants in this enum[0m
+[1m[94m...[0m
+[1m[94m106[0m [1m[94m|[0m     MseLoss {
+    [1m[94m|[0m     [1m[33m^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m126[0m [1m[94m|[0m     L1Loss {
+    [1m[94m|[0m     [1m[33m^^^^^^[0m
+
+[1m[33mwarning[0m[1m: methods `push_var`, `mse_loss`, and `l1_loss` are never used[0m
+   [1m[94m--> [0msrc/autograd.rs:169:12
+    [1m[94m|[0m
+[1m[94m146[0m [1m[94m|[0m impl Tape {
+    [1m[94m|[0m [1m[94m---------[0m [1m[94mmethods in this implementation[0m
+[1m[94m...[0m
+[1m[94m169[0m [1m[94m|[0m     pub fn push_var(&mut self, val: Tensor) -> NodeId {
+    [1m[94m|[0m            [1m[33m^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m391[0m [1m[94m|[0m     pub fn mse_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
+    [1m[94m|[0m            [1m[33m^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m507[0m [1m[94m|[0m     pub fn l1_loss(&mut self, pred: NodeId, target: Tensor) -> NodeId {
+    [1m[94m|[0m            [1m[33m^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: method `sub_inplace` is never used[0m
+   [1m[94m--> [0msrc/tensor.rs:225:12
+    [1m[94m|[0m
+[1m[94m 58[0m [1m[94m|[0m impl Tensor {
+    [1m[94m|[0m [1m[94m-----------[0m [1m[94mmethod in this implementation[0m
+[1m[94m...[0m
+[1m[94m225[0m [1m[94m|[0m     pub fn sub_inplace(&mut self, other: &Self) {
+    [1m[94m|[0m            [1m[33m^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: function `cosine_similarity` is never used[0m
+   [1m[94m--> [0msrc/tensor.rs:256:8
+    [1m[94m|[0m
+[1m[94m256[0m [1m[94m|[0m pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 10 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
+[phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
+[phisharp:train] step  2000/36000 | loss=0.2930 | mold_acc=95.74% | mold_F1=89.06% | r_eff(M)=8.62
+[phisharp:train] step  4000/36000 | loss=0.1411 | mold_acc=98.83% | mold_F1=96.63% | r_eff(M)=8.69
+[phisharp:train] step  6000/36000 | loss=0.1363 | mold_acc=98.47% | mold_F1=95.32% | r_eff(M)=8.32
+[phisharp:train] step  8000/36000 | loss=0.3149 | mold_acc=93.82% | mold_F1=88.16% | r_eff(M)=8.69
+[phisharp:train] step 10000/36000 | loss=0.2550 | mold_acc=95.22% | mold_F1=90.92% | r_eff(M)=8.19
+[phisharp:train] step 12000/36000 | loss=0.1647 | mold_acc=98.02% | mold_F1=94.84% | r_eff(M)=8.19
+[phisharp:train] step 14000/36000 | loss=0.1518 | mold_acc=98.07% | mold_F1=96.27% | r_eff(M)=8.34
+[phisharp:train] step 16000/36000 | loss=0.1376 | mold_acc=98.29% | mold_F1=96.31% | r_eff(M)=8.07
+[phisharp:train] step 18000/36000 | loss=0.1005 | mold_acc=99.33% | mold_F1=98.22% | r_eff(M)=7.85
+[phisharp:train] step 20000/36000 | loss=0.0932 | mold_acc=99.25% | mold_F1=98.52% | r_eff(M)=8.10
+[phisharp:train] step 22000/36000 | loss=0.1339 | mold_acc=98.41% | mold_F1=97.23% | r_eff(M)=7.78
+[phisharp:train] step 24000/36000 | loss=0.1231 | mold_acc=98.73% | mold_F1=97.00% | r_eff(M)=7.78
+[phisharp:train] step 26000/36000 | loss=0.0997 | mold_acc=99.01% | mold_F1=97.83% | r_eff(M)=7.91
+[phisharp:train] step 28000/36000 | loss=0.0823 | mold_acc=99.48% | mold_F1=98.74% | r_eff(M)=7.80
+[phisharp:train] step 30000/36000 | loss=0.0734 | mold_acc=99.69% | mold_F1=99.06% | r_eff(M)=8.30
+[phisharp:train] step 32000/36000 | loss=0.0785 | mold_acc=99.61% | mold_F1=98.85% | r_eff(M)=8.26
+[phisharp:train] step 34000/36000 | loss=0.0797 | mold_acc=99.45% | mold_F1=98.44% | r_eff(M)=8.12
+[phisharp:train] step 36000/36000 | loss=0.0860 | mold_acc=99.41% | mold_F1=98.38% | r_eff(M)=8.20
+[phisharp:init] Saved abductive model to `out/sharp.phis`.
+=== PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
+Modèle           : out/sharp.phis
+Effet perçu      : perceived.eff
+Largeur perçue   : 40 octets | Capacité calculée W_cap(M) : 10 -> 14 lignes (r_eff=14.02, substrat=25x32)
+Classes S_256    : 8 classe(s) d'équivalence relationnelle
+
+--- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=13 (r_eff=13.20) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[RÉVISION] effet[0.. 16] (fenêtre 3..16) | W_cap(M)=14 (r_eff=14.73) | Moule acc=90.53% F1=42.86% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 23] (fenêtre 9..23) | W_cap(M)=15 (r_eff=15.01) | Moule acc=89.80% F1=28.57% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 30] (fenêtre 15..30) | W_cap(M)=14 (r_eff=13.99) | Moule acc=87.56% F1=0.00% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 37] (fenêtre 23..37) | W_cap(M)=14 (r_eff=14.09) | Moule acc=88.78% F1=0.00% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 40] (fenêtre 26..40) | W_cap(M)=14 (r_eff=14.02) | Moule acc=88.78% F1=0.00% | régénère=NON | statut=CONJECTURE
+
+--- CONCLUSION / EXPLICATION CAUSALE ---
+Statut           : CONJECTURE (capacité calculée W_cap(M)=14 < largeur réelle=40; l'effet dépasse la fenêtre littérale)
+Passes réflexives: 7 (delta point fixe = 0.003796) | Révisions de conjecture : 5
+Opérateur C      : forme (32x32), ||C||_F=14.5377, tr(C)=3.2650, max|C|=0.9961, ||c_0||=4.8755
+Moule final      : précision relationnelle=88.78%, F1=0.00%, BCE=0.4718
+
+--- TRANSDUCTION DE L'AUTO-EXPLICATION SUR L'ALPHABET DE L'EFFET ---
+Alphabet Sigma(E)   : 8 symbole(s) distinct(s) | Fenêtre observée : 40 | Horizon transduit : 41
+  Classe C_0  -> 0x41 ('A') | ancres observées : [0, 8, 16, 24, 32]
+  Classe C_1  -> 0x42 ('B') | ancres observées : [1, 9, 17, 25, 33]
+  Classe C_2  -> 0x43 ('C') | ancres observées : [2, 10, 18, 26, 34]
+  Classe C_3  -> 0x44 ('D') | ancres observées : [3, 11, 19, 27, 35]
+  Classe C_4  -> 0x45 ('E') | ancres observées : [4, 12, 20, 28, 36]
+  Classe C_5  -> 0x46 ('F') | ancres observées : [5, 13, 21, 29, 37]
+  Classe C_6  -> 0x47 ('G') | ancres observées : [6, 14, 22, 30, 38]
+  Classe C_7  -> 0x48 ('H') | ancres observées : [7, 15, 23, 31, 39]
+Séquence (0..40)   : 41 42 43 44 45 46 47 48 41 42 43 44 45 46 47 48 41 42 43 44 45 46 47 48 41 42 43 44 45 46 47 48 41 42 43 44 45 46 47 48 | ASCII: "ABCDEFGHABCDEFGHABCDEFGHABCDEFGHABCDEFGH"
+Continuation (40..41): 47 | ASCII: "G"
+Fidélité effet (0..40): 100.00% | Réalisation moule R(E_hat) vs R_hat : acc=89.33%, F1=14.29% | Affinité moy.=0.8434 | Hors-alphabet=1
+Pas | Zone    | Transduit     | Classe | Affinité R_hat | P(C_k|R_hat) | Vérification
+----+---------+---------------+--------+----------------+--------------+------------------
+  0 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         1.0000 |      100.00% | OK (= effet)
+  1 | OBSERVÉ | 0x42 ('B'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+  2 | OBSERVÉ | 0x43 ('C'   ) | C_2    |         1.0000 |      100.00% | OK (= effet)
+  3 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         1.0000 |      100.00% | OK (= effet)
+  4 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         1.0000 |      100.00% | OK (= effet)
+  5 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         1.0000 |      100.00% | OK (= effet)
+  6 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         1.0000 |      100.00% | OK (= effet)
+  7 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         1.0000 |      100.00% | OK (= effet)
+  8 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         1.0000 |      100.00% | OK (= effet)
+  9 | OBSERVÉ | 0x42 ('B'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+ 10 | OBSERVÉ | 0x43 ('C'   ) | C_2    |         1.0000 |      100.00% | OK (= effet)
+ 11 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         1.0000 |      100.00% | OK (= effet)
+ 12 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         1.0000 |      100.00% | OK (= effet)
+ 13 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         1.0000 |      100.00% | OK (= effet)
+ 14 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         1.0000 |      100.00% | OK (= effet)
+ 15 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         1.0000 |      100.00% | OK (= effet)
+ 16 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         1.0000 |      100.00% | OK (= effet)
+ 17 | OBSERVÉ | 0x42 ('B'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+ 18 | OBSERVÉ | 0x43 ('C'   ) | C_2    |         1.0000 |      100.00% | OK (= effet)
+ 19 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         1.0000 |      100.00% | OK (= effet)
+ 20 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         1.0000 |      100.00% | OK (= effet)
+ 21 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         1.0000 |      100.00% | OK (= effet)
+ 22 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         1.0000 |      100.00% | OK (= effet)
+ 23 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         1.0000 |      100.00% | OK (= effet)
+ 24 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         1.0000 |      100.00% | OK (= effet)
+ 25 | OBSERVÉ | 0x42 ('B'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+ 26 | OBSERVÉ | 0x43 ('C'   ) | C_2    |         0.5262 |      100.00% | OK (= effet)
+ 27 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         0.5047 |      100.00% | OK (= effet)
+ 28 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         0.5026 |      100.00% | OK (= effet)
+ 29 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         0.5010 |      100.00% | OK (= effet)
+ 30 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         0.5003 |      100.00% | OK (= effet)
+ 31 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         0.5248 |      100.00% | OK (= effet)
+ 32 | OBSERVÉ | 0x41 ('A'   ) | C_0    |         1.0000 |      100.00% | OK (= effet)
+ 33 | OBSERVÉ | 0x42 ('B'   ) | C_1    |         1.0000 |      100.00% | OK (= effet)
+ 34 | OBSERVÉ | 0x43 ('C'   ) | C_2    |         0.5262 |       99.94% | OK (= effet)
+ 35 | OBSERVÉ | 0x44 ('D'   ) | C_3    |         0.5047 |       99.96% | OK (= effet)
+ 36 | OBSERVÉ | 0x45 ('E'   ) | C_4    |         0.5026 |       99.81% | OK (= effet)
+ 37 | OBSERVÉ | 0x46 ('F'   ) | C_5    |         0.5010 |       99.89% | OK (= effet)
+ 38 | OBSERVÉ | 0x47 ('G'   ) | C_6    |         0.5003 |       98.97% | OK (= effet)
+ 39 | OBSERVÉ | 0x48 ('H'   ) | C_7    |         0.5248 |       99.96% | OK (= effet)
+ 40 | EXTRAP. | 0x47 ('G'   ) | C_6    |         0.4603 |       88.94% | HORS-ALPHABET (<0.5)
