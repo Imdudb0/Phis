@@ -1,69 +1,49 @@
-[1m[33mwarning[0m[1m: associated function `zeros` is never used[0m
-  [1m[94m--> [0msrc/autograd.rs:17:12
-   [1m[94m|[0m
-[1m[94m16[0m [1m[94m|[0m impl TensorData {
-   [1m[94m|[0m [1m[94m---------------[0m [1m[94massociated function in this implementation[0m
-[1m[94m17[0m [1m[94m|[0m     pub fn zeros(rows: usize, cols: usize) -> Self {
-   [1m[94m|[0m            [1m[33m^^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+[1m[33mwarning[0m[1m: unused import: `ReflexiveTrajectoryCache`[0m
+ [1m[94m--> [0msrc/mold.rs:1:89
+  [1m[94m|[0m
+[1m[94m1[0m [1m[94m|[0m use crate::core::{EncoderGrads, EncoderParams, ReflexiveCoreGrads, ReflexiveCoreParams, ReflexiveTrajectoryCache};
+  [1m[94m|[0m                                                                                         [1m[33m^^^^^^^^^^^^^^^^^^^^^^^^[0m
+  [1m[94m|[0m
+  [1m[94m= [0m[1mnote[0m: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m[1m: variants `MatMulTN`, `Transpose`, `L2NormRows`, and `SumRows` are never constructed[0m
-   [1m[94m--> [0msrc/autograd.rs:132:5
-    [1m[94m|[0m
-[1m[94m124[0m [1m[94m|[0m pub enum Op {
-    [1m[94m|[0m          [1m[94m--[0m [1m[94mvariants in this enum[0m
-[1m[94m...[0m
-[1m[94m132[0m [1m[94m|[0m     MatMulTN(usize, usize),
-    [1m[94m|[0m     [1m[33m^^^^^^^^[0m
-[1m[94m133[0m [1m[94m|[0m     Transpose(usize),
-    [1m[94m|[0m     [1m[33m^^^^^^^^^[0m
-[1m[94m...[0m
-[1m[94m139[0m [1m[94m|[0m     L2NormRows { x: usize, inv_norm: Vec<f32> },
-    [1m[94m|[0m     [1m[33m^^^^^^^^^^[0m
-[1m[94m...[0m
-[1m[94m144[0m [1m[94m|[0m     SumRows(usize),
-    [1m[94m|[0m     [1m[33m^^^^^^^[0m
-    [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `Op` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+[1m[33mwarning[0m[1m: unused import: `MemoryCache`[0m
+ [1m[94m--> [0msrc/mold.rs:6:21
+  [1m[94m|[0m
+[1m[94m6[0m [1m[94m|[0m use crate::memory::{MemoryCache, MemoryGradsOut, MemoryProjectorGrads, MemoryProjectorParams, OnlineMatrixMemory};
+  [1m[94m|[0m                     [1m[33m^^^^^^^^^^^[0m
 
-[1m[33mwarning[0m[1m: methods `matmul_tn`, `transpose`, `l2_norm_rows`, and `sum_rows` are never used[0m
-   [1m[94m--> [0msrc/autograd.rs:305:12
-    [1m[94m|[0m
-[1m[94m160[0m [1m[94m|[0m impl Tape {
-    [1m[94m|[0m [1m[94m---------[0m [1m[94mmethods in this implementation[0m
-[1m[94m...[0m
-[1m[94m305[0m [1m[94m|[0m     pub fn matmul_tn(&mut self, a: Var, b: Var) -> Var {
-    [1m[94m|[0m            [1m[33m^^^^^^^^^[0m
-[1m[94m...[0m
-[1m[94m325[0m [1m[94m|[0m     pub fn transpose(&mut self, a: Var) -> Var {
-    [1m[94m|[0m            [1m[33m^^^^^^^^^[0m
-[1m[94m...[0m
-[1m[94m402[0m [1m[94m|[0m     pub fn l2_norm_rows(&mut self, a: Var) -> Var {
-    [1m[94m|[0m            [1m[33m^^^^^^^^^^^^[0m
-[1m[94m...[0m
-[1m[94m475[0m [1m[94m|[0m     pub fn sum_rows(&mut self, a: Var) -> Var {
-    [1m[94m|[0m            [1m[33m^^^^^^^^[0m
-
-[1m[33mwarning[0m[1m: field `distinct_classes` is never read[0m
-   [1m[94m--> [0msrc/memory.rs:189:9
-    [1m[94m|[0m
-[1m[94m187[0m [1m[94m|[0m pub struct PerceptionWindow {
-    [1m[94m|[0m            [1m[94m----------------[0m [1m[94mfield in this struct[0m
-[1m[94m188[0m [1m[94m|[0m     pub len: usize,
-[1m[94m189[0m [1m[94m|[0m     pub distinct_classes: usize,
-    [1m[94m|[0m         [1m[33m^^^^^^^^^^^^^^^^[0m
-    [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `PerceptionWindow` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
-
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 4 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.06s
-[1m[92m     Running[0m `target/release/phisharp train --out out/sharp.phis`
-[train 100/700] loss=0.2788 perm_match=0.543
-[train 200/700] loss=0.2833 perm_match=0.513
-[train 300/700] loss=0.2754 perm_match=0.525
-[train 400/700] loss=0.2690 perm_match=0.513
-[train 500/700] loss=0.2578 perm_match=0.495
-[train 600/700] loss=0.2702 perm_match=0.518
-[train 700/700] loss=0.2848 perm_match=0.494
-Modèle Phisharp sauvegardé dans 'out/sharp.phis' (cap=48x32, steps=700, 3.45s)
+[1m[33mwarning[0m: `phisharp` (lib) generated 2 warnings (run `cargo fix --lib -p phisharp` to apply 2 suggestions)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.08s
+[1m[92m     Running[0m `target/release/train --out out/sharp.phis --steps 3000 --batch 16`
+Phisharp Trainer | params=21663 | L_cap=48 W_cap=32 | steps=3000 batch=16 threads=4
+step   100/3000 | max_len=16 | lr=0.00125 | loss=1.6735 (recon=0.5222 orig=0.4389 par=1.3820) | 0.4s
+step   200/3000 | max_len=16 | lr=0.00250 | loss=1.3022 (recon=0.3446 orig=0.2844 par=1.1227) | 0.8s
+step   300/3000 | max_len=16 | lr=0.00249 | loss=1.2332 (recon=0.3337 orig=0.4724 par=1.1212) | 1.2s
+step   400/3000 | max_len=16 | lr=0.00247 | loss=1.2215 (recon=0.3311 orig=0.3487 par=1.1273) | 1.6s
+step   500/3000 | max_len=16 | lr=0.00244 | loss=1.1520 (recon=0.2948 orig=0.4149 par=0.8843) | 1.9s
+step   600/3000 | max_len=16 | lr=0.00239 | loss=1.1718 (recon=0.3200 orig=0.3464 par=1.4002) | 2.3s
+step   700/3000 | max_len=16 | lr=0.00232 | loss=1.0797 (recon=0.2998 orig=0.3173 par=0.8485) | 2.7s
+step   800/3000 | max_len=32 | lr=0.00225 | loss=1.3097 (recon=0.4515 orig=0.1276 par=1.0174) | 3.3s
+step   900/3000 | max_len=32 | lr=0.00216 | loss=1.3295 (recon=0.4860 orig=0.5178 par=1.0154) | 4.1s
+step  1000/3000 | max_len=32 | lr=0.00207 | loss=1.3143 (recon=0.4727 orig=0.3006 par=0.9751) | 4.9s
+step  1100/3000 | max_len=32 | lr=0.00196 | loss=1.3039 (recon=0.4627 orig=0.2171 par=1.2863) | 5.7s
+step  1200/3000 | max_len=32 | lr=0.00185 | loss=1.2525 (recon=0.4350 orig=0.4551 par=1.1123) | 6.4s
+step  1300/3000 | max_len=32 | lr=0.00173 | loss=1.2703 (recon=0.4656 orig=0.4303 par=1.0311) | 7.2s
+step  1400/3000 | max_len=32 | lr=0.00161 | loss=1.2634 (recon=0.4629 orig=0.2415 par=1.2349) | 7.9s
+step  1500/3000 | max_len=32 | lr=0.00148 | loss=1.2221 (recon=0.4533 orig=0.3672 par=1.2298) | 8.7s
+step  1600/3000 | max_len=32 | lr=0.00135 | loss=1.1904 (recon=0.4362 orig=0.3120 par=0.8760) | 9.5s
+step  1700/3000 | max_len=32 | lr=0.00122 | loss=1.1946 (recon=0.4346 orig=0.8620 par=1.1989) | 10.3s
+step  1800/3000 | max_len=32 | lr=0.00110 | loss=1.2364 (recon=0.4657 orig=0.2972 par=1.1088) | 11.1s
+step  1900/3000 | max_len=48 | lr=0.00097 | loss=1.2885 (recon=0.5021 orig=0.3173 par=1.0359) | 12.3s
+step  2000/3000 | max_len=48 | lr=0.00085 | loss=1.2800 (recon=0.5361 orig=0.1308 par=1.2722) | 13.5s
+step  2100/3000 | max_len=48 | lr=0.00074 | loss=1.2866 (recon=0.5185 orig=0.4057 par=1.1709) | 14.8s
+step  2200/3000 | max_len=48 | lr=0.00063 | loss=1.2811 (recon=0.5351 orig=0.1828 par=1.3933) | 16.0s
+step  2300/3000 | max_len=48 | lr=0.00054 | loss=1.2046 (recon=0.5103 orig=0.2698 par=0.9885) | 17.3s
+step  2400/3000 | max_len=48 | lr=0.00045 | loss=1.2146 (recon=0.4981 orig=0.1932 par=0.8100) | 18.5s
+step  2500/3000 | max_len=48 | lr=0.00038 | loss=1.2053 (recon=0.5194 orig=0.2981 par=1.1083) | 19.8s
+step  2600/3000 | max_len=48 | lr=0.00031 | loss=1.2363 (recon=0.5175 orig=0.2240 par=0.9638) | 21.0s
+step  2700/3000 | max_len=48 | lr=0.00026 | loss=1.2161 (recon=0.5007 orig=0.2571 par=0.9463) | 22.2s
+step  2800/3000 | max_len=48 | lr=0.00023 | loss=1.2198 (recon=0.5289 orig=0.1048 par=1.0117) | 23.5s
+step  2900/3000 | max_len=48 | lr=0.00021 | loss=1.2253 (recon=0.5243 orig=0.0964 par=1.1928) | 24.7s
+step  3000/3000 | max_len=48 | lr=0.00020 | loss=1.2242 (recon=0.5100 orig=0.1282 par=1.6038) | 26.0s
+Modèle sauvegardé -> "out/sharp.phis"
