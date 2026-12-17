@@ -1,15 +1,3 @@
-//! Comprehensive honest diagnostic suite (zero guesswork, explicit PASS/FAIL).
-//!
-//! Tests:
-//!   1. Finite-difference gradient check covering EVERY span in `ParamLayout`
-//!      (with non-zero initial memory and active anti-leak contrastive hinge).
-//!   2. Exact S_256 permutation equivariance check (raw bytes incl. 0x00, 0xFF, \n).
-//!   3. Anti-leak Mold ablation: R(C_good) vs R(C_corrupted) vs R(Identity).
-//!   4. Reflexive iteration progression (step 0 -> step n-1).
-//!   5. Per-family & held-out OOD breakdown + trivial copy-rate check (|C| == |E|).
-//!   6. Live widening-effect conjecture revision on regime-switch streams.
-//!   7. Online matrix memory norm stability over a long multi-window stream.
-
 use crate::data::{
     SampleFamily, sample_conjecture_switch_stream, sample_heldout_perception,
     sample_training_perception,
@@ -137,8 +125,55 @@ pub fn test_gradient_check(model: &PhisharpModel, seed: u64) -> bool {
 
     let mut analytic = vec![0.0f32; probe.param_count()];
     let rep = probe.loss_and_grads_fixed(&enc, &m_init, Some(&bad_rels), &mut analytic);
+    let finite_ok = analytic.iter().all(|v| v.is_finite()) && rep.total_loss.is_finite();
 
-    let eps = 2e-3f32;
+    // 1A. Full-vector and per-stage directional derivative checks (high SNR in f32).
+    let lay = &model.layout;
+    let stages = [
+        ("all", 0usize, lay.total_params),
+        ("stageA_core", 0, lay.l_mk.w),
+        ("stageB_mem", lay.l_mk.w, lay.l_cpos.w),
+        ("stageC_conc", lay.l_cpos.w, lay.l_pq.w),
+        ("stageD_mold", lay.l_pq.w, lay.total_params),
+    ];
+    let eps_dir = 3e-3f32;
+    let base_params = probe.params.clone();
+    let mut dir_ok = true;
+    println!("directional derivative check (eps_dir={:.1e}, threshold rel < 2.0e-2):", eps_dir);
+    for &(sname, s0, s1) in &stages {
+        let g_norm = linalg::vec_l2_norm(&analytic[s0..s1]);
+        if !g_norm.is_finite() || g_norm < 1e-8 {
+            println!("  {:12}: SKIP (norm={:.3e})", sname, g_norm);
+            continue;
+        }
+        let inv_n = 1.0 / g_norm;
+        for i in s0..s1 {
+            probe.params[i] = base_params[i] + eps_dir * analytic[i] * inv_n;
+        }
+        let lp = probe.loss_only_fixed(&enc, &m_init, Some(&bad_rels));
+        for i in s0..s1 {
+            probe.params[i] = base_params[i] - eps_dir * analytic[i] * inv_n;
+        }
+        let lm = probe.loss_only_fixed(&enc, &m_init, Some(&bad_rels));
+        for i in s0..s1 {
+            probe.params[i] = base_params[i];
+        }
+        let num_d = (lp - lm) / (2.0 * eps_dir);
+        let ana_d = g_norm;
+        let abs_d = (ana_d - num_d).abs();
+        let rel_d = abs_d / ana_d.max(num_d.abs()).max(1e-6);
+        if rel_d >= 0.02 {
+            dir_ok = false;
+        }
+        println!(
+            "  {:12}: ana={:+.6e} num={:+.6e} abs={:.3e} rel={:.3e}",
+            sname, ana_d, num_d, abs_d, rel_d
+        );
+    }
+
+    // 1B. Per-span central finite differences across all 65/65 spans.
+    let eps = 1e-2f32;
+    let ulp_floor_est = 4.0 * f32::EPSILON * rep.total_loss.abs().max(1.0) / (2.0 * eps);
     let mut checked = 0usize;
     let mut nonzero_checked = 0usize;
     let mut max_abs_err = 0.0f32;
@@ -186,8 +221,7 @@ pub fn test_gradient_check(model: &PhisharpModel, seed: u64) -> bool {
     }
 
     worst.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let finite_ok = analytic.iter().all(|v| v.is_finite()) && rep.total_loss.is_finite();
-    let passed = finite_ok && max_rel_err < 0.08 && max_abs_err < 0.02;
+    let passed = finite_ok && dir_ok && max_rel_err < 0.08 && max_abs_err < 0.02;
 
     println!(
         "spans_covered={}/{} ({} params total) | sampled={} (nonzero={}) | hinge_active_steps={}/{}",
@@ -200,8 +234,8 @@ pub fn test_gradient_check(model: &PhisharpModel, seed: u64) -> bool {
         model.cfg.n_steps,
     );
     println!(
-        "loss={:.5} contrast_loss={:.5} | max_abs_err={:.3e} | max_rel_err={:.3e} | grads_finite={}",
-        rep.total_loss, rep.final_contrast_loss, max_abs_err, max_rel_err, finite_ok
+        "eps={:.1e} (est f32 ~4ULP floor={:.3e}) | loss={:.5} contrast_loss={:.5} | max_abs_err={:.3e} | max_rel_err={:.3e} | grads_finite={}",
+        eps, ulp_floor_est, rep.total_loss, rep.final_contrast_loss, max_abs_err, max_rel_err, finite_ok
     );
     println!("top 5 worst gradient entries:");
     for &(rel, abs_e, name, idx, ana, num) in worst.iter().take(5) {
@@ -213,9 +247,9 @@ pub fn test_gradient_check(model: &PhisharpModel, seed: u64) -> bool {
     println!(
         "{}",
         if passed {
-            "[PASS] analytical BPTT matches central finite differences"
+            "[PASS] analytical BPTT matches directional and per-span finite differences"
         } else {
-            "[FAIL] gradient mismatch or non-finite values detected (note: f32 rounding or kink at hinge=0 can appear if contrast_loss~0)"
+            "[FAIL] gradient mismatch or non-finite values detected"
         }
     );
     passed
@@ -355,9 +389,12 @@ pub fn test_anti_leak_ablation(model: &PhisharpModel, n_trials: usize, seed: u64
             *slot = 1.0;
         }
 
-        let (_, rh_g) = model.eval_mold_external(&inf.m_final, &alive_disc, &r_good);
-        let (_, rh_b) = model.eval_mold_external(&inf.m_final, &alive_disc, &r_bad);
-        let (_, rh_id) = model.eval_mold_external(&inf.m_final, &alive_disc, &r_id);
+        let (_, rh_g) =
+            model.eval_mold_external_for_len(&inf.m_final, &alive_disc, &r_good, enc.active_len);
+        let (_, rh_b) =
+            model.eval_mold_external_for_len(&inf.m_final, &alive_disc, &r_bad, enc.active_len);
+        let (_, rh_id) =
+            model.eval_mold_external_for_len(&inf.m_final, &alive_disc, &r_id, enc.active_len);
 
         let (bce_g, _) = linalg::matrix_bce_fwd(&rh_g, &enc.rel_mat, &enc.mask, w);
         let (bce_b, _) = linalg::matrix_bce_fwd(&rh_b, &enc.rel_mat, &enc.mask, w);
