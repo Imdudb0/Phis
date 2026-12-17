@@ -139,15 +139,16 @@
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 19 lignes (r_eff=19.68, substrat=20x32)
-Classes S_256    : 3 classe(s) d'équivalence relationnelle
+Largeur perçue   : 30 octets | Capacité calculée W_cap(M) : 10 -> 21 lignes (r_eff=21.70, substrat=35x32)
+Classes S_256    : 8 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
 [INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=19 (r_eff=19.68) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
-[MAINTIEN] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=19 (r_eff=19.68) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=EXPLICATION
+[RÉVISION] effet[0.. 19] (fenêtre 0..19) | W_cap(M)=22 (r_eff=22.78) | Moule acc=81.16% F1=55.26% | régénère=NON | statut=CONJECTURE
+[RÉVISION] effet[0.. 30] (fenêtre 8..30) | W_cap(M)=21 (r_eff=21.70) | Moule acc=73.14% F1=38.10% | régénère=NON | statut=CONJECTURE
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
-Statut           : EXPLICATION CAUSALE VALIDÉE (le Moule régénère intégralement l'effet perçu)
-Passes réflexives: 7 (delta point fixe = 0.003921) | Révisions de conjecture : 0
-Opérateur C      : forme (32x32), ||C||_F=11.7909, tr(C)=-0.1366, max|C|=0.9964, ||c_0||=5.0549
-Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0002
+Statut           : CONJECTURE (capacité calculée W_cap(M)=21 < largeur réelle=30; l'effet dépasse la fenêtre littérale)
+Passes réflexives: 7 (delta point fixe = 0.004937) | Révisions de conjecture : 2
+Opérateur C      : forme (32x32), ||C||_F=11.0429, tr(C)=5.1046, max|C|=0.9958, ||c_0||=4.6403
+Moule final      : précision relationnelle=73.14%, F1=38.10%, BCE=0.4647
