@@ -1,22 +1,3 @@
-//! 100% connectionist, S_256-equivariant reflexive abduction network.
-//!
-//! Architecture overview (single shared `step_core` across `n_steps` reflexive iterations):
-//!   1. Workspace encoding: node rel/pos features + error perception `DeltaR = R - R_hat_prev`
-//!      + online matrix memory read (`M in R^{D_k x D_v}`) + equality/error message passing
-//!      + relational self-attention with learned relative-position and DeltaR biases
-//!      + gated residual LayerNorm update -> `H_{t+1}`.
-//!   2. Online matrix memory delta-rule update:
-//!      `M_d = decay * M_t`, `delta = v_w - M_d^T k_w`, `M_{t+1} = M_d + beta * k_w * delta^T`.
-//!   3. Conclusion hypothesis head: positional slots read `M_{t+1}` and cross-attend `H_{t+1}`
-//!      via pointer matrix `B in Delta^{L_c x W}`, yielding:
-//!      - soft conclusion equality matrix `R_soft(C) = B * R(E) * B^T`,
-//!      - cumulative survival gate `alive[k] = prod_{l=1..=k} keep[l]` (`alive[0] = 1`).
-//!   4. Anti-leak referential Mold: target queries read ONLY `(pos_feat, M_{t+1})` against
-//!      positional slot keys `conc_pos_feat`, producing `A in Delta^{W x L_c}` (alive-gated)
-//!      and regenerating `R_hat = A * R_soft(C) * A^T`.
-//!   5. Full analytical BPTT across all steps, memory states, and reflexive `R_hat` feedback,
-//!      paired with an anti-leak contrastive hinge loss against corrupted `R(C_bad)`.
-
 use crate::linalg::{
     self, LayerNormCache, Rng,
 };
@@ -843,21 +824,31 @@ impl PhisharpModel {
     pub fn all_params_finite(&self) -> bool {
         self.params.iter().all(|v| v.is_finite())
     }
-
+    
     /// Evaluate ONLY the anti-leak referential Mold given a memory matrix `m_mem`,
-    /// survival gate `alive`, and any conclusion equality matrix `r_c` (soft, discrete,
-    /// or corrupted for ablation diagnostics). Returns `(a_probs, r_hat)`.
-    pub fn eval_mold_external(&self, m_mem: &[f32], alive: &[f32], r_c: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    /// survival gate `alive`, conclusion equality matrix `r_c`, and the exact
+    /// `active_len` used to construct `pos_feat` during `forward_cache`.
+    pub fn eval_mold_external_for_len(
+        &self,
+        m_mem: &[f32],
+        alive: &[f32],
+        r_c: &[f32],
+        active_len: usize,
+    ) -> (Vec<f32>, Vec<f32>) {
         let w = self.cfg.win_len;
         let lc = self.cfg.conc_max;
         let d = self.cfg.h_dim;
         let dk = self.cfg.mem_dk;
         let dv = self.cfg.mem_dv;
-        let pos_feat = build_pos_features(w, self.cfg.win_width, w);
+        let pos_feat = build_pos_features(w, self.cfg.win_width, active_len.min(w));
         let conc_pos = build_pos_features(lc, lc, lc);
         let (a_probs, _u, _tr, r_hat, _pq, _pqm, _pmr, _pmo, _aqp, _aq, _ak) =
             self.mold_fwd(&pos_feat, &conc_pos, m_mem, alive, r_c, w, lc, d, dk, dv);
         (a_probs, r_hat)
+    }
+
+    pub fn eval_mold_external(&self, m_mem: &[f32], alive: &[f32], r_c: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        self.eval_mold_external_for_len(m_mem, alive, r_c, self.cfg.win_len)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1829,7 +1820,8 @@ impl PhisharpModel {
             for slot in alive_disc.iter_mut().take(conc_bytes.len()) {
                 *slot = 1.0;
             }
-            let (a_disc, r_hat_disc) = self.eval_mold_external(&st.m_next, &alive_disc, &r_c_disc);
+            let (a_disc, r_hat_disc) =
+                self.eval_mold_external_for_len(&st.m_next, &alive_disc, &r_c_disc, active_len);
             let (regen_bytes, regen_ptrs) =
                 regenerate_effect_discrete(&conc_bytes, &a_disc, lc, active_len);
             let (exact_bij, first_conflict) = is_perm_equal(eff_slice, &regen_bytes);
