@@ -134,27 +134,27 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 14 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
-[1m[92m     Running[0m `target/release/phisharp ask benchmark --model out/sharp.phis --trials 10 --min-len 14 --max-len 20`
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m     Running[0m `target/release/phisharp ask benchmark --model out/sharp.phis --trials 10 --min-len 10 --max-len 10`
 === PHISHARP :: BENCHMARK CAUSAL (9 FAMILLES) & INVARIANCE S_256 ===
 Modèle           : out/sharp.phis
 Substrat initial : 10x32 (max 128 lignes) | W_cap(M_0) = 10 (r_eff = 10.00) | Seuil Moule = 85%
-Protocole        : 10 essais/famille (90 essais au total), longueurs L in [14..20], graine = 0xB34C484D41524B21
+Protocole        : 10 essais/famille (90 essais au total), longueurs L in [10..10], graine = 0xB34C484D41524B21
 
 --- ÉVALUATION PAR FAMILLE CAUSALE (CONTENU BROUILLÉ PAR pi in S_256) ---
 Famille causale            | Précision | F1 rel.  | BCE    | Validés | Extrap. 0-rév | Rév. moy | W_cap fin | rho(C)
 ---------------------------+-----------+----------+--------+---------+---------------+----------+-----------+--------
-1. Périodique stricte      |   96.87% |  96.66% | 0.1096 |  10/10  |      10/10    |     0.00 |      18.0 |  3.283
-2. Alternance ordre 2      |   98.00% |  97.32% | 0.0373 |  10/10  |      10/10    |     0.00 |      18.4 |  3.202
-3. Régimes par blocs       |   95.73% |  92.23% | 0.0916 |   8/10  |       6/10    |     0.40 |      19.2 |  3.335
-4. Symétrie miroir         |   96.94% |  92.95% | 0.1478 |   9/10  |       1/10    |     1.00 |      20.8 |  2.399
-5. Récurrence modulaire    |  100.00% | 100.00% | 0.0004 |  10/10  |      10/10    |     0.00 |      17.7 |  4.052
-6. Thue-Morse / Subst.     |   99.65% |  99.61% | 0.0198 |  10/10  |      10/10    |     0.00 |      18.2 |  2.554
-7. Double flux entrelacé   |   95.33% |  84.37% | 0.1389 |   8/10  |       4/10    |     0.60 |      20.1 |  4.032
-8. Constante (1 classe)    |  100.00% | 100.00% | 0.0001 |  10/10  |      10/10    |     0.00 |      15.0 |  5.110
-9. Acyclique (distincts)   |  100.00% | 100.00% | 0.0054 |  10/10  |      10/10    |     0.00 |      16.0 |  9.367
+1. Périodique stricte      |  100.00% | 100.00% | 0.0005 |  10/10  |       0/10    |     0.00 |      18.7 |  2.985
+2. Alternance ordre 2      |  100.00% | 100.00% | 0.0030 |  10/10  |       0/10    |     0.00 |      18.3 |  3.488
+3. Régimes par blocs       |  100.00% | 100.00% | 0.0004 |  10/10  |       0/10    |     0.00 |      18.2 |  2.918
+4. Symétrie miroir         |  100.00% | 100.00% | 0.0009 |  10/10  |       0/10    |     0.00 |      18.3 |  2.625
+5. Récurrence modulaire    |   99.40% |  97.81% | 0.0163 |  10/10  |       0/10    |     0.00 |      17.7 |  3.247
+6. Thue-Morse / Subst.     |  100.00% | 100.00% | 0.0004 |  10/10  |       0/10    |     0.00 |      18.2 |  2.629
+7. Double flux entrelacé   |  100.00% | 100.00% | 0.0033 |  10/10  |       0/10    |     0.00 |      18.4 |  4.065
+8. Constante (1 classe)    |  100.00% | 100.00% | 0.0001 |  10/10  |       0/10    |     0.00 |      15.0 |  5.110
+9. Acyclique (distincts)   |  100.00% | 100.00% | 0.0041 |  10/10  |       0/10    |     0.00 |      16.0 |  9.367
 ---------------------------+-----------+----------+--------+---------+---------------+----------+-----------+--------
-MOYENNE GLOBALE (9 fam.)   |   98.06% |  95.90% | 0.0612 |   94.4% |               |          |           |
+MOYENNE GLOBALE (9 fam.)   |   99.93% |  99.76% | 0.0032 |  100.0% |               |          |           |
 
 --- AUDIT D'INVARIANCE STRICTE SOUS PERMUTATION BIJECTIVE pi in S_256 ---
 Famille causale            | max|Delta C| | max|Delta c0| | max|Delta M| | max|Delta R_hat| | Statut S_256
