@@ -134,7 +134,7 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 14 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp ask benchmark --model out/sharp.phis --trials 10 --min-len 14 --max-len 20`
 === PHISHARP :: BENCHMARK CAUSAL (9 FAMILLES) & INVARIANCE S_256 ===
 Modèle           : out/sharp.phis
