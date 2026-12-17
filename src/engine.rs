@@ -1,9 +1,3 @@
-//! Execution engine:
-//!   - Versioned binary `.phis` persistence with full FNV-1a 64-bit checksum
-//!   - Widening-effect streaming abduction with online matrix memory carryover
-//!     and falsification-driven conjecture revision
-//!   - Self-supervised procedural meta-training loop (zero silent cherry-picking)
-
 use std::fs;
 use std::path::Path;
 
@@ -457,7 +451,11 @@ pub fn abduce_stream(model: &PhisharpModel, bytes: &[u8]) -> AbductionResult {
         }
         let (a_old, _) = model.eval_mold_external(&cur_mem, &alive_old, &r_c_old);
         let (regen_chunk_old, _) = regenerate_effect_discrete(&cur_conc, &a_old, lc, chunk.len());
-        let (old_local_ok, _) = is_perm_equal(chunk, &regen_chunk_old);
+        let             let (_, rh_g) =
+                model.eval_mold_external_for_len(&inf.m_final, &alive_disc, &r_good, enc.active_len);
+            let (_, rh_b) =
+                model.eval_mold_external_for_len(&inf.m_final, &alive_disc, &r_bad, enc.active_len);
+(old_local_ok, _) = is_perm_equal(chunk, &regen_chunk_old);
 
         let mut cand_widened = Vec::with_capacity(end);
         cand_widened.extend_from_slice(&accum_regen);
@@ -652,8 +650,12 @@ fn evaluate_model_snapshot(
             for slot in alive_disc.iter_mut().take(inf.conc_bytes.len()) {
                 *slot = 1.0;
             }
-            let (_, rh_g) = model.eval_mold_external(&inf.m_final, &alive_disc, &r_good);
-            let (_, rh_b) = model.eval_mold_external(&inf.m_final, &alive_disc, &r_bad);
+            
+            let (_, rh_g) =
+                model.eval_mold_external_for_len(&inf.m_final, &alive_disc, &r_good, enc.active_len);
+            let (_, rh_b) =
+                model.eval_mold_external_for_len(&inf.m_final, &alive_disc, &r_bad, enc.active_len);
+
             let mut mg = 0.0f32;
             let mut mb = 0.0f32;
             let mut cnt = 0.0f32;
