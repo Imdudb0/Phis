@@ -134,30 +134,20 @@
     [1m[94m|[0m        [1m[33m^^^^^^^^^^^^^^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 14 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
-[phisharp:init] Model `out/sharp.phis` not found. Training pure abduction procedure (S_256 content-free)...
-[phisharp:train] step  4000/36000 | loss=0.2346 | mold_acc=96.20% | mold_F1=92.21% | r_eff(M)=9.88
-[phisharp:train] step  8000/36000 | loss=0.3045 | mold_acc=94.56% | mold_F1=88.10% | r_eff(M)=12.50
-[phisharp:train] step 12000/36000 | loss=0.2432 | mold_acc=96.26% | mold_F1=91.77% | r_eff(M)=12.12
-[phisharp:train] step 16000/36000 | loss=0.1873 | mold_acc=97.66% | mold_F1=93.94% | r_eff(M)=12.30
-[phisharp:train] step 20000/36000 | loss=0.1562 | mold_acc=98.33% | mold_F1=96.88% | r_eff(M)=12.08
-[phisharp:train] step 24000/36000 | loss=0.1961 | mold_acc=97.27% | mold_F1=93.73% | r_eff(M)=12.81
-[phisharp:train] step 28000/36000 | loss=0.1940 | mold_acc=97.52% | mold_F1=94.12% | r_eff(M)=12.82
-[phisharp:train] step 32000/36000 | loss=0.1477 | mold_acc=98.43% | mold_F1=96.24% | r_eff(M)=12.66
-[phisharp:train] step 36000/36000 | loss=0.1417 | mold_acc=98.57% | mold_F1=96.76% | r_eff(M)=12.61
-[phisharp:init] Saved abductive model to `out/sharp.phis`.
 === PHISHARP :: ABDUCTION RÉFLEXIVE SANS CONTENU ===
 Modèle           : out/sharp.phis
 Effet perçu      : perceived.eff
-Largeur perçue   : 8 octets | Capacité calculée W_cap(M) : 10 -> 15 lignes (r_eff=15.59, substrat=16x32)
-Classes S_256    : 2 classe(s) d'équivalence relationnelle
+Largeur perçue   : 12 octets | Capacité calculée W_cap(M) : 10 -> 19 lignes (r_eff=19.68, substrat=20x32)
+Classes S_256    : 3 classe(s) d'équivalence relationnelle
 
 --- ÉVOLUTION DES CONJECTURES & VÉRIFICATION PAR MOULE ---
-[INIT    ] effet[0..  8] (fenêtre 0..8) | W_cap(M)=15 (r_eff=15.59) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=EXPLICATION
+[INIT    ] effet[0.. 10] (fenêtre 0..10) | W_cap(M)=19 (r_eff=19.68) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=CONJECTURE
+[MAINTIEN] effet[0.. 12] (fenêtre 0..12) | W_cap(M)=19 (r_eff=19.68) | Moule acc=100.00% F1=100.00% | régénère=OUI | statut=EXPLICATION
 
 --- CONCLUSION / EXPLICATION CAUSALE ---
 Statut           : EXPLICATION CAUSALE VALIDÉE (le Moule régénère intégralement l'effet perçu)
-Passes réflexives: 7 (delta point fixe = 0.003044) | Révisions de conjecture : 0
-Opérateur C      : forme (32x32), ||C||_F=15.5803, tr(C)=-1.2634, max|C|=0.9994, ||c_0||=5.2757
-Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0005
+Passes réflexives: 7 (delta point fixe = 0.003921) | Révisions de conjecture : 0
+Opérateur C      : forme (32x32), ||C||_F=11.7909, tr(C)=-0.1366, max|C|=0.9964, ||c_0||=5.0549
+Moule final      : précision relationnelle=100.00%, F1=100.00%, BCE=0.0002
