@@ -30,7 +30,7 @@ jobs:
           #cargo run --release -- diag --samples 24 --seed 42
           #RUST_BACKTRACE=1 cargo run --release --bin phis-train -- --out out/sharp.phis --steps 200 --grad-check > out/train.txt 2>&1
           #cargo run --release -- test > out/self_test.txt 2>&1
-          cargo run --release --bin ask --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
+          cargo run --release --bin ask -- --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
           #cargo run --release -- ask benchmark --model out/sharp.phis --trials 10 --min-len 10 --max-len 10 > out/benchmark.txt 2>&1
           #cargo run --release --bin phis-verify > out/output.txt 2>&1
         env:
