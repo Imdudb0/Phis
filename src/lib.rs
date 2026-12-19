@@ -11,5 +11,5 @@ pub mod phis;
 pub mod sha256;
 
 // Declares pour la livraison 2/3 :
-//pub mod experiments;
-//pub mod train;
+pub mod experiments;
+pub mod train;
