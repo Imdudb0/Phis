@@ -2,6 +2,7 @@
 name = "phisharp"
 version = "0.1.0"
 edition = "2024"
+description = "Phisharp connectionist general abduction engine (Lots 1-6, Rust 2024, zero dependencies)"
 
 [lib]
 name = "phisharp"
@@ -9,17 +10,14 @@ path = "src/lib.rs"
 
 [[bin]]
 name = "ask"
-path = "src/main.rs"
+path = "src/bin/ask.rs"
 
 [[bin]]
-name = "phisharp-train"
-path = "src/bin/phisharp_train.rs"
+name = "phis-train"
+path = "src/bin/phis_train.rs"
 
 [[bin]]
-name = "phisharp-exp"
-path = "src/bin/phisharp_exp.rs"
+name = "phis-verify"
+path = "src/bin/phis_verify.rs"
 
-[profile.release]
-opt-level = 3
-lto = "thin"
-codegen-units = 1
+[dependencies]
