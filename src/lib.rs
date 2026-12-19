@@ -10,5 +10,5 @@ pub mod phis;
 pub mod sha256;
 
 // Declares pour la livraison 2/2 :
-//pub mod ask;
-//pub mod network;
+pub mod ask;
+pub mod network;
