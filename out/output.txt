@@ -1,12 +1,25 @@
-[1m[33mwarning[0m[1m: unused import: `ALPHABET_SIZE`[0m
-  [1m[94m--> [0msrc/network.rs:11:61
-   [1m[94m|[0m
-[1m[94m11[0m [1m[94m|[0m     LayerLayout, ModelConfig, PhisError, Span, ThetaLayout, ALPHABET_SIZE, LN_EPS,
-   [1m[94m|[0m                                                             [1m[33m^^^^^^^^^^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
+[1m[92m     Running[0m `target/release/phis-verify`
+[PASS] sha256_abc  (ba7816bf8f01cfea)
+[PASS] p15_4d_counts  (293389/294157/296333/300045)
+[PASS] d26_5_dims_and_norm  (norm_sq=9.9225 in [9,11])
+[PASS] t26_7_periodic_crt_12  (gamma=1.0000)
+[PASS] t26_7_periodic_2d_3x4  (15x16 grid)
+[PASS] t26_7_checkerboard  (10x10 grid)
+[PASS] t26_7_diagonal_mod3  (Phi_24 12x12)
+[PASS] t26_7_clamp_1d  (n_c=8 t=1..50)
+[PASS] t26_7_piecewise_pref_per  (pref=3 per=4 t=1..40)
+[PASS] t26_7_triangular  (8x8)
+[PASS] s28_fp32_vs_fp64_clamping  (fp32(4,256)=0 fp32(4,300)=9(first=Some(275)) fp32(256,512)=0 fp64(4,300)=0)
+[PASS] c19_translation_invariance  (diff=2.78e-16)
+[PASS] lot1_2_nu_omega_r17_5  (nu/RG/omega/R17.5)
+[PASS] s27_1_2_monoid_and_dec  (dec_ok=[1, 3, 1] ovf_ok=false)
+[PASS] p28_1_deficits  ([0, 0, 1, 1, 6])
+[PASS] lot3_dense_memory_gram_overflow  (c_err=1.11e-16 ovf_mass=2.000)
+[PASS] s30_1_phis_roundtrip_and_tamper  (bytes=8813)
+[PASS] t17_4_p21_4_sound_equiv_det  (100 random perturbations)
+[PASS] s30_2_online_schedules_and_leaf  (status=BOT revisions(s/d/b)=0/2/2)
+[PASS] p18_2_p18_3_reflective_and_cap  (depth1 ok, depth2 rejected (>64))
+[PASS] grad_check_ral_ln_moule_lse  (max_rel_err=2.7693e-3 (f32 central diff eps=5e-3))
 
-[1m[33mwarning[0m: `phisharp` (lib) generated 1 warning (run `cargo fix --lib -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/ask`
-erreur: option --model manquante (usage: ask --model <out/sharp.phis> --file <perceived.eff>)
+SUMMARY: 21 passed, 0 failed
