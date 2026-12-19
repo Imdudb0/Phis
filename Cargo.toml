@@ -2,7 +2,7 @@
 name = "phisharp"
 version = "0.1.0"
 edition = "2024"
-description = "Phisharp connectionist general abduction engine (Lots 1-6, Rust 2024, zero dependencies)"
+description = "Phisharp connectionist general abduction intelligence (Lots 1-6, Rust 2024, zero dependencies)"
 
 [lib]
 name = "phisharp"
