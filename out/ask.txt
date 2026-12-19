@@ -1,2 +1,7 @@
-[1m[91merror[0m: `cargo run` could not determine which binary to run. Use the `--bin` option to specify a binary, or the `default-run` manifest key.
-available binaries: ask, phis-train, phis-verify, phisharp
+[1m[91merror:[0m unexpected argument '[1m[33m--model[0m' found
+
+  [1m[96mtip:[0m to pass '[1m[33m--model[0m' as a value, use '[1m[96m-- --model[0m'
+
+[1m[92mUsage:[0m [1m[96mcargo run[0m [1m[96m--release[0m [1m[96m--bin[0m[36m [[0m[36m<NAME>[0m[36m][0m [36m[ARGS]...[0m
+
+For more information, try '[1m[96m--help[0m'.
