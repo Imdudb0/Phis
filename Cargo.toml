@@ -11,6 +11,14 @@ path = "src/lib.rs"
 name = "ask"
 path = "src/main.rs"
 
+[[bin]]
+name = "phisharp-train"
+path = "src/bin/phisharp_train.rs"
+
+[[bin]]
+name = "phisharp-exp"
+path = "src/bin/phisharp_exp.rs"
+
 [profile.release]
 opt-level = 3
 lto = "thin"
