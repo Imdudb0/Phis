@@ -32,10 +32,7 @@ jobs:
           #cargo run --release -- test > out/self_test.txt 2>&1
           #cargo run --release -- --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
           #cargo run --release -- ask benchmark --model out/sharp.phis --trials 10 --min-len 10 --max-len 10 > out/benchmark.txt 2>&1
-          cargo run --release --bin phisharp-train -- \
-            --out out/sharp.phis --estimator loo --steps 50 --batch-size 4 --n-train 4 \
-            --tau-start 0.5 --tau-end 0.05 --json-out out/train.json > out/train.txt 2>&1
-          #cargo run --release > out/output.txt 2>&1
+          cargo run --release --bin phis-verify > out/output.txt 2>&1
         env:
           RUSTFLAGS: "-C target-cpu=native"
 
