@@ -37,6 +37,7 @@ jobs:
           RUSTFLAGS: "-C target-cpu=native"
 
       - name: Run test
+        if: always()
         run: |
           cargo test --release -- --nocapture
           #cargo clippy --workspace --all-targets
