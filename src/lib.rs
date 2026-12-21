@@ -12,6 +12,9 @@ pub mod mod_lambda;
 pub mod mod_out;
 pub mod mod_pi;
 pub mod mod_reabd;
+pub mod data;
+pub mod dynamics;
+pub mod loss;
 
 // Modules déclarés et livrés dans les parties suivantes :
 // Partie 2 : wpass, mod_g, mod_r, mod_rec
