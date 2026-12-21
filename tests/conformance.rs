@@ -359,7 +359,12 @@ fn t20_t21_t22_all_modules_grad_and_adamw_update() {
     let norm_span = |g: &Theta, start: usize, len: usize| -> f64 {
         g.data[start..start + len].iter().map(|v| v * v).sum::<f64>().sqrt()
     };
-    assert!(norm_span(&grad, th.off.w_gr.start, th.off.w_gr.len) > 0.0, "Theta_G nul");
+    assert_eq!(norm_span(&grad, th.off.b_gr.start, th.off.b_gr.len), 0.0);
+    let mut th_low = th.clone();
+    th_low.data[th_low.off.b_gr.start] = 0.05;
+    let mut grad_low = Theta::zeros(arch);
+    let _ = train_step_sample(&th_low, &inf, &hp, &ram, &s1, &p1, true, 0.7, 0.7, &mut rng, &mut grad_low, 1.0);
+    assert!(norm_span(&grad_low, th.off.b_gr.start, th.off.b_gr.len) > 0.0, "Theta_G L_grow inactif");
     assert!(norm_span(&grad, th.off.w_in.start, th.off.w_in.len) > 0.0, "Theta_H nul");
     assert!(norm_span(&grad, th.off.w_init.start, th.off.w_init.len) > 0.0, "Theta_Pi nul");
     assert!(norm_span(&grad, th.off.w_q.start, th.off.w_q.len) > 0.0, "Theta_Rec nul");
