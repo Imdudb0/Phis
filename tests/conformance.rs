@@ -360,11 +360,25 @@ fn t20_t21_t22_all_modules_grad_and_adamw_update() {
         g.data[start..start + len].iter().map(|v| v * v).sum::<f64>().sqrt()
     };
     assert_eq!(norm_span(&grad, th.off.b_gr.start, th.off.b_gr.len), 0.0);
-    let mut th_low = th.clone();
+    /*let mut th_low = th.clone();
     th_low.data[th_low.off.b_gr.start] = 0.05;
     let mut grad_low = Theta::zeros(arch);
     let _ = train_step_sample(&th_low, &inf, &hp, &ram, &s1, &p1, true, 0.7, 0.7, &mut rng, &mut grad_low, 1.0);
-    assert!(norm_span(&grad_low, th.off.b_gr.start, th.off.b_gr.len) > 0.0, "Theta_G L_grow inactif");
+    assert!(norm_span(&grad_low, th.off.b_gr.start, th.off.b_gr.len) > 0.0, "Theta_G L_grow inactif");*/
+
+    let (_, n0) = make_structural_seq(Family::F1Periodic, 16, &mut rng);
+let cst = phisharp::data::SeqSample {
+    bytes: vec![b'a'; 16],
+    nu_brk: n0,
+    family: Family::F1Periodic,
+    t_star: None,
+    is_structured: true,
+};
+let p_cst = permute_sample(&cst, &rng.random_perm_sa());
+let mut grad_g = Theta::zeros(arch);
+let _ = train_step_sample(&th, &inf, &hp, &ram, &cst, &p_cst, true, 0.7, 0.7, &mut rng, &mut grad_g, 1.0);
+assert!(norm_span(&grad_g, th.off.b_gr.start, th.off.b_gr.len) > 0.0, "Theta_G L_grow inactif");
+
     assert!(norm_span(&grad, th.off.w_in.start, th.off.w_in.len) > 0.0, "Theta_H nul");
     assert!(norm_span(&grad, th.off.w_init.start, th.off.w_init.len) > 0.0, "Theta_Pi nul");
     assert!(norm_span(&grad, th.off.w_q.start, th.off.w_q.len) > 0.0, "Theta_Rec nul");
