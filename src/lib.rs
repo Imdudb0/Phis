@@ -3,7 +3,9 @@
 
 pub mod config;
 pub mod mat;
+pub mod memory;
 pub mod phis;
+pub mod ram;
 pub mod rng;
 pub mod sha256;
 pub mod tape;
