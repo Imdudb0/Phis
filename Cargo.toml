@@ -3,22 +3,15 @@ name = "phisharp"
 version = "0.1.0"
 edition = "2024"
 
-[lib]
-name = "phisharp"
-path = "src/lib.rs"
+[features]
+f64 = [] # calcul en double précision (vérification des gradients)
 
-[[bin]]
-name = "ask"
-path = "src/bin/ask.rs"
-
-[[bin]]
-name = "eval"
-path = "src/bin/eval.rs"
-
-[[bin]]
-name = "train"
-path = "src/bin/train.rs"
+[dependencies]
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = true
+codegen-units = 1
+
+[profile.test]
+opt-level = 2
