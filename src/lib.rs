@@ -7,6 +7,11 @@ pub mod mod_g;
 pub mod mod_r;
 pub mod mod_rec;
 pub mod wpass;
+pub mod mod_h;
+pub mod mod_lambda;
+pub mod mod_out;
+pub mod mod_pi;
+pub mod mod_reabd;
 
 // Modules déclarés et livrés dans les parties suivantes :
 // Partie 2 : wpass, mod_g, mod_r, mod_rec
