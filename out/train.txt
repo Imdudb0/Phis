@@ -94,7 +94,7 @@
    [1m[94m= [0m[1mnote[0m: `RefLayerCache` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m: `phisharp` (lib) generated 9 warnings (run `cargo fix --lib -p phisharp` to apply 2 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.06s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.05s
 [1m[92m     Running[0m `target/release/train --steps 100 --batch 4 --out out/sharp.phis`
 step=0001/100 lr=6.00e-5 tau_g=1.000 gnorm=5.433 tot=7.2667 fit=3.2865 nt1=0.1847 anti=0.0132 sep=0.0000 val=1.0023 dec=0.7116 rb=2.0269 cons=0.0960 grow=0.0000
 step=0020/100 lr=2.85e-4 tau_g=0.712 gnorm=2.919 tot=4.3264 fit=2.2971 nt1=0.0805 anti=0.0226 sep=0.0000 val=0.4583 dec=0.6792 rb=0.7252 cons=0.1497 grow=0.0000
