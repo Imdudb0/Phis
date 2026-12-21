@@ -56,10 +56,10 @@ pub fn relu(u: f64) -> f64 {
     if u > 0.0 { u } else { 0.0 }
 }
 
-/// max(u, v) = v + (u - v) * H(u - v) (exact même à égalité, dans C_NN).
 #[inline]
 pub fn nn_max(u: f64, v: f64) -> f64 {
-    v + (u - v) * heaviside(u - v)
+    let h = heaviside(u - v);
+    u * h + v * (1.0 - h)
 }
 
 /// Arbre binaire de max sur un slice (M8 : réalisable dans C_NN, exact à égalité).
