@@ -588,6 +588,19 @@ pub fn pi_bwd(
     dw_dd.fill(0.0);
     matmul_bwd(&z_cu, theta.slice(theta.off.w_ck), &dck_u, n_uniq, d_h, d_h, &mut dz_cu, &mut dw_dd);
     grad.add_at(theta.off.w_ck, &dw_dd);
+    
+    // ST surrogate sur m_c_soft depuis B_full et C_full (C5 : garde w_st/b_st vivants)
+    for u in 0..n_uniq {
+        let mut mc_dot = 0.0;
+        for i in 0..r_cap {
+            mc_dot += db_full[i * n_uniq + u] * cache.b_attn[i * n_uniq + u];
+        }
+        for p in 0..n_uniq {
+            let byte_a = cache.uniq_bytes[p] as usize;
+            mc_dot += dc_full[u * ALPHABET_SIZE + byte_a] * cache.a_c_soft[p * n_uniq + u];
+        }
+        dm_c_soft[u] += mc_dot;
+    }
 
     // 7. Backward stick-breaking m_c -> s_c -> w_st, b_st, Z_cu
     let mut dmc_acc = dm_c_soft;
@@ -970,6 +983,7 @@ mod tests {
             let s3: f64 = (0..px.s0_full.len()).map(|i| px.s0_full[i] * ws[i]).sum();
             s1 + s2 + s3
         };
+        // (a) Paramètres continus (hors ST m_r_soft)
         for idx in [
             th.off.pi_modes[0].w_fq_pos.start + 1,
             th.off.pi_modes[0].w_fq_neg.start + 2,
@@ -978,7 +992,6 @@ mod tests {
             th.off.w_init.start + 4,
             th.off.w_qr.start + 5,
             th.off.w_qc.start + 2,
-            th.off.omega_r.start + 1,
         ] {
             let mut tp = th.clone();
             let mut tm = th.clone();
@@ -987,6 +1000,29 @@ mod tests {
             let num = (eval_fn(&tp) - eval_fn(&tm)) / (2.0 * h);
             let ana = grad.data[idx];
             assert!((num - ana).abs() < 1e-5, "idx={idx} num={num} ana={ana}");
+        }
+        // (b) Chemin stick-breaking exact (m_r_soft -> s_r -> w_sr, b_sr, omega_r)
+        let wr: Vec<f64> = (0..po1.m_r_soft.len()).map(|_| rng.uniform(-0.5, 0.5)).collect();
+        let zf = vec![0.0; po1.f_full.len()];
+        let zb = vec![0.0; po1.b_full.len()];
+        let zs = vec![0.0; po1.s0_full.len()];
+        let zc = vec![0.0; po1.c_full.len()];
+        let mut grad_mr = Theta::zeros(arch);
+        let mut dhk_mr = vec![0.0; arch.d_h];
+        let mut dz_mr = vec![0.0; ho1.z_enc.len()];
+        pi_bwd(&th, &pc1, &zf, &zb, &zs, &zc, &wr, &[], &mut grad_mr, &mut dhk_mr, &mut dz_mr);
+        let eval_mr = |tx: &Theta| -> f64 {
+            let (px, _) = pi_fwd(tx, hk1, &ho1.z_enc, bytes, 3, 0.8, 0.9, 1e-6, None);
+            (0..px.m_r_soft.len()).map(|i| px.m_r_soft[i] * wr[i]).sum()
+        };
+        for idx in [th.off.omega_r.start + 1, th.off.w_sr.start + 3, th.off.b_sr.start] {
+            let mut tp = th.clone();
+            let mut tm = th.clone();
+            tp.data[idx] += h;
+            tm.data[idx] -= h;
+            let num = (eval_mr(&tp) - eval_mr(&tm)) / (2.0 * h);
+            let ana = grad_mr.data[idx];
+            assert!((num - ana).abs() < 1e-5, "mr idx={idx} num={num} ana={ana}");
         }
     }
 }
