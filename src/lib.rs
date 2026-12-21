@@ -3,6 +3,10 @@ pub mod params;
 pub mod rng;
 pub mod sha256;
 pub mod tensor;
+pub mod mod_g;
+pub mod mod_r;
+pub mod mod_rec;
+pub mod wpass;
 
 // Modules déclarés et livrés dans les parties suivantes :
 // Partie 2 : wpass, mod_g, mod_r, mod_rec
