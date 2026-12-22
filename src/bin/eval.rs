@@ -1,10 +1,12 @@
+========================================
+File: ./src/bin/eval.rs
+========================================
 #![forbid(unsafe_code)]
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use phisharp::{engine, phis, ram, reconstruction, output::Conclusion};
-
 struct Args {
     model: PathBuf,
     file: PathBuf,
@@ -12,7 +14,6 @@ struct Args {
     curve: bool,
     counterfactual: bool,
 }
-
 fn parse_args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
     let (mut model, mut file, mut chunk, mut curve, mut counterfactual) =
@@ -47,7 +48,6 @@ fn parse_args() -> Result<Args, String> {
         _ => Err("usage : eval --model out/sharp.phis --file perceived.eff [--chunk N] [--curve] [--counterfactual]".into()),
     }
 }
-
 fn run_once(model: &phis::Model, data: &[u8], chunk: Option<usize>, limit: u64) -> (Conclusion, Vec<u8>, f64) {
     let mut agent = engine::Agent::new(model.config, limit);
     if data.is_empty() {
@@ -76,14 +76,12 @@ fn run_once(model: &phis::Model, data: &[u8], chunk: Option<usize>, limit: u64) 
     };
     (c, rebuilt, fidelity)
 }
-
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     let model = phis::load(&args.model)?;
     let limit = ram::detect_limit()?;
     let data = fs::read(&args.file).map_err(|e| format!("{} : {e}", args.file.display()))?;
     let mut out = io::stdout().lock();
-
     if args.curve {
         for len in 1..=data.len() {
             let slice = &data[..len];
@@ -99,7 +97,6 @@ fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-
     let (c, rebuilt, fid) = run_once(&model, &data, args.chunk, limit);
     let exact = rebuilt == data;
     writeln!(
@@ -111,7 +108,6 @@ fn run() -> Result<(), String> {
         c.active(),
     )
     .map_err(|e| e.to_string())?;
-
     if args.counterfactual && c.active() {
         let rec = reconstruction::rec_weights(&model.weights);
         let mut min_ham = f64::INFINITY;
@@ -130,7 +126,6 @@ fn run() -> Result<(), String> {
     }
     Ok(())
 }
-
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
