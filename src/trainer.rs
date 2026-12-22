@@ -17,7 +17,6 @@ use crate::schedule;
 use crate::tape::{Tape, Var};
 use crate::theta::{Theta, Weights};
 use crate::verification::{self, Frozen, Survival, Target, Verdict};
-
 struct ActRecord {
     step: usize,
     probe: usize,
@@ -32,7 +31,6 @@ struct ActRecord {
     orig_adm: bool,
     grow_steps: Vec<(bool, (usize, usize), Growth)>,
 }
-
 struct PrevRecord {
     step: usize,
     seen: usize,
@@ -44,7 +42,6 @@ struct PrevRecord {
     surv: Survival,
     m_c: Var,
 }
-
 struct RbRecord {
     new_symbol: bool,
     e_full: Var,
@@ -52,7 +49,6 @@ struct RbRecord {
     dist: Var,
     p_nt1: Var,
 }
-
 struct ConsRecord {
     e_full: Var,
     e_tail: Var,
@@ -60,7 +56,6 @@ struct ConsRecord {
     p_nt1: Var,
     ranking_hinge: Option<Var>,
 }
-
 pub struct TrajectoryTerms {
     pub fit: Var,
     pub sep: Var,
@@ -74,7 +69,6 @@ pub struct TrajectoryTerms {
     pub rollbacks: usize,
     pub recovered: usize,
 }
-
 pub fn objective_survives(
     weights: &Weights,
     cfg: &Config,
@@ -112,7 +106,6 @@ pub fn objective_survives(
     let view_true = obs_true.view();
     let base = view_true.baseline();
     let limit = cfg.hp.mu0 as Real * base;
-
     let full_err = 1.0
         - seq[..next_len]
             .iter()
@@ -137,7 +130,6 @@ pub fn objective_survives(
     let d_abs = d_sq.sqrt() / (cfg.arch.d_abs as Real).sqrt();
     d_abs < cfg.hp.eps_r as Real
 }
-
 pub fn run_trajectory(
     tape: &Tape,
     theta: &Theta<Var>,
@@ -167,14 +159,12 @@ pub fn run_trajectory(
             recovered: 0,
         };
     }
-
     let mut boundaries = Vec::with_capacity(deltas.len());
     let mut acc_len = 0usize;
     for &d in deltas {
         acc_len += d;
         boundaries.push(acc_len);
     }
-
     let mut obs = Memory::new(arch).obs;
     let mut conclusion = Conclusion::empty(arch, 0);
     let mut live: Option<LiveMold> = None;
@@ -187,7 +177,6 @@ pub fn run_trajectory(
     let mut final_emb: Option<(Var, Vec<u8>, Real)> = None;
     let mut rollbacks = 0usize;
     let mut recovered = 0usize;
-
     let mut offset = 0usize;
     for (t_idx, &d) in deltas.iter().enumerate() {
         let delta = &seq[offset..offset + d];
@@ -204,24 +193,20 @@ pub fn run_trajectory(
         let saturated = obs.saturated();
         let sufficient = obs.sufficient(eos);
         let view = obs.view();
-
         if saturated || view.is_empty() {
             conclusion = Conclusion::empty(arch, obs.h_len());
             live = None;
             continue;
         }
-
         let target = Target::new(tape, theta, cfg, view);
         last_emb = tape.value(target.embedding).as_ref().clone();
         if eos {
             final_emb = Some((target.embedding, view.trace().to_vec(), target.base));
         }
-
         let mut survived = false;
         let mut revised = false;
         let mut new_symbol = false;
         let mut diag: Option<Var> = None;
-
         if conclusion.active() && snap.seen < view.len() {
             if let Some(ref cur_live) = live {
                 let routing = reconstruction::unroll(
@@ -230,8 +215,7 @@ pub fn run_trajectory(
                     cfg,
                     cur_live.vars(),
                     view.len(),
-                    //&mut Mode::Gumbel(rng),
-                    &mut Mode::Hard,
+                    &mut Mode::Gumbel(rng),
                 );
                 let frozen = Frozen {
                     pointers: cur_live.pointers,
@@ -246,7 +230,6 @@ pub fn run_trajectory(
                 survived = surv.survives;
                 revised = !survived;
                 diag = Some(surv.diagnostic);
-
                 let g_surv_obj = loss::soft_surv_obj(
                     tape,
                     surv.measure.e_full,
@@ -275,15 +258,12 @@ pub fn run_trajectory(
                 });
             }
         }
-
         if survived {
             conclusion.mold.h_len = obs.h_len();
             continue;
         }
-
         let mut lesson: Option<Var> = None;
         let mut survived_rb = false;
-
         if revised && !new_symbol && snap.seen >= 2 {
             rollbacks += 1;
             let prev_view = view.prefix(snap.seen);
@@ -295,7 +275,6 @@ pub fn run_trajectory(
                 conclusion.mold.rho().min(prev_probe),
                 conclusion.mold.ell().min(prev_probe.saturating_sub(1)),
             );
-
             for _ in 0..tc.r_max {
                 lesson = reflection::reflect(tape, &theta.lesson, cur_diag, true);
                 let rb_res = engine::abd_loop(
@@ -317,8 +296,7 @@ pub fn run_trajectory(
                         eps_gr: 0.0,
                         record: true,
                     },
-                    //&mut Mode::Gumbel(rng),
-                    &mut Mode::Hard,
+                    &mut Mode::Gumbel(rng),
                 );
                 if !rb_res.emit {
                     break;
@@ -336,8 +314,7 @@ pub fn run_trajectory(
                     cfg,
                     rb_live.vars(),
                     view.len(),
-                    //&mut Mode::Gumbel(rng),
-                    &mut Mode::Hard,
+                    &mut Mode::Gumbel(rng),
                 );
                 let rb_frozen = Frozen {
                     pointers: rb_live.pointers,
@@ -369,7 +346,6 @@ pub fn run_trajectory(
         } else if revised && new_symbol {
             lesson = diag.and_then(|d| reflection::reflect(tape, &theta.lesson, d, true));
         }
-
         if survived_rb {
             if let Some(prev_act) = act_records.last().filter(|a| a.step + 1 == t_idx) {
                 let mut best_k = 0usize;
@@ -382,8 +358,7 @@ pub fn run_trajectory(
                         cfg,
                         MoldVars::from(cand),
                         view.len(),
-                        //&mut Mode::Gumbel(rng),
-                        &mut Mode::Hard,
+                        &mut Mode::Gumbel(rng),
                     );
                     let fz = Frozen {
                         pointers: cand.pointers,
@@ -419,7 +394,6 @@ pub fn run_trajectory(
             }
             continue;
         }
-
         if sufficient {
             let probe = memory::probe_len(view.len());
             let probe_view = view.prefix(probe);
@@ -450,8 +424,7 @@ pub fn run_trajectory(
                     eps_gr: tc.eps_gr,
                     record: true,
                 },
-                //&mut Mode::Gumbel(rng),
-                &mut Mode::Hard,
+                &mut Mode::Gumbel(rng),
             );
             if let Some(tr) = res.trace {
                 let picked = tr
@@ -492,14 +465,12 @@ pub fn run_trajectory(
             live = None;
         }
     }
-
     let mut fit_terms = Vec::new();
     let mut sep_terms = Vec::new();
     let mut val_terms = Vec::new();
     let mut dec_terms = Vec::new();
     let mut grow_terms = Vec::new();
     let limit_mu = cfg.hp.mu0 as Real;
-
     for act in &act_records {
         let rep_star = &act.verdict.reports[act.selected];
         let cand_star = &act.tracks[act.selected];
@@ -536,7 +507,6 @@ pub fn run_trajectory(
             }
         }
         fit_terms.push(tape.add(l_star, tape.scale(best_track, tc.eta_exp)));
-
         let max_err = tape.item(rep_star.measure.e_full).max(tape.item(rep_star.measure.e_tail));
         if max_err > limit_mu * act.base {
             let z_hat = embed(tape, &theta.abst, cfg, tape.detach(rep_star.measure.hat));
@@ -551,7 +521,6 @@ pub fn run_trajectory(
             let margin = 2.0 * cfg.hp.eps_r as Real * (max_err / act.base.max(cfg.hp.eps as Real)).min(1.0);
             sep_terms.push(tape.relu(tape.offset(tape.neg(d_sep), margin)));
         }
-
         let y_hold = if !act.orig_adm {
             false
         } else if let Some((ref bytes, ref mold)) = act.orig_mold {
@@ -569,7 +538,6 @@ pub fn run_trajectory(
         } else {
             act.step + 1 == deltas.len()
         };
-
         let g_adm_s = loss::soft_adm(
             tape,
             rep_star.measure.e_full,
@@ -586,7 +554,6 @@ pub fn run_trajectory(
         );
         val_terms.push(loss::brier_loss(tape, rep_star.value, y_hold));
         dec_terms.push(loss::decision_loss(tape, rep_star.value, g_adm_s, y_hold, &cfg.hp, tc));
-
         let y_grow = if act.has_adm && y_hold { 1.0 } else { 0.0 };
         for &(_, _, g) in &act.grow_steps {
             let sr = tape.square(tape.offset(tape.sigmoid(g.u_r), -y_grow));
@@ -594,7 +561,6 @@ pub fn run_trajectory(
             grow_terms.push(tape.add(sr, sc));
         }
     }
-
     let mut prev_val_terms = Vec::new();
     let mut prev_dec_terms = Vec::new();
     for pr in &prev_records {
@@ -627,7 +593,6 @@ pub fn run_trajectory(
         prev_val_terms.push(loss::brier_loss(tape, pr.surv.value, y_prev_hold));
         prev_dec_terms.push(loss::decision_loss(tape, pr.surv.value, g_surv_s, y_prev_hold, &cfg.hp, tc));
     }
-
     let rb_terms: Vec<Var> = rb_records
         .iter()
         .filter(|r| !r.new_symbol)
@@ -639,7 +604,6 @@ pub fn run_trajectory(
             )
         })
         .collect();
-
     let cons_terms: Vec<Var> = cons_records
         .iter()
         .map(|c| {
@@ -653,7 +617,6 @@ pub fn run_trajectory(
             }
         })
         .collect();
-
     let rev_dyn = if deltas.len() <= 1 {
         zero
     } else {
@@ -663,10 +626,8 @@ pub fn run_trajectory(
         }
         tape.scale(acc, ((deltas.len() - 1) as Real).recip())
     };
-
     let val = tape.add(loss::mean_vars(tape, &val_terms), loss::mean_vars(tape, &prev_val_terms));
     let dec = tape.add(loss::mean_vars(tape, &dec_terms), loss::mean_vars(tape, &prev_dec_terms));
-
     TrajectoryTerms {
         fit: loss::mean_vars(tape, &fit_terms),
         sep: loss::mean_vars(tape, &sep_terms),
@@ -681,7 +642,6 @@ pub fn run_trajectory(
         recovered,
     }
 }
-
 fn soft_score(t: &Tape, rep: &verification::Report, cfg: &Config) -> Var {
     let hp = cfg.hp;
     t.sub(
@@ -692,7 +652,6 @@ fn soft_score(t: &Tape, rep: &verification::Report, cfg: &Config) -> Var {
         ),
     )
 }
-
 #[derive(Clone, Debug, Default)]
 pub struct StepMetrics {
     pub loss: LossReport,
@@ -700,7 +659,6 @@ pub struct StepMetrics {
     pub rollbacks: usize,
     pub recovered: usize,
 }
-
 pub fn train_step(
     weights: &mut Weights,
     opt: &mut AdamW,
@@ -725,7 +683,6 @@ pub fn train_step(
         let mut sums = LossReport::default();
         let mut rollbacks = 0usize;
         let mut recovered = 0usize;
-
         for seq in batch {
             let deltas = schedule::sample_train(seq.len(), Some(6), rng);
             let tr = run_trajectory(&tape, &theta, &snapshot, cfg, tc, seq, &deltas, ram_limit, rng);
@@ -760,7 +717,6 @@ pub fn train_step(
             );
             traj_losses.push(total_b);
         }
-
         let anti = loss::anti_collapse_loss(&tape, &anti_items, cfg.hp.eps as Real, tc);
         let anti_val = tape.item(anti);
         let total = tape.add(loss::mean_vars(&tape, &traj_losses), tape.scale(anti, tc.lambda_anti));
@@ -784,14 +740,12 @@ pub fn train_step(
     let grad_norm = opt.step(weights, &grads, &vars, lr, tc.weight_decay, tc.grad_clip)?;
     Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered })
 }
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EvalSummary {
     pub struct_exact: f64,
     pub noise_reject: f64,
     pub ood_sa_gap: f64,
 }
-
 pub fn quick_eval(weights: &Weights, cfg: &Config, ram_limit: u64, seed: u64) -> EvalSummary {
     let mut rng = Rng::new(seed);
     let model = crate::phis::Model {
