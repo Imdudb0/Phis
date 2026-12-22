@@ -152,6 +152,7 @@ pub fn verify(
     target: &Target,
     probe: usize,
     eos: bool,
+    tau_pi: Real,
     mode: &mut Mode<'_>,
 ) -> Verdict {
     let hp = cfg.hp;
@@ -179,7 +180,10 @@ pub fn verify(
         })
         .collect();
     let noisy: Vec<Real> = match mode {
-        Mode::Gumbel(rng) => reports.iter().map(|r| r.score / tau_pi + rng.gumbel()).collect(),
+        Mode::Gumbel(rng) => {
+            let inv = if tau_pi > 0.0 { tau_pi.recip() } else { 1.0 };
+            reports.iter().map(|r| r.score * inv + rng.gumbel() as Real).collect()
+        }
         _ => reports.iter().map(|r| r.score).collect(),
     };
     let winner = argmax(&noisy, |_| true).expect("au moins une piste");
