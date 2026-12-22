@@ -6,6 +6,7 @@
 use crate::config::{A, Arch};
 use crate::mat::{Mat, Real};
 use crate::ram::Ram;
+use std::rc::Rc;
 
 /// M^obs (§2.1), écrite en ajout seul par W_pass, qui n'a aucun poids.
 #[derive(Clone, Debug, Default)]
@@ -166,6 +167,10 @@ impl<'a> View<'a> {
         let constant = if self.c_sym() == 1 { 1.0 - 1.0 / A as Real } else { 0.0 };
         1.0 - top + constant
     }
+
+    pub fn symbols(&self) -> &'a [u8] {
+        self.symbols
+    }
 }
 
 /// s_t = min(h − 1, max(2, ⌊3h/4⌋)) (§2.8.2) ; s = h sans queue (h ≤ 2).
@@ -193,14 +198,13 @@ impl Mold {
         Self { f: vec![Mat::zeros(0, 0); k_f], q: Mat::zeros(0, 0), s0: Mat::zeros(0, d), h_len }
     }
 
-    /// Découpage aux étendues actives (J_{ρ,r}, J_{ℓ,c} du §2.5).
-    pub fn trimmed(f: &[Mat], q: &Mat, s0: &Mat, rho: usize, ell: usize, h_len: usize) -> Self {
-        let block = |m: &Mat, r: usize, c: usize| Mat::from_fn(r, c, |i, j| m.at(i, j));
-        Self {
-            f: f.iter().map(|m| block(m, rho, rho)).collect(),
-            q: block(q, rho, ell),
-            s0: block(s0, rho, s0.c),
-            h_len,
+    pub fn trimmed(f: &[Rc<Mat>], q: &Mat, s0: &Mat, rho: usize, ell: usize, h_len: usize) -> Self {
+    let block = |m: &Mat, r: usize, c: usize| Mat::from_fn(r, c, |i, j| m.at(i, j));
+    Self {
+        f: f.iter().map(|m| block(m, rho, rho)).collect(),
+        q: block(q, rho, ell),
+        s0: block(s0, rho, s0.c),
+        h_len,
         }
     }
 
