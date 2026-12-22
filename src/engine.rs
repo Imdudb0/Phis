@@ -93,6 +93,7 @@ pub struct AbdInput<'a> {
     pub obs_sym: usize,
     pub h_len: usize,
     pub eps_gr: f64,
+    pub tau_pi: Real,
     pub record: bool,
 }
 pub fn abd_loop(
@@ -186,13 +187,8 @@ pub fn abd_loop(
             peak_bytes = peak_bytes.max(work_need);
             let tracks = projection::project(t, &theta.proj, cfg, &hyp, input.view.trace(), (r, c), mode);
             let verdict = verification::verify(
-                t,
-                theta,
-                cfg,
-                &tracks,
-                input.target,
-                load.view,
-                input.eos,
+                t, theta, cfg, &tracks, input.target, load.view, input.eos,
+                input.tau_pi,
                 mode,
             );
             let any_adm = verdict.reports.iter().any(|rep| rep.admissible);
@@ -429,6 +425,7 @@ impl Agent {
                     obs_sym: self.memory.obs.c_sym(),
                     h_len: self.memory.obs.h_len(),
                     eps_gr: 0.0,
+                    tau_pi: 1.0,
                     record: false,
                 },
                 &mut Mode::Hard,
