@@ -230,7 +230,8 @@ pub fn run_trajectory(
                     cfg,
                     cur_live.vars(),
                     view.len(),
-                    &mut Mode::Gumbel(rng),
+                    //&mut Mode::Gumbel(rng),
+                    &mut Mode::Hard,
                 );
                 let frozen = Frozen {
                     pointers: cur_live.pointers,
@@ -316,7 +317,8 @@ pub fn run_trajectory(
                         eps_gr: 0.0,
                         record: true,
                     },
-                    &mut Mode::Gumbel(rng),
+                    //&mut Mode::Gumbel(rng),
+                    &mut Mode::Hard,
                 );
                 if !rb_res.emit {
                     break;
@@ -334,7 +336,8 @@ pub fn run_trajectory(
                     cfg,
                     rb_live.vars(),
                     view.len(),
-                    &mut Mode::Gumbel(rng),
+                    //&mut Mode::Gumbel(rng),
+                    &mut Mode::Hard,
                 );
                 let rb_frozen = Frozen {
                     pointers: rb_live.pointers,
@@ -379,7 +382,8 @@ pub fn run_trajectory(
                         cfg,
                         MoldVars::from(cand),
                         view.len(),
-                        &mut Mode::Gumbel(rng),
+                        //&mut Mode::Gumbel(rng),
+                        &mut Mode::Hard,
                     );
                     let fz = Frozen {
                         pointers: cand.pointers,
@@ -446,7 +450,8 @@ pub fn run_trajectory(
                     eps_gr: tc.eps_gr,
                     record: true,
                 },
-                &mut Mode::Gumbel(rng),
+                //&mut Mode::Gumbel(rng),
+                &mut Mode::Hard,
             );
             if let Some(tr) = res.trace {
                 let picked = tr
