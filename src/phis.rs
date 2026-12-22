@@ -108,7 +108,7 @@ pub fn decode(b: &[u8]) -> Result<Model, String> {
 pub fn save(path: &Path, config: &Config, weights: &Weights) -> Result<(), String> {
     let data = encode(config, weights)?;
     let fail = |e: std::io::Error| format!("{} : {e}", path.display());
-    if let Some(dir) = path.parent() {
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(dir).map_err(fail)?;
     }
     let tmp = path.with_extension("tmp");
