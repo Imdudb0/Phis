@@ -26,6 +26,15 @@ impl Ram {
         let RamLayout { bin, flt, idx, .. } = self.layout;
         (bin.into(), flt.into(), idx.into())
     }
+    
+    pub fn target(&self, eval: usize, eval_sym: usize) -> u64 {
+        let a = self.arch;
+        let (h, ch) = (eval as u128, eval_sym as u128);
+        let scalars = h * ch + abstraction(a, h, ch);
+        let nodes = 3 * a.m_lag as u128 + 64;
+        let width = u128::from(self.layout.flt).max(std::mem::size_of::<Real>() as u128);
+        u64::try_from(scalars * width + nodes * NODE).unwrap_or(u64::MAX)
+    }
 
     pub fn fits(&self, total: u64) -> bool {
         total <= self.limit
