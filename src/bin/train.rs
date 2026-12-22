@@ -71,6 +71,7 @@ fn run() -> Result<(), String> {
     let mut hp = Hyper::REFERENCE;
     let mut tc = TrainConfig::REFERENCE;
     tc.apply_to(&mut hp);
+    tc.lambda_grow = 0.0; // à réactiver avec une cible non auto-réalisatrice
     let mut cfg = Config { arch, hp, ram: RamLayout::REFERENCE };
     cfg.validate()?;
     let ram_limit = ram::detect_limit()?;
