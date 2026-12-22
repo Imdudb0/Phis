@@ -30,6 +30,7 @@ struct ActRecord {
     orig_mold: Option<(Vec<u8>, Mold)>,
     orig_adm: bool,
     grow_steps: Vec<(bool, (usize, usize), Growth)>,
+    eval_curve: Vec<((usize, usize), Real)>, 
 }
 struct PrevRecord {
     step: usize,
@@ -68,6 +69,8 @@ pub struct TrajectoryTerms {
     pub final_emb: Option<(Var, Vec<u8>, Real)>,
     pub rollbacks: usize,
     pub recovered: usize,
+    pub act_count: usize, 
+    pub adm_count: usize,
 }
 pub fn objective_survives(
     weights: &Weights,
@@ -157,6 +160,7 @@ pub fn run_trajectory(
             final_emb: None,
             rollbacks: 0,
             recovered: 0,
+            act_count: 0, pub adm_count: 0,
         };
     }
     let mut boundaries = Vec::with_capacity(deltas.len());
@@ -230,21 +234,23 @@ pub fn run_trajectory(
                 survived = surv.survives;
                 revised = !survived;
                 diag = Some(surv.diagnostic);
-                let g_surv_obj = loss::soft_surv_obj(
-                    tape,
-                    surv.measure.e_full,
-                    surv.measure.e_tail,
-                    surv.measure.distance,
-                    surv.charges,
-                    cur_live.m_c,
-                    view.len(),
-                    new_symbol,
-                    saturated,
-                    target.base,
-                    &cfg.hp,
-                    tc,
-                );
-                rev_dyn_terms.push(tape.offset(tape.neg(g_surv_obj), 1.0));
+                if !new_symbol {
+                    let g_surv_obj = loss::soft_surv_obj(
+                        tape,
+                        surv.measure.e_full,
+                        surv.measure.e_tail,
+                        surv.measure.distance,
+                        surv.charges,
+                        cur_live.m_c,
+                        view.len(),
+                        new_symbol,
+                        saturated,
+                        target.base,
+                        &cfg.hp,
+                        tc,
+                    );
+                    rev_dyn_terms.push(tape.offset(tape.neg(g_surv_obj), 1.0));
+                }
                 prev_records.push(PrevRecord {
                     step: t_idx,
                     seen: snap.seen,
@@ -426,20 +432,33 @@ pub fn run_trajectory(
                 },
                 &mut Mode::Gumbel(rng),
             );
-            if let Some(tr) = res.trace {
-                let picked = tr
-                    .best_eval
-                    .map(|(tracks, verdict, sel)| (tracks, verdict, sel, true))
-                    .or_else(|| {
-                        tr.last_eval
-                            .map(|(tracks, verdict)| {
-                                let sel = verdict.winner;
-                                (tracks, verdict, sel, false)
-                            })
-                    });
+            if let Some(mut tr) = res.trace {
+                let mut eval_curve = Vec::with_capacity(tr.all_evals.len());
+                let mut best_raw: Option<(usize, Real)> = None;
+                for (ei, ev) in tr.all_evals.iter().enumerate() {
+                    let best_v = ev
+                        .verdict
+                        .reports
+                        .iter()
+                        .zip(&ev.tracks)
+                        .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
+                        .fold(Real::INFINITY, Real::min);
+                    eval_curve.push((ev.cap, best_v));
+                    if best_raw.is_none_or(|(_, old)| best_v < old) {
+                        best_raw = Some((ei, best_v));
+                    }
+                }
+                let picked = if let Some((tracks, verdict, sel)) = tr.best_eval {
+                    Some((tracks, verdict, sel, true))
+                } else if let Some((ei, _)) = best_raw {
+                    let ev = tr.all_evals.swap_remove(ei);
+                    let sel = ev.verdict.winner;
+                    Some((ev.tracks, ev.verdict, sel, false))
+                } else {
+                    None
+                };
                 if let Some((tracks, verdict, selected, is_adm)) = picked {
-                    let orig_mold = (is_adm && res.conclusion.active())
-                        .then(|| (res.conclusion.bytes.clone(), res.conclusion.mold.clone()));
+                    let orig_mold = if is_adm { tr.best_cand } else { None };
                     act_records.push(ActRecord {
                         step: t_idx,
                         probe,
@@ -453,6 +472,7 @@ pub fn run_trajectory(
                         orig_mold,
                         orig_adm: is_adm,
                         grow_steps: tr.grow_steps,
+                        eval_curve,
                     });
                 }
                 live = if res.emit { tr.live_best } else { None };
@@ -536,7 +556,7 @@ pub fn run_trajectory(
                 )
             })
         } else {
-            act.step + 1 == deltas.len()
+            false
         };
         let g_adm_s = loss::soft_adm(
             tape,
@@ -555,7 +575,16 @@ pub fn run_trajectory(
         val_terms.push(loss::brier_loss(tape, rep_star.value, y_hold));
         dec_terms.push(loss::decision_loss(tape, rep_star.value, g_adm_s, y_hold, &cfg.hp, tc));
         let y_grow = if act.has_adm && y_hold { 1.0 } else { 0.0 };
-        for &(_, _, g) in &act.grow_steps {
+        for &(failed, cap, g) in &act.grow_steps {
+            let improved = act
+                .eval_curve
+                .iter()
+                .position(|&(c, _)| c == cap)
+                .is_some_and(|pos| {
+                    let cur = act.eval_curve[pos].1;
+                    act.eval_curve[pos + 1..].iter().any(|&(_, next)| next + 0.02 < cur)
+                });
+            let y_grow: Real = if (act.has_adm && y_hold) || (failed && improved) { 1.0 } else { 0.0 };
             let sr = tape.square(tape.offset(tape.sigmoid(g.u_r), -y_grow));
             let sc = tape.square(tape.offset(tape.sigmoid(g.u_c), -y_grow));
             grow_terms.push(tape.add(sr, sc));
@@ -658,6 +687,7 @@ pub struct StepMetrics {
     pub grad_norm: Real,
     pub rollbacks: usize,
     pub recovered: usize,
+    pub act_count: usize, pub adm_count: usize,
 }
 pub fn train_step(
     weights: &mut Weights,
@@ -791,4 +821,34 @@ pub fn quick_eval(weights: &Weights, cfg: &Config, ram_limit: u64, seed: u64) ->
         noise_reject: rej as f64 / tot_noise.max(1) as f64,
         ood_sa_gap: gap as f64 / 5.0,
     }
+}
+fn track_score_val(
+    t: &Tape,
+    rep: &verification::Report,
+    cand: &Candidate,
+    horizon: usize,
+    tc: &TrainConfig,
+) -> Real {
+    let err = t.item(rep.measure.e_full).max(t.item(rep.measure.e_tail));
+    let dist = t.item(rep.measure.distance);
+    let m_c = t.value(cand.m_c);
+    let ch = t.value(rep.charges);
+    let ell: Real = m_c.d.iter().sum();
+    let t1 = (1.0 - ell).max(0.0);
+    let t2 = (ell - horizon.saturating_sub(1) as Real).max(0.0);
+    let mut deficit_sum: Real = 0.0;
+    let mut max_n = Real::NEG_INFINITY;
+    let mut any_active = false;
+    for (&mj, &nj) in m_c.d.iter().zip(&ch.d) {
+        if mj > 0.5 {
+            any_active = true;
+            deficit_sum += (1.0 - nj).max(0.0);
+            if nj > max_n {
+                max_n = nj;
+            }
+        }
+    }
+    let t3 = if ell > 0.5 { deficit_sum / ell } else { 0.0 };
+    let t4 = if any_active { (2.0 - max_n).max(0.0) } else { 2.0 };
+    err + tc.lambda_r_fit * dist + tc.lambda_nt1 * (t1 + t2 + t3 + t4)
 }
