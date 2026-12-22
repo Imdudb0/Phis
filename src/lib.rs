@@ -2,8 +2,10 @@
 #![forbid(unsafe_code)]
 
 pub mod config;
+pub mod hypothesis;
 pub mod mat;
 pub mod memory;
+pub mod nn;
 pub mod phis;
 pub mod ram;
 pub mod rng;
