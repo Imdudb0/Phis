@@ -140,6 +140,21 @@ impl Tape {
         Self::default()
     }
 
+    pub fn mark(&self) -> usize {
+        self.nodes.borrow().len()
+    }
+
+    /// Scalaires détenus depuis `mark`, valeurs partagées comptées une fois.
+    pub fn footprint(&self, mark: usize) -> usize {
+        let nodes = self.nodes.borrow();
+        let mut seen = std::collections::HashSet::new();
+        nodes[mark..]
+            .iter()
+            .filter(|n| seen.insert(Rc::as_ptr(&n.val)))
+            .map(|n| n.val.d.len())
+            .sum()
+    }
+
     fn push(&self, val: Rc<Mat>, parents: Vec<Var>, back: Option<Back>, needs: bool) -> Var {
         let mut nodes = self.nodes.borrow_mut();
         nodes.push(Node { val, parents, back, needs });
