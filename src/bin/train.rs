@@ -31,6 +31,7 @@ fn parse_args() -> Result<Args, String> {
     let mut seed = 42u64;
     let mut eval_every = 20usize;
     let mut tiny = false;
+    let mut overfit = false;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--out" => out = PathBuf::from(args.next().ok_or("argument manquant après --out")?),
@@ -54,7 +55,7 @@ fn parse_args() -> Result<Args, String> {
     if batch < 2 {
         return Err("batch >= 2 requis".into());
     }
-    Ok(Args { out, steps, batch, seed, eval_every, tiny })
+    Ok(Args { out, steps, batch, seed, eval_every, tiny, overfit })
 }
 
 fn tiny_arch() -> Arch {
@@ -77,7 +78,7 @@ fn run() -> Result<(), String> {
     let mut weights = Weights::init(arch, &mut rng);
     let mut opt = AdamW::new(&weights);
     let mut stdout = io::stdout().lock();
-    
+
     if args.overfit { tc.lr_max = 1e-3; }
 
     for step in 0..args.steps {
@@ -117,7 +118,7 @@ fn run() -> Result<(), String> {
                         ev.ood_sa_gap,
                     )
                     .map_err(|e| e.to_string())?;
-                    
+
                     for motif in diagnostic::MOTIFS {
                         let d = diagnostic::run(&weights, &cfg, &diagnostic::sequence(motif), ram_limit);
                         writeln!(stdout, "  {:<6} err={:.2} base={:.2} used={} ell={} rho={} adm={} v={:.2} exact={}",
