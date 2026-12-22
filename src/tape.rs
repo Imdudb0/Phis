@@ -1,21 +1,10 @@
-//! Bande d'autodiff en mode inverse.
-//!
-//! Les opérations prennent `&self` : `t.add(t.mul(a, b), c)` compile sans
-//! double emprunt mutable, et `value` rend un `Rc<Mat>` qui ne retient rien.
-//! Tout opérateur est un nœud `custom` (valeur + adjoint) : les modules
-//! suivants ajoutent les leurs sans modifier ce fichier.
-
 use std::cell::RefCell;
 use std::rc::Rc;
-
 use crate::mat::{Mat, Real, dot};
-
-/// H(u) = 1[u > 0]
 #[inline]
 pub fn heaviside(u: Real) -> Real {
     if u > 0.0 { 1.0 } else { 0.0 }
 }
-
 #[inline]
 pub fn sigmoid(x: Real) -> Real {
     if x >= 0.0 {
@@ -25,8 +14,6 @@ pub fn sigmoid(x: Real) -> Real {
         e / (1.0 + e)
     }
 }
-
-/// GELU (forme tanh) et sa dérivée.
 fn gelu(x: Real) -> (Real, Real) {
     let k = std::f64::consts::FRAC_2_PI.sqrt() as Real;
     let c: Real = 0.044715;
@@ -34,8 +21,6 @@ fn gelu(x: Real) -> (Real, Real) {
     let dy = 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * k * (1.0 + 3.0 * c * x * x);
     (0.5 * x * (1.0 + t), dy)
 }
-
-/// argmax sur les indices autorisés, égalités au plus petit indice (§3.0(8)).
 pub fn argmax(v: &[Real], ok: impl Fn(usize) -> bool) -> Option<usize> {
     let mut best: Option<usize> = None;
     for (j, &x) in v.iter().enumerate() {
@@ -45,13 +30,9 @@ pub fn argmax(v: &[Real], ok: impl Fn(usize) -> bool) -> Option<usize> {
     }
     best
 }
-
-/// Masque r×c, ou 1×c partagé par toutes les lignes.
 fn allowed(mask: Option<&Mat>, i: usize, j: usize) -> bool {
     mask.is_none_or(|m| m.at(if m.r == 1 { 0 } else { i }, j) > 0.5)
 }
-
-/// softmax_{τ,m} par ligne ; ligne nulle si son masque est vide.
 pub fn softmax_mat(z: &Mat, mask: Option<&Mat>, tau: Real) -> Mat {
     let mut p = Mat::zeros(z.r, z.c);
     for i in 0..z.r {
@@ -70,8 +51,6 @@ pub fn softmax_mat(z: &Mat, mask: Option<&Mat>, tau: Real) -> Mat {
     }
     p
 }
-
-/// z̄ = p ⊙ (p̄ − ⟨p, p̄⟩) / τ
 fn softmax_adjoint(p: &Mat, g: &Mat, tau: Real) -> Mat {
     let mut out = g.clone();
     for i in 0..p.r {
@@ -82,7 +61,6 @@ fn softmax_adjoint(p: &Mat, g: &Mat, tau: Real) -> Mat {
     }
     out
 }
-
 fn one_hot_rows(z: &Mat, mask: Option<&Mat>) -> Mat {
     let mut out = Mat::zeros(z.r, z.c);
     for i in 0..z.r {
@@ -92,59 +70,40 @@ fn one_hot_rows(z: &Mat, mask: Option<&Mat>) -> Mat {
     }
     out
 }
-
-/// Référence d'un nœud.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Var(usize);
-
-/// Arrêt « stick-breaking » (§4.1.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stick {
-    /// m_r : s = μ·H(u)
     Slots,
-    /// m_c : s = 1 − (1 − H(u))·μ (arrêt forcé hors μ)
     Positions,
 }
-
-/// (entrées, sortie, ∂L/∂sortie) → ∂L/∂entrées
 type Back = Box<dyn Fn(&[Rc<Mat>], &Mat, &Mat) -> Vec<Option<Mat>>>;
-
 struct Node {
     val: Rc<Mat>,
     parents: Vec<Var>,
     back: Option<Back>,
     needs: bool,
 }
-
 #[derive(Default)]
 pub struct Tape {
     nodes: RefCell<Vec<Node>>,
 }
-
-/// Gradients des feuilles après `backward`.
 pub struct Grads(Vec<Option<Mat>>);
-
 impl Grads {
-    /// `None` si la perte ne dépend pas de `v`.
     pub fn get(&self, v: Var) -> Option<&Mat> {
         self.0[v.0].as_ref()
     }
-
     pub fn take(&mut self, v: Var) -> Option<Mat> {
         self.0[v.0].take()
     }
 }
-
 impl Tape {
     pub fn new() -> Self {
         Self::default()
     }
-
     pub fn mark(&self) -> usize {
         self.nodes.borrow().len()
     }
-
-    /// Scalaires détenus depuis `mark`, valeurs partagées comptées une fois.
     pub fn footprint(&self, mark: usize) -> usize {
         let nodes = self.nodes.borrow();
         let mut seen = std::collections::HashSet::new();
@@ -154,42 +113,30 @@ impl Tape {
             .map(|n| n.val.d.len())
             .sum()
     }
-
     fn push(&self, val: Rc<Mat>, parents: Vec<Var>, back: Option<Back>, needs: bool) -> Var {
         let mut nodes = self.nodes.borrow_mut();
         nodes.push(Node { val, parents, back, needs });
         Var(nodes.len() - 1)
     }
-
-    /// Feuille dérivable (un tenseur de Θ).
     pub fn param(&self, m: impl Into<Rc<Mat>>) -> Var {
         self.push(m.into(), Vec::new(), None, true)
     }
-
-    /// Feuille sans gradient.
     pub fn constant(&self, m: impl Into<Rc<Mat>>) -> Var {
         self.push(m.into(), Vec::new(), None, false)
     }
-
-    /// sg(x)
     pub fn detach(&self, a: Var) -> Var {
         self.constant(self.value(a))
     }
-
     pub fn value(&self, v: Var) -> Rc<Mat> {
         Rc::clone(&self.nodes.borrow()[v.0].val)
     }
-
     pub fn item(&self, v: Var) -> Real {
         self.value(v).d[0]
     }
-
     pub fn shape(&self, v: Var) -> (usize, usize) {
         let m = self.value(v);
         (m.r, m.c)
     }
-
-    /// Nœud à adjoint explicite, abandonné si aucune entrée n'en a besoin.
     pub fn custom<F>(&self, parents: &[Var], value: Mat, back: F) -> Var
     where
         F: Fn(&[Rc<Mat>], &Mat, &Mat) -> Vec<Option<Mat>> + 'static,
@@ -202,8 +149,6 @@ impl Tape {
         let parents = if needs { parents.to_vec() } else { Vec::new() };
         self.push(Rc::new(value), parents, back, needs)
     }
-
-    /// Rétropropagation depuis une perte 1×1 ; libère les gradients intermédiaires.
     pub fn backward(&self, loss: Var) -> Grads {
         let nodes = self.nodes.borrow();
         assert_eq!(nodes[loss.0].val.d.len(), 1, "perte non scalaire");
@@ -230,10 +175,6 @@ impl Tape {
         }
         Grads(g)
     }
-
-    // ───── élément par élément ─────
-
-    /// `df(x, y)` : dérivée en x, avec y = f(x).
     fn unary(&self, a: Var, f: impl Fn(Real) -> Real, df: impl Fn(Real, Real) -> Real + 'static) -> Var {
         let v = self.value(a).map(f);
         self.custom(&[a], v, move |i, o, g| {
@@ -241,95 +182,71 @@ impl Tape {
             vec![Some(Mat::from_vec(o.r, o.c, d.collect()))]
         })
     }
-
     pub fn neg(&self, a: Var) -> Var {
         self.unary(a, |x| -x, |_, _| -1.0)
     }
-
     pub fn scale(&self, a: Var, k: Real) -> Var {
         self.unary(a, move |x| k * x, move |_, _| k)
     }
-
     pub fn offset(&self, a: Var, k: Real) -> Var {
         self.unary(a, move |x| x + k, |_, _| 1.0)
     }
-
     pub fn square(&self, a: Var) -> Var {
         self.unary(a, |x| x * x, |x, _| 2.0 * x)
     }
-
     pub fn exp(&self, a: Var) -> Var {
         self.unary(a, Real::exp, |_, y| y)
     }
-
     pub fn sin(&self, a: Var) -> Var {
         self.unary(a, Real::sin, |x, _| x.cos())
     }
-
     pub fn cos(&self, a: Var) -> Var {
         self.unary(a, Real::cos, |x, _| -x.sin())
     }
-
     pub fn tanh(&self, a: Var) -> Var {
         self.unary(a, Real::tanh, |_, y| 1.0 - y * y)
     }
-
     pub fn sigmoid(&self, a: Var) -> Var {
         self.unary(a, sigmoid, |_, y| y * (1.0 - y))
     }
-
     pub fn softplus(&self, a: Var) -> Var {
         self.unary(a, |x| x.max(0.0) + (-x.abs()).exp().ln_1p(), |x, _| sigmoid(x))
     }
-
     pub fn gelu(&self, a: Var) -> Var {
         self.unary(a, |x| gelu(x).0, |x, _| gelu(x).1)
     }
-
     pub fn relu(&self, a: Var) -> Var {
         self.unary(a, |x| x.max(0.0), |x, _| heaviside(x))
     }
-
-    /// Avant H(u), arrière σ'_τ(u).
     pub fn heaviside_st(&self, a: Var, tau: Real) -> Var {
         self.unary(a, heaviside, move |x, _| {
             let s = sigmoid(x / tau);
             s * (1.0 - s) / tau
         })
     }
-
-    /// ln(x + ε) ; `floor > 0` borne le dénominateur au retour (option §4.1.1).
     pub fn ln_eps(&self, a: Var, eps: Real, floor: Real) -> Var {
         self.unary(a, move |x| (x + eps).ln(), move |x, _| {
             let den = if floor > 0.0 { x.max(floor) } else { x + eps };
             1.0 / den
         })
     }
-
     pub fn sqrt_eps(&self, a: Var, eps: Real) -> Var {
         self.unary(a, move |x| (x + eps).sqrt(), |_, y| 0.5 / y)
     }
-
-    // ───── binaires et diffusion ─────
-
     pub fn add(&self, a: Var, b: Var) -> Var {
         let v = self.value(a).zip(&self.value(b), |x, y| x + y);
         self.custom(&[a, b], v, |_, _, g| vec![Some(g.clone()), Some(g.clone())])
     }
-
     pub fn sub(&self, a: Var, b: Var) -> Var {
         let v = self.value(a).zip(&self.value(b), |x, y| x - y);
         self.custom(&[a, b], v, |_, _, g| vec![Some(g.clone()), Some(g.map(|u| -u))])
     }
-
-    /// Produit de Hadamard.
     pub fn mul(&self, a: Var, b: Var) -> Var {
         let v = self.value(a).zip(&self.value(b), |x, y| x * y);
         self.custom(&[a, b], v, |i, _, g| {
             vec![Some(g.zip(&i[1], |u, y| u * y)), Some(g.zip(&i[0], |u, x| u * x))]
         })
     }
-
     pub fn max_elem(&self, a: Var, b: Var) -> Var {
         let v = self.value(a).zip(&self.value(b), Real::max);
         self.custom(&[a, b], v, |i, _, g| {
@@ -344,12 +261,9 @@ impl Tape {
             vec![Some(ga), Some(gb)]
         })
     }
-
     pub fn min_elem(&self, a: Var, b: Var) -> Var {
         self.neg(self.max_elem(self.neg(a), self.neg(b)))
     }
-
-    /// x + 1·bᵀ
     pub fn add_row(&self, a: Var, b: Var) -> Var {
         let (x, bias) = (self.value(a), self.value(b));
         assert_eq!(bias.d.len(), x.c, "add_row");
@@ -362,13 +276,9 @@ impl Tape {
             vec![Some(g.clone()), Some(gb)]
         })
     }
-
-    /// x·W + 1·bᵀ
     pub fn affine(&self, x: Var, w: Var, b: Var) -> Var {
         self.add_row(self.matmul(x, w), b)
     }
-
-    /// diag(w)·x
     pub fn scale_rows(&self, a: Var, w: Var) -> Var {
         let (x, k) = (self.value(a), self.value(w));
         assert_eq!(k.d.len(), x.r, "scale_rows");
@@ -380,8 +290,6 @@ impl Tape {
             vec![Some(gx), Some(Mat::from_vec(k.r, k.c, gk))]
         })
     }
-
-    /// x·diag(w)
     pub fn scale_cols(&self, a: Var, w: Var) -> Var {
         let (x, k) = (self.value(a), self.value(w));
         assert_eq!(k.d.len(), x.c, "scale_cols");
@@ -398,8 +306,6 @@ impl Tape {
             vec![Some(gx), Some(gk)]
         })
     }
-
-    /// s·x avec s de taille 1×1.
     pub fn scale_by(&self, a: Var, s: Var) -> Var {
         let (x, k) = (self.value(a), self.value(s));
         assert_eq!(k.d.len(), 1, "scale_by");
@@ -409,39 +315,26 @@ impl Tape {
             vec![Some(g.map(|u| k0 * u)), Some(Mat::scalar(dot(&g.d, &inp[0].d)))]
         })
     }
-
-    // ───── algèbre linéaire ─────
-
     pub fn matmul(&self, a: Var, b: Var) -> Var {
         let v = self.value(a).matmul(&self.value(b));
         self.custom(&[a, b], v, |i, _, g| vec![Some(g.matmul_t(&i[1])), Some(i[0].t_matmul(g))])
     }
-
-    /// a·bᵀ
     pub fn matmul_t(&self, a: Var, b: Var) -> Var {
         let v = self.value(a).matmul_t(&self.value(b));
         self.custom(&[a, b], v, |i, _, g| vec![Some(g.matmul(&i[1])), Some(g.t_matmul(&i[0]))])
     }
-
-    /// aᵀ·b
     pub fn t_matmul(&self, a: Var, b: Var) -> Var {
         let v = self.value(a).t_matmul(&self.value(b));
         self.custom(&[a, b], v, |i, _, g| vec![Some(i[1].matmul_t(g)), Some(i[0].matmul(g))])
     }
-
     pub fn transpose(&self, a: Var) -> Var {
         let v = self.value(a).transpose();
         self.custom(&[a], v, |_, _, g| vec![Some(g.transpose())])
     }
-
-    // ───── réductions ─────
-
     pub fn sum(&self, a: Var) -> Var {
         let v = Mat::scalar(self.value(a).sum());
         self.custom(&[a], v, |i, _, g| vec![Some(Mat::filled(i[0].r, i[0].c, g.d[0]))])
     }
-
-    /// 1ᵀ·x (1×c)
     pub fn sum_rows(&self, a: Var) -> Var {
         let x = self.value(a);
         let mut v = Mat::zeros(1, x.c);
@@ -450,20 +343,14 @@ impl Tape {
         }
         self.custom(&[a], v, |i, _, g| vec![Some(Mat::from_fn(i[0].r, i[0].c, |_, j| g.d[j]))])
     }
-
-    /// x·1 (r×1)
     pub fn sum_cols(&self, a: Var) -> Var {
         let x = self.value(a);
         let v = Mat::from_fn(x.r, 1, |i, _| x.row(i).iter().sum());
         self.custom(&[a], v, |i, _, g| vec![Some(Mat::from_fn(i[0].r, i[0].c, |k, _| g.d[k]))])
     }
-
-    /// ⟨a_i, b_i⟩ par ligne (r×1)
     pub fn row_dot(&self, a: Var, b: Var) -> Var {
         self.sum_cols(self.mul(a, b))
     }
-
-    /// ‖x‖₂, gradient nul en 0.
     pub fn norm(&self, a: Var) -> Var {
         let x = self.value(a);
         let n = dot(&x.d, &x.d).sqrt();
@@ -472,8 +359,6 @@ impl Tape {
             vec![Some(i[0].map(|e| k * e))]
         })
     }
-
-    /// Maximum des entrées retenues (max ∅ := 0, §4.0(6)).
     pub fn max_all(&self, a: Var, mask: Option<&Mat>) -> Var {
         let x = self.value(a);
         let top = argmax(&x.d, |k| mask.is_none_or(|m| m.d[k] > 0.5));
@@ -486,9 +371,6 @@ impl Tape {
             vec![Some(gx)]
         })
     }
-
-    // ───── structure ─────
-
     pub fn concat_cols(&self, parts: &[Var]) -> Var {
         let xs: Vec<Rc<Mat>> = parts.iter().map(|&p| self.value(p)).collect();
         let rows = xs.first().map_or(0, |x| x.r);
@@ -514,7 +396,6 @@ impl Tape {
                 .collect()
         })
     }
-
     pub fn concat_rows(&self, parts: &[Var]) -> Var {
         let xs: Vec<Rc<Mat>> = parts.iter().map(|&p| self.value(p)).collect();
         let cols = xs.first().map_or(0, |x| x.c);
@@ -536,7 +417,6 @@ impl Tape {
                 .collect()
         })
     }
-
     pub fn slice_rows(&self, a: Var, start: usize, len: usize) -> Var {
         let x = self.value(a);
         assert!(start + len <= x.r, "slice_rows");
@@ -547,7 +427,6 @@ impl Tape {
             vec![Some(gx)]
         })
     }
-
     pub fn slice_cols(&self, a: Var, start: usize, len: usize) -> Var {
         let x = self.value(a);
         assert!(start + len <= x.c, "slice_cols");
@@ -560,8 +439,6 @@ impl Tape {
             vec![Some(gx)]
         })
     }
-
-    /// Extension par zéros vers r×c ; adjoint = bloc actif (𝒢*, §4.1.4).
     pub fn pad(&self, a: Var, r: usize, c: usize) -> Var {
         let x = self.value(a);
         assert!(r >= x.r && c >= x.c, "pad");
@@ -573,8 +450,6 @@ impl Tape {
             vec![Some(Mat::from_fn(i[0].r, i[0].c, |k, j| g.at(k, j)))]
         })
     }
-
-    /// Entrées aux indices à plat `idx`, en colonne.
     pub fn take(&self, a: Var, idx: Vec<usize>) -> Var {
         let x = self.value(a);
         let v = Mat::from_vec(idx.len(), 1, idx.iter().map(|&k| x.d[k]).collect());
@@ -586,8 +461,6 @@ impl Tape {
             vec![Some(gx)]
         })
     }
-
-    /// (S^k x)_i = x_{i−k}, zéro si i < k.
     pub fn shift_rows(&self, a: Var, k: usize) -> Var {
         let x = self.value(a);
         let v = Mat::from_fn(x.r, x.c, |i, j| if i >= k { x.at(i - k, j) } else { 0.0 });
@@ -597,8 +470,6 @@ impl Tape {
             vec![Some(Mat::from_fn(rows, i[0].c, back))]
         })
     }
-
-    /// y_i = Σ_{j<i} x_j (préfixe causal strict).
     pub fn prefix_sum_rows(&self, a: Var) -> Var {
         let x = self.value(a);
         let mut v = Mat::zeros(x.r, x.c);
@@ -619,10 +490,6 @@ impl Tape {
             vec![Some(gx)]
         })
     }
-
-    // ───── normalisation, projections, arrêt ─────
-
-    /// γ ⊙ z_i / √(‖z_i‖²/d + ε), ligne par ligne.
     pub fn rms_norm(&self, a: Var, gamma: Var, eps: Real) -> Var {
         let (z, w) = (self.value(a), self.value(gamma));
         assert_eq!(w.d.len(), z.c, "rms_norm");
@@ -647,14 +514,10 @@ impl Tape {
             vec![Some(gz), Some(gw)]
         })
     }
-
     pub fn softmax_rows(&self, a: Var, mask: Option<&Mat>, tau: Real) -> Var {
         let p = softmax_mat(&self.value(a), mask, tau);
         self.custom(&[a], p, move |_, p, g| vec![Some(softmax_adjoint(p, g, tau))])
     }
-
-    /// STGumbel : avant one_hot(argmax(z+g)), arrière softmax_{τ,m}(z+g).
-    /// `noise = None` en inférence déterministe.
     pub fn st_gumbel_rows(&self, a: Var, noise: Option<&Mat>, mask: Option<&Mat>, tau: Real) -> Var {
         let z = self.value(a);
         let noisy = match noise {
@@ -666,14 +529,10 @@ impl Tape {
             vec![Some(softmax_adjoint(&soft, g, tau))]
         })
     }
-
-    /// one_hot(argmax p) + p − sg(p) : avant discret, arrière identité.
     pub fn st_one_hot_rows(&self, a: Var, mask: Option<&Mat>) -> Var {
         let v = one_hot_rows(&self.value(a), mask);
         self.custom(&[a], v, |_, _, g| vec![Some(g.clone())])
     }
-
-    /// Masque préfixe m_i = Π_{j≤i}(1 − s_j), adjoint O(n) sans division (§4.1.2).
     pub fn stick_break(&self, u: Var, mu: Vec<bool>, kind: Stick, tau_h: Real) -> Var {
         let x = self.value(u);
         assert_eq!(mu.len(), x.d.len(), "stick_break");
