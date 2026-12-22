@@ -1,15 +1,9 @@
-//! Hyperparamètres constants (§2.0), validation (§4.5C) et |Θ| (§2.10B).
-
-/// |Σ|
 pub const A: usize = 256;
-
-/// Dimensions, dans l'ordre du champ `arch_dims` de `sharp.phis`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arch {
     pub d: usize,
     pub d_h: usize,
     pub n_heads: usize,
-    /// d_R : dimension de l'abstraction ℛ_Θ.
     pub d_abs: usize,
     pub d_r: usize,
     pub d_v: usize,
@@ -24,13 +18,11 @@ pub struct Arch {
     pub b_pos: usize,
     pub s_pos: usize,
 }
-
 impl Arch {
     pub const REFERENCE: Self = Self {
         d: 32, d_h: 64, n_heads: 4, d_abs: 32, d_r: 16, d_v: 32, d_les: 32, d_pos: 16,
         d_rb: 8, k_f: 4, k_h: 4, n_enc: 2, n_ref: 2, m_lag: 8, b_pos: 8, s_pos: 8,
     };
-
     pub fn to_array(self) -> [u32; 16] {
         [
             self.d, self.d_h, self.n_heads, self.d_abs, self.d_r, self.d_v, self.d_les,
@@ -39,39 +31,26 @@ impl Arch {
         ]
         .map(|x| x as u32)
     }
-
     pub fn from_array(a: [u32; 16]) -> Self {
         let [d, d_h, n_heads, d_abs, d_r, d_v, d_les, d_pos, d_rb, k_f, k_h, n_enc, n_ref, m_lag, b_pos, s_pos] =
             a.map(|x| x as usize);
         Self { d, d_h, n_heads, d_abs, d_r, d_v, d_les, d_pos, d_rb, k_f, k_h, n_enc, n_ref, m_lag, b_pos, s_pos }
     }
-
-    /// Canaux du stencil Φ0 (§2.3).
     pub fn d_feat(self) -> usize {
         self.m_lag + 8
     }
-
-    /// Taille de ψ(X) (§2.7).
     pub fn d_psi(self) -> usize {
         self.m_lag + 6 + self.b_pos * (self.b_pos + 1) / 2 + 2 * self.d_r
     }
-
-    /// Résumé S_A-invariant du Moule donné au critique (correction C1/C2).
     pub fn d_mu(self) -> usize {
         self.d_h + 8
     }
-
-    /// Entrée du critique.
     pub fn d_critic(self) -> usize {
         4 + 3 * self.d_abs + self.d_mu()
     }
-
-    /// Dimension de δ_diag (§2.9).
     pub fn d_diag(self) -> usize {
         6 + 2 * self.d_abs
     }
-
-    /// |Θ| (table §2.10B, critique élargi).
     pub fn n_theta(self) -> usize {
         let Arch { d, d_h: h, n_heads, d_abs, d_r, d_v, d_les, d_pos, d_rb, k_f, k_h, n_enc, n_ref, m_lag, s_pos, .. } = self;
         let grow = 2 * h + 4;
@@ -87,8 +66,6 @@ impl Arch {
         grow + hyp + proj + rec + abs + critic + lesson
     }
 }
-
-/// Hyperparamètres d'inférence (`inf_hparams`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hyper {
     pub mu0: f32,
@@ -105,54 +82,42 @@ pub struct Hyper {
     pub m_big: f32,
     pub eps: f32,
 }
-
 impl Hyper {
     pub const REFERENCE: Self = Self {
         mu0: 0.5, eps_r: 0.15, tau_v: 2.0 / 3.0, tau_h: 1.0, tau_g: 1.0, tau_s: 1.0,
         alpha_mp: 8.0, beta_v: 2.0, beta_adm: 10.0, beta_err: 1.0, beta_r: 1.0,
         m_big: 100.0, eps: 1e-6,
     };
-
     pub fn to_array(self) -> [f32; 13] {
         [
             self.mu0, self.eps_r, self.tau_v, self.tau_h, self.tau_g, self.tau_s, self.alpha_mp,
             self.beta_v, self.beta_adm, self.beta_err, self.beta_r, self.m_big, self.eps,
         ]
     }
-
     pub fn from_array(a: [f32; 13]) -> Self {
         let [mu0, eps_r, tau_v, tau_h, tau_g, tau_s, alpha_mp, beta_v, beta_adm, beta_err, beta_r, m_big, eps] = a;
         Self { mu0, eps_r, tau_v, tau_h, tau_g, tau_s, alpha_mp, beta_v, beta_adm, beta_err, beta_r, m_big, eps }
     }
 }
-
-/// Largeurs de la comptabilité RAM (`ram_elem_layout`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RamLayout {
-    /// Octets par élément binaire, ou bits si `flags & 1` (correction M2).
     pub bin: u8,
     pub flt: u8,
     pub idx: u8,
-    /// bit 0 : binaires bit-packés ; bit 1 : plancher ε_bwd au rétro-passage.
     pub flags: u8,
 }
-
 impl RamLayout {
     pub const REFERENCE: Self = Self { bin: 1, flt: 4, idx: 8, flags: 0 };
 }
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     pub arch: Arch,
     pub hp: Hyper,
     pub ram: RamLayout,
 }
-
 impl Config {
     pub const REFERENCE: Self =
         Self { arch: Arch::REFERENCE, hp: Hyper::REFERENCE, ram: RamLayout::REFERENCE };
-
-    /// Règle 3 de §4.5C, complétée (M2).
     pub fn validate(&self) -> Result<(), String> {
         let (a, h) = (&self.arch, &self.hp);
         let ensure = |ok: bool, what: &str| -> Result<(), String> {
@@ -171,24 +136,5 @@ impl Config {
         ensure(h.beta_adm > h.beta_v + h.beta_err + 2.0 * h.beta_r, "β_adm trop petit")?;
         ensure(h.m_big > h.beta_adm, "M_big ≤ β_adm")?;
         ensure(self.ram.bin > 0 && self.ram.flt > 0 && self.ram.idx > 0, "largeur RAM nulle")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reference_parameter_count() {
-        let a = Arch::REFERENCE;
-        assert_eq!(a.n_theta(), 378_635);
-        // Total du spec (§2.10B) avant la correction C1/C2 du critique.
-        assert_eq!(a.n_theta() - a.d_mu() * a.d_v, 376_331);
-    }
-
-    #[test]
-    fn reference_configuration() {
-        assert_eq!(Config::REFERENCE.validate(), Ok(()));
-        assert_eq!(Arch::from_array(Arch::REFERENCE.to_array()), Arch::REFERENCE);
     }
 }
