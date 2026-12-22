@@ -1,7 +1,3 @@
-//! Λ_Θ (§2.8) : chaque piste, tirée de la sonde s_t, est jugée sur toute la
-//! perception, et une seule est retenue. Un couple gelé est rejugé de même sur
-//! la perception élargie, sans rien y modifier.
-
 use crate::abstraction::{distance, embed};
 use crate::config::Config;
 use crate::mat::{Mat, Real};
@@ -183,7 +179,7 @@ pub fn verify(
         })
         .collect();
     let noisy: Vec<Real> = match mode {
-        Mode::Gumbel(rng) => reports.iter().map(|r| r.score + rng.gumbel() as Real).collect(),
+        Mode::Gumbel(rng) => reports.iter().map(|r| r.score / tau_pi + rng.gumbel()).collect(),
         _ => reports.iter().map(|r| r.score).collect(),
     };
     let winner = argmax(&noisy, |_| true).expect("au moins une piste");
