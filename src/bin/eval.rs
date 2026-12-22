@@ -4,6 +4,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use phisharp::{engine, phis, ram, reconstruction};
+use crate::output::{Conclusion};
 
 struct Args {
     model: PathBuf,
@@ -48,7 +49,7 @@ fn parse_args() -> Result<Args, String> {
     }
 }
 
-fn run_once(model: &phis::Model, data: &[u8], chunk: Option<usize>, limit: u64) -> (engine::Conclusion, Vec<u8>, f64) {
+fn run_once(model: &phis::Model, data: &[u8], chunk: Option<usize>, limit: u64) -> (Conclusion, Vec<u8>, f64) {
     let mut agent = engine::Agent::new(model.config, limit);
     if data.is_empty() {
         agent.step(&model.weights, &[], true);
