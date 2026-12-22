@@ -11,7 +11,6 @@ use phisharp::ram;
 use phisharp::rng::Rng;
 use phisharp::theta::Weights;
 use phisharp::trainer;
-use phisharp::diagnostic;
 
 struct Args {
     out: PathBuf,
@@ -31,7 +30,7 @@ fn parse_args() -> Result<Args, String> {
     let mut seed = 42u64;
     let mut eval_every = 20usize;
     let mut tiny = false;
-    let mut overfit = false;
+    
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--out" => out = PathBuf::from(args.next().ok_or("argument manquant après --out")?),
@@ -48,7 +47,6 @@ fn parse_args() -> Result<Args, String> {
                 eval_every = args.next().ok_or("argument manquant")?.parse().map_err(|_| "eval-every invalide")?;
             }
             "--tiny" => tiny = true,
-            "--overfit" => overfit = true,
             other => return Err(format!("option inconnue : {other}")),
         }
     }
@@ -80,8 +78,6 @@ fn run() -> Result<(), String> {
     let mut opt = AdamW::new(&weights);
     let mut stdout = io::stdout().lock();
 
-    if args.overfit { tc.lr_max = 1e-3; }
-
     for step in 0..args.steps {
         let (cur, phase, eps_gr) = Curriculum::for_step(step, args.steps);
         tc.eps_gr = eps_gr;
@@ -92,11 +88,7 @@ fn run() -> Result<(), String> {
         } else {
             cur
         };
-        let batch: Vec<Vec<u8>> = if args.overfit {
-            diagnostic::MOTIFS.iter().map(|m| diagnostic::sequence(m)).collect()
-        } else {
-            generator::sample_batch(args.batch, cur, &mut rng)
-        };
+        let batch: Vec<Vec<u8>> = generator::sample_batch(args.batch, cur, &mut rng);
         match trainer::train_step(&mut weights, &mut opt, &cfg, &tc, &batch, lr, ram_limit, &mut rng) {
             Ok(m) => {
                 if step == 0 || (step + 1) % args.eval_every.max(1) == 0 || step + 1 == args.steps {
