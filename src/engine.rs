@@ -62,8 +62,16 @@ impl LiveMold {
 }
 
 #[derive(Clone, Debug)]
+pub struct EvalSnap {
+    pub cap: (usize, usize),
+    pub tracks: Vec<Candidate>,
+    pub verdict: Verdict,
+}
+#[derive(Clone, Debug)]
 pub struct AbdTrace {
     pub best_eval: Option<(Vec<Candidate>, Verdict, usize)>,
+    pub best_cand: Option<(Vec<u8>, Mold)>,
+    pub all_evals: Vec<EvalSnap>,
     pub last_eval: Option<(Vec<Candidate>, Verdict)>,
     pub grow_steps: Vec<(bool, (usize, usize), Growth)>,
     pub live_best: Option<LiveMold>,
@@ -130,6 +138,8 @@ pub fn abd_loop(
     if load.view < 2 {
         return empty_result(peak_bytes, input.record.then(|| AbdTrace {
             best_eval: None,
+            best_cand: None,
+            all_evals: Vec::new(),
             last_eval: None,
             grow_steps: Vec::new(),
             live_best: None,
@@ -140,6 +150,8 @@ pub fn abd_loop(
     if !ram.fits(enc_need) {
         return empty_result(peak_bytes, input.record.then(|| AbdTrace {
             best_eval: None,
+            best_cand: None,
+            all_evals: Vec::new(),
             last_eval: None,
             grow_steps: Vec::new(),
             live_best: None,
@@ -169,6 +181,8 @@ pub fn abd_loop(
     let max_iters = growth::max_iterations(load.view);
     let mut iters = 0;
     let mut last_cap = (r, c);
+    let mut best_cand: Option<(Vec<u8>, Mold)> = None;
+    let mut all_evals: Vec<EvalSnap> = Vec::new();
 
     while iters < max_iters {
         iters += 1;
@@ -225,9 +239,21 @@ pub fn abd_loop(
                         verdict.reports[winner].summary,
                         input.view.c_sym(),
                     );
+                    let b = best.as_ref().expect("best retenu");
+                    let bytes = b
+                        .pointers
+                        .iter()
+                        .map(|&k| input.view.symbols()[usize::from(k)])
+                        .collect();
+                    best_cand = Some((bytes, b.mold.clone()));
                     live_best = Some(live);
                     best_eval = Some((tracks.clone(), verdict.clone(), winner));
                 }
+                all_evals.push(EvalSnap {
+                    cap: (r, c),
+                    tracks: tracks.clone(),
+                    verdict: verdict.clone(),
+                });
                 last_eval = Some((tracks, verdict));
             }
             !any_adm
@@ -246,7 +272,7 @@ pub fn abd_loop(
             _ => false,
         };
         let g = growth::grow(t, &theta.grow, hyp.summary, (r, c), failed, force, ram, load, rem);
-        if input.record && failed && (r < load.view || c + 1 < load.view) {
+        if input.record && failed && r >= 1 && c >= 1 && (r < load.view || c + 1 < load.view) {
             grow_steps.push((failed, (r, c), g));
         }
         r += g.step.0;
@@ -259,7 +285,7 @@ pub fn abd_loop(
     let has_adm = best.is_some();
     let emit = best.as_ref().is_some_and(|b| b.emit);
     let conclusion = output::emit(best, input.view.symbols(), cfg.arch, input.h_len);
-    let trace = input.record.then_some(AbdTrace { best_eval, last_eval, grow_steps, live_best });
+    let trace = input.record.then_some(AbdTrace { best_eval, best_cand, all_evals, last_eval, grow_steps, live_best });
     AbdResult { conclusion, emit, has_adm, iters, last_cap, peak_bytes, trace }
 }
 
@@ -329,64 +355,80 @@ impl Agent {
         let mut lesson: Option<Var> = None;
         let mut obs_emb = Mat::zeros(1, arch.d_abs);
         let mut target_opt: Option<Target> = None;
+        
+        if !saturated && !view.is_empty() {
+            let target_need = obs_bytes
+                .saturating_add(snap_bytes)
+                .saturating_add(self.ram.target(view.len(), view.c_sym()));
+            if self.ram.fits(target_need) {
+                peak_bytes = peak_bytes.max(target_need);
+                let target = Target::new(&tape, &theta, &self.config, view);
+                obs_emb = tape.value(target.embedding).as_ref().clone();
+                if self.conclusion.active() {
+                    if snap.seen == view.len() {
+                        survived = true;
+                    } else {
+                        let (rho, ell) = (self.conclusion.mold.rho(), self.conclusion.mold.ell());
+                        let load = Load {
+                            view: view.len(),
+                            view_sym: view.c_sym(),
+                            eval: view.len(),
+                            eval_sym: view.c_sym(),
+                        };
+                        let audit_need = obs_bytes
+                            .saturating_add(snap_bytes)
+                            .saturating_add(self.ram.audit(load, rho, ell));
+                        if self.ram.fits(audit_need) {
+                            peak_bytes = peak_bytes.max(audit_need);
+                            let frozen = snap.freeze(&tape, view.symbols());
+                            let f_vars: Vec<Var> = self
+                                .conclusion
+                                .mold
+                                .f
+                                .iter()
+                                .map(|m| tape.constant(m.clone()))
+                                .collect();
+                            let q_var = tape.constant(self.conclusion.mold.q.clone());
+                            let s0_var = tape.constant(self.conclusion.mold.s0.clone());
+                            let m_r = tape.constant(Mat::filled(rho, 1, 1.0));
+                            let m_c = tape.constant(Mat::filled(ell, 1, 1.0));
+                            let mold_vars = MoldVars { f: &f_vars, q: q_var, s0: s0_var, m_r, m_c };
+                            let routing = reconstruction::unroll(
+                                &tape,
+                                &theta.rec,
+                                &self.config,
+                                mold_vars,
+                                view.len(),
+                                &mut Mode::Hard,
+                            );
+                            let surv = verification::survive(
+                                &tape,
+                                &theta,
+                                &self.config,
+                                &frozen,
+                                routing,
+                                &target,
+                            );
+                            survived = surv.survives;
+                            revised = !survived;
+                            lesson = reflection::reflect(&tape, &theta.lesson, surv.diagnostic, revised);
+                        } else {
+                            revised = true;
+                        }
+                    }
+                }
+                target_opt = Some(target);
+            } else if self.conclusion.active() {
+                revised = true;
+            }
+        } else if self.conclusion.active() {
+            revised = saturated;
+        }
 
         if !saturated && !view.is_empty() {
             let target = Target::new(&tape, &theta, &self.config, view);
             obs_emb = tape.value(target.embedding).as_ref().clone();
 
-            if self.conclusion.active() {
-                if snap.seen == view.len() {
-                    survived = true;
-                } else {
-                    let (rho, ell) = (self.conclusion.mold.rho(), self.conclusion.mold.ell());
-                    let load = Load {
-                        view: view.len(),
-                        view_sym: view.c_sym(),
-                        eval: view.len(),
-                        eval_sym: view.c_sym(),
-                    };
-                    let audit_need = obs_bytes
-                        .saturating_add(snap_bytes)
-                        .saturating_add(self.ram.audit(load, rho, ell));
-                    if self.ram.fits(audit_need) {
-                        peak_bytes = peak_bytes.max(audit_need);
-                        let frozen = snap.freeze(&tape, view.symbols());
-                        let f_vars: Vec<Var> = self
-                            .conclusion
-                            .mold
-                            .f
-                            .iter()
-                            .map(|m| tape.constant(m.clone()))
-                            .collect();
-                        let q_var = tape.constant(self.conclusion.mold.q.clone());
-                        let s0_var = tape.constant(self.conclusion.mold.s0.clone());
-                        let m_r = tape.constant(Mat::filled(rho, 1, 1.0));
-                        let m_c = tape.constant(Mat::filled(ell, 1, 1.0));
-                        let mold_vars = MoldVars { f: &f_vars, q: q_var, s0: s0_var, m_r, m_c };
-                        let routing = reconstruction::unroll(
-                            &tape,
-                            &theta.rec,
-                            &self.config,
-                            mold_vars,
-                            view.len(),
-                            &mut Mode::Hard,
-                        );
-                        let surv = verification::survive(
-                            &tape,
-                            &theta,
-                            &self.config,
-                            &frozen,
-                            routing,
-                            &target,
-                        );
-                        survived = surv.survives;
-                        revised = !survived;
-                        lesson = reflection::reflect(&tape, &theta.lesson, surv.diagnostic, revised);
-                    } else {
-                        revised = true;
-                    }
-                }
-            }
             target_opt = Some(target);
         } else if self.conclusion.active() {
             revised = saturated;
@@ -395,7 +437,7 @@ impl Agent {
         let mut iters = 0;
         if survived {
             self.conclusion.mold.h_len = self.memory.obs.h_len();
-        } else if sufficient {
+        } else if sufficient && target_opt.is_some() {
             let probe = memory::probe_len(view.len());
             let probe_view = view.prefix(probe);
             let init_cap = if revised {
