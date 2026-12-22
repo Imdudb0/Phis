@@ -11,6 +11,7 @@ use phisharp::ram;
 use phisharp::rng::Rng;
 use phisharp::theta::Weights;
 use phisharp::trainer;
+use phisharp::diagnostic;
 
 struct Args {
     out: PathBuf,
@@ -19,6 +20,7 @@ struct Args {
     seed: u64,
     eval_every: usize,
     tiny: bool,
+    overfit: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -45,6 +47,7 @@ fn parse_args() -> Result<Args, String> {
                 eval_every = args.next().ok_or("argument manquant")?.parse().map_err(|_| "eval-every invalide")?;
             }
             "--tiny" => tiny = true,
+            "--overfit" => overfit = true,
             other => return Err(format!("option inconnue : {other}")),
         }
     }
@@ -74,6 +77,8 @@ fn run() -> Result<(), String> {
     let mut weights = Weights::init(arch, &mut rng);
     let mut opt = AdamW::new(&weights);
     let mut stdout = io::stdout().lock();
+    
+    if args.overfit { tc.lr_max = 1e-3; }
 
     for step in 0..args.steps {
         let (cur, phase, eps_gr) = Curriculum::for_step(step, args.steps);
@@ -85,7 +90,11 @@ fn run() -> Result<(), String> {
         } else {
             cur
         };
-        let batch = generator::sample_batch(args.batch, cur, &mut rng);
+        let batch: Vec<Vec<u8>> = if args.overfit {
+            diagnostic::MOTIFS.iter().map(|m| diagnostic::sequence(m)).collect()
+        } else {
+            generator::sample_batch(args.batch, cur, &mut rng)
+        };
         match trainer::train_step(&mut weights, &mut opt, &cfg, &tc, &batch, lr, ram_limit, &mut rng) {
             Ok(m) => {
                 if step == 0 || (step + 1) % args.eval_every.max(1) == 0 || step + 1 == args.steps {
@@ -108,10 +117,17 @@ fn run() -> Result<(), String> {
                         ev.ood_sa_gap,
                     )
                     .map_err(|e| e.to_string())?;
+                    
+                    for motif in diagnostic::MOTIFS {
+                        let d = diagnostic::run(&weights, &cfg, &diagnostic::sequence(motif), ram_limit);
+                        writeln!(stdout, "  {:<6} err={:.2} base={:.2} used={} ell={} rho={} adm={} v={:.2} exact={}",
+                            String::from_utf8_lossy(motif), d.err, d.base, d.used, d.ell, d.rho,
+                            u8::from(d.admissible), d.value, u8::from(d.exact)).map_err(|e| e.to_string())?;
+                    }
                 }
             }
             Err(why) => {
-                writeln!(io::stderr(), "step {} ignoré : {why}", step + 1).ok();
+                writeln!(io::stderr(), "step {} ignoré : {why}", step + 1).ok();     
             }
         }
     }
