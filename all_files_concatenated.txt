@@ -1,4 +1,78 @@
 ========================================
+File: ./src/abstraction.rs
+========================================
+use crate::config::Config;
+use crate::mat::{Mat, Real};
+use crate::nn;
+use crate::tape::{Tape, Var};
+use crate::theta::AbsP;
+pub fn embed(t: &Tape, p: &AbsP<Var>, cfg: &Config, u: Var) -> Var {
+    let (len, c) = t.shape(u);
+    if len == 0 || c == 0 {
+        return t.constant(Mat::zeros(1, cfg.arch.d_abs));
+    }
+    let psi = features(t, p, cfg, u);
+    let deep = t.affine(t.gelu(t.affine(psi, p.w1, p.b1)), p.w2, p.b2);
+    let out = t.add(t.matmul(psi, p.w0), deep);
+    t.rms_norm(out, p.gamma, cfg.hp.eps as Real)
+}
+pub fn distance(t: &Tape, a: Var, b: Var) -> Var {
+    let width = t.shape(a).1 as Real;
+    t.scale(t.norm(t.sub(a, b)), width.sqrt().recip())
+}
+fn features(t: &Tape, p: &AbsP<Var>, cfg: &Config, u: Var) -> Var {
+    let a = cfg.arch;
+    let len = t.shape(u).0;
+    let inv = (len as Real).recip();
+    let tau_h = cfg.hp.tau_h as Real;
+    let lags: Vec<Var> = (1..=a.m_lag).map(|k| t.row_dot(u, t.shift_rows(u, k))).collect();
+    let mut psi: Vec<Var> = lags
+        .iter()
+        .zip(1..)
+        .map(|(&eq, k)| {
+            let weight = if k < len { ((len - k) as Real).recip() } else { 0.0 };
+            t.scale(t.sum(eq), weight)
+        })
+        .collect();
+    let v = t.scale(t.sum_rows(u), inv);
+    let v2 = t.square(v);
+    let count = t.sum(t.heaviside_st(v, tau_h));
+    let several = t.heaviside_st(t.offset(count, -1.5), tau_h);
+    psi.extend([
+        t.sum(v2),
+        t.sum(t.mul(v2, v)),
+        t.sum(t.square(v2)),
+        t.max_all(v, None),
+        t.scale(count, inv),
+        t.offset(t.neg(several), 1.0),
+    ]);
+    let waves = Mat::from_fn(len, a.b_pos, |i, s| {
+        let angle = std::f64::consts::PI * (s * (2 * i + 1)) as f64 / (2 * len) as f64;
+        (angle.cos() / len as f64) as Real
+    });
+    let modes = t.t_matmul(t.constant(waves), u);
+    let corr = t.matmul_t(modes, modes);
+    let n = a.b_pos;
+    let upper: Vec<usize> = (0..n).flat_map(|i| (i..n).map(move |j| i * n + j)).collect();
+    psi.push(t.transpose(t.take(corr, upper)));
+    let seen = t.row_dot(u, t.prefix_sum_rows(u));
+    let first = t.heaviside_st(t.offset(t.neg(seen), 0.5), tau_h);
+    let earlier = Mat::from_fn(len, 1, |i, _| (i.max(1) as Real).recip());
+    let share = t.mul(seen, t.constant(earlier));
+    let rank = t.constant(Mat::from_fn(len, 1, |i, _| (i + 1) as Real * inv));
+    let mut rows = lags;
+    rows.extend([first, share, t.matmul_t(u, v), rank]);
+    let rel = nn::mlp(t, &p.rel, t.concat_cols(&rows));
+    let by_channel = t.transpose(rel);
+    let weights = t.softmax_rows(by_channel, None, (cfg.hp.alpha_mp as Real).recip());
+    psi.push(t.scale(t.sum_rows(rel), inv));
+    psi.push(t.transpose(t.row_dot(weights, by_channel)));
+    t.concat_cols(&psi)
+}
+
+
+
+========================================
 File: ./src/config.rs
 ========================================
 pub const A: usize = 256;
@@ -275,17 +349,21 @@ pub fn hypothesize(
 File: ./src/lib.rs
 ========================================
 #![forbid(unsafe_code)]
+pub mod abstraction;
 pub mod config;
 pub mod hypothesis;
 pub mod mat;
 pub mod memory;
 pub mod nn;
 pub mod phis;
+pub mod projection;
 pub mod ram;
+pub mod reconstruction;
 pub mod rng;
 pub mod sha256;
 pub mod tape;
 pub mod theta;
+pub mod verification;
 
 
 
@@ -625,19 +703,21 @@ pub fn attend(t: &Tape, q: Var, k: Var, v: Var, n_heads: usize, scope: Scope) ->
         parents.extend(heads.iter().flat_map(|b| [b.offsets, b.lambda_g, b.lambda_1]));
     }
     let inputs: Vec<Rc<Mat>> = parents.iter().map(|&p| t.value(p)).collect();
-    let (rows, width) = (inputs[0].r, inputs[0].c);
+    let (rows, width, span) = (inputs[0].r, inputs[0].c, inputs[2].c);
     assert_eq!(width % n_heads, 0, "d_h non divisible par N_heads");
+    assert_eq!(span % n_heads, 0, "valeurs non divisibles par N_heads");
     if let Scope::Relational { trace, .. } = &scope {
         assert!(trace.len() == rows && inputs[1].r == rows, "attention relationnelle : n × n");
     }
-    let mut out = Mat::zeros(rows, width);
+    let mut out = Mat::zeros(rows, span);
     let mut p = Vec::new();
     for head in 0..n_heads {
         let cols = columns(width, n_heads, head);
+        let vals = columns(span, n_heads, head);
         for i in 0..rows {
             weights(&scope, &inputs, head, cols.clone(), i, &mut p);
             for (j, &pj) in p.iter().enumerate() {
-                axpy(&mut out.row_mut(i)[cols.clone()], pj, &inputs[2].row(j)[cols.clone()]);
+                axpy(&mut out.row_mut(i)[vals.clone()], pj, &inputs[2].row(j)[vals.clone()]);
             }
         }
     }
@@ -647,14 +727,15 @@ pub fn attend(t: &Tape, q: Var, k: Var, v: Var, n_heads: usize, scope: Scope) ->
         let mut p = Vec::new();
         for head in 0..n_heads {
             let cols = columns(q.c, n_heads, head);
+            let vals = columns(v.c, n_heads, head);
             let scale = (cols.len() as Real).sqrt().recip();
             for i in 0..q.r {
                 weights(&scope, inp, head, cols.clone(), i, &mut p);
-                let gi = &g.row(i)[cols.clone()];
-                let mean = dot(gi, &o.row(i)[cols.clone()]);
+                let gi = &g.row(i)[vals.clone()];
+                let mean = dot(gi, &o.row(i)[vals.clone()]);
                 for (j, &pj) in p.iter().enumerate() {
-                    axpy(&mut grads[2].row_mut(j)[cols.clone()], pj, gi);
-                    let s = pj * (dot(gi, &v.row(j)[cols.clone()]) - mean);
+                    axpy(&mut grads[2].row_mut(j)[vals.clone()], pj, gi);
+                    let s = pj * (dot(gi, &v.row(j)[vals.clone()]) - mean);
                     axpy(&mut grads[0].row_mut(i)[cols.clone()], s * scale, &k.row(j)[cols.clone()]);
                     axpy(&mut grads[1].row_mut(j)[cols.clone()], s * scale, &q.row(i)[cols.clone()]);
                     if let Scope::Relational { trace, .. } = &scope {
@@ -828,6 +909,245 @@ pub fn load(path: &Path) -> Result<Model, String> {
 
 
 ========================================
+File: ./src/projection.rs
+========================================
+use std::rc::Rc;
+use crate::config::Config;
+use crate::hypothesis::Hypotheses;
+use crate::mat::{Mat, Real, dot};
+use crate::nn::{self, Scope};
+use crate::rng::Rng;
+use crate::tape::{Stick, Tape, Var};
+use crate::theta::ProjP;
+const EPS_BWD: Real = 1e-3;
+const SIDES: [(usize, Real); 2] = [(0, 1.0), (1, -1.0)];
+pub enum Mode<'a> {
+    Hard,
+    Gumbel(&'a mut Rng),
+    Soft,
+}
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub f: Vec<Var>,
+    pub q: Var,
+    pub s0: Var,
+    pub pointers: Var,
+    pub m_r: Var,
+    pub m_c: Var,
+    pub rho: usize,
+    pub ell: usize,
+    pub slots: Var,
+    pub mix: Var,
+    pub signs: Var,
+}
+struct Shared {
+    encoding: Var,
+    slots: Var,
+    positions: Var,
+    keys: Var,
+    u: Var,
+}
+pub fn project(
+    t: &Tape,
+    p: &ProjP<Var>,
+    cfg: &Config,
+    hyp: &Hypotheses,
+    trace: &[u8],
+    (r, c): (usize, usize),
+    mode: &mut Mode<'_>,
+) -> Vec<Candidate> {
+    let h = trace.len();
+    assert!(h >= 2 && r >= 1 && c >= 1, "Π_Θ exige h ≥ 2, r ≥ 1 et c ≥ 1");
+    assert_eq!(t.shape(hyp.encoding).0, h, "E et trace de longueurs différentes");
+    let c_sym = trace.iter().max().map_or(0, |&k| usize::from(k) + 1);
+    let u = Mat::from_fn(h, c_sym, |i, j| if usize::from(trace[i]) == j { 1.0 } else { 0.0 });
+    let shared = Shared {
+        encoding: hyp.encoding,
+        slots: t.matmul(coordinates(t, r, p.omega_r), p.w_sl),
+        positions: t.matmul(coordinates(t, c, p.omega_c), p.w_cn),
+        keys: t.matmul(hyp.encoding, p.w_ck),
+        u: t.constant(u),
+    };
+    (0..cfg.arch.k_h)
+        .map(|k| track(t, p, cfg, &shared, t.slice_rows(hyp.latents, k, 1), mode))
+        .collect()
+}
+fn coordinates(t: &Tape, n: usize, omega: Var) -> Var {
+    let ranks = Mat::from_fn(n, 2, |i, j| match j {
+        0 => (i + 1) as Real / n as Real,
+        _ => i as Real / (n - 1).max(1) as Real,
+    });
+    let iota = t.constant(Mat::from_fn(n, 1, |i, _| (i + 1) as Real));
+    let angles = t.matmul(iota, omega);
+    let (sin, cos) = (t.sin(angles), t.cos(angles));
+    let mut parts = vec![t.constant(ranks)];
+    for s in 0..t.shape(omega).1 {
+        parts.extend([t.slice_cols(sin, s, 1), t.slice_cols(cos, s, 1)]);
+    }
+    t.concat_cols(&parts)
+}
+fn track(
+    t: &Tape,
+    p: &ProjP<Var>,
+    cfg: &Config,
+    shared: &Shared,
+    latent: Var,
+    mode: &mut Mode<'_>,
+) -> Candidate {
+    let a = cfg.arch;
+    let (eps, tau_h) = (cfg.hp.eps as Real, cfg.hp.tau_h as Real);
+    let scale = (a.d_h as Real).sqrt().recip();
+    let e = shared.encoding;
+    let z0 = t.add_row(shared.slots, t.matmul(latent, p.w_hl));
+    let seen = nn::mha(t, &p.att_r, z0, e, a.n_heads, Scope::Full);
+    let z_r = t.rms_norm(t.add(z0, seen), p.gamma_r, eps);
+    let r = t.shape(z_r).0;
+    let mu = (0..r).map(|j| j > 0).collect();
+    let m_r = t.stick_break(t.affine(z_r, p.w_sr, p.b_sr), mu, Stick::Slots, tau_h);
+    let s0 = t.scale(t.tanh(t.affine(z_r, p.w_init, p.b_init)), 2.0);
+    let s0 = t.scale_rows(s0, m_r);
+    let (mut f, mut mix, mut signs) = (Vec::new(), Vec::new(), Vec::new());
+    for tr in &p.trans {
+        let sides = [tr.wq_pos, tr.wk_pos, tr.wq_neg, tr.wk_neg].map(|w| t.matmul(z_r, w));
+        let alpha = t.softmax_rows(t.affine(z_r, tr.w_alpha, tr.b_alpha), None, 1.0);
+        let pi = t.softmax_rows(t.affine(latent, tr.w_pi, tr.b_pi), None, 1.0);
+        f.push(synapse(t, sides, alpha, pi, m_r));
+        mix.push(pi);
+        signs.push(alpha);
+    }
+    let z0 = t.add_row(shared.positions, t.matmul(latent, p.w_hc));
+    let seen = nn::mha(t, &p.att_c, z0, e, a.n_heads, Scope::Full);
+    let mid = t.rms_norm(t.add(z0, seen), p.gamma_c1, eps);
+    let own = nn::mha(t, &p.att_cau, mid, mid, a.n_heads, Scope::Causal);
+    let z_c = t.rms_norm(t.add(mid, own), p.gamma_c2, eps);
+    let probs = nn::attend(t, t.matmul(z_c, p.w_cq), shared.keys, shared.u, 1, Scope::Full);
+    let pointers = match mode {
+        Mode::Hard => t.st_one_hot_rows(probs, None),
+        Mode::Soft => probs,
+        Mode::Gumbel(rng) => {
+            let (n, k) = t.shape(probs);
+            let noise = rng.gumbel_mat(n, k);
+            let floor = if cfg.ram.flags & 2 != 0 { EPS_BWD } else { 0.0 };
+            let logits = t.ln_eps(probs, eps, floor);
+            t.st_gumbel_rows(logits, Some(&noise), None, cfg.hp.tau_g as Real)
+        }
+    };
+    let (c, h) = (t.shape(z_c).0, t.shape(e).0);
+    let mu = (0..c).map(|j| j + 1 < h).collect();
+    let m_c = t.stick_break(t.affine(z_c, p.w_st, p.b_st), mu, Stick::Positions, tau_h);
+    let raw = t.matmul_t(t.matmul(z_r, p.w_qr), t.matmul(z_c, p.w_qc));
+    let q = t.scale_cols(t.scale_rows(t.scale(raw, scale), m_r), m_c);
+    let open = |m: Var| t.value(m).d.iter().filter(|&&x| x > 0.5).count();
+    Candidate {
+        f,
+        q,
+        s0,
+        pointers,
+        m_r,
+        m_c,
+        rho: open(m_r),
+        ell: open(m_c),
+        slots: z_r,
+        mix: t.concat_rows(&mix),
+        signs: t.concat_rows(&signs),
+    }
+}
+pub fn synapse(t: &Tape, sides: [Var; 4], alpha: Var, pi: Var, m_r: Var) -> Var {
+    let [q_pos, k_pos, q_neg, k_neg] = sides;
+    let parents = [q_pos, k_pos, q_neg, k_neg, alpha, pi, m_r];
+    let x: Vec<Rc<Mat>> = parents.iter().map(|&v| t.value(v)).collect();
+    let (al, w, m) = (&x[4], &x[5], &x[6]);
+    let r = m.d.len();
+    let mut out = Mat::zeros(r, r);
+    let mut p = Vec::new();
+    for (side, sign) in SIDES {
+        for i in 0..r {
+            softmax_row(&x[2 * side], &x[2 * side + 1], m, i, &mut p);
+            let k = sign * w.d[0] * al.at(i, side) * m.d[i];
+            for ((o, &pj), &mj) in out.row_mut(i).iter_mut().zip(&p).zip(&m.d) {
+                *o += k * pj * mj;
+            }
+        }
+    }
+    add_lateral(&mut out, m, w);
+    t.custom(&parents, out, synapse_adjoint)
+}
+fn softmax_row(q: &Mat, k: &Mat, m: &Mat, i: usize, p: &mut Vec<Real>) {
+    let scale = (q.c as Real).sqrt().recip();
+    p.clear();
+    p.extend(m.d.iter().enumerate().map(|(j, &mj)| {
+        if mj > 0.5 { scale * dot(q.row(i), k.row(j)) } else { Real::NEG_INFINITY }
+    }));
+    let top = p.iter().copied().fold(Real::NEG_INFINITY, Real::max);
+    p.iter_mut()
+        .for_each(|s| *s = if *s == Real::NEG_INFINITY { 0.0 } else { (*s - top).exp() });
+    let total: Real = p.iter().sum();
+    p.iter_mut().for_each(|s| *s /= total.max(Real::MIN_POSITIVE));
+}
+fn add_lateral(out: &mut Mat, m: &Mat, w: &Mat) {
+    let r = m.d.len();
+    for i in 1..r {
+        let pair = m.d[i] * m.d[i - 1];
+        *out.at_mut(i, i - 1) += (w.d[1] + w.d[2]) * pair;
+        *out.at_mut(i - 1, i) += w.d[3] * pair;
+    }
+    for j in 0..r {
+        let next = m.d.get(j + 1).copied().unwrap_or(0.0);
+        *out.at_mut(0, j) += w.d[1] * (m.d[j] - next);
+    }
+}
+fn synapse_adjoint(inp: &[Rc<Mat>], _: &Mat, g: &Mat) -> Vec<Option<Mat>> {
+    let (al, w, m) = (&inp[4], &inp[5], &inp[6]);
+    let r = m.d.len();
+    let mut grads: Vec<Mat> = inp.iter().map(|x| Mat::zeros(x.r, x.c)).collect();
+    let mut p = Vec::new();
+    for (side, sign) in SIDES {
+        let (q, k) = (&inp[2 * side], &inp[2 * side + 1]);
+        let scale = (q.c as Real).sqrt().recip();
+        for i in 0..r {
+            softmax_row(q, k, m, i, &mut p);
+            let gm: Vec<Real> = g.row(i).iter().zip(&m.d).map(|(&u, &mj)| u * mj).collect();
+            let mean = dot(&p, &gm);
+            let a = sign * al.at(i, side);
+            grads[5].d[0] += a * m.d[i] * mean;
+            *grads[4].at_mut(i, side) += sign * w.d[0] * m.d[i] * mean;
+            grads[6].d[i] += w.d[0] * a * mean;
+            for (j, &pj) in p.iter().enumerate() {
+                grads[6].d[j] += w.d[0] * a * m.d[i] * g.at(i, j) * pj;
+                let s = scale * w.d[0] * a * m.d[i] * pj * (gm[j] - mean);
+                for (o, &y) in grads[2 * side].row_mut(i).iter_mut().zip(k.row(j)) {
+                    *o += s * y;
+                }
+                for (o, &y) in grads[2 * side + 1].row_mut(j).iter_mut().zip(q.row(i)) {
+                    *o += s * y;
+                }
+            }
+        }
+    }
+    for i in 1..r {
+        let pair = m.d[i] * m.d[i - 1];
+        let (low, high) = (g.at(i, i - 1), g.at(i - 1, i));
+        grads[5].d[1] += low * pair;
+        grads[5].d[2] += low * pair;
+        grads[5].d[3] += high * pair;
+        let k = (w.d[1] + w.d[2]) * low + w.d[3] * high;
+        grads[6].d[i] += k * m.d[i - 1];
+        grads[6].d[i - 1] += k * m.d[i];
+    }
+    for j in 0..r {
+        let (top, next) = (g.at(0, j), m.d.get(j + 1).copied().unwrap_or(0.0));
+        grads[5].d[1] += top * (m.d[j] - next);
+        grads[6].d[j] += w.d[1] * top;
+        if j + 1 < r {
+            grads[6].d[j + 1] -= w.d[1] * top;
+        }
+    }
+    grads.into_iter().map(Some).collect()
+}
+
+
+
+========================================
 File: ./src/ram.rs
 ========================================
 use crate::config::{Arch, RamLayout};
@@ -864,12 +1184,13 @@ impl Ram {
     }
     pub fn snap(&self, rho: usize, ell: usize) -> u64 {
         let (bin, flt, idx) = self.widths();
-        let frozen = bin * (ell as u64 + 1) + flt * self.arch.d_abs as u64 + 2 * idx;
-        let cache = flt * (rho as u64 * self.arch.d as u64 + 1) + idx * ell as u64;
-        self.rel(rho, ell) + frozen + cache
+        let kept = (self.arch.d_abs + self.arch.d_h + 7) as u64;
+        self.rel(rho, ell) + bin * (ell as u64 + 1) + flt * kept + 2 * idx
     }
     pub fn best(&self, rho: usize, ell: usize) -> u64 {
-        self.rel(rho, ell) + self.widths().0 * ell as u64
+        let (bin, flt, _) = self.widths();
+        let summary = flt * (self.arch.d_h + 7) as u64;
+        self.rel(rho, ell) + bin * ell as u64 + summary
     }
     pub fn growth(&self, size: (usize, usize), step: (usize, usize), rem: u64) -> (usize, usize) {
         let ((r, c), (dr, dc)) = (size, step);
@@ -905,6 +1226,400 @@ pub fn detect_limit() -> Result<u64, String> {
         value.split_whitespace().next()?.parse::<u64>().ok()
     });
     Ok(kib.map_or(FALLBACK, |kib| kib.saturating_mul(512)))
+}
+
+
+
+========================================
+File: ./src/reconstruction.rs
+========================================
+use std::rc::Rc;
+use crate::config::Config;
+use crate::mat::{Mat, Real, dot};
+use crate::memory::Mold;
+use crate::projection::{Candidate, Mode};
+use crate::tape::{Tape, Var, argmax, sigmoid};
+use crate::theta::{Channel, RecP, Theta, Weights};
+#[derive(Clone, Copy, Debug)]
+pub struct MoldVars<'a> {
+    pub f: &'a [Var],
+    pub q: Var,
+    pub s0: Var,
+    pub m_r: Var,
+    pub m_c: Var,
+}
+impl<'a> From<&'a Candidate> for MoldVars<'a> {
+    fn from(k: &'a Candidate) -> Self {
+        Self { f: &k.f, q: k.q, s0: k.s0, m_r: k.m_r, m_c: k.m_c }
+    }
+}
+pub fn segment_len(h: usize) -> usize {
+    ((h as f64).sqrt().ceil() as usize).max(1)
+}
+pub fn unroll(
+    t: &Tape,
+    p: &RecP<Var>,
+    cfg: &Config,
+    mold: MoldVars<'_>,
+    h: usize,
+    mode: &mut Mode<'_>,
+) -> Var {
+    unroll_segmented(t, p, cfg, mold, h, mode, segment_len(h))
+}
+pub fn unroll_segmented(
+    t: &Tape,
+    p: &RecP<Var>,
+    cfg: &Config,
+    mold: MoldVars<'_>,
+    h: usize,
+    mode: &mut Mode<'_>,
+    segment: usize,
+) -> Var {
+    let ops: Vec<Rc<Mat>> = mold.f.iter().map(|&v| t.value(v)).collect();
+    let (q, s0) = (t.value(mold.q), t.value(mold.s0));
+    let (m_r, m_c) = (t.value(mold.m_r), t.value(mold.m_c));
+    let (r, c) = (s0.r, q.c);
+    assert!(segment > 0, "segment nul");
+    assert!(q.r == r && m_r.d.len() == r && m_c.d.len() == c, "Moule incohérent");
+    if h == 0 || r == 0 || m_c.d.first().is_none_or(|&x| x < 0.5) {
+        return t.constant(Mat::zeros(h, c));
+    }
+    let noise = match mode {
+        Mode::Gumbel(rng) => Some(rng.gumbel_mat(h, c)),
+        _ => None,
+    };
+    let soft = matches!(mode, Mode::Soft);
+    let tau = cfg.hp.tau_s as Real;
+    let w = map_rec(p, &mut |&v| t.value(v));
+    let mut routing = Mat::zeros(h, c);
+    let mut omega = Mat::zeros(h, c);
+    let mut checkpoints = Vec::with_capacity(h.div_ceil(segment));
+    let mut s = Mat::clone(&s0);
+    let refs: Vec<&Mat> = ops.iter().map(Rc::as_ref).collect();
+    for pos in 0..h {
+        if pos % segment == 0 {
+            checkpoints.push(s.clone());
+        }
+        let zeta = q.t_matmul(&s.matmul(&w.w_q));
+        let g = noise.as_ref().map(|n| n.row(pos));
+        route(&zeta.d, g, &m_c.d, tau, soft, routing.row_mut(pos), omega.row_mut(pos));
+        if pos + 1 < h {
+            s = step(&w, &refs, &s, Some(&m_r.d)).0;
+        }
+    }
+    drop(refs);
+    let mut parents = mold.f.to_vec();
+    parents.extend([mold.q, mold.s0, mold.m_r, mold.m_c]);
+    parents.extend(flatten(map_rec(p, &mut |&v| v)));
+    let run = Run { w, ops, q, m_r, m_c, checkpoints, omega, segment, tau };
+    t.custom(&parents, routing, move |_, _, g| run.backward(g))
+}
+fn route(
+    zeta: &[Real],
+    noise: Option<&[Real]>,
+    mask: &[Real],
+    tau: Real,
+    soft: bool,
+    out: &mut [Real],
+    omega: &mut [Real],
+) {
+    let z: Vec<Real> = match noise {
+        Some(g) => zeta.iter().zip(g).map(|(x, g)| x + g).collect(),
+        None => zeta.to_vec(),
+    };
+    let open = |j: usize| mask[j] > 0.5;
+    let Some(top) = argmax(&z, open) else { return };
+    let total: Real = (0..z.len())
+        .filter(|&j| open(j))
+        .map(|j| ((z[j] - z[top]) / tau).exp())
+        .sum();
+    for (j, w) in omega.iter_mut().enumerate() {
+        let x = (z[j] - z[top]) / tau;
+        *w = if open(j) { x.exp() / total } else { sigmoid(x - total.ln()) };
+    }
+    if soft {
+        for (j, o) in out.iter_mut().enumerate().filter(|(j, _)| open(*j)) {
+            *o = omega[j];
+        }
+    } else {
+        out[top] = 1.0;
+    }
+}
+struct Activations {
+    y: Vec<Mat>,
+    z: Mat,
+    h: Mat,
+    gamma: Vec<Mat>,
+    mix: Mat,
+    f: Mat,
+    i: Mat,
+    u: Mat,
+}
+fn step(w: &RecP<Rc<Mat>>, ops: &[&Mat], s: &Mat, m_r: Option<&[Real]>) -> (Mat, Activations) {
+    assert_eq!(w.channels.len(), ops.len() + 1, "K_F + 1 canaux");
+    let mut y = vec![s.clone()];
+    y.extend(ops.iter().map(|f| f.matmul(s)));
+    let mut z = Mat::zeros(s.r, s.c);
+    for (channel, ym) in w.channels.iter().zip(&y) {
+        z.add_assign(&ym.matmul(&channel.w_ctx));
+    }
+    add_bias(&mut z, &w.b_ctx);
+    let h = affine(&z, &w.w_z, &w.b_z).map(Real::tanh);
+    let mut gamma: Vec<Mat> = w
+        .channels
+        .iter()
+        .map(|ch| affine(&h, &ch.w_gamma, &ch.b_gamma))
+        .collect();
+    softmax_channels(&mut gamma);
+    let mut mix = Mat::zeros(s.r, s.c);
+    for (p, ym) in gamma.iter().zip(&y) {
+        mix.add_assign(&p.zip(ym, |p, y| p * y));
+    }
+    let f = affine(&h, &w.w_f, &w.b_f).map(sigmoid);
+    let i = affine(&h, &w.w_i, &w.b_i).map(sigmoid);
+    let u = affine(&h, &w.w_u, &w.b_u).map(Real::tanh);
+    let mut next = f.zip(&mix, |f, x| f * x);
+    next.add_assign(&i.zip(&u, |i, u| i * u));
+    if let Some(m) = m_r {
+        for (row, &k) in next.d.chunks_exact_mut(s.c).zip(m) {
+            row.iter_mut().for_each(|x| *x *= k);
+        }
+    }
+    (next, Activations { y, z, h, gamma, mix, f, i, u })
+}
+fn softmax_channels(logits: &mut [Mat]) {
+    let n = logits.first().map_or(0, |m| m.d.len());
+    for e in 0..n {
+        let top = logits.iter().map(|m| m.d[e]).fold(Real::NEG_INFINITY, Real::max);
+        logits.iter_mut().for_each(|m| m.d[e] = (m.d[e] - top).exp());
+        let total: Real = logits.iter().map(|m| m.d[e]).sum();
+        logits.iter_mut().for_each(|m| m.d[e] /= total);
+    }
+}
+fn add_bias(x: &mut Mat, b: &Mat) {
+    for row in x.d.chunks_exact_mut(b.d.len()) {
+        row.iter_mut().zip(&b.d).for_each(|(x, &b)| *x += b);
+    }
+}
+fn affine(x: &Mat, w: &Mat, b: &Mat) -> Mat {
+    let mut y = x.matmul(w);
+    add_bias(&mut y, b);
+    y
+}
+fn affine_back(x: &Mat, w: &Mat, g: &Mat, gw: &mut Mat, gb: &mut Mat) -> Mat {
+    gw.add_assign(&x.t_matmul(g));
+    add_col_sums(gb, g);
+    g.matmul_t(w)
+}
+fn add_col_sums(acc: &mut Mat, x: &Mat) {
+    for row in x.d.chunks_exact(acc.d.len()) {
+        acc.d.iter_mut().zip(row).for_each(|(a, &x)| *a += x);
+    }
+}
+struct Run {
+    w: RecP<Rc<Mat>>,
+    ops: Vec<Rc<Mat>>,
+    q: Rc<Mat>,
+    m_r: Rc<Mat>,
+    m_c: Rc<Mat>,
+    checkpoints: Vec<Mat>,
+    omega: Mat,
+    segment: usize,
+    tau: Real,
+}
+struct Adjoints {
+    theta: RecP<Mat>,
+    ops: Vec<Mat>,
+    q: Mat,
+    m_r: Mat,
+    m_c: Mat,
+}
+impl Run {
+    fn backward(&self, g: &Mat) -> Vec<Option<Mat>> {
+        let ops: Vec<&Mat> = self.ops.iter().map(Rc::as_ref).collect();
+        let (r, c, h) = (self.m_r.d.len(), self.q.c, g.r);
+        let mut acc = Adjoints {
+            theta: map_rec(&self.w, &mut |m: &Rc<Mat>| Mat::zeros(m.r, m.c)),
+            ops: vec![Mat::zeros(r, r); ops.len()],
+            q: Mat::zeros(r, c),
+            m_r: Mat::zeros(self.m_r.r, self.m_r.c),
+            m_c: Mat::zeros(self.m_c.r, self.m_c.c),
+        };
+        let mut gs = Mat::zeros(r, self.w.w_q.r);
+        for (k, start) in self.checkpoints.iter().enumerate().rev() {
+            let first = k * self.segment;
+            let mut states = vec![start.clone()];
+            for _ in 1..self.segment.min(h - first) {
+                let last = &states[states.len() - 1];
+                let next = step(&self.w, &ops, last, Some(&self.m_r.d)).0;
+                states.push(next);
+            }
+            for (offset, s) in states.iter().enumerate().rev() {
+                let pos = first + offset;
+                if pos + 1 < h {
+                    gs = self.step_back(&ops, s, &gs, &mut acc);
+                }
+                self.read_back(pos, s, g.row(pos), &mut gs, &mut acc);
+            }
+        }
+        let mut out: Vec<Option<Mat>> = acc.ops.into_iter().map(Some).collect();
+        out.extend([acc.q, gs, acc.m_r, acc.m_c].map(Some));
+        out.extend(flatten(acc.theta).into_iter().map(Some));
+        out
+    }
+    fn step_back(&self, ops: &[&Mat], s: &Mat, g: &Mat, acc: &mut Adjoints) -> Mat {
+        let a = step(&self.w, ops, s, Some(&self.m_r.d)).1;
+        let mut g = g.clone();
+        for (e, x) in g.d.iter_mut().enumerate() {
+            let row = e / s.c;
+            acc.m_r.d[row] += *x * (a.f.d[e] * a.mix.d[e] + a.i.d[e] * a.u.d[e]);
+            *x *= self.m_r.d[row];
+        }
+        let g_mix = g.zip(&a.f, |g, f| g * f);
+        let d_f = g.zip(&a.mix, |g, x| g * x).zip(&a.f, |x, f| x * f * (1.0 - f));
+        let d_i = g.zip(&a.u, |g, u| g * u).zip(&a.i, |x, i| x * i * (1.0 - i));
+        let d_u = g.zip(&a.i, |g, i| g * i).zip(&a.u, |x, u| x * (1.0 - u * u));
+        let (w, gt) = (&self.w, &mut acc.theta);
+        let mut g_h = affine_back(&a.h, &w.w_f, &d_f, &mut gt.w_f, &mut gt.b_f);
+        g_h.add_assign(&affine_back(&a.h, &w.w_i, &d_i, &mut gt.w_i, &mut gt.b_i));
+        g_h.add_assign(&affine_back(&a.h, &w.w_u, &d_u, &mut gt.w_u, &mut gt.b_u));
+        for (m, (ch, gc)) in w.channels.iter().zip(&mut gt.channels).enumerate() {
+            let spread = a.y[m].zip(&a.mix, |y, x| y - x);
+            let d_m = a.gamma[m].zip(&g_mix, |p, g| p * g).zip(&spread, |x, d| x * d);
+            let back = affine_back(&a.h, &ch.w_gamma, &d_m, &mut gc.w_gamma, &mut gc.b_gamma);
+            g_h.add_assign(&back);
+        }
+        let d_z = g_h.zip(&a.h, |g, h| g * (1.0 - h * h));
+        let g_z = affine_back(&a.z, &w.w_z, &d_z, &mut gt.w_z, &mut gt.b_z);
+        add_col_sums(&mut gt.b_ctx, &g_z);
+        let mut prev = Mat::zeros(s.r, s.c);
+        for (m, (ch, gc)) in w.channels.iter().zip(&mut gt.channels).enumerate() {
+            gc.w_ctx.add_assign(&a.y[m].t_matmul(&g_z));
+            let mut g_y = a.gamma[m].zip(&g_mix, |p, g| p * g);
+            g_y.add_assign(&g_z.matmul_t(&ch.w_ctx));
+            match m.checked_sub(1) {
+                None => prev.add_assign(&g_y), 
+                Some(k) => {
+                    acc.ops[k].add_assign(&g_y.matmul_t(s));
+                    prev.add_assign(&ops[k].t_matmul(&g_y));
+                }
+            }
+        }
+        prev
+    }
+    fn read_back(&self, pos: usize, s: &Mat, gq: &[Real], gs: &mut Mat, acc: &mut Adjoints) {
+        let omega = self.omega.row(pos);
+        let soft: Vec<Real> = omega.iter().zip(&self.m_c.d).map(|(w, m)| w * m).collect();
+        let mean = dot(&soft, gq);
+        let mut gz = Mat::zeros(self.q.c, 1);
+        for (j, z) in gz.d.iter_mut().enumerate() {
+            acc.m_c.d[j] += omega[j] * (gq[j] - mean);
+            *z = soft[j] * (gq[j] - mean) / self.tau;
+        }
+        acc.q.add_assign(&s.matmul(&self.w.w_q).matmul_t(&gz));
+        let gv = self.q.matmul(&gz);
+        acc.theta.w_q.add_assign(&s.t_matmul(&gv));
+        gs.add_assign(&gv.matmul_t(&self.w.w_q));
+    }
+}
+fn map_rec<T, U>(p: &RecP<T>, f: &mut dyn FnMut(&T) -> U) -> RecP<U> {
+    let channels: Vec<Channel<U>> = p
+        .channels
+        .iter()
+        .map(|c| Channel {
+            w_ctx: f(&c.w_ctx),
+            w_gamma: f(&c.w_gamma),
+            b_gamma: f(&c.b_gamma),
+        })
+        .collect();
+    RecP {
+        channels,
+        b_ctx: f(&p.b_ctx),
+        w_z: f(&p.w_z),
+        b_z: f(&p.b_z),
+        w_f: f(&p.w_f),
+        b_f: f(&p.b_f),
+        w_i: f(&p.w_i),
+        b_i: f(&p.b_i),
+        w_u: f(&p.w_u),
+        b_u: f(&p.b_u),
+        w_q: f(&p.w_q),
+    }
+}
+fn flatten<T>(p: RecP<T>) -> Vec<T> {
+    let mut out: Vec<T> = p
+        .channels
+        .into_iter()
+        .flat_map(|c| [c.w_ctx, c.w_gamma, c.b_gamma])
+        .collect();
+    out.extend([p.b_ctx, p.w_z, p.b_z, p.w_f, p.b_f, p.w_i, p.b_i, p.w_u, p.b_u, p.w_q]);
+    out
+}
+pub fn rec_weights(weights: &Weights) -> RecP<Rc<Mat>> {
+    let mut next = weights.tensors.iter().cloned();
+    Theta::build(weights.arch, &mut |_| next.next().expect("Θ incomplet")).rec
+}
+#[derive(Clone, Debug)]
+pub struct Cursor {
+    state: Mat,
+    emitted: usize,
+}
+impl Cursor {
+    pub fn new(mold: &Mold) -> Self {
+        Self { state: mold.s0.clone(), emitted: 0 }
+    }
+    pub fn emitted(&self) -> usize {
+        self.emitted
+    }
+    pub fn advance(&mut self, w: &RecP<Rc<Mat>>, mold: &Mold) -> Option<usize> {
+        if mold.rho() == 0 || mold.ell() == 0 {
+            return None;
+        }
+        if self.emitted > 0 {
+            let ops: Vec<&Mat> = mold.f.iter().collect();
+            self.state = step(w, &ops, &self.state, None).0;
+        }
+        self.emitted += 1;
+        argmax(&mold.q.t_matmul(&self.state.matmul(&w.w_q)).d, |_| true)
+    }
+}
+pub fn evaluate(w: &RecP<Rc<Mat>>, conclusion: &[u8], mold: &Mold) -> Vec<u8> {
+    if conclusion.is_empty() {
+        return Vec::new();
+    }
+    assert_eq!(conclusion.len(), mold.ell(), "C et Moule incohérents");
+    let mut cursor = Cursor::new(mold);
+    std::iter::from_fn(|| cursor.advance(w, mold))
+        .take(mold.h_len)
+        .map(|j| conclusion[j])
+        .collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Arch;
+    use crate::rng::Rng;
+    use crate::tape::softmax_mat;
+    #[test]
+    fn states_grow_at_most_linearly() {
+        let arch = Arch { d: 6, k_f: 3, ..Arch::REFERENCE };
+        let mut weights = Weights::init(arch, &mut Rng::new(5));
+        for x in &mut weights.tensors {
+            Rc::make_mut(x).d.iter_mut().for_each(|v| *v *= 10.0);
+        }
+        let w = rec_weights(&weights);
+        let mut rng = Rng::new(6);
+        let ops: Vec<Mat> = (0..3)
+            .map(|_| softmax_mat(&rng.normal_mat(5, 5, 3.0), None, 1.0))
+            .collect();
+        let refs: Vec<&Mat> = ops.iter().collect();
+        let mut s = rng.normal_mat(5, 6, 1.0).map(|x| 2.0 * x.tanh());
+        for tau in 1..=200 {
+            s = step(&w, &refs, &s, None).0;
+            let top = s.d.iter().fold(0.0, |a: Real, x| a.max(x.abs()));
+            assert!(top <= 2.0 + tau as Real + 1e-3, "τ = {tau} : {top}");
+        }
+    }
 }
 
 
@@ -1979,6 +2694,301 @@ impl Weights {
 
 
 ========================================
+File: ./src/verification.rs
+========================================
+use crate::abstraction::{distance, embed};
+use crate::config::Config;
+use crate::mat::{Mat, Real};
+use crate::memory::View;
+use crate::nn;
+use crate::projection::{Candidate, Mode};
+use crate::reconstruction::{MoldVars, unroll};
+use crate::tape::{Tape, Var, argmax};
+use crate::theta::Theta;
+#[derive(Clone, Copy, Debug)]
+pub struct Target {
+    pub u: Var,
+    pub embedding: Var,
+    pub base: Real,
+}
+impl Target {
+    pub fn new(t: &Tape, theta: &Theta<Var>, cfg: &Config, view: View<'_>) -> Self {
+        let u = t.constant(view.u());
+        let embedding = embed(t, &theta.abst, cfg, u);
+        Self { u, embedding, base: view.baseline() }
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Measure {
+    pub routing: Var,
+    pub hat: Var,
+    pub e_full: Var,
+    pub e_tail: Var,
+    pub distance: Var,
+    pub embedding: Var,
+}
+fn measure(
+    t: &Tape,
+    theta: &Theta<Var>,
+    cfg: &Config,
+    target: &Target,
+    routing: Var,
+    pointers: Var,
+    tail: usize,
+) -> Measure {
+    let (h, c_t) = t.shape(target.u);
+    let wide = t.pad(pointers, t.shape(pointers).0, c_t);
+    let hat = t.matmul(routing, wide);
+    let hits = t.row_dot(target.u, hat);
+    let e_tail = match h.checked_sub(tail) {
+        Some(n) if n > 0 => miss(t, t.slice_rows(hits, tail, n)),
+        _ => t.constant(Mat::scalar(0.0)),
+    };
+    let embedding = embed(t, &theta.abst, cfg, hat);
+    Measure {
+        routing,
+        hat,
+        e_full: miss(t, hits),
+        e_tail,
+        distance: distance(t, embedding, target.embedding),
+        embedding,
+    }
+}
+fn miss(t: &Tape, hits: Var) -> Var {
+    let n = t.shape(hits).0 as Real;
+    t.offset(t.scale(t.sum(hits), -n.recip()), 1.0)
+}
+pub fn non_trivial(charges: &[Real], ell: usize, horizon: usize) -> bool {
+    (1..horizon).contains(&ell)
+        && charges[..ell].iter().all(|&n| n > 0.5)
+        && charges[..ell].iter().any(|&n| n > 1.5)
+}
+pub fn mold_summary(t: &Tape, k: &Candidate) -> Var {
+    let (layers, rho) = (k.f.len(), k.rho.max(1));
+    let slots = t.scale(t.t_matmul(k.m_r, k.slots), (rho as Real).recip());
+    let mix = t.scale(t.sum_rows(k.mix), (layers as Real).recip());
+    let open = t.concat_rows(&vec![k.m_r; layers]);
+    let signs = t.scale(t.t_matmul(open, k.signs), ((layers * rho) as Real).recip());
+    t.concat_cols(&[slots, mix, signs])
+}
+fn appraise(
+    t: &Tape,
+    theta: &Theta<Var>,
+    target: &Target,
+    m: &Measure,
+    summary: Var,
+    non_trivial: bool,
+) -> Var {
+    let base = t.constant(Mat::scalar(target.base));
+    let gate = t.constant(Mat::scalar(if non_trivial { 1.0 } else { 0.0 }));
+    let gap = t.sub(m.embedding, target.embedding);
+    let z = t.concat_cols(&[
+        m.e_full, m.e_tail, base, m.distance, m.embedding, target.embedding, gap, summary, gate,
+    ]);
+    t.sigmoid(nn::mlp(t, &theta.critic, t.detach(z)))
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Report {
+    pub measure: Measure,
+    pub charges: Var,
+    pub summary: Var,
+    pub value: Var,
+    pub non_trivial: bool,
+    pub admissible: bool,
+    pub score: Real,
+}
+#[derive(Clone, Debug)]
+pub struct Verdict {
+    pub reports: Vec<Report>,
+    pub winner: usize,
+    pub emit: bool,
+}
+pub fn verify(
+    t: &Tape,
+    theta: &Theta<Var>,
+    cfg: &Config,
+    tracks: &[Candidate],
+    target: &Target,
+    probe: usize,
+    eos: bool,
+    mode: &mut Mode<'_>,
+) -> Verdict {
+    let hp = cfg.hp;
+    let h = t.shape(target.u).0;
+    let limit = hp.mu0 as Real * target.base;
+    let reports: Vec<Report> = tracks
+        .iter()
+        .map(|k| {
+            let routing = unroll(t, &theta.rec, cfg, MoldVars::from(k), h, mode);
+            let measure = measure(t, theta, cfg, target, routing, k.pointers, probe);
+            let charges = t.sum_rows(t.slice_rows(routing, 0, probe));
+            let non_trivial = non_trivial(&t.value(charges).d, k.ell, probe);
+            let (e_full, d_abs) = (t.item(measure.e_full), t.item(measure.distance));
+            let unseen = if probe < h { t.item(measure.e_tail) < limit } else { h == 2 && !eos };
+            let admissible = non_trivial && unseen && e_full < limit && d_abs < hp.eps_r as Real;
+            let summary = mold_summary(t, k);
+            let value = appraise(t, theta, target, &measure, summary, non_trivial);
+            let bonus = if admissible { hp.beta_adm } else { -hp.m_big };
+            let score = hp.beta_v as Real * t.item(value)
+                - hp.beta_err as Real * e_full
+                - hp.beta_r as Real * d_abs
+                + bonus as Real;
+            Report { measure, charges, summary, value, non_trivial, admissible, score }
+        })
+        .collect();
+    let noisy: Vec<Real> = match mode {
+        Mode::Gumbel(rng) => reports.iter().map(|r| r.score + rng.gumbel() as Real).collect(),
+        _ => reports.iter().map(|r| r.score).collect(),
+    };
+    let winner = argmax(&noisy, |_| true).expect("au moins une piste");
+    let best = &reports[winner];
+    let emit = best.admissible && t.item(best.value) > hp.tau_v as Real;
+    Verdict { reports, winner, emit }
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Frozen {
+    pub pointers: Var,
+    pub summary: Var,
+    pub embedding: Var,
+    pub ell: usize,
+    pub seen: usize,
+    pub symbols: usize,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Survival {
+    pub measure: Measure,
+    pub charges: Var,
+    pub value: Var,
+    pub non_trivial: bool,
+    pub new_symbol: bool,
+    pub holds: bool,
+    pub survives: bool,
+    pub diagnostic: Var,
+}
+pub fn survive(
+    t: &Tape,
+    theta: &Theta<Var>,
+    cfg: &Config,
+    frozen: &Frozen,
+    routing: Var,
+    target: &Target,
+) -> Survival {
+    let hp = cfg.hp;
+    let (h, c_t) = t.shape(target.u);
+    assert!(frozen.seen < h, "aucun octet nouveau à vérifier");
+    let measure = measure(t, theta, cfg, target, routing, frozen.pointers, frozen.seen);
+    let charges = t.sum_rows(routing);
+    let non_trivial = non_trivial(&t.value(charges).d, frozen.ell, h);
+    let new_symbol = c_t > frozen.symbols;
+    let limit = hp.mu0 as Real * target.base;
+    let holds = !new_symbol
+        && non_trivial
+        && t.item(measure.e_tail) < limit
+        && t.item(measure.e_full) < limit
+        && t.item(measure.distance) < hp.eps_r as Real;
+    let value = appraise(t, theta, target, &measure, frozen.summary, non_trivial);
+    let scalar = |x: Real| t.constant(Mat::scalar(x));
+    let diagnostic = t.concat_cols(&[
+        measure.e_tail,
+        measure.e_full,
+        scalar(target.base),
+        measure.distance,
+        scalar(if new_symbol { 1.0 } else { 0.0 }),
+        scalar((h - frozen.seen) as Real / h as Real),
+        t.sub(target.embedding, frozen.embedding),
+        t.sub(measure.embedding, target.embedding),
+    ]);
+    Survival {
+        measure,
+        charges,
+        value,
+        non_trivial,
+        new_symbol,
+        holds,
+        survives: holds && t.item(value) > hp.tau_v as Real,
+        diagnostic: t.detach(diagnostic),
+    }
+}
+
+
+
+========================================
+File: ./tests/abstraction.rs
+========================================
+mod common;
+use common::check;
+use phisharp::abstraction::embed;
+use phisharp::config::{Arch, Config};
+use phisharp::mat::{Mat, Real};
+use phisharp::memory::ObsMem;
+use phisharp::ram::Ram;
+use phisharp::rng::Rng;
+use phisharp::tape::{Tape, Var};
+use phisharp::theta::{AbsP, Mlp, Weights};
+const SMALL: Arch = Arch {
+    d: 4, d_h: 8, n_heads: 2, d_abs: 4, d_r: 4, d_v: 4, d_les: 4, d_pos: 4,
+    d_rb: 2, k_f: 2, k_h: 2, n_enc: 1, n_ref: 1, m_lag: 2, b_pos: 2, s_pos: 2,
+};
+const CFG: Config = Config { arch: SMALL, ..Config::REFERENCE };
+fn memory(bytes: &[u8]) -> ObsMem {
+    let ram = Ram { limit: 1 << 20, layout: CFG.ram, arch: SMALL };
+    let mut memory = ObsMem::new();
+    memory.absorb(bytes, &ram, 0);
+    memory
+}
+fn close(a: &Mat, b: &Mat) -> bool {
+    a.zip(b, |x, y| (x - y).abs()).d.iter().all(|&g| g < 1e-4)
+}
+#[test]
+fn only_equalities_reach_the_abstraction() {
+    let w = Weights::init(SMALL, &mut Rng::new(90));
+    let t = Tape::new();
+    let (th, _) = w.bind(&t, false);
+    let of = |u: Mat| t.value(embed(&t, &th.abst, &CFG, t.constant(u)));
+    let mem = memory(b"abracadabra");
+    let (u, b) = (mem.view().u(), mem.view().b());
+    let reference = of(u.clone());
+    assert!(close(&of(u.matmul(&b)), &reference));
+    let padded = Mat::from_fn(u.r, u.c + 3, |i, j| if j < u.c { u.at(i, j) } else { 0.0 });
+    assert_eq!(of(padded), reference);
+    assert!(!close(&of(memory(b"aaaaaaaaaaa").view().u()), &reference));
+    for empty in [Mat::zeros(0, 0), Mat::zeros(4, 0), Mat::zeros(0, 3)] {
+        assert_eq!(of(empty).d, vec![0.0; SMALL.d_abs]);
+    }
+}
+#[test]
+#[cfg_attr(not(feature = "f64"), ignore = "précision : cargo test --features f64")]
+fn abstraction_adjoints() {
+    let mut cfg = CFG;
+    cfg.hp.tau_h = 1e-3;
+    let rows = [
+        [0.8, 0.1, 0.1], [0.1, 0.7, 0.2], [0.75, 0.15, 0.1],
+        [0.2, 0.2, 0.6], [0.85, 0.05, 0.1], [0.1, 0.8, 0.1],
+    ];
+    let w = Weights::init(SMALL, &mut Rng::new(91));
+    let t = Tape::new();
+    let (th, vars) = w.bind(&t, false);
+    let at = |v: Var| vars.iter().position(|&x| x == v).expect("tenseur de Θ");
+    let mut inputs = vec![Mat::from_fn(6, 3, |i, j| rows[i][j])];
+    let abst = &w.tensors[at(th.abst.rel.w1)..=at(th.abst.gamma)];
+    inputs.extend(abst.iter().map(|m| Mat::clone(m)));
+    check("ℛ", &inputs, |t, x| {
+        let p = AbsP {
+            rel: Mlp { w1: x[1], b1: x[2], w2: x[3], b2: x[4] },
+            w0: x[5],
+            w1: x[6],
+            b1: x[7],
+            w2: x[8],
+            b2: x[9],
+            gamma: x[10],
+        };
+        embed(t, &p, &cfg, x[0])
+    });
+}
+
+
+
+========================================
 File: ./tests/common/mod.rs
 ========================================
 use phisharp::mat::{Mat, Real};
@@ -2679,6 +3689,628 @@ fn save_then_load() {
     let model = load(&path);
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(model.is_ok_and(|m| m.config == config && m.weights.tensors == weights.tensors));
+}
+
+
+
+========================================
+File: ./tests/projection.rs
+========================================
+mod common;
+use std::rc::Rc;
+use common::{check, weigh};
+use phisharp::config::{Arch, Config};
+use phisharp::hypothesis::{Hypotheses, hypothesize};
+use phisharp::mat::{Mat, Real};
+use phisharp::nn::{Scope, attend};
+use phisharp::projection::{Candidate, Mode, project, synapse};
+use phisharp::rng::Rng;
+use phisharp::tape::{Tape, Var, softmax_mat};
+use phisharp::theta::{Theta, Weights};
+const SMALL: Arch = Arch {
+    d: 4, d_h: 8, n_heads: 2, d_abs: 4, d_r: 4, d_v: 4, d_les: 4, d_pos: 4,
+    d_rb: 2, k_f: 2, k_h: 2, n_enc: 1, n_ref: 1, m_lag: 2, b_pos: 2, s_pos: 2,
+};
+const TRACE: [u8; 8] = [0, 1, 2, 0, 1, 2, 0, 1];
+fn place(w: &Weights, pick: impl Fn(&Theta<Var>) -> Var) -> usize {
+    let t = Tape::new();
+    let (th, vars) = w.bind(&t, false);
+    vars.iter().position(|&v| v == pick(&th)).expect("tenseur absent de Θ")
+}
+#[test]
+fn rectangular_values() {
+    let mut rng = Rng::new(30);
+    let mut draw = |r, c| rng.normal_mat(r, c, 1.0);
+    let inputs = [draw(3, 4), draw(5, 4), draw(5, 7)];
+    let t = Tape::new();
+    let [q, k, v] = [0, 1, 2].map(|i| t.constant(inputs[i].clone()));
+    let got = t.value(attend(&t, q, k, v, 1, Scope::Full));
+    let scores = inputs[0].matmul_t(&inputs[1]).map(|x| x * 0.5);
+    let want = softmax_mat(&scores, None, 1.0).matmul(&inputs[2]);
+    assert!(got.zip(&want, |a, b| (a - b).abs()).d.iter().all(|&x| x < 1e-5));
+    check("valeurs rectangulaires", &inputs, |t, x| attend(t, x[0], x[1], x[2], 1, Scope::Full));
+}
+fn dense_synapse(sides: [&Mat; 4], alpha: &Mat, pi: &Mat, m: &Mat) -> Mat {
+    let r = m.d.len();
+    let mask = Mat::row_vec(&m.d);
+    let soft = |q: &Mat, k: &Mat| {
+        let scale = (q.c as Real).sqrt().recip();
+        softmax_mat(&q.matmul_t(k).map(|x| x * scale), Some(&mask), 1.0)
+    };
+    let (pos, neg) = (soft(sides[0], sides[1]), soft(sides[2], sides[3]));
+    let act = |i: usize, j: usize| if i == j + 1 { m.d[i] * m.d[j] } else { 0.0 };
+    let last = |j: usize| m.d[j] - if j + 1 < r { m.d[j + 1] } else { 0.0 };
+    Mat::from_fn(r, r, |i, j| {
+        let signed = alpha.at(i, 0) * pos.at(i, j) - alpha.at(i, 1) * neg.at(i, j);
+        let cyclic = act(i, j) + if i == 0 { last(j) } else { 0.0 };
+        pi.d[0] * m.d[i] * m.d[j] * signed
+            + pi.d[1] * cyclic
+            + pi.d[2] * act(i, j)
+            + pi.d[3] * act(j, i)
+    })
+}
+#[test]
+fn synapse_matches_spec() {
+    let mut rng = Rng::new(31);
+    let mut draw = |r, c| rng.normal_mat(r, c, 1.0);
+    let sides = [draw(4, 6), draw(4, 6), draw(4, 6), draw(4, 6)];
+    let alpha = softmax_mat(&draw(4, 3), None, 1.0);
+    let pi = softmax_mat(&draw(1, 4), None, 1.0);
+    let m = Mat::col_vec(&[1.0, 1.0, 1.0, 0.0]);
+    let t = Tape::new();
+    let run = |pi: &Mat| {
+        let keys = [0, 1, 2, 3].map(|i| t.constant(sides[i].clone()));
+        let (a, w) = (t.constant(alpha.clone()), t.constant(pi.clone()));
+        t.value(synapse(&t, keys, a, w, t.constant(m.clone())))
+    };
+    let got = run(&pi);
+    let want = dense_synapse([&sides[0], &sides[1], &sides[2], &sides[3]], &alpha, &pi, &m);
+    assert!(got.zip(&want, |a, b| (a - b).abs()).d.iter().all(|&x| x < 1e-5));
+    for i in 0..4 {
+        assert!(got.row(i).iter().map(|x| x.abs()).sum::<Real>() <= 1.0 + 1e-5);
+    }
+    let cycle = run(&Mat::row_vec(&[0.0, 1.0, 0.0, 0.0]));
+    assert_eq!(cycle.d, [0., 0., 1., 0., 1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0.]);
+}
+#[test]
+fn synapse_adjoints() {
+    let mut rng = Rng::new(32);
+    let mut draw = |r, c| rng.normal_mat(r, c, 1.0);
+    let inputs = [
+        draw(4, 3),
+        draw(4, 3),
+        draw(4, 3),
+        draw(4, 3),
+        draw(4, 3),
+        draw(1, 4),
+        Mat::col_vec(&[1.0, 1.0, 1.0, 0.0]),
+    ];
+    check("synapse", &inputs, |t, x| synapse(t, [x[0], x[1], x[2], x[3]], x[4], x[5], x[6]));
+}
+fn assert_mold(t: &Tape, m: &Candidate, r: usize, c: usize, h: usize) {
+    let prefix = |v: Var, n: usize| {
+        let mask = t.value(v);
+        mask.d.iter().enumerate().all(|(i, &x)| x == if i < n { 1.0 } else { 0.0 })
+    };
+    assert!(m.rho >= 1 && m.ell <= c.min(h - 1));
+    assert!(prefix(m.m_r, m.rho) && prefix(m.m_c, m.ell), "masques non préfixes");
+    assert_eq!(m.f.len(), SMALL.k_f);
+    for &f in &m.f {
+        let f = t.value(f);
+        assert_eq!((f.r, f.c), (r, r));
+        for i in 0..r {
+            assert!(f.row(i).iter().map(|x| x.abs()).sum::<Real>() <= 1.0 + 1e-5);
+            assert!((0..r).all(|j| (i < m.rho && j < m.rho) || f.at(i, j) == 0.0));
+        }
+    }
+    let (q, s0, p) = (t.value(m.q), t.value(m.s0), t.value(m.pointers));
+    assert_eq!([(q.r, q.c), (s0.r, s0.c), (p.r, p.c)], [(r, c), (r, SMALL.d), (c, 3)]);
+    assert!((0..r).all(|i| (0..c).all(|j| (i < m.rho && j < m.ell) || q.at(i, j) == 0.0)));
+    assert!((0..r).all(|i| s0.row(i).iter().all(|&x| x.abs() <= 2.0 && (i < m.rho || x == 0.0))));
+    for i in 0..c {
+        assert!(p.row(i).iter().all(|&x| x == 0.0 || x == 1.0));
+        assert_eq!(p.row(i).iter().sum::<Real>(), 1.0);
+    }
+}
+#[test]
+fn mold_structure() {
+    let cfg = Config { arch: SMALL, ..Config::REFERENCE };
+    let (r, c, h) = (5, 6, TRACE.len());
+    let mut stopped = false;
+    for seed in 0..12 {
+        let mut weights = Weights::init(SMALL, &mut Rng::new(100 + seed));
+        for i in [place(&weights, |th| th.proj.w_sr), place(&weights, |th| th.proj.w_st)] {
+            Rc::make_mut(&mut weights.tensors[i]).d.iter_mut().for_each(|x| *x *= 100.0);
+        }
+        for i in [place(&weights, |th| th.proj.b_sr), place(&weights, |th| th.proj.b_st)] {
+            Rc::make_mut(&mut weights.tensors[i]).d[0] = 0.0;
+        }
+        let t = Tape::new();
+        let (th, _) = weights.bind(&t, false);
+        let hyp = hypothesize(&t, &th.hyp, &cfg, &TRACE, None);
+        let tracks = project(&t, &th.proj, &cfg, &hyp, &TRACE, (r, c), &mut Mode::Hard);
+        assert_eq!(tracks.len(), SMALL.k_h);
+        for track in &tracks {
+            stopped |= track.rho < r || track.ell < c;
+            assert_mold(&t, track, r, c, h);
+        }
+    }
+    assert!(stopped, "aucune porte ne s'est fermée");
+}
+#[test]
+fn gumbel_pointers_are_hard_and_differentiable() {
+    let cfg = Config { arch: SMALL, ..Config::REFERENCE };
+    let weights = Weights::init(SMALL, &mut Rng::new(33));
+    let t = Tape::new();
+    let (th, _) = weights.bind(&t, true);
+    let hyp = hypothesize(&t, &th.hyp, &cfg, &TRACE, None);
+    let mut noise = Rng::new(34);
+    let tracks = project(&t, &th.proj, &cfg, &hyp, &TRACE, (3, 4), &mut Mode::Gumbel(&mut noise));
+    let pointers = tracks[0].pointers;
+    assert!(t.value(pointers).d.iter().all(|&x| x == 0.0 || x == 1.0));
+    let grads = t.backward(weigh(&t, pointers));
+    let g = grads.get(th.proj.w_cq).expect("aucun gradient vers W_CQ");
+    assert!(g.is_finite() && g.d.iter().any(|&x| x != 0.0));
+}
+fn close(name: &str, e: usize, ana: Real, num: Real) {
+    let ok = (ana - num).abs() <= 1e-5 * (1.0 + num.abs());
+    assert!(ok, "{name} [{e}] : analytique {ana}, numérique {num}");
+}
+#[test]
+#[cfg_attr(not(feature = "f64"), ignore = "précision : cargo test --features f64")]
+fn projection_gradients() {
+    let cfg = Config { arch: SMALL, ..Config::REFERENCE };
+    let mut weights = Weights::init(SMALL, &mut Rng::new(35));
+    for i in [place(&weights, |th| th.proj.b_sr), place(&weights, |th| th.proj.b_st)] {
+        Rc::make_mut(&mut weights.tensors[i]).d[0] = -60.0;
+    }
+    let trace = [0u8, 0, 1, 0, 2];
+    let mut rng = Rng::new(36);
+    let mut free = [trace.len(), SMALL.k_h].map(|r| rng.normal_mat(r, SMALL.d_h, 1.0));
+    let loss = |w: &Weights, x: &[Mat; 2]| {
+        let t = Tape::new();
+        let (th, vars) = w.bind(&t, true);
+        let [e, hs] = [0, 1].map(|i| t.param(x[i].clone()));
+        let hyp = Hypotheses { encoding: e, summary: e, latents: hs };
+        let mut total = t.constant(Mat::scalar(0.0));
+        for m in project(&t, &th.proj, &cfg, &hyp, &trace, (3, 5), &mut Mode::Soft) {
+            for part in m.f.into_iter().chain([m.q, m.s0, m.pointers, m.slots, m.mix, m.signs]) {
+                total = t.add(total, weigh(&t, part));
+            }
+        }
+        (t, th, vars, [e, hs], total)
+    };
+    let (t, th, vars, inputs, total) = loss(&weights, &free);
+    let grads = t.backward(total);
+    let at = |v: Var| vars.iter().position(|&x| x == v).unwrap();
+    for k in at(th.proj.omega_r)..=at(th.proj.w_qc) {
+        for e in 0..weights.tensors[k].d.len() {
+            let old = weights.tensors[k].d[e];
+            let mut probe = |value: Real| {
+                Rc::make_mut(&mut weights.tensors[k]).d[e] = value;
+                let run = loss(&weights, &free);
+                run.0.item(run.4)
+            };
+            let num = (probe(old + 1e-6) - probe(old - 1e-6)) / 2e-6;
+            probe(old);
+            let ana = grads.get(vars[k]).map_or(0.0, |g| g.d[e]);
+            close(weights.specs[k].name, e, ana, num);
+        }
+    }
+    for (i, name) in ["E", "H"].into_iter().enumerate() {
+        for e in 0..free[i].d.len() {
+            let old = free[i].d[e];
+            let mut probe = |value: Real| {
+                free[i].d[e] = value;
+                let run = loss(&weights, &free);
+                run.0.item(run.4)
+            };
+            let num = (probe(old + 1e-6) - probe(old - 1e-6)) / 2e-6;
+            probe(old);
+            let ana = grads.get(inputs[i]).map_or(0.0, |g| g.d[e]);
+            close(name, e, ana, num);
+        }
+    }
+}
+
+
+
+========================================
+File: ./tests/reconstruction.rs
+========================================
+#[allow(dead_code)]
+mod common;
+use std::rc::Rc;
+use common::weigh;
+use phisharp::config::{Arch, Config};
+use phisharp::hypothesis::hypothesize;
+use phisharp::mat::{Mat, Real};
+use phisharp::memory::Mold;
+use phisharp::projection::{Mode, project};
+use phisharp::reconstruction::{
+    MoldVars, evaluate, rec_weights, segment_len, unroll, unroll_segmented,
+};
+use phisharp::rng::Rng;
+use phisharp::tape::{Grads, Tape, Var, argmax, softmax_mat};
+use phisharp::theta::{RecP, Weights};
+const SMALL: Arch = Arch {
+    d: 4, d_h: 8, n_heads: 2, d_abs: 4, d_r: 4, d_v: 4, d_les: 4, d_pos: 4,
+    d_rb: 2, k_f: 2, k_h: 2, n_enc: 1, n_ref: 1, m_lag: 2, b_pos: 2, s_pos: 2,
+};
+const CFG: Config = Config { arch: SMALL, ..Config::REFERENCE };
+const TOL: Real = if std::mem::size_of::<Real>() == 8 { 1e-9 } else { 1e-4 };
+const R: usize = 4;
+const C: usize = 5;
+struct Fixture {
+    t: Tape,
+    rec: RecP<Var>,
+    theta: Vec<Var>,
+    ops: Vec<Var>,
+    q: Var,
+    s0: Var,
+    m_r: Var,
+    m_c: Var,
+}
+impl Fixture {
+    fn new(seed: u64, open: usize) -> Self {
+        let mut rng = Rng::new(seed);
+        let weights = Weights::init(SMALL, &mut rng);
+        let t = Tape::new();
+        let (th, theta) = weights.bind(&t, true);
+        let ops: Vec<Var> = (0..SMALL.k_f)
+            .map(|_| t.param(softmax_mat(&rng.normal_mat(R, R, 1.0), None, 1.0)))
+            .collect();
+        let q = t.param(rng.normal_mat(R, C, 1.0));
+        let s0 = t.param(rng.normal_mat(R, SMALL.d, 1.0));
+        let head = |n: usize, k: usize| Mat::from_fn(n, 1, |i, _| if i < k { 1.0 } else { 0.0 });
+        let m_r = t.param(head(R, 3));
+        let m_c = t.param(head(C, open));
+        Self { t, rec: th.rec, theta, ops, q, s0, m_r, m_c }
+    }
+    fn mold(&self) -> MoldVars<'_> {
+        MoldVars { f: &self.ops, q: self.q, s0: self.s0, m_r: self.m_r, m_c: self.m_c }
+    }
+    fn inputs(&self) -> Vec<Var> {
+        let mut all = self.theta.clone();
+        all.extend(&self.ops);
+        all.extend([self.q, self.s0, self.m_r]);
+        all
+    }
+}
+fn grad(grads: &Grads, t: &Tape, v: Var) -> Mat {
+    let (r, c) = t.shape(v);
+    grads.get(v).cloned().unwrap_or_else(|| Mat::zeros(r, c))
+}
+fn assert_close(what: &str, got: &[Real], want: &[Real]) {
+    assert_eq!(got.len(), want.len(), "{what} : tailles");
+    for (e, (&a, &b)) in got.iter().zip(want).enumerate() {
+        assert!((a - b).abs() <= TOL * (1.0 + b.abs()), "{what} [{e}] : {a} au lieu de {b}");
+    }
+}
+fn reshape(t: &Tape, x: Var, r: usize, c: usize) -> Var {
+    let v = Mat::from_vec(r, c, t.value(x).d.clone());
+    t.custom(&[x], v, |i, _, g| vec![Some(Mat::from_vec(i[0].r, i[0].c, g.d.clone()))])
+}
+fn plain_step(t: &Tape, p: &RecP<Var>, m: MoldVars<'_>, s: Var) -> Var {
+    let (r, d) = t.shape(s);
+    let mut y = vec![s];
+    y.extend(m.f.iter().map(|&f| t.matmul(f, s)));
+    let mut z = t.constant(Mat::zeros(r, d));
+    for (ch, &ym) in p.channels.iter().zip(&y) {
+        z = t.add(z, t.matmul(ym, ch.w_ctx));
+    }
+    let z = t.add_row(z, p.b_ctx);
+    let hid = t.tanh(t.affine(z, p.w_z, p.b_z));
+    let logits: Vec<Var> = p
+        .channels
+        .iter()
+        .map(|ch| t.take(t.affine(hid, ch.w_gamma, ch.b_gamma), (0..r * d).collect()))
+        .collect();
+    let probs = t.softmax_rows(t.concat_cols(&logits), None, 1.0);
+    let mut mix = t.constant(Mat::zeros(r, d));
+    for (k, &ym) in y.iter().enumerate() {
+        let column = t.slice_cols(probs, k, 1);
+        mix = t.add(mix, t.mul(reshape(t, column, r, d), ym));
+    }
+    let f = t.sigmoid(t.affine(hid, p.w_f, p.b_f));
+    let i = t.sigmoid(t.affine(hid, p.w_i, p.b_i));
+    let u = t.tanh(t.affine(hid, p.w_u, p.b_u));
+    t.scale_rows(t.add(t.mul(f, mix), t.mul(i, u)), m.m_r)
+}
+fn plain_unroll(t: &Tape, p: &RecP<Var>, m: MoldVars<'_>, h: usize, noise: Option<&Mat>) -> Var {
+    let tau = CFG.hp.tau_s as Real;
+    let open = t.transpose(m.m_c);
+    let mut s = m.s0;
+    let mut rows = Vec::new();
+    for pos in 0..h {
+        let zeta = t.transpose(t.t_matmul(m.q, t.matmul(s, p.w_q)));
+        rows.push(match noise {
+            Some(g) => {
+                let g = Mat::row_vec(g.row(pos));
+                t.st_gumbel_rows(zeta, Some(&g), Some(&t.value(open)), tau)
+            }
+            None => {
+                let w = t.mul(t.exp(t.scale(zeta, 1.0 / tau)), open);
+                t.scale_by(w, t.exp(t.neg(t.ln_eps(t.sum(w), 0.0, 0.0))))
+            }
+        });
+        if pos + 1 < h {
+            s = plain_step(t, p, m, s);
+        }
+    }
+    t.concat_rows(&rows)
+}
+#[test]
+fn explicit_adjoint_matches_the_tape() {
+    for (gumbel, open) in [(false, C), (false, 3), (true, C), (true, 3)] {
+        for h in [1, 2, 7] {
+            let x = Fixture::new(40 + h as u64, open);
+            let t = &x.t;
+            let mut rng = Rng::new(99);
+            let noise = rng.clone().gumbel_mat(h, C);
+            let mut mode = if gumbel { Mode::Gumbel(&mut rng) } else { Mode::Soft };
+            let got = unroll(t, &x.rec, &CFG, x.mold(), h, &mut mode);
+            let want = plain_unroll(t, &x.rec, x.mold(), h, gumbel.then_some(&noise));
+            assert_close("A_rt", &t.value(got).d, &t.value(want).d);
+            let (a, b) = (t.backward(weigh(t, got)), t.backward(weigh(t, want)));
+            for (k, v) in x.inputs().into_iter().enumerate() {
+                let what = format!("entrée {k}, h = {h}");
+                assert_close(&what, &grad(&a, t, v).d, &grad(&b, t, v).d);
+            }
+            if !gumbel {
+                let (ga, gb) = (grad(&a, t, x.m_c), grad(&b, t, x.m_c));
+                assert_close("m_c", &ga.d[..open], &gb.d[..open]);
+            }
+        }
+    }
+}
+#[test]
+fn checkpointing_is_bit_exact() {
+    for h in [1, 2, 10, 37] {
+        let run = |segment: usize| -> Vec<Mat> {
+            let x = Fixture::new(50, 4);
+            let mut rng = Rng::new(51);
+            let mut mode = Mode::Gumbel(&mut rng);
+            let a = unroll_segmented(&x.t, &x.rec, &CFG, x.mold(), h, &mut mode, segment);
+            let g = x.t.backward(weigh(&x.t, a));
+            x.inputs().into_iter().chain([x.m_c]).map(|v| grad(&g, &x.t, v)).collect()
+        };
+        let full = run(h);
+        assert!(full.iter().flat_map(|m| &m.d).any(|&v| v != 0.0));
+        assert_eq!(run(segment_len(h)), full, "h = {h}");
+        assert_eq!(run(1), full, "h = {h}");
+    }
+}
+fn sharpen(w: &mut Weights) {
+    let t = Tape::new();
+    let (th, vars) = w.bind(&t, false);
+    let at = |v: Var| vars.iter().position(|&x| x == v).expect("tenseur de Θ");
+    for (gate, bias) in [(th.proj.w_sr, th.proj.b_sr), (th.proj.w_st, th.proj.b_st)] {
+        Rc::make_mut(&mut w.tensors[at(gate)]).d.iter_mut().for_each(|x| *x *= 100.0);
+        Rc::make_mut(&mut w.tensors[at(bias)]).d[0] = 0.0;
+    }
+}
+#[test]
+fn committed_mold_replays_the_candidate() {
+    let trace = [0u8, 1, 2, 0, 1, 2, 0, 1];
+    let symbols = *b"abc";
+    let (h, mut checked) = (20, 0);
+    for seed in 0..8 {
+        let mut weights = Weights::init(SMALL, &mut Rng::new(60 + seed));
+        if seed % 2 == 0 {
+            sharpen(&mut weights);
+        }
+        let w = rec_weights(&weights);
+        let t = Tape::new();
+        let (th, _) = weights.bind(&t, false);
+        let hyp = hypothesize(&t, &th.hyp, &CFG, &trace, None);
+        for track in project(&t, &th.proj, &CFG, &hyp, &trace, (5, 10), &mut Mode::Hard) {
+            let mold_vars = MoldVars::from(&track);
+            let a_rt = t.value(unroll(&t, &th.rec, &CFG, mold_vars, h, &mut Mode::Hard));
+            let f: Vec<Mat> = track.f.iter().map(|&v| Mat::clone(&t.value(v))).collect();
+            let (q, s0) = (t.value(track.q), t.value(track.s0));
+            let mold = Mold::trimmed(&f, &q, &s0, track.rho, track.ell, h);
+            let pointers = t.value(track.pointers);
+            let byte = |row: &[Real]| symbols[argmax(row, |_| true).expect("ligne vide")];
+            let conclusion: Vec<u8> = (0..track.ell).map(|j| byte(pointers.row(j))).collect();
+            let u_hat = a_rt.matmul(&pointers);
+            let read = if track.ell == 0 { 0 } else { h };
+            let want: Vec<u8> = (0..read).map(|i| byte(u_hat.row(i))).collect();
+            assert_eq!(evaluate(&w, &conclusion, &mold), want, "graine {seed}");
+            checked += usize::from(track.ell > 0);
+        }
+    }
+    assert!(checked > 0, "toutes les pistes sont vides");
+}
+fn transport(w: &mut Weights, keep: usize) {
+    let t = Tape::new();
+    let (th, vars) = w.bind(&t, false);
+    let at = |v: Var| vars.iter().position(|&x| x == v).expect("tenseur de Θ");
+    for k in at(th.rec.channels[0].w_ctx)..=at(th.rec.w_q) {
+        Rc::make_mut(&mut w.tensors[k]).d.fill(0.0);
+    }
+    let mut set = |v: Var, x: Real| Rc::make_mut(&mut w.tensors[at(v)]).d.fill(x);
+    for (m, channel) in th.rec.channels.iter().enumerate() {
+        set(channel.b_gamma, if m == keep { 40.0 } else { -40.0 });
+    }
+    set(th.rec.b_f, 40.0);
+    set(th.rec.b_i, -40.0);
+    Rc::make_mut(&mut w.tensors[at(th.rec.w_q)]).d[0] = 1.0;
+}
+fn periodic(p: usize, h_len: usize) -> Mold {
+    let bit = |on: bool| -> Real { if on { 1.0 } else { 0.0 } };
+    let mut f = vec![Mat::zeros(p, p); SMALL.k_f];
+    f[0] = Mat::from_fn(p, p, |i, j| bit(i == (j + 1) % p));
+    let q = Mat::from_fn(p, p, |i, j| bit(i == j));
+    let s0 = Mat::from_fn(p, SMALL.d, |i, j| bit(i == 0 && j == 0));
+    Mold { f, q, s0, h_len }
+}
+#[test]
+fn periodic_law_is_replayed_exactly() {
+    let mut weights = Weights::init(SMALL, &mut Rng::new(70));
+    transport(&mut weights, 1);
+    let w = rec_weights(&weights);
+    assert_eq!(evaluate(&w, b"ab", &periodic(2, 8)), b"abababab");
+    for p in [1, 3, 7, 16] {
+        let conclusion: Vec<u8> = (b'a'..).take(p).collect();
+        let want: Vec<u8> = conclusion.iter().copied().cycle().take(1000).collect();
+        assert_eq!(evaluate(&w, &conclusion, &periodic(p, 1000)), want, "p = {p}");
+    }
+}
+
+
+
+========================================
+File: ./tests/verification.rs
+========================================
+use std::rc::Rc;
+use phisharp::abstraction::embed;
+use phisharp::config::{Arch, Config};
+use phisharp::hypothesis::hypothesize;
+use phisharp::mat::{Mat, Real};
+use phisharp::memory::{ObsMem, probe_len};
+use phisharp::projection::{Candidate, Mode, project};
+use phisharp::ram::Ram;
+use phisharp::reconstruction::{MoldVars, unroll};
+use phisharp::rng::Rng;
+use phisharp::tape::{Tape, Var};
+use phisharp::theta::Weights;
+use phisharp::verification::{Frozen, Target, mold_summary, survive, verify};
+const SMALL: Arch = Arch {
+    d: 4, d_h: 8, n_heads: 2, d_abs: 4, d_r: 4, d_v: 4, d_les: 4, d_pos: 4,
+    d_rb: 2, k_f: 2, k_h: 2, n_enc: 1, n_ref: 1, m_lag: 2, b_pos: 2, s_pos: 2,
+};
+const CFG: Config = Config { arch: SMALL, ..Config::REFERENCE };
+fn memory(bytes: &[u8]) -> ObsMem {
+    let ram = Ram { limit: 1 << 20, layout: CFG.ram, arch: SMALL };
+    let mut memory = ObsMem::new();
+    memory.absorb(bytes, &ram, 0);
+    memory
+}
+fn hand_weights(bias: Real) -> Weights {
+    let mut w = Weights::init(SMALL, &mut Rng::new(80));
+    let t = Tape::new();
+    let (th, vars) = w.bind(&t, false);
+    let at = |v: Var| vars.iter().position(|&x| x == v).expect("tenseur de Θ");
+    for k in at(th.rec.channels[0].w_ctx)..=at(th.rec.w_q) {
+        Rc::make_mut(&mut w.tensors[k]).d.fill(0.0);
+    }
+    let mut set = |v: Var, x: Real| Rc::make_mut(&mut w.tensors[at(v)]).d.fill(x);
+    for (m, channel) in th.rec.channels.iter().enumerate() {
+        set(channel.b_gamma, if m == 1 { 40.0 } else { -40.0 });
+    }
+    set(th.rec.b_f, 40.0);
+    set(th.rec.b_i, -40.0);
+    set(th.critic.w2, 0.0);
+    set(th.critic.b2, bias);
+    Rc::make_mut(&mut w.tensors[at(th.rec.w_q)]).d[0] = 1.0;
+    w
+}
+fn bits(t: &Tape, r: usize, c: usize, on: impl Fn(usize, usize) -> bool) -> Var {
+    t.constant(Mat::from_fn(r, c, |i, j| if on(i, j) { 1.0 } else { 0.0 }))
+}
+fn cycle(t: &Tape, conclusion: &[usize], c_sym: usize) -> Candidate {
+    let p = conclusion.len();
+    Candidate {
+        f: vec![bits(t, p, p, |i, j| i == (j + 1) % p), bits(t, p, p, |_, _| false)],
+        q: bits(t, p, p, |i, j| i == j),
+        s0: bits(t, p, SMALL.d, |i, j| i == 0 && j == 0),
+        pointers: bits(t, p, c_sym, |i, j| conclusion[i] == j),
+        m_r: bits(t, p, 1, |_, _| true),
+        m_c: bits(t, p, 1, |_, _| true),
+        rho: p,
+        ell: p,
+        slots: t.constant(Mat::zeros(p, SMALL.d_h)),
+        mix: t.constant(Mat::filled(SMALL.k_f, 4, 0.25)),
+        signs: t.constant(Mat::filled(SMALL.k_f * p, 3, 1.0 / 3.0)),
+    }
+}
+#[test]
+fn only_a_real_explanation_is_retained() {
+    let mem = memory(b"abababab");
+    for (bias, emits) in [(40.0, true), (-40.0, false)] {
+        let w = hand_weights(bias);
+        let t = Tape::new();
+        let (th, _) = w.bind(&t, false);
+        let target = Target::new(&t, &th, &CFG, mem.view());
+        let tracks = [
+            cycle(&t, &[0, 1, 0, 1, 0, 1], 2),
+            cycle(&t, &[0], 2),
+            cycle(&t, &[0, 1], 2),
+        ];
+        let v = verify(&t, &th, &CFG, &tracks, &target, probe_len(8), false, &mut Mode::Hard);
+        let admissible: Vec<bool> = v.reports.iter().map(|r| r.admissible).collect();
+        assert_eq!(admissible, [false, false, true]);
+        assert_eq!((v.winner, v.emit), (2, emits));
+        let copy = &v.reports[0];
+        assert_eq!((t.item(copy.measure.e_full), t.item(copy.measure.distance)), (0.0, 0.0));
+        assert!(!copy.non_trivial && v.reports[1].non_trivial);
+        assert_eq!(t.item(v.reports[1].measure.e_full), 0.5);
+    }
+}
+#[test]
+fn two_bytes_allow_a_conjecture_but_no_conclusion() {
+    let mem = memory(b"aa");
+    let w = hand_weights(40.0);
+    for eos in [false, true] {
+        let t = Tape::new();
+        let (th, _) = w.bind(&t, false);
+        let target = Target::new(&t, &th, &CFG, mem.view());
+        let tracks = [cycle(&t, &[0], 1)];
+        let v = verify(&t, &th, &CFG, &tracks, &target, probe_len(2), eos, &mut Mode::Hard);
+        assert_eq!(v.emit, !eos);
+    }
+}
+fn replay(bias: Real, bytes: &[u8]) -> (bool, bool, bool) {
+    let w = hand_weights(bias);
+    let t = Tape::new();
+    let (th, _) = w.bind(&t, false);
+    let (before, after) = (memory(b"abab"), memory(bytes));
+    let emitted = cycle(&t, &[0, 1], 2);
+    let frozen = Frozen {
+        pointers: emitted.pointers,
+        summary: mold_summary(&t, &emitted),
+        embedding: embed(&t, &th.abst, &CFG, t.constant(before.view().u())),
+        ell: 2,
+        seen: 4,
+        symbols: 2,
+    };
+    let target = Target::new(&t, &th, &CFG, after.view());
+    let mold = MoldVars::from(&emitted);
+    let routing = unroll(&t, &th.rec, &CFG, mold, bytes.len(), &mut Mode::Hard);
+    let s = survive(&t, &th, &CFG, &frozen, routing, &target);
+    assert_eq!(t.shape(s.diagnostic), (1, SMALL.d_diag()));
+    (s.new_symbol, s.holds, s.survives)
+}
+#[test]
+fn a_frozen_explanation_survives_only_its_own_law() {
+    assert_eq!(replay(40.0, b"abababab"), (false, true, true));
+    assert_eq!(replay(-40.0, b"abababab"), (false, true, false));
+    assert_eq!(replay(40.0, b"ababaaaa"), (false, false, false));
+    assert_eq!(replay(40.0, b"ababcc"), (true, false, false));
+}
+#[test]
+fn critic_gradient_stays_in_the_critic() {
+    let w = Weights::init(SMALL, &mut Rng::new(81));
+    let t = Tape::new();
+    let (th, _) = w.bind(&t, true);
+    let mem = memory(b"abcabcab");
+    let probe = probe_len(8);
+    let trace = mem.view().prefix(probe).trace();
+    let hyp = hypothesize(&t, &th.hyp, &CFG, trace, None);
+    let mut rng = Rng::new(82);
+    let mut mode = Mode::Gumbel(&mut rng);
+    let tracks = project(&t, &th.proj, &CFG, &hyp, trace, (3, 4), &mut mode);
+    let target = Target::new(&t, &th, &CFG, mem.view());
+    let verdict = verify(&t, &th, &CFG, &tracks, &target, probe, false, &mut mode);
+    let best = verdict.reports[verdict.winner];
+    let judged = t.backward(best.value);
+    assert!(judged.get(th.critic.w1).is_some());
+    let others = [th.proj.w_cq, th.hyp.w_in, th.abst.w0];
+    assert!(others.iter().all(|&v| judged.get(v).is_none()));
+    let fitted = t.backward(t.add(best.measure.e_full, best.measure.distance));
+    let reached = [th.proj.w_cq, th.abst.w0];
+    assert!(reached.iter().all(|&v| fitted.get(v).is_some_and(Mat::is_finite)));
 }
 
 
