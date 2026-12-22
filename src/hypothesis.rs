@@ -1,29 +1,15 @@
-//! ℋ_Θ (§2.3) : des statistiques causales de G(X) aux K_H hypothèses latentes.
-//!
-//! Le module ne reçoit que la trace (indices par ordre de première apparition,
-//! donc S_A-invariants) : ni B_t ni X_t ne lui sont accessibles.
-
 use std::rc::Rc;
-
 use crate::config::Config;
 use crate::mat::{Mat, Real};
 use crate::nn::{self, HeadBias, Scope};
 use crate::tape::{Tape, Var};
 use crate::theta::HypP;
-
-/// Sorties de ℋ_Θ.
 #[derive(Clone, Copy, Debug)]
 pub struct Hypotheses {
-    /// E : h × d_h
     pub encoding: Var,
-    /// s^obs : 1 × d_h
     pub summary: Var,
-    /// H : K_H × d_h, ligne k = h^(k)
     pub latents: Var,
 }
-
-/// Φ0 (h × d_feat), sans aucun poids. u_τ étant one-hot à l'indice
-/// `trace[τ]`, chaque produit scalaire du §2.3 est pris sous sa forme creuse.
 pub fn stencil(trace: &[u8], m_lag: usize) -> Mat {
     let c_sym = trace.iter().max().map_or(0, |&k| usize::from(k) + 1);
     let mut total = vec![0usize; c_sym];
@@ -58,8 +44,6 @@ pub fn stencil(trace: &[u8], m_lag: usize) -> Mat {
     }
     phi
 }
-
-/// Δ : une ligne par écart k = i − j ∈ [1−h, h−1], dans [−1, 1]^{1+S_pos}.
 fn relative_coords(len: usize, s_pos: usize) -> Mat {
     let half: Real = 0.5;
     Mat::from_fn(2 * len - 1, 1 + s_pos, |row, s| {
@@ -70,8 +54,6 @@ fn relative_coords(len: usize, s_pos: usize) -> Mat {
         }
     })
 }
-
-/// (E, s^obs, H) à partir de la trace ; `lesson` (1 × d_les) vaut 0 si absente.
 pub fn hypothesize(
     t: &Tape,
     p: &HypP<Var>,
@@ -89,8 +71,6 @@ pub fn hypothesize(
             latents: zeros(a.k_h, a.d_h),
         };
     }
-
-    // Étape 1 : stencil causal. Étape 2 : encodeur augmenté de Gram.
     let shared: Rc<[u8]> = trace.into();
     let coords = t.constant(relative_coords(trace.len(), a.s_pos));
     let phi = t.constant(stencil(trace, a.m_lag));
@@ -111,8 +91,6 @@ pub fn hypothesize(
         e = t.rms_norm(t.add(x, nn::mlp(t, &layer.ffn, x)), layer.gamma2, eps);
     }
     let summary = t.scale(t.sum_rows(e), 1.0 / trace.len() as Real);
-
-    // Étape 3 : K_H requêtes latentes raffinées sur E.
     let mut q = match lesson {
         Some(l) => t.add_row(p.q_hyp, t.matmul(l, p.w_les)),
         None => p.q_hyp,
@@ -124,6 +102,5 @@ pub fn hypothesize(
         q = t.rms_norm(t.add(x, own), layer.gamma2, eps);
     }
     let latents = t.rms_norm(t.add(q, nn::mlp(t, &p.ffn, q)), p.gamma, eps);
-
     Hypotheses { encoding: e, summary, latents }
 }
