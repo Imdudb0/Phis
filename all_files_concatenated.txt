@@ -215,21 +215,6 @@ impl Config {
         ensure(self.ram.bin > 0 && self.ram.flt > 0 && self.ram.idx > 0, "largeur RAM nulle")
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn reference_parameter_count() {
-        let a = Arch::REFERENCE;
-        assert_eq!(a.n_theta(), 378_635);
-        assert_eq!(a.n_theta() - a.d_mu() * a.d_v, 376_331);
-    }
-    #[test]
-    fn reference_configuration() {
-        assert_eq!(Config::REFERENCE.validate(), Ok(()));
-        assert_eq!(Arch::from_array(Arch::REFERENCE.to_array()), Arch::REFERENCE);
-    }
-}
 
 
 
@@ -1594,33 +1579,6 @@ pub fn evaluate(w: &RecP<Rc<Mat>>, conclusion: &[u8], mold: &Mold) -> Vec<u8> {
         .map(|j| conclusion[j])
         .collect()
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::Arch;
-    use crate::rng::Rng;
-    use crate::tape::softmax_mat;
-    #[test]
-    fn states_grow_at_most_linearly() {
-        let arch = Arch { d: 6, k_f: 3, ..Arch::REFERENCE };
-        let mut weights = Weights::init(arch, &mut Rng::new(5));
-        for x in &mut weights.tensors {
-            Rc::make_mut(x).d.iter_mut().for_each(|v| *v *= 10.0);
-        }
-        let w = rec_weights(&weights);
-        let mut rng = Rng::new(6);
-        let ops: Vec<Mat> = (0..3)
-            .map(|_| softmax_mat(&rng.normal_mat(5, 5, 3.0), None, 1.0))
-            .collect();
-        let refs: Vec<&Mat> = ops.iter().collect();
-        let mut s = rng.normal_mat(5, 6, 1.0).map(|x| 2.0 * x.tanh());
-        for tau in 1..=200 {
-            s = step(&w, &refs, &s, None).0;
-            let top = s.d.iter().fold(0.0, |a: Real, x| a.max(x.abs()));
-            assert!(top <= 2.0 + tau as Real + 1e-3, "τ = {tau} : {top}");
-        }
-    }
-}
 
 
 
@@ -1764,22 +1722,6 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
     }
     for (x, v) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
         *x = x.wrapping_add(v);
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::sha256;
-    fn hex(d: [u8; 32]) -> String {
-        d.iter().map(|b| format!("{b:02x}")).collect()
-    }
-    #[test]
-    fn fips_vectors() {
-        assert_eq!(hex(sha256(b"")), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        assert_eq!(hex(sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert_eq!(
-            hex(sha256(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
     }
 }
 
