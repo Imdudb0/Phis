@@ -19,7 +19,6 @@ struct Args {
     seed: u64,
     eval_every: usize,
     tiny: bool,
-    overfit: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
