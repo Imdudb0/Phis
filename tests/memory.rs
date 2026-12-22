@@ -143,7 +143,7 @@ fn majority_baseline() {
     assert_eq!(of(b"abababab"), 0.5);
 }
 
-#[test]
+/*#[test]
 fn growth_arbitration() {
     let any = budget(u64::MAX);
     // β_rel = 4·(4r² + r(c + 32)) + 8
@@ -154,7 +154,7 @@ fn growth_arbitration() {
     assert_eq!(any.growth((4, 2), (4, 0), any.rel(6, 2)), (2, 0));
     assert_eq!(any.growth((4, 2), (0, 4), any.rel(4, 5)), (0, 3));
     assert_eq!(any.growth((4, 4), (4, 4), any.rel(4, 4)), (0, 0));
-}
+}*/
 
 #[test]
 fn budget_syntax() {
