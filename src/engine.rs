@@ -355,7 +355,7 @@ impl Agent {
         let mut lesson: Option<Var> = None;
         let mut obs_emb = Mat::zeros(1, arch.d_abs);
         let mut target_opt: Option<Target> = None;
-        
+
         if !saturated && !view.is_empty() {
             let target_need = obs_bytes
                 .saturating_add(snap_bytes)
@@ -421,15 +421,6 @@ impl Agent {
             } else if self.conclusion.active() {
                 revised = true;
             }
-        } else if self.conclusion.active() {
-            revised = saturated;
-        }
-
-        if !saturated && !view.is_empty() {
-            let target = Target::new(&tape, &theta, &self.config, view);
-            obs_emb = tape.value(target.embedding).as_ref().clone();
-
-            target_opt = Some(target);
         } else if self.conclusion.active() {
             revised = saturated;
         }
