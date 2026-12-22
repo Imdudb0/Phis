@@ -53,7 +53,7 @@ impl TrainConfig {
         lambda_rb: 1.0,
         lambda_cons: 0.5,
         m_sigma: 0.2,
-        lambda_grow: 0.0,
+        lambda_grow: 0.25,
         tau_s_prime: 0.5,
         tau_e: 0.05,
         tau_alpha: 0.05,
