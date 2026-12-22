@@ -16,16 +16,13 @@ use crate::reflection::{self, Snapshot};
 use crate::tape::{Tape, Var};
 use crate::theta::{Theta, Weights};
 use crate::verification::{self, Target, Verdict};
-
 const STREAM_CHUNK_CAP: usize = 64 * 1024;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     Idle,
     Conj,
     Concl,
 }
-
 #[derive(Clone, Debug)]
 pub struct LiveMold {
     pub f: Vec<Var>,
@@ -39,7 +36,6 @@ pub struct LiveMold {
     pub ell: usize,
     pub symbols: usize,
 }
-
 impl LiveMold {
     pub fn capture(k: &Candidate, summary: Var, symbols: usize) -> Self {
         Self {
@@ -55,12 +51,10 @@ impl LiveMold {
             symbols,
         }
     }
-
     pub fn vars(&self) -> MoldVars<'_> {
         MoldVars { f: &self.f, q: self.q, s0: self.s0, m_r: self.m_r, m_c: self.m_c }
     }
 }
-
 #[derive(Clone, Debug)]
 pub struct EvalSnap {
     pub cap: (usize, usize),
@@ -76,7 +70,6 @@ pub struct AbdTrace {
     pub grow_steps: Vec<(bool, (usize, usize), Growth)>,
     pub live_best: Option<LiveMold>,
 }
-
 #[derive(Clone, Debug)]
 pub struct AbdResult {
     pub conclusion: Conclusion,
@@ -87,7 +80,6 @@ pub struct AbdResult {
     pub peak_bytes: u64,
     pub trace: Option<AbdTrace>,
 }
-
 pub struct AbdInput<'a> {
     pub view: View<'a>,
     pub eval: View<'a>,
@@ -103,7 +95,6 @@ pub struct AbdInput<'a> {
     pub eps_gr: f64,
     pub record: bool,
 }
-
 pub fn abd_loop(
     t: &Tape,
     theta: &Theta<Var>,
@@ -134,7 +125,6 @@ pub fn abd_loop(
         peak_bytes: peak,
         trace,
     };
-
     if load.view < 2 {
         return empty_result(peak_bytes, input.record.then(|| AbdTrace {
             best_eval: None,
@@ -145,7 +135,6 @@ pub fn abd_loop(
             live_best: None,
         }));
     }
-
     let enc_need = base_bytes.saturating_add(ram.encoding(load.view));
     if !ram.fits(enc_need) {
         return empty_result(peak_bytes, input.record.then(|| AbdTrace {
@@ -158,9 +147,7 @@ pub fn abd_loop(
         }));
     }
     peak_bytes = peak_bytes.max(enc_need);
-
     let hyp = hypothesis::hypothesize(t, &theta.hyp, cfg, input.view.trace(), input.lesson);
-
     let (mut r, mut c) = (
         input.init_cap.0.min(load.view),
         input.init_cap.1.min(load.view.saturating_sub(1)),
@@ -172,7 +159,6 @@ pub fn abd_loop(
             c = 0;
         }
     }
-
     let mut best: Option<Best> = None;
     let mut best_eval: Option<(Vec<Candidate>, Verdict, usize)> = None;
     let mut last_eval: Option<(Vec<Candidate>, Verdict)> = None;
@@ -183,14 +169,12 @@ pub fn abd_loop(
     let mut last_cap = (r, c);
     let mut best_cand: Option<(Vec<u8>, Mold)> = None;
     let mut all_evals: Vec<EvalSnap> = Vec::new();
-
     while iters < max_iters {
         iters += 1;
         last_cap = (r, c);
         let old_best_bytes = best
             .as_ref()
             .map_or(0, |b| ram.best(b.mold.rho(), b.mold.ell()));
-
         let failed = if r >= 1 && c >= 1 {
             let work_need = base_bytes
                 .saturating_add(old_best_bytes)
@@ -200,7 +184,6 @@ pub fn abd_loop(
                 break;
             }
             peak_bytes = peak_bytes.max(work_need);
-
             let tracks = projection::project(t, &theta.proj, cfg, &hyp, input.view.trace(), (r, c), mode);
             let verdict = verification::verify(
                 t,
@@ -260,7 +243,6 @@ pub fn abd_loop(
         } else {
             true
         };
-
         let cur_best_bytes = best
             .as_ref()
             .map_or(0, |b| ram.best(b.mold.rho(), b.mold.ell()));
@@ -281,14 +263,12 @@ pub fn abd_loop(
             break;
         }
     }
-
     let has_adm = best.is_some();
     let emit = best.as_ref().is_some_and(|b| b.emit);
     let conclusion = output::emit(best, input.view.symbols(), cfg.arch, input.h_len);
     let trace = input.record.then_some(AbdTrace { best_eval, best_cand, all_evals, last_eval, grow_steps, live_best });
     AbdResult { conclusion, emit, has_adm, iters, last_cap, peak_bytes, trace }
 }
-
 #[derive(Clone, Debug)]
 pub struct StepReport {
     pub status: Status,
@@ -300,7 +280,6 @@ pub struct StepReport {
     pub iters: usize,
     pub peak_bytes: u64,
 }
-
 pub struct Agent {
     pub config: Config,
     pub ram: Ram,
@@ -309,7 +288,6 @@ pub struct Agent {
     pub status: Status,
     last_embedding: Mat,
 }
-
 impl Agent {
     pub fn new(config: Config, ram_limit: u64) -> Self {
         let arch = config.arch;
@@ -322,11 +300,9 @@ impl Agent {
             last_embedding: Mat::zeros(1, arch.d_abs),
         }
     }
-
     pub fn step(&mut self, weights: &Weights, delta: &[u8], eos: bool) -> StepReport {
         assert_eq!(weights.arch, self.config.arch, "architectures incompatibles");
         let arch = self.config.arch;
-
         let snap = Snapshot {
             seen: self.memory.obs.h_obs(),
             symbols: self.memory.obs.c_sym(),
@@ -336,7 +312,6 @@ impl Agent {
         let snap_bytes = self
             .ram
             .snap(self.conclusion.mold.rho(), self.conclusion.mold.ell());
-
         self.memory.obs.absorb(delta, &self.ram, snap_bytes);
         let saturated = self.memory.obs.saturated();
         let sufficient = self.memory.obs.sufficient(eos);
@@ -347,7 +322,6 @@ impl Agent {
             self.ram.obs(self.memory.obs.rows(), self.memory.obs.c_sym())
         };
         let mut peak_bytes = obs_bytes.saturating_add(snap_bytes);
-
         let tape = Tape::new();
         let (theta, _) = weights.bind(&tape, false);
         let mut survived = false;
@@ -355,7 +329,6 @@ impl Agent {
         let mut lesson: Option<Var> = None;
         let mut obs_emb = Mat::zeros(1, arch.d_abs);
         let mut target_opt: Option<Target> = None;
-
         if !saturated && !view.is_empty() {
             let target_need = obs_bytes
                 .saturating_add(snap_bytes)
@@ -424,7 +397,6 @@ impl Agent {
         } else if self.conclusion.active() {
             revised = saturated;
         }
-
         let mut iters = 0;
         if survived {
             self.conclusion.mold.h_len = self.memory.obs.h_len();
@@ -467,7 +439,6 @@ impl Agent {
         } else {
             self.conclusion = Conclusion::empty(arch, self.memory.obs.h_len());
         }
-
         self.memory.rel = self.conclusion.mold.clone();
         self.last_embedding = obs_emb;
         self.status = match (eos, sufficient) {
@@ -475,7 +446,6 @@ impl Agent {
             (false, true) => Status::Conj,
             (false, false) => Status::Idle,
         };
-
         StepReport {
             status: self.status,
             active: self.conclusion.active(),
@@ -487,7 +457,6 @@ impl Agent {
             peak_bytes,
         }
     }
-
     pub fn run_stream(&mut self, weights: &Weights, data: &[u8], deltas: &[usize]) -> Vec<StepReport> {
         if data.is_empty() && deltas.is_empty() {
             return vec![self.step(weights, &[], true)];
@@ -504,7 +473,6 @@ impl Agent {
         out
     }
 }
-
 pub fn eval(weights: &Weights, conclusion: &[u8], mold: &Mold) -> Vec<u8> {
     if conclusion.is_empty() {
         return Vec::new();
@@ -512,13 +480,11 @@ pub fn eval(weights: &Weights, conclusion: &[u8], mold: &Mold) -> Vec<u8> {
     let rec = reconstruction::rec_weights(weights);
     reconstruction::evaluate(&rec, conclusion, mold)
 }
-
 pub fn ask_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Conclusion {
     let mut agent = Agent::new(model.config, ram_limit);
     agent.step(&model.weights, data, true);
     agent.conclusion
 }
-
 pub fn ask_file(model: &Model, path: &Path, ram_limit: u64) -> Result<Vec<u8>, String> {
     let fail = |e: std::io::Error| format!("{} : {e}", path.display());
     let file = File::open(path).map_err(fail)?;
@@ -531,7 +497,6 @@ pub fn ask_file(model: &Model, path: &Path, ram_limit: u64) -> Result<Vec<u8>, S
         BufReader::new(file).read_to_end(&mut data).map_err(fail)?;
         return Ok(ask_bytes(model, &data, ram_limit).bytes);
     }
-
     let chunk_size = STREAM_CHUNK_CAP.min(ram_limit.max(1) as usize);
     let mut reader = BufReader::new(file);
     let mut cur = vec![0u8; chunk_size];
@@ -555,7 +520,6 @@ pub fn ask_file(model: &Model, path: &Path, ram_limit: u64) -> Result<Vec<u8>, S
     }
     Ok(agent.conclusion.bytes)
 }
-
 fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut filled = 0;
     while filled < buf.len() {
@@ -566,7 +530,6 @@ fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
     }
     Ok(filled)
 }
-
 pub fn embed_sequence(weights: &Weights, cfg: &Config, seq: &[u8]) -> Mat {
     let tape = Tape::new();
     let (theta, _) = weights.bind(&tape, false);
