@@ -37,7 +37,7 @@ pub fn grow(
     };
     let u_r = signal(p.w_gr, p.b_gr, p.alpha_gr);
     let u_c = signal(p.w_gc, p.b_gc, p.alpha_gc);
-    let open = |u: Var| force || t.item(u) > 0.0;
+    let open = |u: Var| failed || force || t.item(u) > 0.0;
     // Plafonds pris sur la vue sondée seule (§3.0(1)).
     let dr = if open(u_r) { increment(r, load.view) } else { 0 };
     let dc = if open(u_c) { increment(c, load.view.saturating_sub(1)) } else { 0 };
