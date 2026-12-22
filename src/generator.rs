@@ -354,7 +354,13 @@ fn with_breaks(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
             }
             base_alpha = base_alpha.wrapping_add(rng.between(2, 16) as u8);
         } else {
-            let distinct = out.iter().copied().max().unwrap_or(0).saturating_add(1).max(2);
+            let distinct = out
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(0u8)
+                .saturating_add(1)
+                .max(2);
             for x in &mut seg {
                 *x %= distinct;
             }
