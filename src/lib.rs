@@ -1,16 +1,17 @@
-//! Phisharp : agent connexionniste abductif.
 #![forbid(unsafe_code)]
-
 pub mod abstraction;
 pub mod config;
+pub mod growth;
 pub mod hypothesis;
 pub mod mat;
 pub mod memory;
 pub mod nn;
+pub mod output;
 pub mod phis;
 pub mod projection;
 pub mod ram;
 pub mod reconstruction;
+pub mod reflection;
 pub mod rng;
 pub mod sha256;
 pub mod tape;
