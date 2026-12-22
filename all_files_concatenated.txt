@@ -330,7 +330,6 @@ fn run() -> Result<(), String> {
     let mut hp = Hyper::REFERENCE;
     let mut tc = TrainConfig::REFERENCE;
     tc.apply_to(&mut hp);
-    tc.lambda_grow = 0.0; 
     let mut cfg = Config { arch, hp, ram: RamLayout::REFERENCE };
     cfg.validate()?;
     let ram_limit = ram::detect_limit()?;
@@ -348,7 +347,7 @@ fn run() -> Result<(), String> {
         } else {
             cur
         };
-        let batch: Vec<Vec<u8>> = generator::sample_batch(args.batch, cur, &mut rng);
+        let batch = generator::sample_batch(args.batch, cur, &mut rng);
         match trainer::train_step(&mut weights, &mut opt, &cfg, &tc, &batch, lr, ram_limit, &mut rng) {
             Ok(m) => {
                 if step == 0 || (step + 1) % args.eval_every.max(1) == 0 || step + 1 == args.steps {
@@ -374,7 +373,7 @@ fn run() -> Result<(), String> {
                 }
             }
             Err(why) => {
-                writeln!(io::stderr(), "step {} ignoré : {why}", step + 1).ok();     
+                writeln!(io::stderr(), "step {} ignoré : {why}", step + 1).ok();
             }
         }
     }
@@ -643,6 +642,7 @@ pub struct AbdInput<'a> {
     pub obs_sym: usize,
     pub h_len: usize,
     pub eps_gr: f64,
+    pub tau_pi: Real,
     pub record: bool,
 }
 pub fn abd_loop(
@@ -736,13 +736,8 @@ pub fn abd_loop(
             peak_bytes = peak_bytes.max(work_need);
             let tracks = projection::project(t, &theta.proj, cfg, &hyp, input.view.trace(), (r, c), mode);
             let verdict = verification::verify(
-                t,
-                theta,
-                cfg,
-                &tracks,
-                input.target,
-                load.view,
-                input.eos,
+                t, theta, cfg, &tracks, input.target, load.view, input.eos,
+                input.tau_pi,
                 mode,
             );
             let any_adm = verdict.reports.iter().any(|rep| rep.admissible);
@@ -979,6 +974,7 @@ impl Agent {
                     obs_sym: self.memory.obs.c_sym(),
                     h_len: self.memory.obs.h_len(),
                     eps_gr: 0.0,
+                    tau_pi: 1.0,
                     record: false,
                 },
                 &mut Mode::Hard,
@@ -1409,39 +1405,45 @@ fn hierarchical(len: usize, rng: &mut Rng) -> Vec<u8> {
     }
 }
 fn with_breaks(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
-    if len < 2 { return periodic(len, p_max, rng); }
-    let mut cuts = vec![0, len];
-    for _ in 1..rng.between(2, 4.min(len)) { cuts.push(rng.between(1, len - 1)); }
+    if len < 2 {
+        return periodic(len, p_max, rng);
+    }
+    let n_segs = rng.between(2, 4.min(len));
+    let mut cuts = vec![0usize];
+    for _ in 1..n_segs {
+        cuts.push(rng.between(1, len - 1));
+    }
+    cuts.push(len);
     cuts.sort_unstable();
     cuts.dedup();
+    let pool = [Family::Periodic, Family::Automaton, Family::Counter, Family::Hierarchical];
     let mut out = Vec::with_capacity(len);
-    let mut used = 0usize;
+    let mut base_alpha = 0u8;
     for win in cuts.windows(2) {
-        let n = win[1] - win[0];
-        let seg = match rng.below(4) {
-            0 => periodic(n, p_max, rng),
-            1 => automaton(n, p_max, rng),
-            2 => counter(n, rng),
-            _ => hierarchical(n, rng),
-        };
-        let shared = used > 0 && rng.chance(0.5);
-        let old = rng.permutation(used);
-        let mut map = [None::<u8>; A];
-        let mut taken = 0usize;
-        for x in seg {
-            let y = *map[usize::from(x)].get_or_insert_with(|| {
-                let y = if shared && taken < old.len() {
-                    old[taken] as u8
-                } else {
-                    used += 1;
-                    (used - 1) as u8
-                };
-                taken += 1;
-                y
-            });
-            out.push(y);
+        let seg_len = win[1] - win[0];
+        let fam = pool[rng.below(pool.len())];
+        let mut seg = sample(fam, seg_len, p_max, rng);
+        let disjoint = out.is_empty() || rng.chance(0.5);
+        if disjoint {
+            for x in &mut seg {
+                *x = x.wrapping_add(base_alpha);
+            }
+            base_alpha = base_alpha.wrapping_add(rng.between(2, 16) as u8);
+        } else {
+            let distinct = out
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(0u8)
+                .saturating_add(1)
+                .max(2);
+            for x in &mut seg {
+                *x %= distinct;
+            }
         }
+        out.extend(seg);
     }
+    out.truncate(len);
     out
 }
 pub fn noise_iid(len: usize, support: usize, p_max: f64, rng: &mut Rng) -> Vec<u8> {
@@ -4463,11 +4465,7 @@ use crate::mat::{Mat, Real};
 use crate::rng::Rng;
 use crate::tape::{Tape, Var};
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Init {
-    Const(Real),
-    Glorot(f64),
-    Freqs,
-}
+pub enum Init { Const(Real), Glorot(f64), Freqs, PiCycle }
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
     pub name: &'static str,
@@ -4489,6 +4487,10 @@ impl Spec {
                 let u = j as f64 / (c.max(2) - 1) as f64;
                 (std::f64::consts::PI / 64.0 * 64f64.powf(u)) as Real
             }),
+            Init::PiCycle => {
+                assert_eq!((r, c), (1, 4), "PiCycle réservé à b_pi");
+                Mat::from_vec(1, 4, vec![-3.0, 3.0, -3.0, -3.0])
+            }
         }
     }
 }
@@ -4498,7 +4500,6 @@ pub struct Mha<T> {
     pub v: T,
     pub o: T,
 }
-#[derive(Clone, Copy, Debug)]
 pub struct Mlp<T> {
     pub w1: T,
     pub b1: T,
@@ -4594,7 +4595,6 @@ pub struct RecP<T> {
     pub b_u: T,
     pub w_q: T,
 }
-#[derive(Clone, Copy, Debug)]
 pub struct AbsP<T> {
     pub rel: Mlp<T>,
     pub w0: T,
@@ -4603,17 +4603,6 @@ pub struct AbsP<T> {
     pub w2: T,
     pub b2: T,
     pub gamma: T,
-}
-impl AbsP<Var> {
-    pub fn detached(&self, t: &Tape) -> Self {
-        let d = |v: Var| t.detach(v);
-        let m = self.rel;
-        Self {
-            rel: Mlp { w1: d(m.w1), b1: d(m.b1), w2: d(m.w2), b2: d(m.b2) },
-            w0: d(self.w0), w1: d(self.w1), b1: d(self.b1),
-            w2: d(self.w2), b2: d(self.b2), gamma: d(self.gamma),
-        }
-    }
 }
 pub struct Theta<T> {
     pub grow: GrowP<T>,
@@ -4689,15 +4678,13 @@ impl<T> Builder<'_, T> {
             w_alpha: self.weight("w_alpha", h, 3),
             b_alpha: self.row("b_alpha", 3, 0.0),
             w_pi: self.weight("w_pi", h, 4),
-            b_pi: self.row("b_pi", 4, 0.0),
+            b_pi: self.tensor("b_pi", 1, 4, Init::PiCycle, false),
         }
     }
-    fn channel(&mut self, d: usize) -> Channel<T> {
-        Channel {
-            w_ctx: self.weight("w_ctx", d, d),
-            w_gamma: self.gate("w_gamma", d, d),
-            b_gamma: self.row("b_gamma", d, 0.0),
-        }
+    fn channel(&mut self, d: usize, gamma_bias: Real) -> Channel<T> {
+        Channel { w_ctx: self.weight("w_ctx", d, d),
+        w_gamma: self.gate("w_gamma", d, d),
+        b_gamma: self.row("b_gamma", d, gamma_bias) }
     }
 }
 impl<T> Theta<T> {
@@ -4748,14 +4735,14 @@ impl<T> Theta<T> {
             w_qc: b.weight("w_qc", h, h),
         };
         let rec = RecP {
-            channels: (0..=a.k_f).map(|_| b.channel(d)).collect(),
+            channels: (0..=a.k_f).map(|m| b.channel(d, if m == 0 { -4.0 } else { 0.0 })).collect(),
             b_ctx: b.row("b_ctx", d, 0.0),
             w_z: b.weight("w_z", d, d),
             b_z: b.row("b_z", d, 0.0),
             w_f: b.gate("w_f", d, d),
-            b_f: b.row("b_f", d, 2.0),
+            b_f: b.row("b_f", d, 5.0),    
             w_i: b.gate("w_i", d, d),
-            b_i: b.row("b_i", d, -2.0),
+            b_i: b.row("b_i", d, -5.0),   
             w_u: b.gate("w_u", d, d),
             b_u: b.row("b_u", d, 0.0),
             w_q: b.weight("w_q", d, 1),
@@ -4849,7 +4836,6 @@ struct ActRecord {
     orig_adm: bool,
     grow_steps: Vec<(bool, (usize, usize), Growth)>,
     eval_curve: Vec<((usize, usize), Real)>, 
-    ladder: Vec<(Vec<Candidate>, Verdict)>,
 }
 struct PrevRecord {
     step: usize,
@@ -5116,6 +5102,7 @@ pub fn run_trajectory(
                         obs_sym: obs.c_sym(),
                         h_len: snap.seen,
                         eps_gr: 0.0,
+                        tau_pi: tc.tau_pi,
                         record: true,
                     },
                     &mut Mode::Gumbel(rng),
@@ -5244,34 +5231,35 @@ pub fn run_trajectory(
                     obs_sym: obs.c_sym(),
                     h_len: obs.h_len(),
                     eps_gr: tc.eps_gr,
+                    tau_pi: tc.tau_pi,
                     record: true,
                 },
                 &mut Mode::Gumbel(rng),
             );
             if let Some(mut tr) = res.trace {
-                let eval_curve: Vec<((usize, usize), Real)> = tr
-                    .all_evals
-                    .iter()
-                    .map(|ev| {
-                        let best = ev.verdict.reports.iter().zip(&ev.tracks)
+                let mut eval_curve = Vec::with_capacity(tr.all_evals.len());
+                let mut best_raw: Option<(usize, Real)> = None;
+                for (ei, ev) in tr.all_evals.iter().enumerate() {
+                    let best_v = ev
+                        .verdict
+                        .reports
+                        .iter()
+                        .zip(&ev.tracks)
                         .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
                         .fold(Real::INFINITY, Real::min);
-                        (ev.cap, best)
-                    })
-                    .collect();
-                let ladder: Vec<(Vec<Candidate>, Verdict)> = tr
-                    .all_evals
-                    .iter()
-                    .filter(|ev| ev.cap.1 >= 2)
-                    .map(|ev| (ev.tracks.clone(), ev.verdict.clone()))
-                    .collect();
+                    eval_curve.push((ev.cap, best_v));
+                    if best_raw.is_none_or(|(_, old)| best_v < old) {
+                        best_raw = Some((ei, best_v));
+                    }
+                }
                 let picked = if let Some((tracks, verdict, sel)) = tr.best_eval {
                     Some((tracks, verdict, sel, true))
+                } else if let Some((ei, _)) = best_raw {
+                    let ev = tr.all_evals.swap_remove(ei);
+                    let sel = ev.verdict.winner;
+                    Some((ev.tracks, ev.verdict, sel, false))
                 } else {
-                    tr.all_evals.pop().map(|ev| {
-                        let sel = ev.verdict.winner;
-                        (ev.tracks, ev.verdict, sel, false)
-                    })
+                    None
                 };
                 if let Some((tracks, verdict, selected, is_adm)) = picked {
                     let orig_mold = if is_adm { tr.best_cand } else { None };
@@ -5289,7 +5277,6 @@ pub fn run_trajectory(
                         orig_adm: is_adm,
                         grow_steps: tr.grow_steps,
                         eval_curve,
-                        ladder,
                     });
                 }
                 live = if res.emit { tr.live_best } else { None };
@@ -5343,21 +5330,7 @@ pub fn run_trajectory(
                 best_track = lk;
             }
         }
-        let rungs: Vec<Var> = act
-            .ladder
-            .iter()
-            .filter_map(|(tracks, verdict)| {
-                verdict.reports.iter().zip(tracks)
-                    .map(|(rep, cand)| loss::track_loss(
-                        tape, rep.measure.e_full, rep.measure.e_tail, rep.measure.distance,
-                        rep.charges, cand.m_c, act.probe, tc,
-                    ))
-                    .min_by(|a, b| tape.item(*a).total_cmp(&tape.item(*b)))
-                })
-                .collect();
-        let ts = tape.scale(best_track, tc.eta_exp);
-        let main = tape.add(l_star, ts);
-        fit_terms.push(tape.add(main, loss::mean_vars(tape, &rungs)));
+        fit_terms.push(tape.add(l_star, tape.scale(best_track, tc.eta_exp)));
         let max_err = tape.item(rep_star.measure.e_full).max(tape.item(rep_star.measure.e_tail));
         if max_err > limit_mu * act.base {
             let z_hat = embed(tape, &theta.abst, cfg, tape.detach(rep_star.measure.hat));
@@ -5803,6 +5776,7 @@ pub fn verify(
     target: &Target,
     probe: usize,
     eos: bool,
+    tau_pi: Real,
     mode: &mut Mode<'_>,
 ) -> Verdict {
     let hp = cfg.hp;
@@ -5829,7 +5803,10 @@ pub fn verify(
         })
         .collect();
     let noisy: Vec<Real> = match mode {
-        Mode::Gumbel(rng) => reports.iter().map(|r| r.score + rng.gumbel() as Real).collect(),
+        Mode::Gumbel(rng) => {
+            let inv = if tau_pi > 0.0 { tau_pi.recip() } else { 1.0 };
+            reports.iter().map(|r| r.score * inv + rng.gumbel() as Real).collect()
+        }
         _ => reports.iter().map(|r| r.score).collect(),
     };
     let winner = argmax(&noisy, |_| true).expect("au moins une piste");
