@@ -1,7 +1,6 @@
 use crate::config::Hyper;
 use crate::mat::{Mat, Real};
 use crate::tape::{Tape, Var};
-
 #[derive(Clone, Copy, Debug)]
 pub struct TrainConfig {
     pub r_max: usize,
@@ -33,7 +32,6 @@ pub struct TrainConfig {
     pub weight_decay: Real,
     pub grad_clip: Real,
 }
-
 impl TrainConfig {
     pub const REFERENCE: Self = Self {
         r_max: 2,
@@ -65,16 +63,13 @@ impl TrainConfig {
         weight_decay: 1e-2,
         grad_clip: 1.0,
     };
-
     pub fn canonical_tau_v(&self) -> f32 {
         (self.lambda_rev / (self.lambda_rev + self.lambda_miss)) as f32
     }
-
     pub fn apply_to(&self, hp: &mut Hyper) {
         hp.tau_v = self.canonical_tau_v();
     }
 }
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LossReport {
     pub total: Real,
@@ -88,7 +83,6 @@ pub struct LossReport {
     pub cons: Real,
     pub grow: Real,
 }
-
 pub fn gram_distance(a: &[u8], b: &[u8]) -> Real {
     let n = a.len();
     if n == 0 || n != b.len() {
@@ -111,7 +105,6 @@ pub fn gram_distance(a: &[u8], b: &[u8]) -> Real {
     let nn = (n as f64) * (n as f64);
     ((sa + sb - 2.0 * sab).max(0.0) / nn) as Real
 }
-
 pub fn mean_vars(t: &Tape, terms: &[Var]) -> Var {
     if terms.is_empty() {
         return t.constant(Mat::scalar(0.0));
@@ -122,7 +115,6 @@ pub fn mean_vars(t: &Tape, terms: &[Var]) -> Var {
     }
     t.scale(acc, (terms.len() as Real).recip())
 }
-
 pub fn max_active_charge(t: &Tape, charges: Var, m_c_row: Var) -> Var {
     let m_val = t.value(m_c_row);
     if m_val.d.iter().any(|&x| x > 0.5) {
@@ -131,7 +123,6 @@ pub fn max_active_charge(t: &Tape, charges: Var, m_c_row: Var) -> Var {
         t.constant(Mat::scalar(0.0))
     }
 }
-
 pub fn p_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize) -> Var {
     let ell = t.sum(m_c);
     let m_c_row = t.transpose(m_c);
@@ -145,7 +136,6 @@ pub fn p_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize) -> Var {
     let t4 = t.relu(t.offset(t.neg(max_n), 2.0));
     t.add(t.add(t1, t2), t.add(t3, t4))
 }
-
 pub fn soft_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize, tau: Real) -> Var {
     let c_cap = t.shape(m_c).0;
     if c_cap == 0 {
@@ -166,7 +156,6 @@ pub fn soft_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize, tau: Real) -> 
     let s4 = t.sigmoid(t.scale(t.offset(max_n, -1.5), inv));
     t.mul(t.mul(s1, s2), t.mul(prod, s4))
 }
-
 pub fn soft_adm(
     t: &Tape,
     e_full: Var,
@@ -195,7 +184,6 @@ pub fn soft_adm(
     };
     t.mul(t.mul(g_nt1, g_fid), t.mul(g_r, g_tail))
 }
-
 pub fn soft_surv_obj(
     t: &Tape,
     e_full: Var,
@@ -221,7 +209,6 @@ pub fn soft_surv_obj(
     let g_r = t.sigmoid(t.scale(t.offset(t.neg(dist), hp.eps_r as Real), inv_e));
     t.mul(t.mul(g_nt1, g_tail), t.mul(g_full, g_r))
 }
-
 pub fn track_loss(
     t: &Tape,
     e_full: Var,
@@ -236,7 +223,6 @@ pub fn track_loss(
     let nt1 = p_nt1(t, charges, m_c, horizon);
     t.add(t.add(err, t.scale(dist, tc.lambda_r_fit)), t.scale(nt1, tc.lambda_nt1))
 }
-
 pub fn decision_loss(t: &Tape, value: Var, g_soft: Var, y_hold: bool, hp: &Hyper, tc: &TrainConfig) -> Var {
     let inv_a = tc.tau_alpha.recip();
     let alpha = t.mul(
@@ -249,12 +235,10 @@ pub fn decision_loss(t: &Tape, value: Var, g_soft: Var, y_hold: bool, hp: &Hyper
         t.scale(alpha, tc.lambda_rev)
     }
 }
-
 pub fn brier_loss(t: &Tape, value: Var, y_hold: bool) -> Var {
     let target = if y_hold { 1.0 } else { 0.0 };
     t.square(t.offset(value, -target))
 }
-
 pub fn anti_collapse_loss(
     t: &Tape,
     items: &[(Var, Vec<u8>, Real)],
@@ -283,7 +267,6 @@ pub fn anti_collapse_loss(
         }
     }
     let pair_loss = mean_vars(t, &pair_terms);
-
     let embs: Vec<Var> = items.iter().map(|x| x.0).collect();
     let z = t.concat_rows(&embs);
     let d_abs = t.shape(z).1;
@@ -291,14 +274,12 @@ pub fn anti_collapse_loss(
     let mean = t.scale(t.sum_rows(z), inv_b);
     let centered = t.add_row(z, t.neg(mean));
     let cov = t.scale(t.t_matmul(centered, centered), inv_b);
-
     let diag: Vec<usize> = (0..d_abs).map(|k| k * d_abs + k).collect();
     let stds = t.sqrt_eps(t.take(cov, diag), eps);
     let var_loss = t.scale(
         t.sum(t.relu(t.offset(t.neg(stds), tc.sigma_0))),
         (d_abs as Real).recip(),
     );
-
     let cov_loss = if d_abs >= 2 {
         let off: Vec<usize> = (0..d_abs)
             .flat_map(|r| (0..d_abs).filter(move |&c| c != r).map(move |c| r * d_abs + c))
@@ -310,6 +291,5 @@ pub fn anti_collapse_loss(
     } else {
         t.constant(Mat::scalar(0.0))
     };
-
     t.add(t.add(pair_loss, var_loss), cov_loss)
 }
