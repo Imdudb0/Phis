@@ -1,6 +1,3 @@
-========================================
-File: ./src/bin/eval.rs
-========================================
 #![forbid(unsafe_code)]
 use std::fs;
 use std::io::{self, Write};
