@@ -23,3 +23,4 @@ pub mod tape;
 pub mod theta;
 pub mod trainer;
 pub mod verification;
+pub mod diagnostic;
