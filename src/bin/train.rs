@@ -53,7 +53,7 @@ fn parse_args() -> Result<Args, String> {
     if batch < 2 {
         return Err("batch >= 2 requis".into());
     }
-    Ok(Args { out, steps, batch, seed, eval_every, tiny, overfit })
+    Ok(Args { out, steps, batch, seed, eval_every, tiny })
 }
 
 fn tiny_arch() -> Arch {
