@@ -9,6 +9,7 @@ pub mod nn;
 pub mod phis;
 pub mod projection;
 pub mod ram;
+pub mod reconstruction;
 pub mod rng;
 pub mod sha256;
 pub mod tape;
