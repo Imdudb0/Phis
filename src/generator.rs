@@ -329,45 +329,39 @@ fn hierarchical(len: usize, rng: &mut Rng) -> Vec<u8> {
 }
 
 fn with_breaks(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
-    if len < 2 {
-        return periodic(len, p_max, rng);
-    }
-    let n_segs = rng.between(2, 4.min(len));
-    let mut cuts = vec![0usize];
-    for _ in 1..n_segs {
-        cuts.push(rng.between(1, len - 1));
-    }
-    cuts.push(len);
+    if len < 2 { return periodic(len, p_max, rng); }
+    let mut cuts = vec![0, len];
+    for _ in 1..rng.between(2, 4.min(len)) { cuts.push(rng.between(1, len - 1)); }
     cuts.sort_unstable();
     cuts.dedup();
-    let pool = [Family::Periodic, Family::Automaton, Family::Counter, Family::Hierarchical];
     let mut out = Vec::with_capacity(len);
-    let mut base_alpha = 0u8;
+    let mut used = 0usize;
     for win in cuts.windows(2) {
-        let seg_len = win[1] - win[0];
-        let fam = pool[rng.below(pool.len())];
-        let mut seg = sample(fam, seg_len, p_max, rng);
-        let disjoint = out.is_empty() || rng.chance(0.5);
-        if disjoint {
-            for x in &mut seg {
-                *x = x.wrapping_add(base_alpha);
-            }
-            base_alpha = base_alpha.wrapping_add(rng.between(2, 16) as u8);
-        } else {
-            let distinct = out
-                .iter()
-                .copied()
-                .max()
-                .unwrap_or(0u8)
-                .saturating_add(1)
-                .max(2);
-            for x in &mut seg {
-                *x %= distinct;
-            }
+        let n = win[1] - win[0];
+        let seg = match rng.below(4) {
+            0 => periodic(n, p_max, rng),
+            1 => automaton(n, p_max, rng),
+            2 => counter(n, rng),
+            _ => hierarchical(n, rng),
+        };
+        let shared = used > 0 && rng.chance(0.5);
+        let old = rng.permutation(used);
+        let mut map = [None::<u8>; A];
+        let mut taken = 0usize;
+        for x in seg {
+            let y = *map[usize::from(x)].get_or_insert_with(|| {
+                let y = if shared && taken < old.len() {
+                    old[taken] as u8
+                } else {
+                    used += 1;
+                    (used - 1) as u8
+                };
+                taken += 1;
+                y
+            });
+            out.push(y);
         }
-        out.extend(seg);
     }
-    out.truncate(len);
     out
 }
 
