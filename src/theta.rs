@@ -1,34 +1,22 @@
 use std::rc::Rc;
-
 use crate::config::Arch;
 use crate::mat::{Mat, Real};
 use crate::rng::Rng;
 use crate::tape::{Tape, Var};
-
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Init {
-    Const(Real),
-    /// Glorot normal multiplié par un gain.
-    Glorot(f64),
-    /// Fréquences log-espacées sur [π/64, π].
-    Freqs,
-}
-
+pub enum Init { Const(Real), Glorot(f64), Freqs, PiCycle }
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
     pub name: &'static str,
     pub r: usize,
     pub c: usize,
     pub init: Init,
-    /// Soumis au weight decay (§4.7).
     pub decay: bool,
 }
-
 impl Spec {
     pub fn size(&self) -> usize {
         self.r * self.c
     }
-
     pub fn sample(&self, rng: &mut Rng) -> Mat {
         let (r, c) = (self.r, self.c);
         match self.init {
@@ -38,33 +26,27 @@ impl Spec {
                 let u = j as f64 / (c.max(2) - 1) as f64;
                 (std::f64::consts::PI / 64.0 * 64f64.powf(u)) as Real
             }),
+            Init::PiCycle => Mat::from_vec(1, 4, vec![-3.0, 3.0, -3.0, -3.0]),
         }
     }
 }
-
 pub struct Mha<T> {
     pub q: T,
     pub k: T,
     pub v: T,
     pub o: T,
 }
-
-/// Deux couches : x·w1 + b1 → activation → ·w2 + b2.
-#[derive(Clone, Copy, Debug)]
 pub struct Mlp<T> {
     pub w1: T,
     pub b1: T,
     pub w2: T,
     pub b2: T,
 }
-
-/// Biais relationnel d'une tête de ℋ_Θ.
 pub struct RelBias<T> {
     pub lambda_g: T,
     pub lambda_1: T,
     pub psi: Mlp<T>,
 }
-
 pub struct EncLayer<T> {
     pub mha: Mha<T>,
     pub gamma1: T,
@@ -72,15 +54,12 @@ pub struct EncLayer<T> {
     pub gamma2: T,
     pub heads: Vec<RelBias<T>>,
 }
-
 pub struct RefLayer<T> {
     pub cross: Mha<T>,
     pub gamma1: T,
     pub self_att: Mha<T>,
     pub gamma2: T,
 }
-
-/// Θ_𝒢 ; α est stocké non contraint (softplus à l'usage).
 pub struct GrowP<T> {
     pub w_gr: T,
     pub w_gc: T,
@@ -89,8 +68,6 @@ pub struct GrowP<T> {
     pub alpha_gr: T,
     pub alpha_gc: T,
 }
-
-/// Θ_ℋ
 pub struct HypP<T> {
     pub w_in: T,
     pub b_in: T,
@@ -101,8 +78,6 @@ pub struct HypP<T> {
     pub ffn: Mlp<T>,
     pub gamma: T,
 }
-
-/// Paramètres de l'opérateur synaptique F^(m).
 pub struct Transition<T> {
     pub wq_pos: T,
     pub wk_pos: T,
@@ -113,8 +88,6 @@ pub struct Transition<T> {
     pub w_pi: T,
     pub b_pi: T,
 }
-
-/// Θ_Π
 pub struct ProjP<T> {
     pub omega_r: T,
     pub omega_c: T,
@@ -140,15 +113,11 @@ pub struct ProjP<T> {
     pub w_qr: T,
     pub w_qc: T,
 }
-
-/// Canal m ∈ {0, …, K_F} de Step_Θ.
 pub struct Channel<T> {
     pub w_ctx: T,
     pub w_gamma: T,
     pub b_gamma: T,
 }
-
-/// Θ_Rec
 pub struct RecP<T> {
     pub channels: Vec<Channel<T>>,
     pub b_ctx: T,
@@ -162,9 +131,6 @@ pub struct RecP<T> {
     pub b_u: T,
     pub w_q: T,
 }
-
-/// Θ_ℛ
-#[derive(Clone, Copy, Debug)]
 pub struct AbsP<T> {
     pub rel: Mlp<T>,
     pub w0: T,
@@ -174,54 +140,31 @@ pub struct AbsP<T> {
     pub b2: T,
     pub gamma: T,
 }
-
-impl AbsP<Var> {
-    pub fn detached(&self, t: &Tape) -> Self {
-        let d = |v: Var| t.detach(v);
-        let m = self.rel;
-        Self {
-            rel: Mlp { w1: d(m.w1), b1: d(m.b1), w2: d(m.w2), b2: d(m.b2) },
-            w0: d(self.w0), w1: d(self.w1), b1: d(self.b1),
-            w2: d(self.w2), b2: d(self.b2), gamma: d(self.gamma),
-        }
-    }
-}
-
 pub struct Theta<T> {
     pub grow: GrowP<T>,
     pub hyp: HypP<T>,
     pub proj: ProjP<T>,
     pub rec: RecP<T>,
     pub abst: AbsP<T>,
-    /// Θ_𝒱
     pub critic: Mlp<T>,
-    /// Θ_ReAbd
     pub lesson: Mlp<T>,
 }
-
 struct Builder<'a, T> {
     f: &'a mut dyn FnMut(Spec) -> T,
 }
-
 impl<T> Builder<'_, T> {
     fn tensor(&mut self, name: &'static str, r: usize, c: usize, init: Init, decay: bool) -> T {
         (self.f)(Spec { name, r, c, init, decay })
     }
-
     fn weight(&mut self, name: &'static str, r: usize, c: usize) -> T {
         self.tensor(name, r, c, Init::Glorot(1.0), true)
     }
-
-    /// Poids de sortie d'une porte : ×0,1.
     fn gate(&mut self, name: &'static str, r: usize, c: usize) -> T {
         self.tensor(name, r, c, Init::Glorot(0.1), true)
     }
-
-    /// Biais, gain ou scalaire 1×c, constant et sans decay.
     fn row(&mut self, name: &'static str, c: usize, value: Real) -> T {
         self.tensor(name, 1, c, Init::Const(value), false)
     }
-
     fn mha(&mut self, h: usize) -> Mha<T> {
         Mha {
             q: self.weight("mha.q", h, h),
@@ -230,7 +173,6 @@ impl<T> Builder<'_, T> {
             o: self.weight("mha.o", h, h),
         }
     }
-
     fn mlp(&mut self, input: usize, hidden: usize, output: usize) -> Mlp<T> {
         Mlp {
             w1: self.weight("mlp.w1", input, hidden),
@@ -239,7 +181,6 @@ impl<T> Builder<'_, T> {
             b2: self.row("mlp.b2", output, 0.0),
         }
     }
-
     fn enc_layer(&mut self, a: Arch) -> EncLayer<T> {
         let h = a.d_h;
         EncLayer {
@@ -256,7 +197,6 @@ impl<T> Builder<'_, T> {
                 .collect(),
         }
     }
-
     fn ref_layer(&mut self, h: usize) -> RefLayer<T> {
         RefLayer {
             cross: self.mha(h),
@@ -265,7 +205,6 @@ impl<T> Builder<'_, T> {
             gamma2: self.row("ref.gamma2", h, 1.0),
         }
     }
-
     fn transition(&mut self, h: usize) -> Transition<T> {
         Transition {
             wq_pos: self.weight("wq_pos", h, h),
@@ -275,25 +214,19 @@ impl<T> Builder<'_, T> {
             w_alpha: self.weight("w_alpha", h, 3),
             b_alpha: self.row("b_alpha", 3, 0.0),
             w_pi: self.weight("w_pi", h, 4),
-            b_pi: self.row("b_pi", 4, 0.0),
+            b_pi: b.tensor("b_pi", 1, 4, Init::PiCycle, false),
         }
     }
-
-    fn channel(&mut self, d: usize) -> Channel<T> {
-        Channel {
-            w_ctx: self.weight("w_ctx", d, d),
-            w_gamma: self.gate("w_gamma", d, d),
-            b_gamma: self.row("b_gamma", d, 0.0),
-        }
+    fn channel(&mut self, d: usize, gamma_bias: Real) -> Channel<T> {
+        Channel { w_ctx: self.weight("w_ctx", d, d),
+        w_gamma: self.gate("w_gamma", d, d),
+        b_gamma: self.row("b_gamma", d, gamma_bias) }
     }
 }
-
 impl<T> Theta<T> {
-    /// Appelle `f` une fois par tenseur, dans l'ordre canonique.
     pub fn build(a: Arch, f: &mut dyn FnMut(Spec) -> T) -> Self {
         let mut b = Builder { f };
         let (h, d) = (a.d_h, a.d);
-
         let grow = GrowP {
             w_gr: b.gate("w_gr", h, 1),
             w_gc: b.gate("w_gc", h, 1),
@@ -338,14 +271,14 @@ impl<T> Theta<T> {
             w_qc: b.weight("w_qc", h, h),
         };
         let rec = RecP {
-            channels: (0..=a.k_f).map(|_| b.channel(d)).collect(),
+            channels: (0..=a.k_f).map(|m| b.channel(d, if m == 0 { -4.0 } else { 0.0 })).collect(),
             b_ctx: b.row("b_ctx", d, 0.0),
             w_z: b.weight("w_z", d, d),
             b_z: b.row("b_z", d, 0.0),
             w_f: b.gate("w_f", d, d),
-            b_f: b.row("b_f", d, 2.0),
+            b_f: b.row("b_f", d, 5.0),    // 2.0 → 5.0 : σ=0.9933, k_max≈75, 0.9933²³≈0.86
             w_i: b.gate("w_i", d, d),
-            b_i: b.row("b_i", d, -2.0),
+            b_i: b.row("b_i", d, -5.0),   // -2.0 → -5.0 : i=0.0067, injection O(i·h)≈0.16
             w_u: b.gate("w_u", d, d),
             b_u: b.row("b_u", d, 0.0),
             w_q: b.weight("w_q", d, 1),
@@ -361,42 +294,31 @@ impl<T> Theta<T> {
         };
         let critic = b.mlp(a.d_critic(), a.d_v, 1);
         let lesson = b.mlp(a.d_diag(), a.d_les, a.d_les);
-
         Self { grow, hyp, proj, rec, abst, critic, lesson }
     }
 }
-
-/// Θ en mémoire, tenseurs dans l'ordre canonique.
 pub struct Weights {
     pub arch: Arch,
     pub specs: Vec<Spec>,
     pub tensors: Vec<Rc<Mat>>,
 }
-
 impl Weights {
     pub fn specs_of(arch: Arch) -> Vec<Spec> {
         let mut specs = Vec::new();
         Theta::<()>::build(arch, &mut |s| specs.push(s));
         specs
     }
-
     pub fn init(arch: Arch, rng: &mut Rng) -> Self {
         let specs = Self::specs_of(arch);
         let tensors = specs.iter().map(|s| Rc::new(s.sample(rng))).collect();
         Self { arch, specs, tensors }
     }
-
-    /// N_Θ
     pub fn count(&self) -> usize {
         self.specs.iter().map(Spec::size).sum()
     }
-
     pub fn is_finite(&self) -> bool {
         self.tensors.iter().all(|t| t.is_finite())
     }
-
-    /// Pose Θ sur la bande ; `trainable = false` ne construit aucun graphe arrière.
-    /// Le vecteur rendu suit l'ordre de `tensors`.
     pub fn bind(&self, tape: &Tape, trainable: bool) -> (Theta<Var>, Vec<Var>) {
         let vars: Vec<Var> = self
             .tensors
