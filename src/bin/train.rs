@@ -11,7 +11,6 @@ use phisharp::ram;
 use phisharp::rng::Rng;
 use phisharp::theta::Weights;
 use phisharp::trainer;
-
 struct Args {
     out: PathBuf,
     steps: usize,
@@ -20,7 +19,6 @@ struct Args {
     eval_every: usize,
     tiny: bool,
 }
-
 fn parse_args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
     let mut out = PathBuf::from("out/sharp.phis");
@@ -29,7 +27,6 @@ fn parse_args() -> Result<Args, String> {
     let mut seed = 42u64;
     let mut eval_every = 20usize;
     let mut tiny = false;
-    
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--out" => out = PathBuf::from(args.next().ok_or("argument manquant après --out")?),
@@ -54,14 +51,12 @@ fn parse_args() -> Result<Args, String> {
     }
     Ok(Args { out, steps, batch, seed, eval_every, tiny })
 }
-
 fn tiny_arch() -> Arch {
     Arch {
         d: 8, d_h: 16, n_heads: 2, d_abs: 8, d_r: 4, d_v: 8, d_les: 8, d_pos: 4,
         d_rb: 4, k_f: 2, k_h: 2, n_enc: 1, n_ref: 1, m_lag: 4, b_pos: 4, s_pos: 4,
     }
 }
-
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     let arch = if args.tiny { tiny_arch() } else { Arch::REFERENCE };
@@ -75,7 +70,6 @@ fn run() -> Result<(), String> {
     let mut weights = Weights::init(arch, &mut rng);
     let mut opt = AdamW::new(&weights);
     let mut stdout = io::stdout().lock();
-
     for step in 0..args.steps {
         let (cur, phase, eps_gr) = Curriculum::for_step(step, args.steps);
         tc.eps_gr = eps_gr;
@@ -86,7 +80,7 @@ fn run() -> Result<(), String> {
         } else {
             cur
         };
-        let batch: Vec<Vec<u8>> = generator::sample_batch(args.batch, cur, &mut rng);
+        let batch = generator::sample_batch(args.batch, cur, &mut rng);
         match trainer::train_step(&mut weights, &mut opt, &cfg, &tc, &batch, lr, ram_limit, &mut rng) {
             Ok(m) => {
                 if step == 0 || (step + 1) % args.eval_every.max(1) == 0 || step + 1 == args.steps {
@@ -112,11 +106,10 @@ fn run() -> Result<(), String> {
                 }
             }
             Err(why) => {
-                writeln!(io::stderr(), "step {} ignoré : {why}", step + 1).ok();     
+                writeln!(io::stderr(), "step {} ignoré : {why}", step + 1).ok();
             }
         }
     }
-
     phis::save(&args.out, &cfg, &weights)?;
     writeln!(
         stdout,
@@ -126,7 +119,6 @@ fn run() -> Result<(), String> {
     )
     .map_err(|e| e.to_string())
 }
-
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
