@@ -124,6 +124,7 @@ fn run() -> Result<(), String> {
                             String::from_utf8_lossy(motif), d.err, d.base, d.used, d.ell, d.rho,
                             u8::from(d.admissible), d.value, u8::from(d.exact)).map_err(|e| e.to_string())?;
                     }
+                    phis::save(&args.out, &cfg, &weights)?;
                 }
             }
             Err(why) => {
