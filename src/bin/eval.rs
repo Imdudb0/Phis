@@ -3,8 +3,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use phisharp::{engine, phis, ram, reconstruction};
-use crate::output::{Conclusion};
+use phisharp::{engine, phis, ram, reconstruction, output::Conclusion};
 
 struct Args {
     model: PathBuf,
