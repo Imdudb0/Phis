@@ -729,7 +729,7 @@ fn t20_gradient_audit_and_checkpointing() {
             _ => panic!("présence de gradient différente"),
         }
     }
-    
+
     // 2. Centered finite differences on abstraction + relational MHA (non-isotropic probe).
     let probe_z = Mat::from_fn(1, cfg.arch.d_abs, |_, j| ((j + 1) as f64).sin() as Real);
     let probe_h = Mat::from_fn(cfg.arch.k_h, cfg.arch.d_h, |i, j| {
@@ -761,7 +761,7 @@ fn t20_gradient_audit_and_checkpointing() {
     let l = t.add(pz, ph);
     let grads = t.backward(l);
     let abst_b2 = vars.len() - 10;
-    assert_eq!(w.specs[abst_b2].name, "mlp.b2");
+    assert_eq!(w.specs[abst_b2].name, "abs.b2");
     let checked = [
         w.specs.iter().position(|s| s.name == "mha.v").unwrap(),
         w.specs.iter().position(|s| s.name == "lambda_g").unwrap(),
