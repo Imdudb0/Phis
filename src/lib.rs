@@ -7,6 +7,7 @@ pub mod mat;
 pub mod memory;
 pub mod nn;
 pub mod phis;
+pub mod projection;
 pub mod ram;
 pub mod rng;
 pub mod sha256;
