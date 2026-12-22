@@ -219,6 +219,49 @@ impl Config {
 
 
 ========================================
+File: ./src/growth.rs
+========================================
+use crate::ram::{Load, Ram};
+use crate::tape::{Tape, Var};
+use crate::theta::GrowP;
+#[derive(Clone, Copy, Debug)]
+pub struct Growth {
+    pub u_r: Var,
+    pub u_c: Var,
+    pub step: (usize, usize),
+}
+pub fn max_iterations(view: usize) -> usize {
+    2 * view.max(1).next_power_of_two().trailing_zeros() as usize + 5
+}
+pub fn increment(size: usize, cap: usize) -> usize {
+    size.max(1).min(cap.saturating_sub(size))
+}
+pub fn grow(
+    t: &Tape,
+    p: &GrowP<Var>,
+    summary: Var,
+    (r, c): (usize, usize),
+    failed: bool,
+    force: bool,
+    ram: &Ram,
+    load: Load,
+    rem: u64,
+) -> Growth {
+    let signal = |w: Var, b: Var, alpha: Var| {
+        let u = t.affine(summary, w, b);
+        if failed { t.add(u, t.softplus(alpha)) } else { u }
+    };
+    let u_r = signal(p.w_gr, p.b_gr, p.alpha_gr);
+    let u_c = signal(p.w_gc, p.b_gc, p.alpha_gc);
+    let open = |u: Var| force || t.item(u) > 0.0;
+    let dr = if open(u_r) { increment(r, load.view) } else { 0 };
+    let dc = if open(u_c) { increment(c, load.view.saturating_sub(1)) } else { 0 };
+    Growth { u_r, u_c, step: ram.growth((r, c), (dr, dc), load, rem) }
+}
+
+
+
+========================================
 File: ./src/hypothesis.rs
 ========================================
 use std::rc::Rc;
@@ -336,14 +379,17 @@ File: ./src/lib.rs
 #![forbid(unsafe_code)]
 pub mod abstraction;
 pub mod config;
+pub mod growth;
 pub mod hypothesis;
 pub mod mat;
 pub mod memory;
 pub mod nn;
+pub mod output;
 pub mod phis;
 pub mod projection;
 pub mod ram;
 pub mod reconstruction;
+pub mod reflection;
 pub mod rng;
 pub mod sha256;
 pub mod tape;
@@ -487,6 +533,7 @@ File: ./src/memory.rs
 use crate::config::{A, Arch};
 use crate::mat::{Mat, Real};
 use crate::ram::Ram;
+use std::rc::Rc;
 #[derive(Clone, Debug, Default)]
 pub struct ObsMem {
     symbols: Vec<u8>,
@@ -602,6 +649,9 @@ impl<'a> View<'a> {
         let constant = if self.c_sym() == 1 { 1.0 - 1.0 / A as Real } else { 0.0 };
         1.0 - top + constant
     }
+    pub fn symbols(&self) -> &'a [u8] {
+        self.symbols
+    }
 }
 pub fn probe_len(h: usize) -> usize {
     match h {
@@ -620,13 +670,13 @@ impl Mold {
     pub fn empty(k_f: usize, d: usize, h_len: usize) -> Self {
         Self { f: vec![Mat::zeros(0, 0); k_f], q: Mat::zeros(0, 0), s0: Mat::zeros(0, d), h_len }
     }
-    pub fn trimmed(f: &[Mat], q: &Mat, s0: &Mat, rho: usize, ell: usize, h_len: usize) -> Self {
-        let block = |m: &Mat, r: usize, c: usize| Mat::from_fn(r, c, |i, j| m.at(i, j));
-        Self {
-            f: f.iter().map(|m| block(m, rho, rho)).collect(),
-            q: block(q, rho, ell),
-            s0: block(s0, rho, s0.c),
-            h_len,
+    pub fn trimmed(f: &[Rc<Mat>], q: &Mat, s0: &Mat, rho: usize, ell: usize, h_len: usize) -> Self {
+    let block = |m: &Mat, r: usize, c: usize| Mat::from_fn(r, c, |i, j| m.at(i, j));
+    Self {
+        f: f.iter().map(|m| block(m, rho, rho)).collect(),
+        q: block(q, rho, ell),
+        s0: block(s0, rho, s0.c),
+        h_len,
         }
     }
     pub fn rho(&self) -> usize {
@@ -779,6 +829,85 @@ fn weights(
     p.iter_mut().for_each(|s| *s = (*s - top).exp());
     let total: Real = p.iter().sum();
     p.iter_mut().for_each(|s| *s /= total);
+}
+
+
+
+========================================
+File: ./src/output.rs
+========================================
+use std::rc::Rc;
+use crate::config::Arch;
+use crate::mat::{Mat, Real};
+use crate::memory::Mold;
+use crate::projection::Candidate;
+use crate::tape::{Tape, argmax};
+use crate::verification::{Report, Verdict};
+#[derive(Clone, Debug)]
+pub struct Best {
+    pub pointers: Vec<u8>,
+    pub mold: Mold,
+    pub summary: Vec<Real>,
+    pub score: Real,
+    pub emit: bool,
+}
+impl Best {
+    fn capture(t: &Tape, k: &Candidate, report: &Report, emit: bool, h_len: usize) -> Self {
+        let hard = t.value(k.pointers);
+        let f: Vec<Rc<Mat>> = k.f.iter().map(|&v| t.value(v)).collect();
+        Self {
+            pointers: (0..k.ell)
+                .map(|j| argmax(hard.row(j), |_| true).unwrap_or(0) as u8)
+                .collect(),
+            mold: Mold::trimmed(&f, &t.value(k.q), &t.value(k.s0), k.rho, k.ell, h_len),
+            summary: t.value(report.summary).d.clone(),
+            score: report.score,
+            emit,
+        }
+    }
+}
+pub fn retain(
+    slot: &mut Option<Best>,
+    t: &Tape,
+    tracks: &[Candidate],
+    verdict: &Verdict,
+    h_len: usize,
+    fits: impl FnOnce(usize, usize) -> bool,
+) {
+    let (k, report) = (&tracks[verdict.winner], &verdict.reports[verdict.winner]);
+    let better = slot.as_ref().is_none_or(|b| report.score > b.score);
+    if report.admissible && better && fits(k.rho, k.ell) {
+        *slot = Some(Best::capture(t, k, report, verdict.emit, h_len));
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Conclusion {
+    pub bytes: Vec<u8>,
+    pub mold: Mold,
+    pub summary: Vec<Real>,
+}
+impl Conclusion {
+    pub fn empty(arch: Arch, h_len: usize) -> Self {
+        Self { bytes: Vec::new(), mold: Mold::empty(arch.k_f, arch.d, h_len), summary: Vec::new() }
+    }
+    pub fn active(&self) -> bool {
+        !self.bytes.is_empty()
+    }
+    pub fn pointers(&self, symbols: &[u8]) -> Mat {
+        Mat::from_fn(self.bytes.len(), symbols.len(), |j, k| {
+            if self.bytes[j] == symbols[k] { 1.0 } else { 0.0 }
+        })
+    }
+}
+pub fn emit(best: Option<Best>, symbols: &[u8], arch: Arch, h_len: usize) -> Conclusion {
+    match best {
+        Some(b) if b.emit => Conclusion {
+            bytes: b.pointers.iter().map(|&k| symbols[usize::from(k)]).collect(),
+            mold: b.mold,
+            summary: b.summary,
+        },
+        _ => Conclusion::empty(arch, h_len),
+    }
 }
 
 
@@ -1136,12 +1265,22 @@ fn synapse_adjoint(inp: &[Rc<Mat>], _: &Mat, g: &Mat) -> Vec<Option<Mat>> {
 File: ./src/ram.rs
 ========================================
 use crate::config::{Arch, RamLayout};
+use crate::mat::Real;
+use crate::reconstruction::segment_len;
 const FALLBACK: u64 = 1 << 30;
+const NODE: u128 = 128;
 #[derive(Clone, Copy, Debug)]
 pub struct Ram {
     pub limit: u64,
     pub layout: RamLayout,
     pub arch: Arch,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Load {
+    pub view: usize,
+    pub view_sym: usize,
+    pub eval: usize,
+    pub eval_sym: usize,
 }
 impl Ram {
     fn widths(&self) -> (u64, u64, u64) {
@@ -1177,9 +1316,59 @@ impl Ram {
         let summary = flt * (self.arch.d_h + 7) as u64;
         self.rel(rho, ell) + bin * ell as u64 + summary
     }
-    pub fn growth(&self, size: (usize, usize), step: (usize, usize), rem: u64) -> (usize, usize) {
-        let ((r, c), (dr, dc)) = (size, step);
-        let ok = |a: usize, b: usize| self.rel(r + a, c + b) <= rem;
+    pub fn encoding(&self, view: usize) -> u64 {
+        let a = self.arch;
+        let w = |x: usize| x as u128;
+        let (n, dh, heads, kh) = (w(view), w(a.d_h), w(a.n_heads), w(a.k_h));
+        let offsets = (2 * n).saturating_sub(1);
+        let layer = 23 * n * dh + heads * offsets * (3 * w(a.d_rb) + 2);
+        let refine = 12 * kh * dh + 2 * n * dh;
+        self.reserve(
+            offsets * (1 + w(a.s_pos))
+                + n * (w(a.m_lag) + 8 + 2 * dh)
+                + w(a.n_enc) * layer
+                + w(a.n_ref) * refine
+                + (17 * kh + 3) * dh,
+        )
+    }
+    pub fn work(&self, load: Load, r: usize, c: usize) -> u64 {
+        let a = self.arch;
+        let w = |x: usize| x as u128;
+        let (d, dh, kf, kh) = (w(a.d), w(a.d_h), w(a.k_f), w(a.k_h));
+        let (n, cn, h, ch) = (w(load.view), w(load.view_sym), w(load.eval), w(load.eval_sym));
+        let (rr, cc) = (w(r), w(c));
+        let kept = (n + kh + 1) * dh;
+        let shared = n * (cn + dh) + (rr + cc) * (dh + 5 + 7 * w(a.d_pos) / 2);
+        let track = kf * rr * rr
+            + 4 * rr * cc
+            + ((7 + 4 * kf) * dh + 5 * d + 12 * kf + 3) * rr
+            + (15 * dh + 3) * cc
+            + 2 * cc * cn
+            + 4 * n * dh
+            + 3 * dh
+            + 16 * kf;
+        let target = h * ch + abstraction(a, h, ch);
+        let tracks = kh * (track + check(a, h, ch, rr, cc));
+        self.reserve(kept + shared + target + tracks + scratch(a, load.eval, rr, cc))
+    }
+    pub fn audit(&self, load: Load, rho: usize, ell: usize) -> u64 {
+        let a = self.arch;
+        let w = |x: usize| x as u128;
+        let (h, ch, rr, cc) = (w(load.eval), w(load.eval_sym), w(rho), w(ell));
+        let frozen = cc * ch + w(a.d_h) + 5 * w(a.d_abs) + 24;
+        let target = h * ch + abstraction(a, h, ch);
+        self.reserve(target + check(a, h, ch, rr, cc) + scratch(a, load.eval, rr, cc) + frozen)
+    }
+    pub fn growth(
+        &self,
+        (r, c): (usize, usize),
+        (dr, dc): (usize, usize),
+        load: Load,
+        rem: u64,
+    ) -> (usize, usize) {
+        let ok = |a: usize, b: usize| {
+            self.rel(r + a, c + b).saturating_add(self.work(load, r + a, c + b)) <= rem
+        };
         for (a, b) in [(dr, dc), (dr, 0), (0, dc)] {
             if a + b > 0 && ok(a, b) {
                 return (a, b);
@@ -1190,6 +1379,34 @@ impl Ram {
             None => (0, (1..dc).rev().find(|&b| ok(0, b)).unwrap_or(0)),
         }
     }
+    fn reserve(&self, scalars: u128) -> u64 {
+        let width = u128::from(self.layout.flt).max(std::mem::size_of::<Real>() as u128);
+        u64::try_from(scalars * width + tape_nodes(self.arch) * NODE).unwrap_or(u64::MAX)
+    }
+}
+fn abstraction(a: Arch, h: u128, c: u128) -> u128 {
+    let w = |x: usize| x as u128;
+    let (lag, pos, dr) = (w(a.m_lag), w(a.b_pos), w(a.d_r));
+    h * c * (2 * lag + 2)
+        + h * (2 * lag + pos + 8 * dr + 12)
+        + c * (pos + 6)
+        + (2 * pos * pos + pos + 4 * dr + 2 * lag + w(a.d_psi()) + 8 * w(a.d_abs) + 10)
+}
+fn check(a: Arch, h: u128, ch: u128, r: u128, c: u128) -> u128 {
+    let w = |x: usize| x as u128;
+    let head = 3 * w(a.d_h) + 2 * w(a.d_abs) + w(a.d_critic()) + 3 * w(a.d_v) + 34;
+    abstraction(a, h, ch) + (2 * h + 1) * c + c * ch + 2 * h * (ch + 1) + w(a.k_f) * r + head
+}
+fn scratch(a: Arch, h: usize, r: u128, c: u128) -> u128 {
+    let states = segment_len(h) + 2 * a.k_f + 12;
+    h as u128 * c + states as u128 * r * a.d as u128 + 2 * (r + c)
+}
+fn tape_nodes(a: Arch) -> u128 {
+    let w = |x: usize| x as u128;
+    let theta = 77 + 11 * w(a.k_f) + w(a.n_enc) * (10 + 6 * w(a.n_heads)) + 10 * w(a.n_ref);
+    let hyp = 15 + w(a.n_enc) * (5 * w(a.n_heads) + 14) + 14 * w(a.n_ref);
+    let shared = 2 * w(a.d_pos) + 5 * w(a.m_lag) + 96;
+    theta + hyp + shared + w(a.k_h) * (11 * w(a.k_f) + 5 * w(a.m_lag) + 160)
 }
 pub fn parse_size(text: &str) -> Option<u64> {
     let text = text.trim();
@@ -1583,6 +1800,49 @@ pub fn evaluate(w: &RecP<Rc<Mat>>, conclusion: &[u8], mold: &Mold) -> Vec<u8> {
 
 
 ========================================
+File: ./src/reflection.rs
+========================================
+use crate::config::Arch;
+use crate::mat::Mat;
+use crate::nn;
+use crate::output::Conclusion;
+use crate::tape::{Tape, Var};
+use crate::theta::Mlp;
+use crate::verification::Frozen;
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub seen: usize,
+    pub symbols: usize,
+    pub conclusion: Conclusion,
+    pub embedding: Mat,
+}
+impl Snapshot {
+    pub fn initial(arch: Arch) -> Self {
+        Self {
+            seen: 0,
+            symbols: 0,
+            conclusion: Conclusion::empty(arch, 0),
+            embedding: Mat::zeros(1, arch.d_abs),
+        }
+    }
+    pub fn freeze(&self, t: &Tape, symbols: &[u8]) -> Frozen {
+        Frozen {
+            pointers: t.constant(self.conclusion.pointers(symbols)),
+            summary: t.constant(Mat::row_vec(&self.conclusion.summary)),
+            embedding: t.constant(self.embedding.clone()),
+            ell: self.conclusion.bytes.len(),
+            seen: self.seen,
+            symbols: self.symbols,
+        }
+    }
+}
+pub fn reflect(t: &Tape, p: &Mlp<Var>, diagnostic: Var, revise: bool) -> Option<Var> {
+    revise.then(|| t.tanh(nn::mlp(t, p, t.detach(diagnostic))))
+}
+
+
+
+========================================
 File: ./src/rng.rs
 ========================================
 use crate::mat::{Mat, Real};
@@ -1832,6 +2092,18 @@ impl Grads {
 impl Tape {
     pub fn new() -> Self {
         Self::default()
+    }
+    pub fn mark(&self) -> usize {
+        self.nodes.borrow().len()
+    }
+    pub fn footprint(&self, mark: usize) -> usize {
+        let nodes = self.nodes.borrow();
+        let mut seen = std::collections::HashSet::new();
+        nodes[mark..]
+            .iter()
+            .filter(|n| seen.insert(Rc::as_ptr(&n.val)))
+            .map(|n| n.val.d.len())
+            .sum()
     }
     fn push(&self, val: Rc<Mat>, parents: Vec<Var>, back: Option<Back>, needs: bool) -> Var {
         let mut nodes = self.nodes.borrow_mut();
