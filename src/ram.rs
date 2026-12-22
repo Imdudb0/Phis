@@ -45,17 +45,18 @@ impl Ram {
         cells.saturating_mul(flt).saturating_add(idx)
     }
 
-    /// β_snap(ρ, ℓ) : M^rel, C, ℛ et le cache de la phase C (correction C3).
+    /// β_snap(ρ, ℓ) : M^rel, C, ℛ et le résumé du Moule.
     pub fn snap(&self, rho: usize, ell: usize) -> u64 {
         let (bin, flt, idx) = self.widths();
-        let frozen = bin * (ell as u64 + 1) + flt * self.arch.d_abs as u64 + 2 * idx;
-        let cache = flt * (rho as u64 * self.arch.d as u64 + 1) + idx * ell as u64;
-        self.rel(rho, ell) + frozen + cache
+        let kept = (self.arch.d_abs + self.arch.d_h + 7) as u64;
+        self.rel(rho, ell) + bin * (ell as u64 + 1) + flt * kept + 2 * idx
     }
 
-    /// β_best(ρ, ℓ) : le registre unique d'AbdLoop_Θ.
+    /// β_best(ρ, ℓ) : le registre unique d'AbdLoop_Θ, résumé compris.
     pub fn best(&self, rho: usize, ell: usize) -> u64 {
-        self.rel(rho, ell) + self.widths().0 * ell as u64
+        let (bin, flt, _) = self.widths();
+        let summary = flt * (self.arch.d_h + 7) as u64;
+        self.rel(rho, ell) + bin * ell as u64 + summary
     }
 
     /// Arbitrage de 𝒢_Θ (§3.0(3)) : premier incrément admissible parmi
