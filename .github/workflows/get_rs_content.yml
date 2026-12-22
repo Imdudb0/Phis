@@ -70,7 +70,7 @@ jobs:
           find . -type f -name "*.rs" \
             ! -path "*/target/*" \
             ! -path "*/.git/*" \
-            ! -path "*/test/*" \
+            ! -path "*/tests/*" \
             ! -path "*/benches/*" \
             ! -path "*/examples/*" \
             ! -path "*/spattiar-ffi/*" \
@@ -95,7 +95,7 @@ jobs:
           find . -type f -name "*.rs" \
             ! -path "*/target/*" \
             ! -path "*/.git/*" \
-            ! -path "*/test/*" \
+            ! -path "*/tests/*" \
             ! -path "*/benches/*" \
             ! -path "*/examples/*" \
             ! -path "*/spattiar-ffi/*" \
