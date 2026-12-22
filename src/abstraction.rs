@@ -1,13 +1,8 @@
-//! ℛ_Θ (§2.7) : abstraction méta-relationnelle d'une trace U (L × c), observée
-//! ou relue. Par le Lemme 2.1(2), ℛ(U·B) = ℛ(U) : B n'entre jamais ici.
-
 use crate::config::Config;
 use crate::mat::{Mat, Real};
 use crate::nn;
 use crate::tape::{Tape, Var};
 use crate::theta::AbsP;
-
-/// ℛ_Θ(U) : 1 × d_R, nul pour une trace vide.
 pub fn embed(t: &Tape, p: &AbsP<Var>, cfg: &Config, u: Var) -> Var {
     let (len, c) = t.shape(u);
     if len == 0 || c == 0 {
@@ -18,21 +13,15 @@ pub fn embed(t: &Tape, p: &AbsP<Var>, cfg: &Config, u: Var) -> Var {
     let out = t.add(t.matmul(psi, p.w0), deep);
     t.rms_norm(out, p.gamma, cfg.hp.eps as Real)
 }
-
-/// d_R(z, z') = ‖z − z'‖ / √d_R
 pub fn distance(t: &Tape, a: Var, b: Var) -> Var {
     let width = t.shape(a).1 as Real;
     t.scale(t.norm(t.sub(a, b)), width.sqrt().recip())
 }
-
-/// ψ(U) : 1 × d_ψ. Aucun poids n'est indexé sur L ni sur c.
 fn features(t: &Tape, p: &AbsP<Var>, cfg: &Config, u: Var) -> Var {
     let a = cfg.arch;
     let len = t.shape(u).0;
     let inv = (len as Real).recip();
     let tau_h = cfg.hp.tau_h as Real;
-
-    // (1) auto-égalités x_τ·x_{τ−k} : moyennes ici, ligne par ligne en (4)
     let lags: Vec<Var> = (1..=a.m_lag).map(|k| t.row_dot(u, t.shift_rows(u, k))).collect();
     let mut psi: Vec<Var> = lags
         .iter()
@@ -42,8 +31,6 @@ fn features(t: &Tape, p: &AbsP<Var>, cfg: &Config, u: Var) -> Var {
             t.scale(t.sum(eq), weight)
         })
         .collect();
-
-    // (2) marginale v : moments, diversité, constance
     let v = t.scale(t.sum_rows(u), inv);
     let v2 = t.square(v);
     let count = t.sum(t.heaviside_st(v, tau_h));
@@ -56,8 +43,6 @@ fn features(t: &Tape, p: &AbsP<Var>, cfg: &Config, u: Var) -> Var {
         t.scale(count, inv),
         t.offset(t.neg(several), 1.0),
     ]);
-
-    // (3) corrélations de position DCT-II
     let waves = Mat::from_fn(len, a.b_pos, |i, s| {
         let angle = std::f64::consts::PI * (s * (2 * i + 1)) as f64 / (2 * len) as f64;
         (angle.cos() / len as f64) as Real
@@ -67,8 +52,6 @@ fn features(t: &Tape, p: &AbsP<Var>, cfg: &Config, u: Var) -> Var {
     let n = a.b_pos;
     let upper: Vec<usize> = (0..n).flat_map(|i| (i..n).map(move |j| i * n + j)).collect();
     psi.push(t.transpose(t.take(corr, upper)));
-
-    // (4) pooling relationnel appris
     let seen = t.row_dot(u, t.prefix_sum_rows(u));
     let first = t.heaviside_st(t.offset(t.neg(seen), 0.5), tau_h);
     let earlier = Mat::from_fn(len, 1, |i, _| (i.max(1) as Real).recip());
