@@ -26,7 +26,10 @@ impl Spec {
                 let u = j as f64 / (c.max(2) - 1) as f64;
                 (std::f64::consts::PI / 64.0 * 64f64.powf(u)) as Real
             }),
-            Init::PiCycle => Mat::from_vec(1, 4, vec![-3.0, 3.0, -3.0, -3.0]),
+            Init::PiCycle => {
+                assert_eq!((r, c), (1, 4), "PiCycle réservé à b_pi");
+                Mat::from_vec(1, 4, vec![-3.0, 3.0, -3.0, -3.0])
+            }
         }
     }
 }
@@ -214,7 +217,7 @@ impl<T> Builder<'_, T> {
             w_alpha: self.weight("w_alpha", h, 3),
             b_alpha: self.row("b_alpha", 3, 0.0),
             w_pi: self.weight("w_pi", h, 4),
-            b_pi: b.tensor("b_pi", 1, 4, Init::PiCycle, false),
+            b_pi: self.tensor("b_pi", 1, 4, Init::PiCycle, false),
         }
     }
     fn channel(&mut self, d: usize, gamma_bias: Real) -> Channel<T> {
