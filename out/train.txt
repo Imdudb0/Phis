@@ -12,77 +12,69 @@
 [1m[94m8[0m [1m[94m|[0m use crate::memory::{self, Memory, Mold, View};
   [1m[94m|[0m                                         [1m[33m^^^^[0m
 
-[1m[33mwarning[0m[1m: unused variable: `rng`[0m
-   [1m[94m--> [0msrc/trainer.rs:150:5
-    [1m[94m|[0m
-[1m[94m150[0m [1m[94m|[0m     rng: &mut Rng,
-    [1m[94m|[0m     [1m[33m^^^[0m [1m[33mhelp: if this is intentional, prefix it with an underscore: `_rng`[0m
-    [1m[94m|[0m
-    [1m[94m= [0m[1mnote[0m: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
-
 [1m[33mwarning[0m[1m: field `seen` is never read[0m
-  [1m[94m--> [0msrc/trainer.rs:38:5
+  [1m[94m--> [0msrc/trainer.rs:36:5
    [1m[94m|[0m
-[1m[94m36[0m [1m[94m|[0m struct PrevRecord {
+[1m[94m34[0m [1m[94m|[0m struct PrevRecord {
    [1m[94m|[0m        [1m[94m----------[0m [1m[94mfield in this struct[0m
-[1m[94m37[0m [1m[94m|[0m     step: usize,
-[1m[94m38[0m [1m[94m|[0m     seen: usize,
+[1m[94m35[0m [1m[94m|[0m     step: usize,
+[1m[94m36[0m [1m[94m|[0m     seen: usize,
    [1m[94m|[0m     [1m[33m^^^^[0m
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
-[1m[33mwarning[0m: `phisharp` (lib) generated 4 warnings (run `cargo fix --lib -p phisharp` to apply 3 suggestions)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.10s
+[1m[33mwarning[0m: `phisharp` (lib) generated 3 warnings (run `cargo fix --lib -p phisharp` to apply 2 suggestions)
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/train --tiny --steps 1000 --batch 8 --out out/sharp.phis`
-step=1/1000 phase=1 lr=1.50e-5 loss=2.7901 fit=2.4102 anti=0.1232 val=0.2043 dec=0.1126 rb=0 rec=0 gnorm=9.167 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=20/1000 phase=1 lr=3.00e-4 loss=3.0136 fit=2.5409 anti=0.2536 val=0.2156 dec=0.1284 rb=0 rec=0 gnorm=4.239 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=40/1000 phase=1 lr=3.00e-4 loss=6.1526 fit=5.7191 anti=0.3731 val=0.2091 dec=0.0377 rb=0 rec=0 gnorm=5.921 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=60/1000 phase=1 lr=2.99e-4 loss=3.9599 fit=3.7859 anti=0.1007 val=0.1235 dec=0.0002 rb=0 rec=0 gnorm=3.067 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=80/1000 phase=1 lr=2.97e-4 loss=3.6307 fit=3.3890 anti=0.0966 val=0.1094 dec=0.0839 rb=0 rec=0 gnorm=2.969 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=100/1000 phase=1 lr=2.95e-4 loss=3.6824 fit=3.2536 anti=0.5061 val=0.1173 dec=0.0575 rb=0 rec=0 gnorm=3.323 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=120/1000 phase=1 lr=2.93e-4 loss=3.0032 fit=2.6675 anti=0.2403 val=0.1103 dec=0.1046 rb=0 rec=0 gnorm=2.470 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=140/1000 phase=1 lr=2.90e-4 loss=3.2365 fit=2.8802 anti=0.2853 val=0.1058 dec=0.1044 rb=0 rec=0 gnorm=2.882 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=160/1000 phase=1 lr=2.86e-4 loss=2.6805 fit=2.2850 anti=0.2285 val=0.1218 dec=0.1564 rb=0 rec=0 gnorm=2.189 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=180/1000 phase=1 lr=2.82e-4 loss=4.5722 fit=4.2429 anti=0.0807 val=0.1216 dec=0.1667 rb=0 rec=0 gnorm=4.223 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=200/1000 phase=1 lr=2.77e-4 loss=6.2464 fit=5.9037 anti=0.2779 val=0.0948 dec=0.1043 rb=0 rec=0 gnorm=5.074 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=220/1000 phase=1 lr=2.71e-4 loss=2.5568 fit=2.1506 anti=0.1659 val=0.1357 dec=0.1875 rb=0 rec=0 gnorm=2.035 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=240/1000 phase=1 lr=2.66e-4 loss=2.9579 fit=2.6361 anti=0.2623 val=0.0851 dec=0.1042 rb=0 rec=0 gnorm=2.074 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=260/1000 phase=1 lr=2.59e-4 loss=3.2997 fit=2.9563 anti=0.1350 val=0.1186 dec=0.1563 rb=0 rec=0 gnorm=2.519 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=280/1000 phase=1 lr=2.53e-4 loss=5.8487 fit=5.5296 anti=0.1708 val=0.0979 dec=0.1354 rb=0 rec=0 gnorm=3.952 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=300/1000 phase=1 lr=2.46e-4 loss=4.3941 fit=4.0817 anti=0.2518 val=0.0816 dec=0.1042 rb=0 rec=0 gnorm=3.053 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=320/1000 phase=1 lr=2.38e-4 loss=4.3865 fit=4.0124 anti=0.1497 val=0.1301 dec=0.1667 rb=0 rec=0 gnorm=2.411 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=340/1000 phase=1 lr=2.31e-4 loss=2.2019 fit=1.8041 anti=0.2671 val=0.1130 dec=0.1500 rb=0 rec=0 gnorm=0.954 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=360/1000 phase=2 lr=2.22e-4 loss=1.8739 fit=1.6956 anti=0.1196 val=0.0551 dec=0.0625 rb=0 rec=0 gnorm=0.982 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=380/1000 phase=2 lr=2.14e-4 loss=5.5780 fit=5.5086 anti=0.1169 val=0.0109 dec=0.0000 rb=0 rec=0 gnorm=1.115 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=400/1000 phase=2 lr=2.06e-4 loss=5.5278 fit=5.4315 anti=0.1824 val=0.0051 dec=0.0000 rb=0 rec=0 gnorm=1.048 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=420/1000 phase=2 lr=1.97e-4 loss=5.4672 fit=5.3614 anti=0.2061 val=0.0028 dec=0.0000 rb=0 rec=0 gnorm=0.885 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=440/1000 phase=2 lr=1.88e-4 loss=5.4185 fit=5.2705 anti=0.2928 val=0.0016 dec=0.0000 rb=0 rec=0 gnorm=0.714 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=460/1000 phase=2 lr=1.79e-4 loss=5.4308 fit=5.2991 anti=0.2531 val=0.0012 dec=0.0000 rb=0 rec=0 gnorm=0.831 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=480/1000 phase=2 lr=1.69e-4 loss=5.3434 fit=5.2454 anti=0.1924 val=0.0006 dec=0.0000 rb=0 rec=0 gnorm=0.674 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=500/1000 phase=2 lr=1.60e-4 loss=5.4320 fit=5.2635 anti=0.3224 val=0.0009 dec=0.0000 rb=0 rec=0 gnorm=0.790 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=520/1000 phase=2 lr=1.51e-4 loss=5.4281 fit=5.2267 anti=0.3846 val=0.0008 dec=0.0000 rb=0 rec=0 gnorm=1.117 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=540/1000 phase=2 lr=1.42e-4 loss=5.3780 fit=5.2612 anti=0.2303 val=0.0005 dec=0.0000 rb=0 rec=0 gnorm=0.464 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=560/1000 phase=2 lr=1.32e-4 loss=5.3697 fit=5.2656 anti=0.1959 val=0.0004 dec=0.0000 rb=0 rec=0 gnorm=0.533 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=580/1000 phase=2 lr=1.23e-4 loss=5.3849 fit=5.2459 anti=0.2636 val=0.0005 dec=0.0000 rb=0 rec=0 gnorm=0.450 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=600/1000 phase=2 lr=1.14e-4 loss=5.3552 fit=5.2009 anti=0.2891 val=0.0004 dec=0.0000 rb=0 rec=0 gnorm=0.425 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=620/1000 phase=2 lr=1.05e-4 loss=5.3919 fit=5.2591 anti=0.2552 val=0.0003 dec=0.0000 rb=0 rec=0 gnorm=0.453 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=640/1000 phase=2 lr=9.67e-5 loss=5.3453 fit=5.2624 anti=0.1517 val=0.0002 dec=0.0000 rb=0 rec=0 gnorm=0.456 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=660/1000 phase=2 lr=8.83e-5 loss=5.3478 fit=5.1927 anti=0.2696 val=0.0003 dec=0.0000 rb=0 rec=0 gnorm=0.496 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=680/1000 phase=2 lr=8.02e-5 loss=5.3410 fit=5.2457 anti=0.1758 val=0.0002 dec=0.0000 rb=0 rec=0 gnorm=0.405 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=700/1000 phase=2 lr=7.24e-5 loss=5.3429 fit=5.2276 anti=0.2208 val=0.0002 dec=0.0000 rb=0 rec=0 gnorm=0.671 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=720/1000 phase=3 lr=6.50e-5 loss=2.7492 fit=2.5701 anti=0.3339 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.769 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=740/1000 phase=3 lr=5.79e-5 loss=5.3524 fit=5.2424 anti=0.2107 val=0.0002 dec=0.0000 rb=0 rec=0 gnorm=0.488 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=760/1000 phase=3 lr=5.12e-5 loss=5.4043 fit=5.2440 anti=0.2921 val=0.0002 dec=0.0000 rb=0 rec=0 gnorm=0.564 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=780/1000 phase=3 lr=4.49e-5 loss=2.7672 fit=2.6312 anti=0.2712 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.763 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=800/1000 phase=3 lr=3.91e-5 loss=4.0337 fit=3.9041 anti=0.2488 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.549 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=820/1000 phase=3 lr=3.37e-5 loss=4.0115 fit=3.9002 anti=0.2008 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.633 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=840/1000 phase=3 lr=2.89e-5 loss=5.3628 fit=5.2763 anti=0.1722 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.746 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=860/1000 phase=3 lr=2.46e-5 loss=2.7296 fit=2.6303 anti=0.1974 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.566 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=880/1000 phase=3 lr=2.08e-5 loss=5.3359 fit=5.2584 anti=0.1376 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.412 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=900/1000 phase=3 lr=1.75e-5 loss=5.3362 fit=5.2594 anti=0.1356 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.407 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=920/1000 phase=3 lr=1.49e-5 loss=5.3825 fit=5.3142 anti=0.1189 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.806 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=940/1000 phase=3 lr=1.28e-5 loss=2.7725 fit=2.5922 anti=0.3470 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.797 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=960/1000 phase=3 lr=1.13e-5 loss=5.3297 fit=5.2549 anti=0.1363 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.732 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=980/1000 phase=3 lr=1.03e-5 loss=5.3415 fit=5.1859 anti=0.2745 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.845 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
-step=1000/1000 phase=3 lr=1.00e-5 loss=4.0465 fit=3.8999 anti=0.2803 val=0.0001 dec=0.0000 rb=0 rec=0 gnorm=0.746 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=1/1000 phase=1 lr=1.50e-5 loss=3.1338 fit=2.3495 anti=0.1232 val=0.2113 dec=0.1114 rb=0 rec=0 gnorm=10.525 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=20/1000 phase=1 lr=3.00e-4 loss=2.6616 fit=1.9064 anti=0.1526 val=0.1994 dec=0.0633 rb=0 rec=0 gnorm=2.237 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=40/1000 phase=1 lr=3.00e-4 loss=3.9395 fit=3.1478 anti=0.2351 val=0.1719 dec=0.0668 rb=0 rec=0 gnorm=2.856 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=60/1000 phase=1 lr=2.99e-4 loss=2.3050 fit=1.5183 anti=0.1871 val=0.1763 dec=0.1602 rb=0 rec=0 gnorm=1.415 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=80/1000 phase=1 lr=2.97e-4 loss=1.9384 fit=1.1686 anti=0.2408 val=0.1491 dec=0.1048 rb=0 rec=0 gnorm=0.989 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=100/1000 phase=1 lr=2.95e-4 loss=3.3399 fit=2.7235 anti=0.1450 val=0.0954 dec=0.0259 rb=0 rec=0 gnorm=2.404 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=120/1000 phase=1 lr=2.93e-4 loss=2.8594 fit=2.0205 anti=0.2771 val=0.1537 dec=0.1879 rb=0 rec=0 gnorm=1.809 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=140/1000 phase=1 lr=2.90e-4 loss=4.3746 fit=3.7510 anti=0.1638 val=0.0850 dec=0.0629 rb=0 rec=0 gnorm=3.701 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=160/1000 phase=1 lr=2.86e-4 loss=2.5277 fit=1.8565 anti=0.2238 val=0.0839 dec=0.1043 rb=0 rec=0 gnorm=1.352 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=180/1000 phase=1 lr=2.82e-4 loss=2.8521 fit=2.1627 anti=0.2757 val=0.0832 dec=0.0939 rb=0 rec=0 gnorm=1.842 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=200/1000 phase=1 lr=2.77e-4 loss=2.5762 fit=1.9383 anti=0.1131 val=0.1074 dec=0.1293 rb=0 rec=0 gnorm=1.480 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=220/1000 phase=1 lr=2.71e-4 loss=2.5365 fit=1.7892 anti=0.4701 val=0.0751 dec=0.0834 rb=0 rec=0 gnorm=1.474 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=240/1000 phase=1 lr=2.66e-4 loss=2.0295 fit=1.2548 anti=0.2305 val=0.1526 dec=0.2292 rb=0 rec=0 gnorm=1.098 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=260/1000 phase=1 lr=2.59e-4 loss=2.4128 fit=1.7120 anti=0.1830 val=0.1390 dec=0.1876 rb=0 rec=0 gnorm=1.226 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=280/1000 phase=1 lr=2.53e-4 loss=2.7758 fit=2.1790 anti=0.2124 val=0.0818 dec=0.1042 rb=0 rec=0 gnorm=1.623 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=300/1000 phase=1 lr=2.46e-4 loss=2.4928 fit=1.8879 anti=0.0734 val=0.1206 dec=0.1875 rb=0 rec=0 gnorm=1.089 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=320/1000 phase=1 lr=2.38e-4 loss=1.8401 fit=1.1821 anti=0.2391 val=0.1185 dec=0.1667 rb=0 rec=0 gnorm=0.889 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=340/1000 phase=1 lr=2.31e-4 loss=3.2432 fit=2.8358 anti=0.0811 val=0.0359 dec=0.0417 rb=0 rec=0 gnorm=1.932 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=360/1000 phase=2 lr=2.22e-4 loss=1.9373 fit=1.4112 anti=0.1251 val=0.0938 dec=0.1250 rb=0 rec=0 gnorm=0.955 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=380/1000 phase=2 lr=2.14e-4 loss=2.1711 fit=1.6051 anti=0.2683 val=0.0863 dec=0.1042 rb=0 rec=0 gnorm=0.995 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=400/1000 phase=2 lr=2.06e-4 loss=5.8175 fit=5.4458 anti=0.2216 val=0.0133 dec=0.0000 rb=0 rec=0 gnorm=1.101 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=420/1000 phase=2 lr=1.97e-4 loss=5.8043 fit=5.4557 anti=0.2198 val=0.0056 dec=0.0000 rb=0 rec=0 gnorm=1.397 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=440/1000 phase=2 lr=1.88e-4 loss=5.6862 fit=5.3342 anti=0.2599 val=0.0048 dec=0.0000 rb=0 rec=0 gnorm=1.140 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=460/1000 phase=2 lr=1.79e-4 loss=5.6341 fit=5.2683 anti=0.3217 val=0.0019 dec=0.0000 rb=0 rec=0 gnorm=0.919 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=480/1000 phase=2 lr=1.69e-4 loss=5.5751 fit=5.2498 anti=0.2632 val=0.0018 dec=0.0000 rb=0 rec=0 gnorm=0.782 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=500/1000 phase=2 lr=1.60e-4 loss=5.5462 fit=5.2424 anti=0.2405 val=0.0015 dec=0.0000 rb=0 rec=0 gnorm=0.703 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=520/1000 phase=2 lr=1.51e-4 loss=5.4963 fit=5.2563 anti=0.1351 val=0.0012 dec=0.0000 rb=0 rec=0 gnorm=0.556 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=540/1000 phase=2 lr=1.42e-4 loss=5.5144 fit=5.2186 anti=0.2610 val=0.0012 dec=0.0000 rb=0 rec=0 gnorm=0.652 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=560/1000 phase=2 lr=1.32e-4 loss=5.5350 fit=5.2667 anti=0.2288 val=0.0007 dec=0.0000 rb=0 rec=0 gnorm=0.830 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=580/1000 phase=2 lr=1.23e-4 loss=5.4581 fit=5.2208 anti=0.1792 val=0.0008 dec=0.0000 rb=0 rec=0 gnorm=0.582 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=600/1000 phase=2 lr=1.14e-4 loss=5.5279 fit=5.2244 anti=0.3180 val=0.0007 dec=0.0000 rb=0 rec=0 gnorm=0.780 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=620/1000 phase=2 lr=1.05e-4 loss=0.1016 fit=0.0000 anti=0.2031 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.804 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=640/1000 phase=2 lr=9.67e-5 loss=0.1031 fit=0.0000 anti=0.2062 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.859 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=660/1000 phase=2 lr=8.83e-5 loss=0.1192 fit=0.0000 anti=0.2383 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.347 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=680/1000 phase=2 lr=8.02e-5 loss=0.0509 fit=0.0000 anti=0.1018 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.468 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=700/1000 phase=2 lr=7.24e-5 loss=0.1049 fit=0.0000 anti=0.2097 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.664 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=720/1000 phase=3 lr=6.50e-5 loss=0.0657 fit=0.0000 anti=0.1314 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.479 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=740/1000 phase=3 lr=5.79e-5 loss=0.0626 fit=0.0000 anti=0.1251 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.441 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=760/1000 phase=3 lr=5.12e-5 loss=0.0338 fit=0.0000 anti=0.0676 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.225 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=780/1000 phase=3 lr=4.49e-5 loss=0.0325 fit=0.0000 anti=0.0650 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.338 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=800/1000 phase=3 lr=3.91e-5 loss=0.0427 fit=0.0000 anti=0.0853 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.358 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=820/1000 phase=3 lr=3.37e-5 loss=0.0504 fit=0.0000 anti=0.1008 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.546 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=840/1000 phase=3 lr=2.89e-5 loss=0.0612 fit=0.0000 anti=0.1224 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.273 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=860/1000 phase=3 lr=2.46e-5 loss=0.0739 fit=0.0000 anti=0.1479 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.524 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=880/1000 phase=3 lr=2.08e-5 loss=0.0923 fit=0.0000 anti=0.1846 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.778 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=900/1000 phase=3 lr=1.75e-5 loss=0.0301 fit=0.0000 anti=0.0601 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.285 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=920/1000 phase=3 lr=1.49e-5 loss=0.0302 fit=0.0000 anti=0.0605 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.499 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=940/1000 phase=3 lr=1.28e-5 loss=0.0258 fit=0.0000 anti=0.0516 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.151 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=960/1000 phase=3 lr=1.13e-5 loss=0.0346 fit=0.0000 anti=0.0692 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.557 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=980/1000 phase=3 lr=1.03e-5 loss=0.0754 fit=0.0000 anti=0.1509 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.601 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
+step=1000/1000 phase=3 lr=1.00e-5 loss=0.0990 fit=0.0000 anti=0.1979 val=0.0000 dec=0.0000 rb=0 rec=0 gnorm=0.513 str_exact=0.00 noise_rej=1.00 ood_sa_gap=0.00
 sauvegardé : out/sharp.phis (17175 paramètres)
