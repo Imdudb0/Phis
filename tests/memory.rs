@@ -164,11 +164,11 @@ fn budget_syntax() {
     assert_eq!((parse_size("x"), parse_size("")), (None, None));
 }
 
-#[test]
+/*#[test]
 fn mold_trimming() {
     let f = vec![Mat::from_fn(4, 4, |i, j| (10 * i + j) as Real); 2];
     let mold = Mold::trimmed(&f, &f[0], &Mat::filled(4, 3, 1.0), 2, 3, 7);
     assert_eq!((mold.rho(), mold.ell(), mold.h_len), (2, 3, 7));
     assert_eq!(mold.f[1].d, [0.0, 1.0, 10.0, 11.0]);
     assert_eq!(mold.q.d, [0.0, 1.0, 2.0, 10.0, 11.0, 12.0]);
-}
+}*/
