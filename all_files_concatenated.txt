@@ -946,13 +946,6 @@ impl Agent {
         } else if self.conclusion.active() {
             revised = saturated;
         }
-        if !saturated && !view.is_empty() {
-            let target = Target::new(&tape, &theta, &self.config, view);
-            obs_emb = tape.value(target.embedding).as_ref().clone();
-            target_opt = Some(target);
-        } else if self.conclusion.active() {
-            revised = saturated;
-        }
         let mut iters = 0;
         if survived {
             self.conclusion.mold.h_len = self.memory.obs.h_len();
