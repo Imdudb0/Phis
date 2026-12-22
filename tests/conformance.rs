@@ -588,7 +588,7 @@ fn t16_completeness_curve() {
     let d = 16;
     let k_f = 2;
     let rec = make_periodic_rec(d, k_f);
-    let p = 5;
+    let p: usize = 5;
     let motif = b"abcde";
     let threshold = (4 * (p + 1)).div_ceil(3);
     for len in 1..=64usize {
