@@ -24,6 +24,8 @@ pub struct Diag {
     pub value: Real,      // critique sur cette piste
     pub admissible: bool, // au moins une piste admissible
     pub exact: bool,      // émission et Eval == E
+    pub cap: (usize, usize),
+    pub syms: usize,
 }
 
 pub fn run(weights: &Weights, cfg: &Config, seq: &[u8], ram_limit: u64) -> Diag {
@@ -58,14 +60,26 @@ pub fn run(weights: &Weights, cfg: &Config, seq: &[u8], ram_limit: u64) -> Diag 
     let top = view.frequencies().into_iter().fold(0.0, Real::max);
     let mut d = Diag {
         base: 1.0 - top, err: Real::INFINITY, used: 0, rho: 0, ell: 0,
-        value: 0.0, admissible: res.has_adm, exact: false,
+        value: 0.0, admissible: res.has_adm, exact: false, cap: (0, 0), syms: 0
     };
     for snap in res.trace.iter().flat_map(|tr| &tr.all_evals) {
+        d.cap = snap.cap; // dernière capacité atteinte
+        if snap.cap.1 < 2 {
+            continue;
+        }
         for (track, rep) in snap.tracks.iter().zip(&snap.verdict.reports) {
             let err = tape.item(rep.measure.e_full).max(tape.item(rep.measure.e_tail));
-            if err < d.err {
+            let charges = tape.value(rep.charges);
+                let used = charges.d.iter().filter(|&&n| n > 0.5).count();
+            if err < d.err || (err == d.err && used > d.used) {
+                let pointers = tape.value(track.pointers);
+                let syms: std::collections::BTreeSet<usize> = charges.d.iter().enumerate()
+                    .filter(|&(_, &n)| n > 0.5)
+                    .filter_map(|(j, _)| crate::tape::argmax(pointers.row(j), |_| true))
+                    .collect();
                 d.err = err;
-                d.used = tape.value(rep.charges).d.iter().filter(|&&n| n > 0.5).count();
+                d.used = used;
+                d.syms = syms.len();
                 d.rho = track.rho;
                 d.ell = track.ell;
                 d.value = tape.item(rep.value);
