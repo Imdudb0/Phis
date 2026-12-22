@@ -69,8 +69,6 @@ pub struct TrajectoryTerms {
     pub final_emb: Option<(Var, Vec<u8>, Real)>,
     pub rollbacks: usize,
     pub recovered: usize,
-    pub act_count: usize, 
-    pub adm_count: usize,
 }
 pub fn objective_survives(
     weights: &Weights,
@@ -160,7 +158,6 @@ pub fn run_trajectory(
             final_emb: None,
             rollbacks: 0,
             recovered: 0,
-            act_count: 0, pub adm_count: 0,
         };
     }
     let mut boundaries = Vec::with_capacity(deltas.len());
@@ -687,7 +684,6 @@ pub struct StepMetrics {
     pub grad_norm: Real,
     pub rollbacks: usize,
     pub recovered: usize,
-    pub act_count: usize, pub adm_count: usize,
 }
 pub fn train_step(
     weights: &mut Weights,
