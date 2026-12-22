@@ -122,8 +122,8 @@ fn run() -> Result<(), String> {
 
                     for motif in diagnostic::MOTIFS {
                         let d = diagnostic::run(&weights, &cfg, &diagnostic::sequence(motif), ram_limit);
-                        writeln!(stdout, "  {:<6} err={:.2} base={:.2} used={} ell={} rho={} adm={} v={:.2} exact={}",
-                            String::from_utf8_lossy(motif), d.err, d.base, d.used, d.ell, d.rho,
+                        writeln!(stdout, "  {:<6} err={:.2} base={:.2} used={} ell={} rho={} cap={:?} syms={} adm={} v={:.2} exact={}",
+                            String::from_utf8_lossy(motif), d.err, d.base, d.used, d.ell, d.rho, d.cap, d.syms,
                             u8::from(d.admissible), d.value, u8::from(d.exact)).map_err(|e| e.to_string())?;
                     }
                     phis::save(&args.out, &cfg, &weights)?;
