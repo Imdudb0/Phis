@@ -1,13 +1,3 @@
-//! Θ : les poids de la procédure, dans l'ordre canonique de §4.5B.
-//!
-//! `Theta<T>` a la même forme pour tout `T` (`Var` sur la bande, `()` pour
-//! relever les formes). `Theta::build` est l'unique source de l'ordre, des
-//! formes et de l'initialisation (§4.2).
-//!
-//! Conventions, en ligne-majeure : poids = entrée × sortie (x·W) ; biais,
-//! gains et scalaires = 1×c ; dans W_Q, W_K, W_V la tête h occupe les
-//! colonnes [h·d_k, (h+1)·d_k) ; W_πF est stocké d_h×4.
-
 use std::rc::Rc;
 
 use crate::config::Arch;
@@ -60,6 +50,7 @@ pub struct Mha<T> {
 }
 
 /// Deux couches : x·w1 + b1 → activation → ·w2 + b2.
+#[derive(Clone, Copy, Debug)]
 pub struct Mlp<T> {
     pub w1: T,
     pub b1: T,
@@ -173,6 +164,7 @@ pub struct RecP<T> {
 }
 
 /// Θ_ℛ
+#[derive(Clone, Copy, Debug)]
 pub struct AbsP<T> {
     pub rel: Mlp<T>,
     pub w0: T,
@@ -181,6 +173,18 @@ pub struct AbsP<T> {
     pub w2: T,
     pub b2: T,
     pub gamma: T,
+}
+
+impl AbsP<Var> {
+    pub fn detached(&self, t: &Tape) -> Self {
+        let d = |v: Var| t.detach(v);
+        let m = self.rel;
+        Self {
+            rel: Mlp { w1: d(m.w1), b1: d(m.b1), w2: d(m.w2), b2: d(m.b2) },
+            w0: d(self.w0), w1: d(self.w1), b1: d(self.b1),
+            w2: d(self.w2), b2: d(self.b2), gamma: d(self.gamma),
+        }
+    }
 }
 
 pub struct Theta<T> {
