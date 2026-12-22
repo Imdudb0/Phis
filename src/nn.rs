@@ -41,8 +41,9 @@ pub fn mha(t: &Tape, p: &Mha<Var>, x: Var, context: Var, n_heads: usize, scope: 
     t.matmul(attend(t, q, k, v, n_heads, scope), p.o)
 }
 
-/// Sorties de têtes concaténées (n_q × d_h). Les requêtes sont traitées une à
+/// Sorties de têtes concaténées (n_q × d_v). Les requêtes sont traitées une à
 /// une : la matrice n_q × n_k des scores n'existe jamais en mémoire.
+/// Les valeurs peuvent avoir une autre largeur que les clés (P̃_C = A_C·U).
 pub fn attend(t: &Tape, q: Var, k: Var, v: Var, n_heads: usize, scope: Scope) -> Var {
     let mut parents = vec![q, k, v];
     if let Scope::Relational { heads, .. } = &scope {
@@ -50,20 +51,22 @@ pub fn attend(t: &Tape, q: Var, k: Var, v: Var, n_heads: usize, scope: Scope) ->
         parents.extend(heads.iter().flat_map(|b| [b.offsets, b.lambda_g, b.lambda_1]));
     }
     let inputs: Vec<Rc<Mat>> = parents.iter().map(|&p| t.value(p)).collect();
-    let (rows, width) = (inputs[0].r, inputs[0].c);
+    let (rows, width, span) = (inputs[0].r, inputs[0].c, inputs[2].c);
     assert_eq!(width % n_heads, 0, "d_h non divisible par N_heads");
+    assert_eq!(span % n_heads, 0, "valeurs non divisibles par N_heads");
     if let Scope::Relational { trace, .. } = &scope {
         assert!(trace.len() == rows && inputs[1].r == rows, "attention relationnelle : n × n");
     }
 
-    let mut out = Mat::zeros(rows, width);
+    let mut out = Mat::zeros(rows, span);
     let mut p = Vec::new();
     for head in 0..n_heads {
         let cols = columns(width, n_heads, head);
+        let vals = columns(span, n_heads, head);
         for i in 0..rows {
             weights(&scope, &inputs, head, cols.clone(), i, &mut p);
             for (j, &pj) in p.iter().enumerate() {
-                axpy(&mut out.row_mut(i)[cols.clone()], pj, &inputs[2].row(j)[cols.clone()]);
+                axpy(&mut out.row_mut(i)[vals.clone()], pj, &inputs[2].row(j)[vals.clone()]);
             }
         }
     }
@@ -74,15 +77,16 @@ pub fn attend(t: &Tape, q: Var, k: Var, v: Var, n_heads: usize, scope: Scope) ->
         let mut p = Vec::new();
         for head in 0..n_heads {
             let cols = columns(q.c, n_heads, head);
+            let vals = columns(v.c, n_heads, head);
             let scale = (cols.len() as Real).sqrt().recip();
             for i in 0..q.r {
                 weights(&scope, inp, head, cols.clone(), i, &mut p);
-                let gi = &g.row(i)[cols.clone()];
-                let mean = dot(gi, &o.row(i)[cols.clone()]);
+                let gi = &g.row(i)[vals.clone()];
+                let mean = dot(gi, &o.row(i)[vals.clone()]);
                 for (j, &pj) in p.iter().enumerate() {
-                    axpy(&mut grads[2].row_mut(j)[cols.clone()], pj, gi);
+                    axpy(&mut grads[2].row_mut(j)[vals.clone()], pj, gi);
                     // s̄_ij = p_ij·ḡ_i·(v_j − o_i)
-                    let s = pj * (dot(gi, &v.row(j)[cols.clone()]) - mean);
+                    let s = pj * (dot(gi, &v.row(j)[vals.clone()]) - mean);
                     axpy(&mut grads[0].row_mut(i)[cols.clone()], s * scale, &k.row(j)[cols.clone()]);
                     axpy(&mut grads[1].row_mut(j)[cols.clone()], s * scale, &q.row(i)[cols.clone()]);
                     if let Scope::Relational { trace, .. } = &scope {
