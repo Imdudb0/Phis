@@ -1,7 +1,6 @@
 use crate::config::A;
 use crate::mat::Real;
 use crate::rng::Rng;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     Periodic,
@@ -12,7 +11,6 @@ pub enum Family {
     Noise,
     Hard,
 }
-
 #[derive(Clone, Copy, Debug)]
 pub struct Curriculum {
     pub len_min: usize,
@@ -20,7 +18,6 @@ pub struct Curriculum {
     pub p_max: usize,
     pub allow_breaks: bool,
 }
-
 impl Curriculum {
     pub fn phase(phase: usize) -> Self {
         match phase {
@@ -29,7 +26,6 @@ impl Curriculum {
             _ => Self { len_min: 0, len_max: 512, p_max: 48, allow_breaks: true },
         }
     }
-
     pub fn for_step(step: usize, total: usize) -> (Self, usize, f64) {
         let ratio = step as f64 / total.max(1) as f64;
         if ratio < 0.35 {
@@ -43,14 +39,12 @@ impl Curriculum {
         }
     }
 }
-
 pub fn permute_sa(seq: &mut [u8], rng: &mut Rng) {
     let pi = rng.permutation(A);
     for x in seq {
         *x = pi[usize::from(*x)] as u8;
     }
 }
-
 pub fn same_gram(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -70,7 +64,6 @@ pub fn same_gram(a: &[u8], b: &[u8]) -> bool {
     }
     true
 }
-
 pub fn sample_family(rng: &mut Rng, allow_breaks: bool) -> Family {
     let u = rng.uniform();
     if !allow_breaks {
@@ -103,7 +96,6 @@ pub fn sample_family(rng: &mut Rng, allow_breaks: bool) -> Family {
         Family::Hard
     }
 }
-
 pub fn sample(family: Family, len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
     let mut seq = match family {
         Family::Periodic => periodic(len, p_max, rng),
@@ -117,7 +109,6 @@ pub fn sample(family: Family, len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8
     permute_sa(&mut seq, rng);
     seq
 }
-
 pub fn sample_batch(batch_size: usize, cur: Curriculum, rng: &mut Rng) -> Vec<Vec<u8>> {
     assert!(batch_size >= 2, "batch >= 2 requis pour L_anti");
     let mut out = Vec::with_capacity(batch_size);
@@ -150,7 +141,6 @@ pub fn sample_batch(batch_size: usize, cur: Curriculum, rng: &mut Rng) -> Vec<Ve
     }
     out
 }
-
 pub fn periodic(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
     if len == 0 {
         return Vec::new();
@@ -160,7 +150,6 @@ pub fn periodic(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
     let motif: Vec<u8> = (0..p).map(|_| rng.below(alpha) as u8).collect();
     (0..len).map(|i| motif[i % p]).collect()
 }
-
 pub fn periodic_exact(len: usize, period: usize, rng: &mut Rng) -> Vec<u8> {
     let p = period.max(1);
     let alpha = rng.between(1, p.min(A));
@@ -172,7 +161,6 @@ pub fn periodic_exact(len: usize, period: usize, rng: &mut Rng) -> Vec<u8> {
     permute_sa(&mut seq, rng);
     seq
 }
-
 fn automaton(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
     if len == 0 {
         return Vec::new();
@@ -218,7 +206,6 @@ fn automaton(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
         }
     }
 }
-
 pub fn counter_pattern(len: usize, start: usize, step: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
     let mut run = start.max(1);
@@ -234,7 +221,6 @@ pub fn counter_pattern(len: usize, start: usize, step: usize) -> Vec<u8> {
     }
     out
 }
-
 pub fn dyck_pattern(len: usize, max_depth: usize, rng: &mut Rng) -> Vec<u8> {
     let mut out = Vec::with_capacity(len);
     let mut depth = 0usize;
@@ -257,7 +243,6 @@ pub fn dyck_pattern(len: usize, max_depth: usize, rng: &mut Rng) -> Vec<u8> {
     }
     out
 }
-
 fn counter(len: usize, rng: &mut Rng) -> Vec<u8> {
     match rng.below(3) {
         0 => counter_pattern(len, rng.between(1, 2), rng.between(1, 2)),
@@ -274,7 +259,6 @@ fn counter(len: usize, rng: &mut Rng) -> Vec<u8> {
         _ => dyck_pattern(len, 4, rng),
     }
 }
-
 pub fn morphism(len: usize, rules: &[&[u8]]) -> Vec<u8> {
     let mut cur = vec![0u8];
     while cur.len() < len {
@@ -293,7 +277,6 @@ pub fn morphism(len: usize, rules: &[&[u8]]) -> Vec<u8> {
     cur.truncate(len);
     cur
 }
-
 fn hierarchical(len: usize, rng: &mut Rng) -> Vec<u8> {
     if len == 0 {
         return Vec::new();
@@ -327,44 +310,48 @@ fn hierarchical(len: usize, rng: &mut Rng) -> Vec<u8> {
         }
     }
 }
-
 fn with_breaks(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
-    if len < 2 { return periodic(len, p_max, rng); }
-    let mut cuts = vec![0, len];
-    for _ in 1..rng.between(2, 4.min(len)) { cuts.push(rng.between(1, len - 1)); }
+    if len < 2 {
+        return periodic(len, p_max, rng);
+    }
+    let n_segs = rng.between(2, 4.min(len));
+    let mut cuts = vec![0usize];
+    for _ in 1..n_segs {
+        cuts.push(rng.between(1, len - 1));
+    }
+    cuts.push(len);
     cuts.sort_unstable();
     cuts.dedup();
+    let pool = [Family::Periodic, Family::Automaton, Family::Counter, Family::Hierarchical];
     let mut out = Vec::with_capacity(len);
-    let mut used = 0usize;
+    let mut base_alpha = 0u8;
     for win in cuts.windows(2) {
-        let n = win[1] - win[0];
-        let seg = match rng.below(4) {
-            0 => periodic(n, p_max, rng),
-            1 => automaton(n, p_max, rng),
-            2 => counter(n, rng),
-            _ => hierarchical(n, rng),
-        };
-        let shared = used > 0 && rng.chance(0.5);
-        let old = rng.permutation(used);
-        let mut map = [None::<u8>; A];
-        let mut taken = 0usize;
-        for x in seg {
-            let y = *map[usize::from(x)].get_or_insert_with(|| {
-                let y = if shared && taken < old.len() {
-                    old[taken] as u8
-                } else {
-                    used += 1;
-                    (used - 1) as u8
-                };
-                taken += 1;
-                y
-            });
-            out.push(y);
+        let seg_len = win[1] - win[0];
+        let fam = pool[rng.below(pool.len())];
+        let mut seg = sample(fam, seg_len, p_max, rng);
+        let disjoint = out.is_empty() || rng.chance(0.5);
+        if disjoint {
+            for x in &mut seg {
+                *x = x.wrapping_add(base_alpha);
+            }
+            base_alpha = base_alpha.wrapping_add(rng.between(2, 16) as u8);
+        } else {
+            let distinct = out
+                .iter()
+                .copied()
+                .max()
+                .unwrap_or(0u8)
+                .saturating_add(1)
+                .max(2);
+            for x in &mut seg {
+                *x %= distinct;
+            }
         }
+        out.extend(seg);
     }
+    out.truncate(len);
     out
 }
-
 pub fn noise_iid(len: usize, support: usize, p_max: f64, rng: &mut Rng) -> Vec<u8> {
     let k = support.clamp(2, A);
     let uniform = p_max <= 1.0 / k as f64 + 1e-9;
@@ -382,7 +369,6 @@ pub fn noise_iid(len: usize, support: usize, p_max: f64, rng: &mut Rng) -> Vec<u
     permute_sa(&mut seq, rng);
     seq
 }
-
 pub fn noise_markov(len: usize, support: usize, rng: &mut Rng) -> Vec<u8> {
     let k = support.clamp(3, 16.min(A));
     let mut cdf = vec![0.0f64; k * k];
@@ -409,7 +395,6 @@ pub fn noise_markov(len: usize, support: usize, rng: &mut Rng) -> Vec<u8> {
     permute_sa(&mut seq, rng);
     seq
 }
-
 fn noise(len: usize, rng: &mut Rng) -> Vec<u8> {
     if len == 0 {
         return Vec::new();
@@ -435,7 +420,6 @@ fn noise(len: usize, rng: &mut Rng) -> Vec<u8> {
         }
     }
 }
-
 pub fn hard_pair(len: usize, p_max: usize, rng: &mut Rng) -> (Vec<u8>, Vec<u8>) {
     if len <= 1 {
         return (vec![0; len], vec![0; len]);
@@ -453,7 +437,6 @@ pub fn hard_pair(len: usize, p_max: usize, rng: &mut Rng) -> (Vec<u8>, Vec<u8>) 
         (base, defect)
     }
 }
-
 fn hard_single(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
     match rng.below(4) {
         0 => {
@@ -480,7 +463,6 @@ fn hard_single(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
         }
     }
 }
-
 pub fn sample_ood(idx: usize, len: usize, rng: &mut Rng) -> (Family, Vec<u8>) {
     let mut seq = match idx % 5 {
         0 => {
@@ -499,7 +481,6 @@ pub fn sample_ood(idx: usize, len: usize, rng: &mut Rng) -> (Family, Vec<u8>) {
     permute_sa(&mut seq, rng);
     (Family::Hierarchical, seq)
 }
-
 pub fn gram_rel_distance(a: &[u8], b: &[u8], base_a: Real, base_b: Real) -> Real {
     let d_g = crate::loss::gram_distance(a, b);
     let denom = base_a.min(base_b).max(1e-6);
