@@ -31,7 +31,6 @@ struct ActRecord {
     orig_adm: bool,
     grow_steps: Vec<(bool, (usize, usize), Growth)>,
     eval_curve: Vec<((usize, usize), Real)>, 
-    ladder: Vec<(Vec<Candidate>, Verdict)>,
 }
 struct PrevRecord {
     step: usize,
@@ -431,29 +430,29 @@ pub fn run_trajectory(
                 &mut Mode::Gumbel(rng),
             );
             if let Some(mut tr) = res.trace {
-                let eval_curve: Vec<((usize, usize), Real)> = tr
-                    .all_evals
-                    .iter()
-                    .map(|ev| {
-                        let best = ev.verdict.reports.iter().zip(&ev.tracks)
+                let mut eval_curve = Vec::with_capacity(tr.all_evals.len());
+                let mut best_raw: Option<(usize, Real)> = None;
+                for (ei, ev) in tr.all_evals.iter().enumerate() {
+                    let best_v = ev
+                        .verdict
+                        .reports
+                        .iter()
+                        .zip(&ev.tracks)
                         .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
                         .fold(Real::INFINITY, Real::min);
-                        (ev.cap, best)
-                    })
-                    .collect();
-                let ladder: Vec<(Vec<Candidate>, Verdict)> = tr
-                    .all_evals
-                    .iter()
-                    .filter(|ev| ev.cap.1 >= 2)
-                    .map(|ev| (ev.tracks.clone(), ev.verdict.clone()))
-                    .collect();
+                    eval_curve.push((ev.cap, best_v));
+                    if best_raw.is_none_or(|(_, old)| best_v < old) {
+                        best_raw = Some((ei, best_v));
+                    }
+                }
                 let picked = if let Some((tracks, verdict, sel)) = tr.best_eval {
                     Some((tracks, verdict, sel, true))
+                } else if let Some((ei, _)) = best_raw {
+                    let ev = tr.all_evals.swap_remove(ei);
+                    let sel = ev.verdict.winner;
+                    Some((ev.tracks, ev.verdict, sel, false))
                 } else {
-                    tr.all_evals.pop().map(|ev| {
-                        let sel = ev.verdict.winner;
-                        (ev.tracks, ev.verdict, sel, false)
-                    })
+                    None
                 };
                 if let Some((tracks, verdict, selected, is_adm)) = picked {
                     let orig_mold = if is_adm { tr.best_cand } else { None };
@@ -471,7 +470,6 @@ pub fn run_trajectory(
                         orig_adm: is_adm,
                         grow_steps: tr.grow_steps,
                         eval_curve,
-                        ladder,
                     });
                 }
                 live = if res.emit { tr.live_best } else { None };
@@ -525,21 +523,7 @@ pub fn run_trajectory(
                 best_track = lk;
             }
         }
-        let rungs: Vec<Var> = act
-            .ladder
-            .iter()
-            .filter_map(|(tracks, verdict)| {
-                verdict.reports.iter().zip(tracks)
-                    .map(|(rep, cand)| loss::track_loss(
-                        tape, rep.measure.e_full, rep.measure.e_tail, rep.measure.distance,
-                        rep.charges, cand.m_c, act.probe, tc,
-                    ))
-                    .min_by(|a, b| tape.item(*a).total_cmp(&tape.item(*b)))
-                })
-                .collect();
-        let ts = tape.scale(best_track, tc.eta_exp);
-        let main = tape.add(l_star, ts);
-        fit_terms.push(tape.add(main, loss::mean_vars(tape, &rungs)));
+        fit_terms.push(tape.add(l_star, tape.scale(best_track, tc.eta_exp)));
         let max_err = tape.item(rep_star.measure.e_full).max(tape.item(rep_star.measure.e_tail));
         if max_err > limit_mu * act.base {
             let z_hat = embed(tape, &theta.abst, cfg, tape.detach(rep_star.measure.hat));
