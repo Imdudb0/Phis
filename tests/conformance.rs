@@ -344,15 +344,26 @@ fn t06_ram_bound_and_saturation() {
     let cfg = compact_cfg();
     let mut rng = Rng::new(4);
     let w = Weights::init(cfg.arch, &mut rng);
-    let tight = 1024u64;
-    let mut agent = Agent::new(cfg, tight);
     let data = vec![b'x'; 200];
-    let rep = agent.step(&w, &data, true);
-    assert!(rep.saturated);
-    assert!(!rep.active);
-    assert!(agent.conclusion.bytes.is_empty());
-    assert!(rep.iters <= growth::max_iterations(memory::probe_len(data.len())));
-    assert!(agent.ram.obs(agent.memory.obs.rows(), agent.memory.obs.c_sym()) <= tight);
+
+    // 1. Saturation ObsMem (compact : obs(r, c) = r + c + 40 ; snap(0, 0) = 149).
+    let tight_obs = 200u64;
+    let mut agent_obs = Agent::new(cfg, tight_obs);
+    let rep_obs = agent_obs.step(&w, &data, true);
+    assert!(rep_obs.saturated);
+    assert!(!rep_obs.active);
+    assert!(agent_obs.conclusion.bytes.is_empty());
+    assert!(rep_obs.peak_bytes <= tight_obs);
+    assert!(agent_obs.ram.obs(agent_obs.memory.obs.rows(), agent_obs.memory.obs.c_sym()) <= tight_obs);
+
+    // 2. Garde RAM de calcul (ObsMem tient, Target / abd_loop dépassent).
+    let tight_work = 1024u64;
+    let mut agent_work = Agent::new(cfg, tight_work);
+    let rep_work = agent_work.step(&w, &data, true);
+    assert!(!rep_work.active);
+    assert!(agent_work.conclusion.bytes.is_empty());
+    assert!(rep_work.peak_bytes <= tight_work);
+    assert!(rep_work.iters <= growth::max_iterations(memory::probe_len(data.len())));
 }
 
 #[test]
@@ -718,8 +729,12 @@ fn t20_gradient_audit_and_checkpointing() {
             _ => panic!("présence de gradient différente"),
         }
     }
-
-    // 2. Centered finite differences on abstraction + stick_break + synapse + relational MHA.
+    
+    // 2. Centered finite differences on abstraction + relational MHA (non-isotropic probe).
+    let probe_z = Mat::from_fn(1, cfg.arch.d_abs, |_, j| ((j + 1) as f64).sin() as Real);
+    let probe_h = Mat::from_fn(cfg.arch.k_h, cfg.arch.d_h, |i, j| {
+        ((i * cfg.arch.d_h + j + 1) as f64 * 0.7).cos() as Real
+    });
     let eval_scalar = |weights: &Weights| -> Real {
         let t = Tape::new();
         let (th, _) = weights.bind(&t, false);
@@ -729,7 +744,9 @@ fn t20_gradient_audit_and_checkpointing() {
         let u = t.constant(obs.view().u());
         let z = abstraction::embed(&t, &th.abst, &cfg, u);
         let hyp = hypothesis::hypothesize(&t, &th.hyp, &cfg, &trace, None);
-        t.item(t.add(t.sum(t.square(z)), t.sum(t.square(hyp.latents))))
+        let pz = t.sum(t.mul(z, t.constant(probe_z.clone())));
+        let ph = t.sum(t.mul(hyp.latents, t.constant(probe_h.clone())));
+        t.item(t.add(pz, ph))
     };
     let t = Tape::new();
     let (th, vars) = w.bind(&t, true);
@@ -739,29 +756,81 @@ fn t20_gradient_audit_and_checkpointing() {
     let u = t.constant(obs.view().u());
     let z = abstraction::embed(&t, &th.abst, &cfg, u);
     let hyp = hypothesis::hypothesize(&t, &th.hyp, &cfg, &trace, None);
-    let l = t.add(t.sum(t.square(z)), t.sum(t.square(hyp.latents)));
+    let pz = t.sum(t.mul(z, t.constant(probe_z.clone())));
+    let ph = t.sum(t.mul(hyp.latents, t.constant(probe_h.clone())));
+    let l = t.add(pz, ph);
     let grads = t.backward(l);
-    let checked = [0usize, 1, 2, 10, 40, vars.len() - 10];
-    for &idx in &checked {
-        let Some(gm) = grads.get(vars[idx]) else { continue };
+    let abst_b2 = vars.len() - 10;
+    assert_eq!(w.specs[abst_b2].name, "mlp.b2");
+    let checked = [
+        w.specs.iter().position(|s| s.name == "mha.v").unwrap(),
+        w.specs.iter().position(|s| s.name == "lambda_g").unwrap(),
+        w.specs.iter().position(|s| s.name == "lambda_1").unwrap(),
+        w.specs.iter().position(|s| s.name == "mha.o").unwrap(),
+        abst_b2,
+    ];
+    for idx in checked {
+        let gm = grads.get(vars[idx]).expect("gradient attendu");
         let orig = w.tensors[idx].clone();
-        let elem = 0.min(orig.d.len() - 1);
         let mut plus = orig.as_ref().clone();
         let mut minus = orig.as_ref().clone();
-        plus.d[elem] += eps as Real;
-        minus.d[elem] -= eps as Real;
+        plus.d[0] += eps as Real;
+        minus.d[0] -= eps as Real;
         w.tensors[idx] = Rc::new(plus);
         let lp = eval_scalar(&w) as f64;
         w.tensors[idx] = Rc::new(minus);
         let lm = eval_scalar(&w) as f64;
         w.tensors[idx] = orig;
         let num = (lp - lm) / (2.0 * eps);
-        let ana = gm.d[elem] as f64;
+        let ana = gm.d[0] as f64;
         let rel = (num - ana).abs() / (num.abs() + ana.abs() + 1e-4);
-        assert!(rel < tol, "idx={idx} num={num} ana={ana} rel={rel}");
+        assert!(rel < tol, "idx={idx} ({}) num={num} ana={ana} rel={rel}", w.specs[idx].name);
     }
 
-    // 3. Stick-break finite gradient check when ell = 0.
+    // 3. Centered finite differences on projection::synapse (with inactive slot masked).
+    let (sr, sh) = (3usize, 4usize);
+    let init_m = |r: usize, c: usize, seed: usize| {
+        Mat::from_fn(r, c, |i, j| (((i * c + j + seed) as f64) * 0.63).sin() as Real * 0.5)
+    };
+    let mut s_params = [
+        init_m(sr, sh, 1),
+        init_m(sr, sh, 5),
+        init_m(sr, sh, 9),
+        init_m(sr, sh, 13),
+        init_m(sr, 3, 17),
+        init_m(1, 4, 21),
+    ];
+    let probe_f = init_m(sr, sr, 29);
+    let mask_r = Mat::col_vec(&[1.0, 1.0, 0.0]);
+    let eval_syn = |mats: &[Mat; 6]| -> Real {
+        let ts = Tape::new();
+        let vs: Vec<Var> = mats.iter().map(|m| ts.constant(m.clone())).collect();
+        let al = ts.softmax_rows(vs[4], None, 1.0);
+        let pi = ts.softmax_rows(vs[5], None, 1.0);
+        let f = projection::synapse(&ts, [vs[0], vs[1], vs[2], vs[3]], al, pi, ts.constant(mask_r.clone()));
+        ts.item(ts.sum(ts.mul(f, ts.constant(probe_f.clone()))))
+    };
+    let ts = Tape::new();
+    let sv: Vec<Var> = s_params.iter().map(|m| ts.param(m.clone())).collect();
+    let al = ts.softmax_rows(sv[4], None, 1.0);
+    let pi = ts.softmax_rows(sv[5], None, 1.0);
+    let f = projection::synapse(&ts, [sv[0], sv[1], sv[2], sv[3]], al, pi, ts.constant(mask_r.clone()));
+    let gf = ts.backward(ts.sum(ts.mul(f, ts.constant(probe_f.clone()))));
+    for idx in 0..6 {
+        let gm = gf.get(sv[idx]).expect("gradient synapse attendu");
+        let saved = s_params[idx].d[0];
+        s_params[idx].d[0] = saved + eps as Real;
+        let lp = eval_syn(&s_params) as f64;
+        s_params[idx].d[0] = saved - eps as Real;
+        let lm = eval_syn(&s_params) as f64;
+        s_params[idx].d[0] = saved;
+        let num = (lp - lm) / (2.0 * eps);
+        let ana = gm.d[0] as f64;
+        let rel = (num - ana).abs() / (num.abs() + ana.abs() + 1e-4);
+        assert!(rel < tol, "synapse[{idx}] num={num} ana={ana} rel={rel}");
+    }
+
+    // 4. Stick-break finite gradient check when ell = 0.
     let ts = Tape::new();
     let u_s = ts.param(Mat::col_vec(&[2.0, -2.0, -2.0]));
     let m_s = ts.stick_break(u_s, vec![true, true, true], Stick::Positions, 1.0);
