@@ -3,7 +3,6 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use phisharp::{engine, phis, ram};
-
 fn parse_args() -> Result<(PathBuf, PathBuf), String> {
     let mut args = std::env::args().skip(1);
     let (mut model, mut file) = (None, None);
@@ -23,7 +22,6 @@ fn parse_args() -> Result<(PathBuf, PathBuf), String> {
         _ => Err("usage : ask --model out/sharp.phis --file perceived.eff".into()),
     }
 }
-
 fn run() -> Result<(), String> {
     let (model_path, file_path) = parse_args()?;
     let model = phis::load(&model_path)?;
@@ -35,7 +33,6 @@ fn run() -> Result<(), String> {
         .and_then(|()| stdout.flush())
         .map_err(|e| format!("stdout : {e}"))
 }
-
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
