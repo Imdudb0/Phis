@@ -1,0 +1,546 @@
+use std::fs::File;
+use std::io::{BufReader, Read};
+use std::path::Path;
+use crate::abstraction::embed;
+use crate::config::Config;
+use crate::growth::{self, Growth};
+use crate::hypothesis;
+use crate::mat::{Mat, Real};
+use crate::memory::{self, Memory, Mold, View};
+use crate::output::{self, Best, Conclusion};
+use crate::phis::Model;
+use crate::projection::{self, Candidate, Mode};
+use crate::ram::{Load, Ram};
+use crate::reconstruction::{self, MoldVars};
+use crate::reflection::{self, Snapshot};
+use crate::tape::{Tape, Var};
+use crate::theta::{Theta, Weights};
+use crate::verification::{self, Target, Verdict};
+
+const STREAM_CHUNK_CAP: usize = 64 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Idle,
+    Conj,
+    Concl,
+}
+
+#[derive(Clone, Debug)]
+pub struct LiveMold {
+    pub f: Vec<Var>,
+    pub q: Var,
+    pub s0: Var,
+    pub m_r: Var,
+    pub m_c: Var,
+    pub pointers: Var,
+    pub summary: Var,
+    pub rho: usize,
+    pub ell: usize,
+    pub symbols: usize,
+}
+
+impl LiveMold {
+    pub fn capture(k: &Candidate, summary: Var, symbols: usize) -> Self {
+        Self {
+            f: k.f.clone(),
+            q: k.q,
+            s0: k.s0,
+            m_r: k.m_r,
+            m_c: k.m_c,
+            pointers: k.pointers,
+            summary,
+            rho: k.rho,
+            ell: k.ell,
+            symbols,
+        }
+    }
+
+    pub fn vars(&self) -> MoldVars<'_> {
+        MoldVars { f: &self.f, q: self.q, s0: self.s0, m_r: self.m_r, m_c: self.m_c }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AbdTrace {
+    pub best_eval: Option<(Vec<Candidate>, Verdict, usize)>,
+    pub last_eval: Option<(Vec<Candidate>, Verdict)>,
+    pub grow_steps: Vec<(bool, (usize, usize), Growth)>,
+    pub live_best: Option<LiveMold>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AbdResult {
+    pub conclusion: Conclusion,
+    pub emit: bool,
+    pub has_adm: bool,
+    pub iters: usize,
+    pub last_cap: (usize, usize),
+    pub peak_bytes: u64,
+    pub trace: Option<AbdTrace>,
+}
+
+pub struct AbdInput<'a> {
+    pub view: View<'a>,
+    pub eval: View<'a>,
+    pub target: &'a Target,
+    pub eos: bool,
+    pub lesson: Option<Var>,
+    pub init_cap: (usize, usize),
+    pub ram: &'a Ram,
+    pub snap_bytes: u64,
+    pub obs_rows: usize,
+    pub obs_sym: usize,
+    pub h_len: usize,
+    pub eps_gr: f64,
+    pub record: bool,
+}
+
+pub fn abd_loop(
+    t: &Tape,
+    theta: &Theta<Var>,
+    cfg: &Config,
+    input: AbdInput<'_>,
+    mode: &mut Mode<'_>,
+) -> AbdResult {
+    let ram = input.ram;
+    let obs_bytes = if input.obs_rows == 0 {
+        0
+    } else {
+        ram.obs(input.obs_rows, input.obs_sym)
+    };
+    let base_bytes = obs_bytes.saturating_add(input.snap_bytes);
+    let mut peak_bytes = base_bytes;
+    let load = Load {
+        view: input.view.len(),
+        view_sym: input.view.c_sym(),
+        eval: input.eval.len(),
+        eval_sym: input.eval.c_sym(),
+    };
+    let empty_result = |peak: u64, trace: Option<AbdTrace>| AbdResult {
+        conclusion: Conclusion::empty(cfg.arch, input.h_len),
+        emit: false,
+        has_adm: false,
+        iters: 0,
+        last_cap: (0, 0),
+        peak_bytes: peak,
+        trace,
+    };
+
+    if load.view < 2 {
+        return empty_result(peak_bytes, input.record.then(|| AbdTrace {
+            best_eval: None,
+            last_eval: None,
+            grow_steps: Vec::new(),
+            live_best: None,
+        }));
+    }
+
+    let enc_need = base_bytes.saturating_add(ram.encoding(load.view));
+    if !ram.fits(enc_need) {
+        return empty_result(peak_bytes, input.record.then(|| AbdTrace {
+            best_eval: None,
+            last_eval: None,
+            grow_steps: Vec::new(),
+            live_best: None,
+        }));
+    }
+    peak_bytes = peak_bytes.max(enc_need);
+
+    let hyp = hypothesis::hypothesize(t, &theta.hyp, cfg, input.view.trace(), input.lesson);
+
+    let (mut r, mut c) = (
+        input.init_cap.0.min(load.view),
+        input.init_cap.1.min(load.view.saturating_sub(1)),
+    );
+    if r > 0 && c > 0 {
+        let init_need = base_bytes.saturating_add(ram.rel(r, c)).saturating_add(ram.work(load, r, c));
+        if !ram.fits(init_need) {
+            r = 0;
+            c = 0;
+        }
+    }
+
+    let mut best: Option<Best> = None;
+    let mut best_eval: Option<(Vec<Candidate>, Verdict, usize)> = None;
+    let mut last_eval: Option<(Vec<Candidate>, Verdict)> = None;
+    let mut live_best: Option<LiveMold> = None;
+    let mut grow_steps: Vec<(bool, (usize, usize), Growth)> = Vec::new();
+    let max_iters = growth::max_iterations(load.view);
+    let mut iters = 0;
+    let mut last_cap = (r, c);
+
+    while iters < max_iters {
+        iters += 1;
+        last_cap = (r, c);
+        let old_best_bytes = best
+            .as_ref()
+            .map_or(0, |b| ram.best(b.mold.rho(), b.mold.ell()));
+
+        let failed = if r >= 1 && c >= 1 {
+            let work_need = base_bytes
+                .saturating_add(old_best_bytes)
+                .saturating_add(ram.rel(r, c))
+                .saturating_add(ram.work(load, r, c));
+            if !ram.fits(work_need) {
+                break;
+            }
+            peak_bytes = peak_bytes.max(work_need);
+
+            let tracks = projection::project(t, &theta.proj, cfg, &hyp, input.view.trace(), (r, c), mode);
+            let verdict = verification::verify(
+                t,
+                theta,
+                cfg,
+                &tracks,
+                input.target,
+                load.view,
+                input.eos,
+                mode,
+            );
+            let any_adm = verdict.reports.iter().any(|rep| rep.admissible);
+            let winner = verdict.winner;
+            let mut accepted = false;
+            let before_best = old_best_bytes;
+            let cur_rel = ram.rel(r, c);
+            let cur_work = ram.work(load, r, c);
+            output::retain(&mut best, t, &tracks, &verdict, input.h_len, |rho, ell| {
+                let cand_bytes = ram.best(rho, ell);
+                let total = base_bytes
+                    .saturating_add(before_best)
+                    .saturating_add(cur_rel)
+                    .saturating_add(cur_work)
+                    .saturating_add(cand_bytes);
+                let ok = ram.fits(total);
+                if ok {
+                    peak_bytes = peak_bytes.max(total);
+                    accepted = true;
+                }
+                ok
+            });
+            if input.record {
+                if accepted {
+                    let live = LiveMold::capture(
+                        &tracks[winner],
+                        verdict.reports[winner].summary,
+                        input.view.c_sym(),
+                    );
+                    live_best = Some(live);
+                    best_eval = Some((tracks.clone(), verdict.clone(), winner));
+                }
+                last_eval = Some((tracks, verdict));
+            }
+            !any_adm
+        } else {
+            true
+        };
+
+        let cur_best_bytes = best
+            .as_ref()
+            .map_or(0, |b| ram.best(b.mold.rho(), b.mold.ell()));
+        let rem = ram
+            .limit
+            .saturating_sub(base_bytes.saturating_add(cur_best_bytes));
+        let force = match (&mut *mode, failed) {
+            (Mode::Gumbel(rng), true) if input.eps_gr > 0.0 => rng.chance(input.eps_gr),
+            _ => false,
+        };
+        let g = growth::grow(t, &theta.grow, hyp.summary, (r, c), failed, force, ram, load, rem);
+        if input.record && failed && (r < load.view || c + 1 < load.view) {
+            grow_steps.push((failed, (r, c), g));
+        }
+        r += g.step.0;
+        c += g.step.1;
+        if g.step == (0, 0) {
+            break;
+        }
+    }
+
+    let has_adm = best.is_some();
+    let emit = best.as_ref().is_some_and(|b| b.emit);
+    let conclusion = output::emit(best, input.view.symbols(), cfg.arch, input.h_len);
+    let trace = input.record.then_some(AbdTrace { best_eval, last_eval, grow_steps, live_best });
+    AbdResult { conclusion, emit, has_adm, iters, last_cap, peak_bytes, trace }
+}
+
+#[derive(Clone, Debug)]
+pub struct StepReport {
+    pub status: Status,
+    pub active: bool,
+    pub survived: bool,
+    pub revised: bool,
+    pub saturated: bool,
+    pub conclusion_len: usize,
+    pub iters: usize,
+    pub peak_bytes: u64,
+}
+
+pub struct Agent {
+    pub config: Config,
+    pub ram: Ram,
+    pub memory: Memory,
+    pub conclusion: Conclusion,
+    pub status: Status,
+    last_embedding: Mat,
+}
+
+impl Agent {
+    pub fn new(config: Config, ram_limit: u64) -> Self {
+        let arch = config.arch;
+        Self {
+            config,
+            ram: Ram { limit: ram_limit, layout: config.ram, arch },
+            memory: Memory::new(arch),
+            conclusion: Conclusion::empty(arch, 0),
+            status: Status::Idle,
+            last_embedding: Mat::zeros(1, arch.d_abs),
+        }
+    }
+
+    pub fn step(&mut self, weights: &Weights, delta: &[u8], eos: bool) -> StepReport {
+        assert_eq!(weights.arch, self.config.arch, "architectures incompatibles");
+        let arch = self.config.arch;
+
+        let snap = Snapshot {
+            seen: self.memory.obs.h_obs(),
+            symbols: self.memory.obs.c_sym(),
+            conclusion: self.conclusion.clone(),
+            embedding: self.last_embedding.clone(),
+        };
+        let snap_bytes = self
+            .ram
+            .snap(self.conclusion.mold.rho(), self.conclusion.mold.ell());
+
+        self.memory.obs.absorb(delta, &self.ram, snap_bytes);
+        let saturated = self.memory.obs.saturated();
+        let sufficient = self.memory.obs.sufficient(eos);
+        let view = self.memory.obs.view();
+        let obs_bytes = if self.memory.obs.rows() == 0 {
+            0
+        } else {
+            self.ram.obs(self.memory.obs.rows(), self.memory.obs.c_sym())
+        };
+        let mut peak_bytes = obs_bytes.saturating_add(snap_bytes);
+
+        let tape = Tape::new();
+        let (theta, _) = weights.bind(&tape, false);
+        let mut survived = false;
+        let mut revised = false;
+        let mut lesson: Option<Var> = None;
+        let mut obs_emb = Mat::zeros(1, arch.d_abs);
+        let mut target_opt: Option<Target> = None;
+
+        if !saturated && !view.is_empty() {
+            let target = Target::new(&tape, &theta, &self.config, view);
+            obs_emb = tape.value(target.embedding).as_ref().clone();
+
+            if self.conclusion.active() {
+                if snap.seen == view.len() {
+                    survived = true;
+                } else {
+                    let (rho, ell) = (self.conclusion.mold.rho(), self.conclusion.mold.ell());
+                    let load = Load {
+                        view: view.len(),
+                        view_sym: view.c_sym(),
+                        eval: view.len(),
+                        eval_sym: view.c_sym(),
+                    };
+                    let audit_need = obs_bytes
+                        .saturating_add(snap_bytes)
+                        .saturating_add(self.ram.audit(load, rho, ell));
+                    if self.ram.fits(audit_need) {
+                        peak_bytes = peak_bytes.max(audit_need);
+                        let frozen = snap.freeze(&tape, view.symbols());
+                        let f_vars: Vec<Var> = self
+                            .conclusion
+                            .mold
+                            .f
+                            .iter()
+                            .map(|m| tape.constant(m.clone()))
+                            .collect();
+                        let q_var = tape.constant(self.conclusion.mold.q.clone());
+                        let s0_var = tape.constant(self.conclusion.mold.s0.clone());
+                        let m_r = tape.constant(Mat::filled(rho, 1, 1.0));
+                        let m_c = tape.constant(Mat::filled(ell, 1, 1.0));
+                        let mold_vars = MoldVars { f: &f_vars, q: q_var, s0: s0_var, m_r, m_c };
+                        let routing = reconstruction::unroll(
+                            &tape,
+                            &theta.rec,
+                            &self.config,
+                            mold_vars,
+                            view.len(),
+                            &mut Mode::Hard,
+                        );
+                        let surv = verification::survive(
+                            &tape,
+                            &theta,
+                            &self.config,
+                            &frozen,
+                            routing,
+                            &target,
+                        );
+                        survived = surv.survives;
+                        revised = !survived;
+                        lesson = reflection::reflect(&tape, &theta.lesson, surv.diagnostic, revised);
+                    } else {
+                        revised = true;
+                    }
+                }
+            }
+            target_opt = Some(target);
+        } else if self.conclusion.active() {
+            revised = saturated;
+        }
+
+        let mut iters = 0;
+        if survived {
+            self.conclusion.mold.h_len = self.memory.obs.h_len();
+        } else if sufficient {
+            let probe = memory::probe_len(view.len());
+            let probe_view = view.prefix(probe);
+            let init_cap = if revised {
+                (
+                    self.conclusion.mold.rho().min(probe),
+                    self.conclusion.mold.ell().min(probe.saturating_sub(1)),
+                )
+            } else {
+                (0, 0)
+            };
+            let target = target_opt.as_ref().expect("cible initialisée");
+            let res = abd_loop(
+                &tape,
+                &theta,
+                &self.config,
+                AbdInput {
+                    view: probe_view,
+                    eval: view,
+                    target,
+                    eos,
+                    lesson,
+                    init_cap,
+                    ram: &self.ram,
+                    snap_bytes,
+                    obs_rows: self.memory.obs.rows(),
+                    obs_sym: self.memory.obs.c_sym(),
+                    h_len: self.memory.obs.h_len(),
+                    eps_gr: 0.0,
+                    record: false,
+                },
+                &mut Mode::Hard,
+            );
+            iters = res.iters;
+            peak_bytes = peak_bytes.max(res.peak_bytes);
+            self.conclusion = res.conclusion;
+        } else {
+            self.conclusion = Conclusion::empty(arch, self.memory.obs.h_len());
+        }
+
+        self.memory.rel = self.conclusion.mold.clone();
+        self.last_embedding = obs_emb;
+        self.status = match (eos, sufficient) {
+            (true, _) => Status::Concl,
+            (false, true) => Status::Conj,
+            (false, false) => Status::Idle,
+        };
+
+        StepReport {
+            status: self.status,
+            active: self.conclusion.active(),
+            survived,
+            revised,
+            saturated,
+            conclusion_len: self.conclusion.bytes.len(),
+            iters,
+            peak_bytes,
+        }
+    }
+
+    pub fn run_stream(&mut self, weights: &Weights, data: &[u8], deltas: &[usize]) -> Vec<StepReport> {
+        if data.is_empty() && deltas.is_empty() {
+            return vec![self.step(weights, &[], true)];
+        }
+        assert_eq!(deltas.iter().sum::<usize>(), data.len(), "horaire incompatible avec les données");
+        assert!(deltas.iter().all(|&d| d >= 1), "incrément nul interdit");
+        let mut out = Vec::with_capacity(deltas.len());
+        let mut off = 0;
+        for (idx, &d) in deltas.iter().enumerate() {
+            let eos = idx + 1 == deltas.len();
+            out.push(self.step(weights, &data[off..off + d], eos));
+            off += d;
+        }
+        out
+    }
+}
+
+pub fn eval(weights: &Weights, conclusion: &[u8], mold: &Mold) -> Vec<u8> {
+    if conclusion.is_empty() {
+        return Vec::new();
+    }
+    let rec = reconstruction::rec_weights(weights);
+    reconstruction::evaluate(&rec, conclusion, mold)
+}
+
+pub fn ask_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Conclusion {
+    let mut agent = Agent::new(model.config, ram_limit);
+    agent.step(&model.weights, data, true);
+    agent.conclusion
+}
+
+pub fn ask_file(model: &Model, path: &Path, ram_limit: u64) -> Result<Vec<u8>, String> {
+    let fail = |e: std::io::Error| format!("{} : {e}", path.display());
+    let file = File::open(path).map_err(fail)?;
+    let file_len = file.metadata().map_err(fail)?.len();
+    if file_len == 0 {
+        return Ok(Vec::new());
+    }
+    if file_len <= ram_limit {
+        let mut data = Vec::with_capacity(file_len as usize);
+        BufReader::new(file).read_to_end(&mut data).map_err(fail)?;
+        return Ok(ask_bytes(model, &data, ram_limit).bytes);
+    }
+
+    let chunk_size = STREAM_CHUNK_CAP.min(ram_limit.max(1) as usize);
+    let mut reader = BufReader::new(file);
+    let mut cur = vec![0u8; chunk_size];
+    let mut next = vec![0u8; chunk_size];
+    let mut n_cur = read_full(&mut reader, &mut cur).map_err(fail)?;
+    let mut agent = Agent::new(model.config, ram_limit);
+    while n_cur > 0 {
+        let n_next = read_full(&mut reader, &mut next).map_err(fail)?;
+        let eos = n_next == 0;
+        let report = agent.step(&model.weights, &cur[..n_cur], eos);
+        if eos {
+            break;
+        }
+        if report.saturated {
+            agent.conclusion = Conclusion::empty(model.config.arch, agent.memory.obs.h_len());
+            agent.status = Status::Concl;
+            break;
+        }
+        std::mem::swap(&mut cur, &mut next);
+        n_cur = n_next;
+    }
+    Ok(agent.conclusion.bytes)
+}
+
+fn read_full(reader: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..])? {
+            0 => break,
+            n => filled += n,
+        }
+    }
+    Ok(filled)
+}
+
+pub fn embed_sequence(weights: &Weights, cfg: &Config, seq: &[u8]) -> Mat {
+    let tape = Tape::new();
+    let (theta, _) = weights.bind(&tape, false);
+    let mut obs = Memory::new(cfg.arch).obs;
+    let ram = Ram { limit: u64::MAX / 2, layout: cfg.ram, arch: cfg.arch };
+    obs.absorb(seq, &ram, 0);
+    let u = tape.constant(obs.view().u());
+    let z = embed(&tape, &theta.abst, cfg, u);
+    tape.value(z).as_ref().clone()
+}
