@@ -27,7 +27,7 @@ jobs:
 
       - name: Run Phisharp
         run: |
-          cargo run --release --bin train --overfit --steps 600 --eval-every 50 --out out/overfit.phis
+          cargo run --release --bin train -- --overfit --steps 600 --eval-every 50 --out out/overfit.phis
           #RUST_BACKTRACE=1 cargo run --release --bin train -- --steps 1000 --batch 8 --out out/sharp.phis > out/train.txt 2>&1
           #cargo run --release -- test > out/self_test.txt 2>&1
           #cargo run --release --bin ask -- --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
