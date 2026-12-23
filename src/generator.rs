@@ -97,7 +97,12 @@ pub fn sample_family(rng: &mut Rng, allow_breaks: bool) -> Family {
     }
 }
 pub fn sample(family: Family, len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
-    let mut seq = match family {
+    let mut seq = sample_raw(family, len, p_max, rng);
+    permute_sa(&mut seq, rng);
+    seq
+}
+pub fn sample_raw(family: Family, len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
+    match family {
         Family::Periodic => periodic(len, p_max, rng),
         Family::Automaton => automaton(len, p_max, rng),
         Family::Counter => counter(len, rng),
@@ -105,10 +110,8 @@ pub fn sample(family: Family, len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8
         Family::Break => with_breaks(len, p_max, rng),
         Family::Noise => noise(len, rng),
         Family::Hard => hard_single(len, p_max, rng),
-    };
-    permute_sa(&mut seq, rng);
-    seq
-}
+    }
+ }
 pub fn sample_batch(batch_size: usize, cur: Curriculum, rng: &mut Rng) -> Vec<Vec<u8>> {
     assert!(batch_size >= 2, "batch >= 2 requis pour L_anti");
     let mut out = Vec::with_capacity(batch_size);
@@ -323,28 +326,30 @@ fn with_breaks(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
     cuts.sort_unstable();
     cuts.dedup();
     let pool = [Family::Periodic, Family::Automaton, Family::Counter, Family::Hierarchical];
-    let mut out = Vec::with_capacity(len);
-    let mut base_alpha = 0u8;
+    let mut out: Vec<u8> = Vec::with_capacity(len);
+    let mut used: Vec<u8> = Vec::new();
+    let mut seen = [false; A];
     for win in cuts.windows(2) {
         let seg_len = win[1] - win[0];
         let fam = pool[rng.below(pool.len())];
-        let mut seg = sample(fam, seg_len, p_max, rng);
-        let disjoint = out.is_empty() || rng.chance(0.5);
-        if disjoint {
-            for x in &mut seg {
-                *x = x.wrapping_add(base_alpha);
+        // Indices bruts : la permutation S_A n'est appliquée qu'une fois, à la fin.
+        let mut seg = sample_raw(fam, seg_len, p_max, rng);
+        if !used.is_empty() {
+            if rng.chance(0.5) {
+                let base = used.len();
+                for x in &mut seg {
+                    *x = ((base + usize::from(*x)).min(A - 1)) as u8;
+                }
+            } else {
+                for x in &mut seg {
+                    *x = used[usize::from(*x) % used.len()];
+                }
             }
-            base_alpha = base_alpha.wrapping_add(rng.between(2, 16) as u8);
-        } else {
-            let distinct = out
-                .iter()
-                .copied()
-                .max()
-                .unwrap_or(0u8)
-                .saturating_add(1)
-                .max(2);
-            for x in &mut seg {
-                *x %= distinct;
+        }
+        for &x in &seg {
+            if !seen[usize::from(x)] {
+                seen[usize::from(x)] = true;
+                used.push(x);
             }
         }
         out.extend(seg);
@@ -466,7 +471,8 @@ fn hard_single(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
 pub fn sample_ood(idx: usize, len: usize, rng: &mut Rng) -> (Family, Vec<u8>) {
     let mut seq = match idx % 5 {
         0 => {
-            let p = rng.between(49, 64.min(len.max(49)));
+            let hi = 64.min(len / 2);
+            let p = if hi >= 49 { rng.between(49, hi) } else { rng.between(2, hi.max(2)) };
             return (Family::Periodic, periodic_exact(len, p, rng));
         }
         1 => morphism(len, &[&[0, 1], &[0, 2], &[0]]),
