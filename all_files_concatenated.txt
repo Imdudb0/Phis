@@ -546,7 +546,6 @@ File: ./src/engine.rs
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
-use crate::abstraction::embed;
 use crate::config::Config;
 use crate::growth::{self, Growth};
 use crate::hypothesis;
@@ -556,11 +555,12 @@ use crate::output::{self, Best, Conclusion};
 use crate::phis::Model;
 use crate::projection::{self, Candidate, Mode};
 use crate::ram::{Load, Ram};
-use crate::reconstruction::{self, MoldVars};
-use crate::reflection::{self, Snapshot};
 use crate::tape::{Tape, Var};
 use crate::theta::{Theta, Weights};
 use crate::verification::{self, Target, Verdict};
+use crate::abstraction::{distance, embed};
+use crate::reconstruction::{self, Cursor, MoldVars};
+use crate::reflection;
 const STREAM_CHUNK_CAP: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -821,6 +821,23 @@ pub struct StepReport {
     pub iters: usize,
     pub peak_bytes: u64,
 }
+#[derive(Clone, Debug)]
+struct PhaseCCache {
+    cursor: Cursor,
+    hits_sum: usize,
+    charges: Vec<usize>,
+    hat: Vec<u8>,
+}
+impl PhaseCCache {
+    fn new(mold: &Mold, ell: usize, cap: usize) -> Self {
+        Self {
+            cursor: Cursor::new(mold),
+            hits_sum: 0,
+            charges: vec![0usize; ell],
+            hat: Vec::with_capacity(cap),
+        }
+    }
+}
 pub struct Agent {
     pub config: Config,
     pub ram: Ram,
@@ -828,6 +845,7 @@ pub struct Agent {
     pub conclusion: Conclusion,
     pub status: Status,
     last_embedding: Mat,
+    phase_c: Option<PhaseCCache>,
 }
 impl Agent {
     pub fn new(config: Config, ram_limit: u64) -> Self {
@@ -839,21 +857,23 @@ impl Agent {
             conclusion: Conclusion::empty(arch, 0),
             status: Status::Idle,
             last_embedding: Mat::zeros(1, arch.d_abs),
+            phase_c: None,
         }
     }
     pub fn step(&mut self, weights: &Weights, delta: &[u8], eos: bool) -> StepReport {
         assert_eq!(weights.arch, self.config.arch, "architectures incompatibles");
         let arch = self.config.arch;
-        let snap = Snapshot {
-            seen: self.memory.obs.h_obs(),
-            symbols: self.memory.obs.c_sym(),
-            conclusion: self.conclusion.clone(),
-            embedding: self.last_embedding.clone(),
-        };
-        let snap_bytes = self
-            .ram
-            .snap(self.conclusion.mold.rho(), self.conclusion.mold.ell());
-        self.memory.obs.absorb(delta, &self.ram, snap_bytes);
+        let prev_seen = self.memory.obs.h_obs();
+        let prev_symbols = self.memory.obs.c_sym();
+        let prev_emb = self.last_embedding.clone();
+        let (prev_rho, prev_ell) = (self.conclusion.mold.rho(), self.conclusion.mold.ell());
+        let snap_base = self.ram.snap(prev_rho, prev_ell);
+        let prev_cache_bytes = self
+            .phase_c
+            .as_ref()
+            .map_or(0, |c| self.ram.cache(c.hat.len(), prev_rho, prev_ell));
+        let absorb_other = snap_base.saturating_add(prev_cache_bytes);
+        self.memory.obs.absorb(delta, &self.ram, absorb_other);
         let saturated = self.memory.obs.saturated();
         let sufficient = self.memory.obs.sufficient(eos);
         let view = self.memory.obs.view();
@@ -862,7 +882,7 @@ impl Agent {
         } else {
             self.ram.obs(self.memory.obs.rows(), self.memory.obs.c_sym())
         };
-        let mut peak_bytes = obs_bytes.saturating_add(snap_bytes);
+        let mut peak_bytes = obs_bytes.saturating_add(absorb_other);
         let tape = Tape::new();
         let (theta, _) = weights.bind(&tape, false);
         let mut survived = false;
@@ -872,62 +892,243 @@ impl Agent {
         let mut target_opt: Option<Target> = None;
         if !saturated && !view.is_empty() {
             let target_need = obs_bytes
-                .saturating_add(snap_bytes)
+                .saturating_add(absorb_other)
                 .saturating_add(self.ram.target(view.len(), view.c_sym()));
             if self.ram.fits(target_need) {
                 peak_bytes = peak_bytes.max(target_need);
                 let target = Target::new(&tape, &theta, &self.config, view);
                 obs_emb = tape.value(target.embedding).as_ref().clone();
                 if self.conclusion.active() {
-                    if snap.seen == view.len() {
+                    if prev_seen == view.len() {
                         survived = true;
                     } else {
-                        let (rho, ell) = (self.conclusion.mold.rho(), self.conclusion.mold.ell());
-                        let load = Load {
-                            view: view.len(),
-                            view_sym: view.c_sym(),
-                            eval: view.len(),
-                            eval_sym: view.c_sym(),
-                        };
-                        let audit_need = obs_bytes
-                            .saturating_add(snap_bytes)
-                            .saturating_add(self.ram.audit(load, rho, ell));
-                        if self.ram.fits(audit_need) {
-                            peak_bytes = peak_bytes.max(audit_need);
-                            let frozen = snap.freeze(&tape, view.symbols());
-                            let f_vars: Vec<Var> = self
-                                .conclusion
-                                .mold
-                                .f
-                                .iter()
-                                .map(|m| tape.constant(m.clone()))
-                                .collect();
-                            let q_var = tape.constant(self.conclusion.mold.q.clone());
-                            let s0_var = tape.constant(self.conclusion.mold.s0.clone());
-                            let m_r = tape.constant(Mat::filled(rho, 1, 1.0));
-                            let m_c = tape.constant(Mat::filled(ell, 1, 1.0));
-                            let mold_vars = MoldVars { f: &f_vars, q: q_var, s0: s0_var, m_r, m_c };
-                            let routing = reconstruction::unroll(
-                                &tape,
-                                &theta.rec,
-                                &self.config,
-                                mold_vars,
-                                view.len(),
-                                &mut Mode::Hard,
-                            );
-                            let surv = verification::survive(
-                                &tape,
-                                &theta,
-                                &self.config,
-                                &frozen,
-                                routing,
-                                &target,
-                            );
-                            survived = surv.survives;
-                            revised = !survived;
-                            lesson = reflection::reflect(&tape, &theta.lesson, surv.diagnostic, revised);
-                        } else {
+                        let new_len = view.len();
+                        let tail_len = new_len - prev_seen;
+                        let tail_frac = tail_len as Real / new_len as Real;
+                        let new_symbol = view.c_sym() > prev_symbols;
+                        if new_symbol {
+                            let prev_hits = self
+                                .phase_c
+                                .take()
+                                .filter(|c| c.cursor.emitted() == prev_seen)
+                                .map(|c| c.hits_sum);
+                            let e_tail: Real = 1.0;
+                            let e_full: Real = prev_hits.map_or(1.0, |h| {
+                                1.0 - (h as Real) * (new_len as Real).recip()
+                            });
                             revised = true;
+                            if sufficient {
+                                let diag = verification::make_diagnostic(
+                                    &tape,
+                                    tape.constant(Mat::scalar(e_tail)),
+                                    tape.constant(Mat::scalar(e_full)),
+                                    target.base,
+                                    tape.constant(Mat::scalar(1.0)),
+                                    true,
+                                    tail_frac,
+                                    target.embedding,
+                                    tape.constant(prev_emb.clone()),
+                                    None,
+                                );
+                                lesson = reflection::reflect(&tape, &theta.lesson, diag, true);
+                            }
+                        } else {
+                            let cache_bytes_new = self.ram.cache(new_len, prev_rho, prev_ell);
+                            let cache_need = obs_bytes
+                                .saturating_add(snap_base)
+                                .saturating_add(cache_bytes_new)
+                                .saturating_add(self.ram.target(new_len, view.c_sym()));
+                            if !self.ram.fits(cache_need) {
+                                self.phase_c = None;
+                                revised = true;
+                            } else {
+                                peak_bytes = peak_bytes.max(cache_need);
+                                let sym_idx: Option<Vec<u8>> = self
+                                    .conclusion
+                                    .bytes
+                                    .iter()
+                                    .map(|&b| {
+                                        view.symbols()
+                                            .iter()
+                                            .position(|&s| s == b)
+                                            .map(|i| i as u8)
+                                    })
+                                    .collect();
+                                if let Some(sym_idx) = sym_idx {
+                                    let mut cache = self
+                                        .phase_c
+                                        .take()
+                                        .filter(|c| {
+                                            c.cursor.emitted() == prev_seen
+                                                && c.charges.len() == prev_ell
+                                                && c.hat.len() == prev_seen
+                                        })
+                                        .unwrap_or_else(|| {
+                                            PhaseCCache::new(&self.conclusion.mold, prev_ell, new_len)
+                                        });
+                                    let rec_w = reconstruction::rec_weights(weights);
+                                    let ops: Vec<&Mat> =
+                                        self.conclusion.mold.f.iter().collect();
+                                    let trace = view.trace();
+                                    let mut ok = true;
+                                    if cache.cursor.emitted() == 0 {
+                                        while cache.cursor.emitted() < prev_seen {
+                                            let pos = cache.cursor.emitted();
+                                            let Some(j) = cache.cursor.advance_with_ops(
+                                                &rec_w,
+                                                &ops,
+                                                &self.conclusion.mold,
+                                            ) else {
+                                                ok = false;
+                                                break;
+                                            };
+                                            cache.charges[j] += 1;
+                                            let sym = sym_idx[j];
+                                            cache.hat.push(sym);
+                                            if sym == trace[pos] {
+                                                cache.hits_sum += 1;
+                                            }
+                                        }
+                                    }
+                                    let mut tail_hits = 0usize;
+                                    if ok && cache.cursor.emitted() == prev_seen {
+                                        cache.hat.reserve(tail_len);
+                                        while cache.cursor.emitted() < new_len {
+                                            let pos = cache.cursor.emitted();
+                                            let Some(j) = cache.cursor.advance_with_ops(
+                                                &rec_w,
+                                                &ops,
+                                                &self.conclusion.mold,
+                                            ) else {
+                                                ok = false;
+                                                break;
+                                            };
+                                            cache.charges[j] += 1;
+                                            let sym = sym_idx[j];
+                                            cache.hat.push(sym);
+                                            if sym == trace[pos] {
+                                                tail_hits += 1;
+                                            }
+                                        }
+                                    } else {
+                                        ok = false;
+                                    }
+                                    cache.hits_sum += tail_hits;
+                                    if !ok || cache.cursor.emitted() != new_len {
+                                        revised = true;
+                                    } else {
+                                        let e_tail: Real =
+                                            1.0 - (tail_hits as Real) * (tail_len as Real).recip();
+                                        let e_full: Real = 1.0
+                                            - (cache.hits_sum as Real) * (new_len as Real).recip();
+                                        let non_trivial = (1..new_len).contains(&prev_ell)
+                                            && cache.charges.iter().all(|&n| n >= 1)
+                                            && cache.charges.iter().any(|&n| n >= 2);
+                                        let limit = self.config.hp.mu0 as Real * target.base;
+                                        if !non_trivial || e_tail >= limit || e_full >= limit {
+                                            revised = true;
+                                            if sufficient {
+                                                let diag = verification::make_diagnostic(
+                                                    &tape,
+                                                    tape.constant(Mat::scalar(e_tail)),
+                                                    tape.constant(Mat::scalar(e_full)),
+                                                    target.base,
+                                                    tape.constant(Mat::scalar(1.0)),
+                                                    false,
+                                                    tail_frac,
+                                                    target.embedding,
+                                                    tape.constant(prev_emb.clone()),
+                                                    None,
+                                                );
+                                                lesson = reflection::reflect(
+                                                    &tape,
+                                                    &theta.lesson,
+                                                    diag,
+                                                    true,
+                                                );
+                                            }
+                                        } else {
+                                            let load = Load {
+                                                view: new_len,
+                                                view_sym: view.c_sym(),
+                                                eval: new_len,
+                                                eval_sym: view.c_sym(),
+                                            };
+                                            let audit_need = obs_bytes
+                                                .saturating_add(snap_base)
+                                                .saturating_add(cache_bytes_new)
+                                                .saturating_add(self.ram.audit(
+                                                    load,
+                                                    prev_rho,
+                                                    prev_ell,
+                                                ));
+                                            if !self.ram.fits(audit_need) {
+                                                revised = true;
+                                            } else {
+                                                peak_bytes = peak_bytes.max(audit_need);
+                                                let mut hat_mat = Mat::zeros(new_len, view.c_sym());
+                                                for (i, &sym) in cache.hat.iter().enumerate() {
+                                                    *hat_mat.at_mut(i, usize::from(sym)) = 1.0;
+                                                }
+                                                let hat_emb = embed(
+                                                    &tape,
+                                                    &theta.abst,
+                                                    &self.config,
+                                                    tape.constant(hat_mat),
+                                                );
+                                                let dist = distance(&tape, hat_emb, target.embedding);
+                                                let holds =
+                                                    tape.item(dist) < self.config.hp.eps_r as Real;
+                                                let e_full_v = tape.constant(Mat::scalar(e_full));
+                                                let e_tail_v = tape.constant(Mat::scalar(e_tail));
+                                                let summary_v = tape.constant(Mat::row_vec(
+                                                    &self.conclusion.summary,
+                                                ));
+                                                let value = verification::appraise_fields(
+                                                    &tape,
+                                                    &theta,
+                                                    &target,
+                                                    e_full_v,
+                                                    e_tail_v,
+                                                    dist,
+                                                    hat_emb,
+                                                    summary_v,
+                                                    non_trivial,
+                                                );
+                                                survived = holds
+                                                    && tape.item(value)
+                                                        > self.config.hp.tau_v as Real;
+                                                revised = !survived;
+                                                if survived {
+                                                    self.phase_c = Some(cache);
+                                                } else if sufficient {
+                                                    let diag = verification::make_diagnostic(
+                                                        &tape,
+                                                        e_tail_v,
+                                                        e_full_v,
+                                                        target.base,
+                                                        dist,
+                                                        false,
+                                                        tail_frac,
+                                                        target.embedding,
+                                                        tape.constant(prev_emb.clone()),
+                                                        Some(hat_emb),
+                                                    );
+                                                    lesson = reflection::reflect(
+                                                        &tape,
+                                                        &theta.lesson,
+                                                        diag,
+                                                        true,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    self.phase_c = None;
+                                    revised = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -937,6 +1138,9 @@ impl Agent {
             }
         } else if self.conclusion.active() {
             revised = saturated;
+        }
+        if !survived {
+            self.phase_c = None;
         }
         let mut iters = 0;
         if survived {
@@ -965,7 +1169,7 @@ impl Agent {
                     lesson,
                     init_cap,
                     ram: &self.ram,
-                    snap_bytes,
+                    snap_bytes: snap_base,
                     obs_rows: self.memory.obs.rows(),
                     obs_sym: self.memory.obs.c_sym(),
                     h_len: self.memory.obs.h_len(),
@@ -2133,6 +2337,15 @@ File: ./src/mat.rs
 pub type Real = f32;
 #[cfg(feature = "f64")]
 pub type Real = f64;
+const MR: usize = 4;
+#[cfg(not(feature = "f64"))]
+const NR: usize = 16;
+#[cfg(feature = "f64")]
+const NR: usize = 8;
+const MC: usize = 64;
+const KC: usize = 64;
+const NC: usize = 64;
+const KC_T: usize = 256;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mat {
     pub r: usize,
@@ -2140,8 +2353,44 @@ pub struct Mat {
     pub d: Vec<Real>,
 }
 #[inline]
+fn hsum8(a: [Real; 8]) -> Real {
+    ((a[0] + a[1]) + (a[2] + a[3])) + ((a[4] + a[5]) + (a[6] + a[7]))
+}
+#[inline]
 pub fn dot(a: &[Real], b: &[Real]) -> Real {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
+    let len = a.len().min(b.len());
+    let (a, b) = (&a[..len], &b[..len]);
+    let mut acc = [0.0 as Real; 8];
+    let mut ac = a.chunks_exact(8);
+    let mut bc = b.chunks_exact(8);
+    for (xa, xb) in ac.by_ref().zip(bc.by_ref()) {
+        let xa: &[Real; 8] = xa.try_into().unwrap();
+        let xb: &[Real; 8] = xb.try_into().unwrap();
+        for t in 0..8 {
+            acc[t] += xa[t] * xb[t];
+        }
+    }
+    let mut sum = hsum8(acc);
+    for (&xa, &xb) in ac.remainder().iter().zip(bc.remainder()) {
+        sum += xa * xb;
+    }
+    sum
+}
+#[inline]
+fn axpy_slice(dst: &mut [Real], a: Real, src: &[Real]) {
+    let n = dst.len().min(src.len());
+    let mut dc = dst[..n].chunks_exact_mut(8);
+    let mut sc = src[..n].chunks_exact(8);
+    for (yd, xs) in dc.by_ref().zip(sc.by_ref()) {
+        let yd: &mut [Real; 8] = yd.try_into().unwrap();
+        let xs: &[Real; 8] = xs.try_into().unwrap();
+        for t in 0..8 {
+            yd[t] += a * xs[t];
+        }
+    }
+    for (y, &x) in dc.into_remainder().iter_mut().zip(sc.remainder()) {
+        *y += a * x;
+    }
 }
 impl Mat {
     pub fn zeros(r: usize, c: usize) -> Self {
@@ -2213,13 +2462,102 @@ impl Mat {
     }
     pub fn matmul(&self, o: &Self) -> Self {
         assert_eq!(self.c, o.r, "matmul {}×{} · {}×{}", self.r, self.c, o.r, o.c);
-        let mut out = Self::zeros(self.r, o.c);
-        for i in 0..self.r {
-            let dst = &mut out.d[i * o.c..(i + 1) * o.c];
-            for (k, &a) in self.row(i).iter().enumerate() {
-                if a != 0.0 {
-                    for (x, &b) in dst.iter_mut().zip(o.row(k)) {
-                        *x += a * b;
+        let (m, k, n) = (self.r, self.c, o.c);
+        let mut out = Self::zeros(m, n);
+        if m == 0 || n == 0 || k == 0 {
+            return out;
+        }
+        for i0 in (0..m).step_by(MC) {
+            let i_end = (i0 + MC).min(m);
+            for k0 in (0..k).step_by(KC) {
+                let k_end = (k0 + KC).min(k);
+                let k_len = k_end - k0;
+                for j0 in (0..n).step_by(NC) {
+                    let j_end = (j0 + NC).min(n);
+                    let mut i = i0;
+                    while i + MR <= i_end {
+                        let ar0 = &self.d[i * k + k0..i * k + k_end];
+                        let ar1 = &self.d[(i + 1) * k + k0..(i + 1) * k + k_end];
+                        let ar2 = &self.d[(i + 2) * k + k0..(i + 2) * k + k_end];
+                        let ar3 = &self.d[(i + 3) * k + k0..(i + 3) * k + k_end];
+                        let mut j = j0;
+                        while j + NR <= j_end {
+                            let mut c0 = [0.0 as Real; NR];
+                            let mut c1 = [0.0 as Real; NR];
+                            let mut c2 = [0.0 as Real; NR];
+                            let mut c3 = [0.0 as Real; NR];
+                            let o0 = i * n + j;
+                            let o1 = (i + 1) * n + j;
+                            let o2 = (i + 2) * n + j;
+                            let o3 = (i + 3) * n + j;
+                            if k0 > 0 {
+                                c0.copy_from_slice(&out.d[o0..o0 + NR]);
+                                c1.copy_from_slice(&out.d[o1..o1 + NR]);
+                                c2.copy_from_slice(&out.d[o2..o2 + NR]);
+                                c3.copy_from_slice(&out.d[o3..o3 + NR]);
+                            }
+                            for off in 0..k_len {
+                                let b_base = (k0 + off) * n + j;
+                                let b_arr: &[Real; NR] = o.d[b_base..b_base + NR].try_into().unwrap();
+                                let (a0, a1, a2, a3) = (ar0[off], ar1[off], ar2[off], ar3[off]);
+                                for t in 0..NR {
+                                    let bt = b_arr[t];
+                                    c0[t] += a0 * bt;
+                                    c1[t] += a1 * bt;
+                                    c2[t] += a2 * bt;
+                                    c3[t] += a3 * bt;
+                                }
+                            }
+                            out.d[o0..o0 + NR].copy_from_slice(&c0);
+                            out.d[o1..o1 + NR].copy_from_slice(&c1);
+                            out.d[o2..o2 + NR].copy_from_slice(&c2);
+                            out.d[o3..o3 + NR].copy_from_slice(&c3);
+                            j += NR;
+                        }
+                        if j < j_end {
+                            let w = j_end - j;
+                            let mut c0 = [0.0 as Real; NR];
+                            let mut c1 = [0.0 as Real; NR];
+                            let mut c2 = [0.0 as Real; NR];
+                            let mut c3 = [0.0 as Real; NR];
+                            let o0 = i * n + j;
+                            let o1 = (i + 1) * n + j;
+                            let o2 = (i + 2) * n + j;
+                            let o3 = (i + 3) * n + j;
+                            if k0 > 0 {
+                                c0[..w].copy_from_slice(&out.d[o0..o0 + w]);
+                                c1[..w].copy_from_slice(&out.d[o1..o1 + w]);
+                                c2[..w].copy_from_slice(&out.d[o2..o2 + w]);
+                                c3[..w].copy_from_slice(&out.d[o3..o3 + w]);
+                            }
+                            for off in 0..k_len {
+                                let b_base = (k0 + off) * n + j;
+                                let b_sl = &o.d[b_base..b_base + w];
+                                let (a0, a1, a2, a3) = (ar0[off], ar1[off], ar2[off], ar3[off]);
+                                for t in 0..w {
+                                    let bt = b_sl[t];
+                                    c0[t] += a0 * bt;
+                                    c1[t] += a1 * bt;
+                                    c2[t] += a2 * bt;
+                                    c3[t] += a3 * bt;
+                                }
+                            }
+                            out.d[o0..o0 + w].copy_from_slice(&c0[..w]);
+                            out.d[o1..o1 + w].copy_from_slice(&c1[..w]);
+                            out.d[o2..o2 + w].copy_from_slice(&c2[..w]);
+                            out.d[o3..o3 + w].copy_from_slice(&c3[..w]);
+                        }
+                        i += MR;
+                    }
+                    for ii in i..i_end {
+                        let a_row = &self.d[ii * k + k0..ii * k + k_end];
+                        let dst = &mut out.d[ii * n + j0..ii * n + j_end];
+                        for (off, &a) in a_row.iter().enumerate() {
+                            if a != 0.0 {
+                                let b_base = (k0 + off) * n;
+                                axpy_slice(dst, a, &o.d[b_base + j0..b_base + j_end]);
+                            }
+                        }
                     }
                 }
             }
@@ -2228,12 +2566,107 @@ impl Mat {
     }
     pub fn t_matmul(&self, o: &Self) -> Self {
         assert_eq!(self.r, o.r, "t_matmul : lignes incompatibles");
-        let mut out = Self::zeros(self.c, o.c);
-        for k in 0..self.r {
-            for (i, &a) in self.row(k).iter().enumerate() {
-                if a != 0.0 {
-                    for (x, &b) in out.row_mut(i).iter_mut().zip(o.row(k)) {
-                        *x += a * b;
+        let (k, m, n) = (self.r, self.c, o.c);
+        let mut out = Self::zeros(m, n);
+        if m == 0 || n == 0 || k == 0 {
+            return out;
+        }
+        for i0 in (0..m).step_by(MC) {
+            let i_end = (i0 + MC).min(m);
+            for k0 in (0..k).step_by(KC) {
+                let k_end = (k0 + KC).min(k);
+                for j0 in (0..n).step_by(NC) {
+                    let j_end = (j0 + NC).min(n);
+                    let mut i = i0;
+                    while i + MR <= i_end {
+                        let mut j = j0;
+                        while j + NR <= j_end {
+                            let mut c0 = [0.0 as Real; NR];
+                            let mut c1 = [0.0 as Real; NR];
+                            let mut c2 = [0.0 as Real; NR];
+                            let mut c3 = [0.0 as Real; NR];
+                            let o0 = i * n + j;
+                            let o1 = (i + 1) * n + j;
+                            let o2 = (i + 2) * n + j;
+                            let o3 = (i + 3) * n + j;
+                            if k0 > 0 {
+                                c0.copy_from_slice(&out.d[o0..o0 + NR]);
+                                c1.copy_from_slice(&out.d[o1..o1 + NR]);
+                                c2.copy_from_slice(&out.d[o2..o2 + NR]);
+                                c3.copy_from_slice(&out.d[o3..o3 + NR]);
+                            }
+                            for kk in k0..k_end {
+                                let a_base = kk * m + i;
+                                let a_quad: &[Real; MR] =
+                                    self.d[a_base..a_base + MR].try_into().unwrap();
+                                let b_base = kk * n + j;
+                                let b_arr: &[Real; NR] =
+                                    o.d[b_base..b_base + NR].try_into().unwrap();
+                                let (a0, a1, a2, a3) =
+                                    (a_quad[0], a_quad[1], a_quad[2], a_quad[3]);
+                                for t in 0..NR {
+                                    let bt = b_arr[t];
+                                    c0[t] += a0 * bt;
+                                    c1[t] += a1 * bt;
+                                    c2[t] += a2 * bt;
+                                    c3[t] += a3 * bt;
+                                }
+                            }
+                            out.d[o0..o0 + NR].copy_from_slice(&c0);
+                            out.d[o1..o1 + NR].copy_from_slice(&c1);
+                            out.d[o2..o2 + NR].copy_from_slice(&c2);
+                            out.d[o3..o3 + NR].copy_from_slice(&c3);
+                            j += NR;
+                        }
+                        if j < j_end {
+                            let w = j_end - j;
+                            let mut c0 = [0.0 as Real; NR];
+                            let mut c1 = [0.0 as Real; NR];
+                            let mut c2 = [0.0 as Real; NR];
+                            let mut c3 = [0.0 as Real; NR];
+                            let o0 = i * n + j;
+                            let o1 = (i + 1) * n + j;
+                            let o2 = (i + 2) * n + j;
+                            let o3 = (i + 3) * n + j;
+                            if k0 > 0 {
+                                c0[..w].copy_from_slice(&out.d[o0..o0 + w]);
+                                c1[..w].copy_from_slice(&out.d[o1..o1 + w]);
+                                c2[..w].copy_from_slice(&out.d[o2..o2 + w]);
+                                c3[..w].copy_from_slice(&out.d[o3..o3 + w]);
+                            }
+                            for kk in k0..k_end {
+                                let a_base = kk * m + i;
+                                let a_quad: &[Real; MR] =
+                                    self.d[a_base..a_base + MR].try_into().unwrap();
+                                let b_base = kk * n + j;
+                                let b_sl = &o.d[b_base..b_base + w];
+                                let (a0, a1, a2, a3) =
+                                    (a_quad[0], a_quad[1], a_quad[2], a_quad[3]);
+                                for t in 0..w {
+                                    let bt = b_sl[t];
+                                    c0[t] += a0 * bt;
+                                    c1[t] += a1 * bt;
+                                    c2[t] += a2 * bt;
+                                    c3[t] += a3 * bt;
+                                }
+                            }
+                            out.d[o0..o0 + w].copy_from_slice(&c0[..w]);
+                            out.d[o1..o1 + w].copy_from_slice(&c1[..w]);
+                            out.d[o2..o2 + w].copy_from_slice(&c2[..w]);
+                            out.d[o3..o3 + w].copy_from_slice(&c3[..w]);
+                        }
+                        i += MR;
+                    }
+                    if i < i_end {
+                        for kk in k0..k_end {
+                            let b_row = &o.d[kk * n + j0..kk * n + j_end];
+                            for ii in i..i_end {
+                                let a = self.d[kk * m + ii];
+                                if a != 0.0 {
+                                    axpy_slice(&mut out.d[ii * n + j0..ii * n + j_end], a, b_row);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2242,7 +2675,92 @@ impl Mat {
     }
     pub fn matmul_t(&self, o: &Self) -> Self {
         assert_eq!(self.c, o.c, "matmul_t : colonnes incompatibles");
-        Self::from_fn(self.r, o.r, |i, j| dot(self.row(i), o.row(j)))
+        let (m, k, n) = (self.r, self.c, o.r);
+        let mut out = Self::zeros(m, n);
+        if m == 0 || n == 0 || k == 0 {
+            return out;
+        }
+        for i0 in (0..m).step_by(MC) {
+            let i_end = (i0 + MC).min(m);
+            for k0 in (0..k).step_by(KC_T) {
+                let k_end = (k0 + KC_T).min(k);
+                let len = k_end - k0;
+                let vec_len = len & !7;
+                for j0 in (0..n).step_by(NC) {
+                    let j_end = (j0 + NC).min(n);
+                    let mut i = i0;
+                    while i + 2 <= i_end {
+                        let a0 = &self.d[i * k + k0..i * k + k_end];
+                        let a1 = &self.d[(i + 1) * k + k0..(i + 1) * k + k_end];
+                        let mut j = j0;
+                        while j + 4 <= j_end {
+                            let b0 = &o.d[j * k + k0..j * k + k_end];
+                            let b1 = &o.d[(j + 1) * k + k0..(j + 1) * k + k_end];
+                            let b2 = &o.d[(j + 2) * k + k0..(j + 2) * k + k_end];
+                            let b3 = &o.d[(j + 3) * k + k0..(j + 3) * k + k_end];
+                            let mut acc = [[0.0 as Real; 8]; 8];
+                            let mut kk = 0;
+                            while kk < vec_len {
+                                let x0: &[Real; 8] = a0[kk..kk + 8].try_into().unwrap();
+                                let x1: &[Real; 8] = a1[kk..kk + 8].try_into().unwrap();
+                                let y0: &[Real; 8] = b0[kk..kk + 8].try_into().unwrap();
+                                let y1: &[Real; 8] = b1[kk..kk + 8].try_into().unwrap();
+                                let y2: &[Real; 8] = b2[kk..kk + 8].try_into().unwrap();
+                                let y3: &[Real; 8] = b3[kk..kk + 8].try_into().unwrap();
+                                for t in 0..8 {
+                                    let (ax0, ax1) = (x0[t], x1[t]);
+                                    let (by0, by1, by2, by3) = (y0[t], y1[t], y2[t], y3[t]);
+                                    acc[0][t] += ax0 * by0;
+                                    acc[1][t] += ax0 * by1;
+                                    acc[2][t] += ax0 * by2;
+                                    acc[3][t] += ax0 * by3;
+                                    acc[4][t] += ax1 * by0;
+                                    acc[5][t] += ax1 * by1;
+                                    acc[6][t] += ax1 * by2;
+                                    acc[7][t] += ax1 * by3;
+                                }
+                                kk += 8;
+                            }
+                            let mut s = [0.0 as Real; 8];
+                            for p in 0..8 {
+                                s[p] = hsum8(acc[p]);
+                            }
+                            while kk < len {
+                                let (ax0, ax1) = (a0[kk], a1[kk]);
+                                let (by0, by1, by2, by3) = (b0[kk], b1[kk], b2[kk], b3[kk]);
+                                s[0] += ax0 * by0;
+                                s[1] += ax0 * by1;
+                                s[2] += ax0 * by2;
+                                s[3] += ax0 * by3;
+                                s[4] += ax1 * by0;
+                                s[5] += ax1 * by1;
+                                s[6] += ax1 * by2;
+                                s[7] += ax1 * by3;
+                                kk += 1;
+                            }
+                            for c in 0..4 {
+                                out.d[i * n + j + c] += s[c];
+                                out.d[(i + 1) * n + j + c] += s[4 + c];
+                            }
+                            j += 4;
+                        }
+                        for jj in j..j_end {
+                            let b_row = &o.d[jj * k + k0..jj * k + k_end];
+                            out.d[i * n + jj] += dot(a0, b_row);
+                            out.d[(i + 1) * n + jj] += dot(a1, b_row);
+                        }
+                        i += 2;
+                    }
+                    for ii in i..i_end {
+                        let a_row = &self.d[ii * k + k0..ii * k + k_end];
+                        for jj in j0..j_end {
+                            out.d[ii * n + jj] += dot(a_row, &o.d[jj * k + k0..jj * k + k_end]);
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 }
 
@@ -2560,7 +3078,7 @@ File: ./src/optim.rs
 use std::rc::Rc;
 use crate::config::Hyper;
 use crate::loss::TrainConfig;
-use crate::mat::Real;
+use crate::mat::{Mat, Real};
 use crate::tape::{Grads, Var};
 use crate::theta::Weights;
 pub struct AdamW {
@@ -2590,16 +3108,37 @@ impl AdamW {
         clip: Real,
     ) -> Result<Real, &'static str> {
         assert_eq!(vars.len(), weights.tensors.len(), "arité gradients/poids");
+        let list: Vec<Option<&Mat>> = vars.iter().map(|&v| grads.get(v)).collect();
+        self.apply(weights, &list, lr, weight_decay, clip)
+    }
+    pub fn step_raw(
+        &mut self,
+        weights: &mut Weights,
+        grads: &[Option<Mat>],
+        lr: Real,
+        weight_decay: Real,
+        clip: Real,
+    ) -> Result<Real, &'static str> {
+        assert_eq!(grads.len(), weights.tensors.len(), "arité gradients/poids");
+        let list: Vec<Option<&Mat>> = grads.iter().map(Option::as_ref).collect();
+        self.apply(weights, &list, lr, weight_decay, clip)
+    }
+    fn apply(
+        &mut self,
+        weights: &mut Weights,
+        grads: &[Option<&Mat>],
+        lr: Real,
+        weight_decay: Real,
+        clip: Real,
+    ) -> Result<Real, &'static str> {
         let mut norm_sq: f64 = 0.0;
-        for &var in vars {
-            if let Some(g) = grads.get(var) {
-                for &x in &g.d {
-                    if !x.is_finite() {
-                        return Err("gradient non fini");
-                    }
-                    let xf = x as f64;
-                    norm_sq += xf * xf;
+        for g in grads.iter().flatten() {
+            for &x in &g.d {
+                if !x.is_finite() {
+                    return Err("gradient non fini");
                 }
+                let xf = x as f64;
+                norm_sq += xf * xf;
             }
         }
         if !norm_sq.is_finite() {
@@ -2612,14 +3151,14 @@ impl AdamW {
         let bc2 = 1.0 - self.beta2.powi(self.step as i32);
         let lr_f = lr as f64;
         let wd_f = weight_decay as f64;
-        for (i, ((spec, w), &var)) in weights
+        for (i, ((spec, w), g_opt)) in weights
             .specs
             .iter()
             .zip(&mut weights.tensors)
-            .zip(vars)
+            .zip(grads)
             .enumerate()
         {
-            let g_slice = grads.get(var).map(|m| m.d.as_slice());
+            let g_slice = g_opt.map(|m| m.d.as_slice());
             let wd = if spec.decay { 1.0 - lr_f * wd_f } else { 1.0 };
             let m = &mut self.m[i];
             let v = &mut self.v[i];
@@ -3222,6 +3761,12 @@ impl Ram {
         let width = u128::from(self.layout.flt).max(std::mem::size_of::<Real>() as u128);
         u64::try_from(scalars * width + tape_nodes(self.arch) * NODE).unwrap_or(u64::MAX)
     }
+    pub fn cache(&self, seen: usize, rho: usize, ell: usize) -> u64 {
+        let (bin, flt, idx) = self.widths();
+        flt.saturating_mul((rho as u64).saturating_mul(self.arch.d as u64).saturating_add(1))
+            .saturating_add(idx.saturating_mul((ell as u64).saturating_add(2)))
+            .saturating_add(bin.saturating_mul(seen as u64))
+    }
 }
 fn abstraction(a: Arch, h: u128, c: u128) -> u128 {
     let w = |x: usize| x as u128;
@@ -3612,16 +4157,24 @@ impl Cursor {
     pub fn emitted(&self) -> usize {
         self.emitted
     }
-    pub fn advance(&mut self, w: &RecP<Rc<Mat>>, mold: &Mold) -> Option<usize> {
+    pub fn advance_with_ops(
+        &mut self,
+        w: &RecP<Rc<Mat>>,
+        ops: &[&Mat],
+        mold: &Mold,
+    ) -> Option<usize> {
         if mold.rho() == 0 || mold.ell() == 0 {
             return None;
         }
         if self.emitted > 0 {
-            let ops: Vec<&Mat> = mold.f.iter().collect();
-            self.state = step(w, &ops, &self.state, None).0;
+            self.state = step(w, ops, &self.state, None).0;
         }
         self.emitted += 1;
         argmax(&mold.q.t_matmul(&self.state.matmul(&w.w_q)).d, |_| true)
+    }
+    pub fn advance(&mut self, w: &RecP<Rc<Mat>>, mold: &Mold) -> Option<usize> {
+        let ops: Vec<&Mat> = mold.f.iter().collect();
+        self.advance_with_ops(w, &ops, mold)
     }
 }
 pub fn evaluate(w: &RecP<Rc<Mat>>, conclusion: &[u8], mold: &Mold) -> Vec<u8> {
@@ -4739,10 +5292,10 @@ impl<T> Theta<T> {
         let grow = GrowP {
             w_gr: b.gate("w_gr", h, 1),
             w_gc: b.gate("w_gc", h, 1),
-            b_gr: b.row("b_gr", 1, 2.0),
-            b_gc: b.row("b_gc", 1, 2.0),
-            alpha_gr: b.row("alpha_gr", 1, 0.55),
-            alpha_gc: b.row("alpha_gc", 1, 0.55),
+            b_gr: b.row("b_gr", 1, -0.5),
+            b_gc: b.row("b_gc", 1, -0.5),
+            alpha_gr: b.row("alpha_gr", 1, 1.0),
+            alpha_gc: b.row("alpha_gc", 1, 1.0),
         };
         let hyp = HypP {
             w_in: b.weight("w_in", a.d_feat(), h),
@@ -4867,6 +5420,8 @@ use crate::schedule;
 use crate::tape::{Tape, Var};
 use crate::theta::{Theta, Weights};
 use crate::verification::{self, Frozen, Survival, Target, Verdict};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 struct ActRecord {
     step: usize,
     probe: usize,
@@ -4880,7 +5435,6 @@ struct ActRecord {
     orig_mold: Option<(Vec<u8>, Mold)>,
     orig_adm: bool,
     grow_steps: Vec<(bool, (usize, usize), Growth)>,
-    eval_curve: Vec<((usize, usize), Real, bool)>,
 }
 struct PrevRecord {
     step: usize,
@@ -5286,7 +5840,6 @@ pub fn run_trajectory(
                 &mut Mode::Gumbel(rng),
             );
             if let Some(mut tr) = res.trace {
-                let mut eval_curve = Vec::with_capacity(tr.all_evals.len());
                 let mut best_raw: Option<(usize, Real)> = None;
                 for (ei, ev) in tr.all_evals.iter().enumerate() {
                     let best_v = ev
@@ -5296,8 +5849,6 @@ pub fn run_trajectory(
                         .zip(&ev.tracks)
                         .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
                         .fold(Real::INFINITY, Real::min);
-                    let any_adm = ev.verdict.reports.iter().any(|r| r.admissible);
-                    eval_curve.push((ev.cap, best_v, any_adm));
                     if best_raw.is_none_or(|(_, old)| best_v < old) {
                         best_raw = Some((ei, best_v));
                     }
@@ -5334,7 +5885,6 @@ pub fn run_trajectory(
                         orig_mold,
                         orig_adm: is_adm,
                         grow_steps: tr.grow_steps,
-                        eval_curve,
                     });
                 }
                 live = if res.emit { tr.live_best } else { None };
@@ -5439,13 +5989,12 @@ pub fn run_trajectory(
         dec_terms.push(loss::decision_loss(tape, rep_star.value, g_adm_s, y_hold, &cfg.hp, tc));
         let mut needed: Vec<Var> = Vec::new();
         let mut useless: Vec<Var> = Vec::new();
-        for &(_, cap, g) in &act.grow_steps {
-            let already_adm = act
-                .eval_curve
-                .iter()
-                .find(|&&(c, _, _)| c == cap)
-                .is_some_and(|&(_, _, adm)| adm);
-            let is_needed = act.has_adm && y_hold && !already_adm;
+        let mut seen_adm = false;
+        for &(failed, _cap, g) in &act.grow_steps {
+            if !failed {
+                seen_adm = true;
+            }
+            let is_needed = failed && !seen_adm && act.has_adm && y_hold;
             let y: Real = if is_needed { 1.0 } else { 0.0 };
             let sr = tape.square(tape.offset(tape.sigmoid(g.u_r), -y));
             let sc = tape.square(tape.offset(tape.sigmoid(g.u_c), -y));
@@ -5568,6 +6117,25 @@ pub struct StepMetrics {
     pub rollbacks: usize,
     pub recovered: usize,
 }
+fn trace_to_u(trace: &[u8]) -> Mat {
+    let c_sym = trace.iter().max().map_or(0, |&k| usize::from(k) + 1);
+    let mut u = Mat::zeros(trace.len(), c_sym);
+    for (i, &k) in trace.iter().enumerate() {
+        *u.at_mut(i, usize::from(k)) = 1.0;
+    }
+    u
+}
+struct TrajSummary {
+    sums: LossReport,
+    total_b: Real,
+    final_emb: Option<(Mat, Vec<u8>, Real)>,
+    rollbacks: usize,
+    recovered: usize,
+}
+struct WorkerOut {
+    grads: Vec<Option<Mat>>,
+    items: Vec<(usize, TrajSummary)>,
+}
 pub fn train_step(
     weights: &mut Weights,
     opt: &mut AdamW,
@@ -5579,35 +6147,53 @@ pub fn train_step(
     rng: &mut Rng,
 ) -> Result<StepMetrics, &'static str> {
     assert!(!batch.is_empty(), "mini-batch vide");
-    let snapshot = Weights {
-        arch: weights.arch,
-        specs: weights.specs.clone(),
-        tensors: weights.tensors.clone(),
-    };
-    let (report, grads, vars, rollbacks, recovered) = {
-        let tape = Tape::new();
-        let (theta, vars) = weights.bind(&tape, true);
-        let mut traj_losses = Vec::with_capacity(batch.len());
-        let mut anti_items = Vec::with_capacity(batch.len());
-        let mut sums = LossReport::default();
-        let mut rollbacks = 0usize;
-        let mut recovered = 0usize;
-        for seq in batch {
+    let tasks: Vec<(Vec<usize>, u64)> = batch
+        .iter()
+        .map(|seq| {
             let deltas = schedule::sample_train(seq.len(), tc.max_train_steps, rng);
-            let tr = run_trajectory(&tape, &theta, &snapshot, cfg, tc, seq, &deltas, ram_limit, rng);
-            rollbacks += tr.rollbacks;
-            recovered += tr.recovered;
-            sums.fit += tape.item(tr.fit);
-            sums.sep += tape.item(tr.sep);
-            sums.val += tape.item(tr.val);
-            sums.dec += tape.item(tr.dec);
-            sums.rev_dyn += tape.item(tr.rev_dyn);
-            sums.rb_fit += tape.item(tr.rb_fit);
-            sums.cons += tape.item(tr.cons);
-            sums.grow += tape.item(tr.grow);
-            if let Some(item) = tr.final_emb {
-                anti_items.push(item);
+            let seed = rng.next_u64();
+            (deltas, seed)
+        })
+        .collect();
+    let arch = weights.arch;
+    let n_tensors = weights.tensors.len();
+    let weight_data: Vec<Mat> = weights.tensors.iter().map(|m| m.as_ref().clone()).collect();
+    let weight_data_ref = &weight_data;
+    let specs_ref = &weights.specs;
+    let tasks_ref = &tasks;
+    let run_worker = |next_idx: &AtomicUsize| -> WorkerOut {
+        let worker_weights = Weights {
+            arch,
+            specs: specs_ref.clone(),
+            tensors: weight_data_ref.iter().map(|m| Rc::new(m.clone())).collect(),
+        };
+        let snapshot = Weights {
+            arch,
+            specs: worker_weights.specs.clone(),
+            tensors: worker_weights.tensors.clone(),
+        };
+        let mut local_grads: Vec<Option<Mat>> = vec![None; n_tensors];
+        let mut items = Vec::new();
+        loop {
+            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+            if idx >= batch.len() {
+                break;
             }
+            let (ref deltas, seed) = tasks_ref[idx];
+            let tape = Tape::new();
+            let (theta, vars) = worker_weights.bind(&tape, true);
+            let mut local_rng = Rng::new(seed);
+            let tr = run_trajectory(
+                &tape,
+                &theta,
+                &snapshot,
+                cfg,
+                tc,
+                &batch[idx],
+                deltas,
+                ram_limit,
+                &mut local_rng,
+            );
             let total_b = tape.add(
                 tape.add(
                     tape.add(tr.fit, tape.scale(tr.sep, tc.lambda_sep)),
@@ -5624,29 +6210,164 @@ pub fn train_step(
                     ),
                 ),
             );
-            traj_losses.push(total_b);
+            let sums = LossReport {
+                total: 0.0,
+                fit: tape.item(tr.fit),
+                anti: 0.0,
+                sep: tape.item(tr.sep),
+                val: tape.item(tr.val),
+                dec: tape.item(tr.dec),
+                rev_dyn: tape.item(tr.rev_dyn),
+                rb_fit: tape.item(tr.rb_fit),
+                cons: tape.item(tr.cons),
+                grow: tape.item(tr.grow),
+            };
+            let total_b_val = tape.item(total_b);
+            let final_emb = tr
+                .final_emb
+                .map(|(v, trace, base)| (tape.value(v).as_ref().clone(), trace, base));
+            let grads = tape.backward(total_b);
+            for (slot, &var) in local_grads.iter_mut().zip(&vars) {
+                if let Some(g) = grads.get(var) {
+                    match slot {
+                        Some(acc) => acc.add_assign(g),
+                        None => *slot = Some(g.clone()),
+                    }
+                }
+            }
+            items.push((
+                idx,
+                TrajSummary {
+                    sums,
+                    total_b: total_b_val,
+                    final_emb,
+                    rollbacks: tr.rollbacks,
+                    recovered: tr.recovered,
+                },
+            ));
         }
-        let anti = loss::anti_collapse_loss(&tape, &anti_items, cfg.hp.eps as Real, tc);
-        let anti_val = tape.item(anti);
-        let total = tape.add(loss::mean_vars(&tape, &traj_losses), tape.scale(anti, tc.lambda_anti));
-        let total_val = tape.item(total);
-        let inv_b = (batch.len() as Real).recip();
-        let report = LossReport {
-            total: total_val,
-            fit: sums.fit * inv_b,
-            anti: anti_val,
-            sep: sums.sep * inv_b,
-            val: sums.val * inv_b,
-            dec: sums.dec * inv_b,
-            rev_dyn: sums.rev_dyn * inv_b,
-            rb_fit: sums.rb_fit * inv_b,
-            cons: sums.cons * inv_b,
-            grow: sums.grow * inv_b,
-        };
-        let grads = tape.backward(total);
-        (report, grads, vars, rollbacks, recovered)
+        WorkerOut { grads: local_grads, items }
     };
-    let grad_norm = opt.step(weights, &grads, &vars, lr, tc.weight_decay, tc.grad_clip)?;
+    let n_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(batch.len());
+    let worker_outs: Vec<WorkerOut> = if n_threads <= 1 {
+        let next_idx = AtomicUsize::new(0);
+        vec![run_worker(&next_idx)]
+    } else {
+        let next_idx = AtomicUsize::new(0);
+        let next_ref = &next_idx;
+        let run_ref = &run_worker;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (1..n_threads)
+                .map(|_| scope.spawn(move || run_ref(next_ref)))
+                .collect();
+            let mut outs = Vec::with_capacity(n_threads);
+            outs.push(run_ref(next_ref));
+            for h in handles {
+                outs.push(h.join().expect("worker de trajectoire paniqué"));
+            }
+            outs
+        })
+    };
+    let mut total_grads: Vec<Option<Mat>> = vec![None; n_tensors];
+    let mut ordered: Vec<Option<TrajSummary>> = (0..batch.len()).map(|_| None).collect();
+    for out in worker_outs {
+        for (slot, g_opt) in total_grads.iter_mut().zip(out.grads) {
+            if let Some(g) = g_opt {
+                match slot {
+                    Some(acc) => acc.add_assign(&g),
+                    None => *slot = Some(g),
+                }
+            }
+        }
+        for (idx, item) in out.items {
+            ordered[idx] = Some(item);
+        }
+    }
+    let inv_b = (batch.len() as Real).recip();
+    for g_opt in &mut total_grads {
+        if let Some(g) = g_opt {
+            for x in &mut g.d {
+                *x *= inv_b;
+            }
+        }
+    }
+    let mut sums = LossReport::default();
+    let mut sum_total_b: Real = 0.0;
+    let mut rollbacks = 0usize;
+    let mut recovered = 0usize;
+    let anti_tape = Tape::new();
+    let mut anti_items: Vec<(Var, Vec<u8>, Real)> = Vec::with_capacity(batch.len());
+    for item in ordered.into_iter().flatten() {
+        rollbacks += item.rollbacks;
+        recovered += item.recovered;
+        sum_total_b += item.total_b;
+        sums.fit += item.sums.fit;
+        sums.sep += item.sums.sep;
+        sums.val += item.sums.val;
+        sums.dec += item.sums.dec;
+        sums.rev_dyn += item.sums.rev_dyn;
+        sums.rb_fit += item.sums.rb_fit;
+        sums.cons += item.sums.cons;
+        sums.grow += item.sums.grow;
+        if let Some((emb, trace, base)) = item.final_emb {
+            let z_var = anti_tape.param(emb);
+            anti_items.push((z_var, trace, base));
+        }
+    }
+    let anti = loss::anti_collapse_loss(&anti_tape, &anti_items, cfg.hp.eps as Real, tc);
+    let anti_val = anti_tape.item(anti);
+    if tc.lambda_anti != 0.0 && anti_items.len() >= 2 {
+        let anti_scaled = anti_tape.scale(anti, tc.lambda_anti);
+        let anti_grads = anti_tape.backward(anti_scaled);
+        let emb_back: Vec<(&[u8], Mat)> = anti_items
+            .iter()
+            .filter_map(|(z_var, trace, _)| {
+                let g = anti_grads.get(*z_var)?;
+                g.d.iter().any(|&x| x != 0.0).then(|| (trace.as_slice(), g.clone()))
+            })
+            .collect();
+        if !emb_back.is_empty() {
+            let emb_tape = Tape::new();
+            let (emb_theta, emb_vars) = weights.bind(&emb_tape, true);
+            let mut acc_opt: Option<Var> = None;
+            for (trace, g) in emb_back {
+                let u = emb_tape.constant(trace_to_u(trace));
+                let z = embed(&emb_tape, &emb_theta.abst, cfg, u);
+                let term = emb_tape.sum(emb_tape.mul(z, emb_tape.constant(g)));
+                acc_opt = Some(match acc_opt {
+                    Some(prev) => emb_tape.add(prev, term),
+                    None => term,
+                });
+            }
+            if let Some(emb_loss) = acc_opt {
+                let emb_grads = emb_tape.backward(emb_loss);
+                for (slot, &var) in total_grads.iter_mut().zip(&emb_vars) {
+                    if let Some(g) = emb_grads.get(var) {
+                        match slot {
+                            Some(acc) => acc.add_assign(g),
+                            None => *slot = Some(g.clone()),
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let report = LossReport {
+        total: sum_total_b * inv_b + tc.lambda_anti * anti_val,
+        fit: sums.fit * inv_b,
+        anti: anti_val,
+        sep: sums.sep * inv_b,
+        val: sums.val * inv_b,
+        dec: sums.dec * inv_b,
+        rev_dyn: sums.rev_dyn * inv_b,
+        rb_fit: sums.rb_fit * inv_b,
+        cons: sums.cons * inv_b,
+        grow: sums.grow * inv_b,
+    };
+    let grad_norm = opt.step_raw(weights, &total_grads, lr, tc.weight_decay, tc.grad_clip)?;
     Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered })
 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -5826,6 +6547,26 @@ pub fn mold_summary(t: &Tape, k: &Candidate) -> Var {
     let signs = t.scale(t.t_matmul(open, k.signs), ((layers * rho) as Real).recip());
     t.concat_cols(&[slots, mix, signs])
 }
+#[allow(clippy::too_many_arguments)]
+pub fn appraise_fields(
+    t: &Tape,
+    theta: &Theta<Var>,
+    target: &Target,
+    e_full: Var,
+    e_tail: Var,
+    dist: Var,
+    hat_emb: Var,
+    summary: Var,
+    non_trivial: bool,
+) -> Var {
+    let base = t.constant(Mat::scalar(target.base));
+    let gate = t.constant(Mat::scalar(if non_trivial { 1.0 } else { 0.0 }));
+    let gap = t.sub(hat_emb, target.embedding);
+    let z = t.concat_cols(&[
+        e_full, e_tail, base, dist, hat_emb, target.embedding, gap, summary, gate,
+    ]);
+    t.sigmoid(nn::mlp(t, &theta.critic, t.detach(z)))
+}
 fn appraise(
     t: &Tape,
     theta: &Theta<Var>,
@@ -5834,13 +6575,38 @@ fn appraise(
     summary: Var,
     non_trivial: bool,
 ) -> Var {
-    let base = t.constant(Mat::scalar(target.base));
-    let gate = t.constant(Mat::scalar(if non_trivial { 1.0 } else { 0.0 }));
-    let gap = t.sub(m.embedding, target.embedding);
-    let z = t.concat_cols(&[
-        m.e_full, m.e_tail, base, m.distance, m.embedding, target.embedding, gap, summary, gate,
-    ]);
-    t.sigmoid(nn::mlp(t, &theta.critic, t.detach(z)))
+    appraise_fields(
+        t, theta, target, m.e_full, m.e_tail, m.distance, m.embedding, summary, non_trivial,
+    )
+}
+#[allow(clippy::too_many_arguments)]
+pub fn make_diagnostic(
+    t: &Tape,
+    e_tail: Var,
+    e_full: Var,
+    base: Real,
+    dist: Var,
+    new_symbol: bool,
+    tail_frac: Real,
+    target_emb: Var,
+    frozen_emb: Var,
+    hat_emb: Option<Var>,
+) -> Var {
+    let scalar = |x: Real| t.constant(Mat::scalar(x));
+    let delta_fit = match hat_emb {
+        Some(h) => t.sub(h, target_emb),
+        None => t.constant(Mat::zeros(1, t.shape(target_emb).1)),
+    };
+    t.detach(t.concat_cols(&[
+        e_tail,
+        e_full,
+        scalar(base),
+        dist,
+        scalar(if new_symbol { 1.0 } else { 0.0 }),
+        scalar(tail_frac),
+        t.sub(target_emb, frozen_emb),
+        delta_fit,
+    ]))
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Report {
@@ -5947,16 +6713,18 @@ pub fn survive(
         && t.item(measure.distance) < hp.eps_r as Real;
     let value = appraise(t, theta, target, &measure, frozen.summary, non_trivial);
     let scalar = |x: Real| t.constant(Mat::scalar(x));
-    let diagnostic = t.concat_cols(&[
+    let diagnostic = make_diagnostic(
+        t,
         measure.e_tail,
         measure.e_full,
-        scalar(target.base),
+        target.base,
         measure.distance,
-        scalar(if new_symbol { 1.0 } else { 0.0 }),
-        scalar((h - frozen.seen) as Real / h as Real),
-        t.sub(target.embedding, frozen.embedding),
-        t.sub(measure.embedding, target.embedding),
-    ]);
+        new_symbol,
+        (h - frozen.seen) as Real / h as Real,
+        target.embedding,
+        frozen.embedding,
+        Some(measure.embedding),
+    );
     Survival {
         measure,
         charges,
@@ -5965,7 +6733,7 @@ pub fn survive(
         new_symbol,
         holds,
         survives: holds && t.item(value) > hp.tau_v as Real,
-        diagnostic: t.detach(diagnostic),
+        diagnostic,
     }
 }
 
