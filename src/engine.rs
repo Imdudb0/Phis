@@ -326,7 +326,7 @@ fn replay(
             charges: vec![0; ell],
             hat: Vec::with_capacity(len),
         });
-    let rec = reconstruction::rec_weights(weights);
+    let rec = rec_weights(weights);
     let ops: Vec<&Mat> = conclusion.mold.f.iter().collect();
     cache.hat.reserve(len.saturating_sub(cache.hat.len()));
     while cache.cursor.emitted() < len {
