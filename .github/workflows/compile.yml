@@ -29,7 +29,7 @@ jobs:
         run: |
           #cargo run --release --bin probe
           #cargo run --release --bin train -- --tiny --overfit --steps 2000 --eval-every 100 --out out/overfit_.phis
-          RUST_BACKTRACE=1 cargo run --release --bin train -- --steps 800 --eval-every 200 --batch 8 --out out/sharp____.phis > out/train.txt 2>&1
+          RUST_BACKTRACE=1 cargo run --release --bin train -- --steps 1000 --eval-every 300 --batch 8 --out out/sharp____.phis > out/train.txt 2>&1
           #cargo run --release -- test > out/self_test.txt 2>&1
           #cargo run --release --bin ask -- --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
           #cargo run --release -- ask benchmark --model out/sharp.phis --trials 10 --min-len 10 --max-len 10 > out/benchmark.txt 2>&1
