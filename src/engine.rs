@@ -537,8 +537,8 @@ pub fn eval(weights: &Weights, conclusion: &[u8], mold: &Mold) -> Vec<u8> {
     if conclusion.is_empty() {
         return Vec::new();
     }
-    let rec = reconstruction::rec_weights(weights);
-    reconstruction::evaluate(&rec, conclusion, mold)
+    let rec = rec_weights(weights);
+    evaluate(&rec, conclusion, mold)
 }
 pub fn ask_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Conclusion {
     let mut agent = Agent::new(model.config, ram_limit);
