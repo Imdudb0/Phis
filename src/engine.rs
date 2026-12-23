@@ -608,6 +608,7 @@ pub struct Probe {
     pub has_adm: bool,
     pub mean_v: Real,
     pub has_v: bool,
+    pub cap: (usize, usize),
 }
 
 /// Diagnostic d'évaluation, hors contrat `ask` : rejoue un pas mono-bloc en
@@ -621,7 +622,7 @@ pub fn probe_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Probe {
     let mut obs = Memory::new(arch).obs;
     obs.absorb(data, &ram, snap_bytes);
     if obs.saturated() || !obs.sufficient(true) {
-        return Probe { conclusion: Conclusion::empty(arch, obs.h_len()), has_adm: false, mean_v: 0.0, has_v: false };
+        return Probe { conclusion: Conclusion::empty(arch, obs.h_len()), has_adm: false, mean_v: 0.0, has_v: false, cap: (0, 0) };
     }
     let view = obs.view();
     let tape = Tape::new();
@@ -635,6 +636,7 @@ pub fn probe_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Probe {
             lesson: None, init_cap: (0, 0), ram: &ram, snap_bytes,
             obs_rows: obs.rows(), obs_sym: obs.c_sym(), h_len: obs.h_len(),
             eps_gr: 0.0, tau_pi: 1.0, record: true,
+            cap_max: usize::MAX,
         },
         &mut Mode::Hard,
     );
@@ -645,5 +647,5 @@ pub fn probe_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Probe {
         }
         _ => (0.0, false),
     };
-    Probe { conclusion: res.conclusion, has_adm: res.has_adm, mean_v, has_v }
+    Probe { conclusion: res.conclusion, has_adm: res.has_adm, mean_v, has_v, cap: res.last_cap }
 }
