@@ -846,7 +846,7 @@ fn track_score_val(
             }
         }
     }
-    let t3 = if ell > 0.5 { deficit_sum / ell } else { 0.0 };
+    let t3 = deficit_sum;
     let t4 = if any_active { (2.0 - max_n).max(0.0) } else { 2.0 };
     err + tc.lambda_r_fit * dist + tc.lambda_nt1 * (t1 + t2 + t3 + t4)
 }
