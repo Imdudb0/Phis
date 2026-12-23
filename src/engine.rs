@@ -299,7 +299,6 @@ impl PhaseCCache {
     fn new(mold: &Mold, ell: usize, cap: usize) -> Self {
         Self {
             cursor: Cursor::new(mold),
-            hits_sum: 0,
             charges: vec![0usize; ell],
             hat: Vec::with_capacity(cap),
         }
