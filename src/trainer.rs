@@ -17,6 +17,8 @@ use crate::schedule;
 use crate::tape::{Tape, Var};
 use crate::theta::{Theta, Weights};
 use crate::verification::{self, Frozen, Survival, Target, Verdict};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 struct ActRecord {
     step: usize,
     probe: usize,
@@ -30,7 +32,6 @@ struct ActRecord {
     orig_mold: Option<(Vec<u8>, Mold)>,
     orig_adm: bool,
     grow_steps: Vec<(bool, (usize, usize), Growth)>,
-    eval_curve: Vec<((usize, usize), Real, bool)>,
 }
 struct PrevRecord {
     step: usize,
@@ -446,8 +447,6 @@ pub fn run_trajectory(
                         .zip(&ev.tracks)
                         .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
                         .fold(Real::INFINITY, Real::min);
-                    let any_adm = ev.verdict.reports.iter().any(|r| r.admissible);
-                    eval_curve.push((ev.cap, best_v, any_adm));
                     if best_raw.is_none_or(|(_, old)| best_v < old) {
                         best_raw = Some((ei, best_v));
                     }
@@ -484,7 +483,6 @@ pub fn run_trajectory(
                         orig_mold,
                         orig_adm: is_adm,
                         grow_steps: tr.grow_steps,
-                        eval_curve,
                     });
                 }
                 live = if res.emit { tr.live_best } else { None };
@@ -566,7 +564,7 @@ pub fn run_trajectory(
                     boundaries[u - 1],
                     boundaries[u],
                     &boundary_emb[u],
-                    
+
                 )
             })
         } else {
@@ -590,13 +588,12 @@ pub fn run_trajectory(
         dec_terms.push(loss::decision_loss(tape, rep_star.value, g_adm_s, y_hold, &cfg.hp, tc));
         let mut needed: Vec<Var> = Vec::new();
         let mut useless: Vec<Var> = Vec::new();
-        for &(_, cap, g) in &act.grow_steps {
-            let already_adm = act
-                .eval_curve
-                .iter()
-                .find(|&&(c, _, _)| c == cap)
-                .is_some_and(|&(_, _, adm)| adm);
-            let is_needed = act.has_adm && y_hold && !already_adm;
+        let mut seen_adm = false;
+        for &(failed, _cap, g) in &act.grow_steps {
+            if !failed {
+                seen_adm = true;
+            }
+            let is_needed = failed && !seen_adm && act.has_adm && y_hold;
             let y: Real = if is_needed { 1.0 } else { 0.0 };
             let sr = tape.square(tape.offset(tape.sigmoid(g.u_r), -y));
             let sc = tape.square(tape.offset(tape.sigmoid(g.u_c), -y));
@@ -720,6 +717,28 @@ pub struct StepMetrics {
     pub rollbacks: usize,
     pub recovered: usize,
 }
+fn trace_to_u(trace: &[u8]) -> Mat {
+    let c_sym = trace.iter().max().map_or(0, |&k| usize::from(k) + 1);
+    let mut u = Mat::zeros(trace.len(), c_sym);
+    for (i, &k) in trace.iter().enumerate() {
+        *u.at_mut(i, usize::from(k)) = 1.0;
+    }
+    u
+}
+
+struct TrajSummary {
+    sums: LossReport,
+    total_b: Real,
+    final_emb: Option<(Mat, Vec<u8>, Real)>,
+    rollbacks: usize,
+    recovered: usize,
+}
+
+struct WorkerOut {
+    grads: Vec<Option<Mat>>,
+    items: Vec<(usize, TrajSummary)>,
+}
+
 pub fn train_step(
     weights: &mut Weights,
     opt: &mut AdamW,
@@ -731,35 +750,54 @@ pub fn train_step(
     rng: &mut Rng,
 ) -> Result<StepMetrics, &'static str> {
     assert!(!batch.is_empty(), "mini-batch vide");
-    let snapshot = Weights {
-        arch: weights.arch,
-        specs: weights.specs.clone(),
-        tensors: weights.tensors.clone(),
-    };
-    let (report, grads, vars, rollbacks, recovered) = {
-        let tape = Tape::new();
-        let (theta, vars) = weights.bind(&tape, true);
-        let mut traj_losses = Vec::with_capacity(batch.len());
-        let mut anti_items = Vec::with_capacity(batch.len());
-        let mut sums = LossReport::default();
-        let mut rollbacks = 0usize;
-        let mut recovered = 0usize;
-        for seq in batch {
+    let tasks: Vec<(Vec<usize>, u64)> = batch
+        .iter()
+        .map(|seq| {
             let deltas = schedule::sample_train(seq.len(), tc.max_train_steps, rng);
-            let tr = run_trajectory(&tape, &theta, &snapshot, cfg, tc, seq, &deltas, ram_limit, rng);
-            rollbacks += tr.rollbacks;
-            recovered += tr.recovered;
-            sums.fit += tape.item(tr.fit);
-            sums.sep += tape.item(tr.sep);
-            sums.val += tape.item(tr.val);
-            sums.dec += tape.item(tr.dec);
-            sums.rev_dyn += tape.item(tr.rev_dyn);
-            sums.rb_fit += tape.item(tr.rb_fit);
-            sums.cons += tape.item(tr.cons);
-            sums.grow += tape.item(tr.grow);
-            if let Some(item) = tr.final_emb {
-                anti_items.push(item);
+            let seed = rng.next_u64();
+            (deltas, seed)
+        })
+        .collect();
+    let arch = weights.arch;
+    let n_tensors = weights.tensors.len();
+    let weight_data: Vec<Mat> = weights.tensors.iter().map(|m| m.as_ref().clone()).collect();
+    let weight_data_ref = &weight_data;
+    let specs_ref = &weights.specs;
+    let tasks_ref = &tasks;
+
+    let run_worker = |next_idx: &AtomicUsize| -> WorkerOut {
+        let worker_weights = Weights {
+            arch,
+            specs: specs_ref.clone(),
+            tensors: weight_data_ref.iter().map(|m| Rc::new(m.clone())).collect(),
+        };
+        let snapshot = Weights {
+            arch,
+            specs: worker_weights.specs.clone(),
+            tensors: worker_weights.tensors.clone(),
+        };
+        let mut local_grads: Vec<Option<Mat>> = vec![None; n_tensors];
+        let mut items = Vec::new();
+        loop {
+            let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+            if idx >= batch.len() {
+                break;
             }
+            let (ref deltas, seed) = tasks_ref[idx];
+            let tape = Tape::new();
+            let (theta, vars) = worker_weights.bind(&tape, true);
+            let mut local_rng = Rng::new(seed);
+            let tr = run_trajectory(
+                &tape,
+                &theta,
+                &snapshot,
+                cfg,
+                tc,
+                &batch[idx],
+                deltas,
+                ram_limit,
+                &mut local_rng,
+            );
             let total_b = tape.add(
                 tape.add(
                     tape.add(tr.fit, tape.scale(tr.sep, tc.lambda_sep)),
@@ -776,29 +814,170 @@ pub fn train_step(
                     ),
                 ),
             );
-            traj_losses.push(total_b);
+            let sums = LossReport {
+                total: 0.0,
+                fit: tape.item(tr.fit),
+                anti: 0.0,
+                sep: tape.item(tr.sep),
+                val: tape.item(tr.val),
+                dec: tape.item(tr.dec),
+                rev_dyn: tape.item(tr.rev_dyn),
+                rb_fit: tape.item(tr.rb_fit),
+                cons: tape.item(tr.cons),
+                grow: tape.item(tr.grow),
+            };
+            let total_b_val = tape.item(total_b);
+            let final_emb = tr
+                .final_emb
+                .map(|(v, trace, base)| (tape.value(v).as_ref().clone(), trace, base));
+            let grads = tape.backward(total_b);
+            for (slot, &var) in local_grads.iter_mut().zip(&vars) {
+                if let Some(g) = grads.get(var) {
+                    match slot {
+                        Some(acc) => acc.add_assign(g),
+                        None => *slot = Some(g.clone()),
+                    }
+                }
+            }
+            items.push((
+                idx,
+                TrajSummary {
+                    sums,
+                    total_b: total_b_val,
+                    final_emb,
+                    rollbacks: tr.rollbacks,
+                    recovered: tr.recovered,
+                },
+            ));
         }
-        let anti = loss::anti_collapse_loss(&tape, &anti_items, cfg.hp.eps as Real, tc);
-        let anti_val = tape.item(anti);
-        let total = tape.add(loss::mean_vars(&tape, &traj_losses), tape.scale(anti, tc.lambda_anti));
-        let total_val = tape.item(total);
-        let inv_b = (batch.len() as Real).recip();
-        let report = LossReport {
-            total: total_val,
-            fit: sums.fit * inv_b,
-            anti: anti_val,
-            sep: sums.sep * inv_b,
-            val: sums.val * inv_b,
-            dec: sums.dec * inv_b,
-            rev_dyn: sums.rev_dyn * inv_b,
-            rb_fit: sums.rb_fit * inv_b,
-            cons: sums.cons * inv_b,
-            grow: sums.grow * inv_b,
-        };
-        let grads = tape.backward(total);
-        (report, grads, vars, rollbacks, recovered)
+        WorkerOut { grads: local_grads, items }
     };
-    let grad_norm = opt.step(weights, &grads, &vars, lr, tc.weight_decay, tc.grad_clip)?;
+
+    let n_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(batch.len());
+    let worker_outs: Vec<WorkerOut> = if n_threads <= 1 {
+        let next_idx = AtomicUsize::new(0);
+        vec![run_worker(&next_idx)]
+    } else {
+        let next_idx = AtomicUsize::new(0);
+        let next_ref = &next_idx;
+        let run_ref = &run_worker;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (1..n_threads)
+                .map(|_| scope.spawn(move || run_ref(next_ref)))
+                .collect();
+            let mut outs = Vec::with_capacity(n_threads);
+            outs.push(run_ref(next_ref));
+            for h in handles {
+                outs.push(h.join().expect("worker de trajectoire paniqué"));
+            }
+            outs
+        })
+    };
+
+    let mut total_grads: Vec<Option<Mat>> = vec![None; n_tensors];
+    let mut ordered: Vec<Option<TrajSummary>> = (0..batch.len()).map(|_| None).collect();
+    for out in worker_outs {
+        for (slot, g_opt) in total_grads.iter_mut().zip(out.grads) {
+            if let Some(g) = g_opt {
+                match slot {
+                    Some(acc) => acc.add_assign(&g),
+                    None => *slot = Some(g),
+                }
+            }
+        }
+        for (idx, item) in out.items {
+            ordered[idx] = Some(item);
+        }
+    }
+
+    let inv_b = (batch.len() as Real).recip();
+    for g_opt in &mut total_grads {
+        if let Some(g) = g_opt {
+            for x in &mut g.d {
+                *x *= inv_b;
+            }
+        }
+    }
+
+    let mut sums = LossReport::default();
+    let mut sum_total_b: Real = 0.0;
+    let mut rollbacks = 0usize;
+    let mut recovered = 0usize;
+    let anti_tape = Tape::new();
+    let mut anti_items: Vec<(Var, Vec<u8>, Real)> = Vec::with_capacity(batch.len());
+    for item in ordered.into_iter().flatten() {
+        rollbacks += item.rollbacks;
+        recovered += item.recovered;
+        sum_total_b += item.total_b;
+        sums.fit += item.sums.fit;
+        sums.sep += item.sums.sep;
+        sums.val += item.sums.val;
+        sums.dec += item.sums.dec;
+        sums.rev_dyn += item.sums.rev_dyn;
+        sums.rb_fit += item.sums.rb_fit;
+        sums.cons += item.sums.cons;
+        sums.grow += item.sums.grow;
+        if let Some((emb, trace, base)) = item.final_emb {
+            let z_var = anti_tape.param(emb);
+            anti_items.push((z_var, trace, base));
+        }
+    }
+
+    let anti = loss::anti_collapse_loss(&anti_tape, &anti_items, cfg.hp.eps as Real, tc);
+    let anti_val = anti_tape.item(anti);
+    if tc.lambda_anti != 0.0 && anti_items.len() >= 2 {
+        let anti_scaled = anti_tape.scale(anti, tc.lambda_anti);
+        let anti_grads = anti_tape.backward(anti_scaled);
+        let emb_back: Vec<(&[u8], Mat)> = anti_items
+            .iter()
+            .filter_map(|(z_var, trace, _)| {
+                let g = anti_grads.get(*z_var)?;
+                g.d.iter().any(|&x| x != 0.0).then(|| (trace.as_slice(), g.clone()))
+            })
+            .collect();
+        if !emb_back.is_empty() {
+            let emb_tape = Tape::new();
+            let (emb_theta, emb_vars) = weights.bind(&emb_tape, true);
+            let mut acc_opt: Option<Var> = None;
+            for (trace, g) in emb_back {
+                let u = emb_tape.constant(trace_to_u(trace));
+                let z = embed(&emb_tape, &emb_theta.abst, cfg, u);
+                let term = emb_tape.sum(emb_tape.mul(z, emb_tape.constant(g)));
+                acc_opt = Some(match acc_opt {
+                    Some(prev) => emb_tape.add(prev, term),
+                    None => term,
+                });
+            }
+            if let Some(emb_loss) = acc_opt {
+                let emb_grads = emb_tape.backward(emb_loss);
+                for (slot, &var) in total_grads.iter_mut().zip(&emb_vars) {
+                    if let Some(g) = emb_grads.get(var) {
+                        match slot {
+                            Some(acc) => acc.add_assign(g),
+                            None => *slot = Some(g.clone()),
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let report = LossReport {
+        total: sum_total_b * inv_b + tc.lambda_anti * anti_val,
+        fit: sums.fit * inv_b,
+        anti: anti_val,
+        sep: sums.sep * inv_b,
+        val: sums.val * inv_b,
+        dec: sums.dec * inv_b,
+        rev_dyn: sums.rev_dyn * inv_b,
+        rb_fit: sums.rb_fit * inv_b,
+        cons: sums.cons * inv_b,
+        grow: sums.grow * inv_b,
+    };
+    let grad_norm = opt.step_raw(weights, &total_grads, lr, tc.weight_decay, tc.grad_clip)?;
     Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered })
 }
 #[derive(Clone, Copy, Debug, Default)]
