@@ -216,7 +216,7 @@ pub fn run_trajectory(
                     cfg,
                     cur_live.vars(),
                     view.len(),
-                    &mut Mode::Gumbel(rng),
+                    &mut Mode::Hard,
                 );
                 let frozen = Frozen {
                     pointers: cur_live.pointers,
@@ -450,9 +450,17 @@ pub fn run_trajectory(
                 }
                 let picked = if let Some((tracks, verdict, sel)) = tr.best_eval {
                     Some((tracks, verdict, sel, true))
-                } else if let Some((ei, _)) = best_raw {
-                    let ev = tr.all_evals.swap_remove(ei);
-                    let sel = ev.verdict.winner;
+                 } else if let Some((ei, _)) = best_raw {
+                     let ev = tr.all_evals.swap_remove(ei);
+                    let mut sel = ev.verdict.winner;
+                    let mut best = Real::INFINITY;
+                    for (k, (rep, cand)) in ev.verdict.reports.iter().zip(&ev.tracks).enumerate() {
+                        let v = track_score_val(tape, rep, cand, probe, tc);
+                        if v < best {
+                            best = v;
+                            sel = k;
+                        }
+                    }
                     Some((ev.tracks, ev.verdict, sel, false))
                 } else {
                     None
@@ -668,8 +676,12 @@ pub fn run_trajectory(
         }
         tape.scale(acc, ((deltas.len() - 1) as Real).recip())
     };
-    let val = tape.add(loss::mean_vars(tape, &val_terms), loss::mean_vars(tape, &prev_val_terms));
-    let dec = tape.add(loss::mean_vars(tape, &dec_terms), loss::mean_vars(tape, &prev_dec_terms));
+    let mut all_val = val_terms;
+    all_val.extend(prev_val_terms);
+    let mut all_dec = dec_terms;
+    all_dec.extend(prev_dec_terms);
+    let val = loss::mean_vars(tape, &all_val);
+    let dec = loss::mean_vars(tape, &all_dec);
     TrajectoryTerms {
         fit: loss::mean_vars(tape, &fit_terms),
         sep: loss::mean_vars(tape, &sep_terms),
