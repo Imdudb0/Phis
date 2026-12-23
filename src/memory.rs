@@ -48,7 +48,7 @@ impl ObsMem {
         let step = if full { self.rows.max(1).min(ram.obs_room(self.rows, c, other)) } else { 0 };
         let rows = self.rows + step;
         let fits = self.trace.len() < rows && ram.fits(ram.obs(rows, c).saturating_add(other));
-        if (full || hit.is_none()) && !fits {
+        if !fits {
             self.saturated = true;
             return;
         }
@@ -163,7 +163,7 @@ impl Memory {
     pub fn new(arch: Arch) -> Self {
         Self { obs: ObsMem::new(), rel: Mold::empty(arch.k_f, arch.d, 0) }
     }
-    pub fn kappa(&self) -> (usize, usize, usize) {
-        (self.obs.rows(), self.rel.rho(), self.rel.ell())
+    pub fn kappa(&self, rel: &Mold) -> (usize, usize, usize) {
+        (self.obs.rows(), rel.rho(), rel.ell())
     }
 }
