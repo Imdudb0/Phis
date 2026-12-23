@@ -18,6 +18,7 @@ struct Args {
     seed: u64,
     eval_every: usize,
     tiny: bool,
+    overfit: bool,
 }
 fn parse_args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
@@ -27,6 +28,7 @@ fn parse_args() -> Result<Args, String> {
     let mut seed = 42u64;
     let mut eval_every = 20usize;
     let mut tiny = false;
+    let mut overfit = false;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--out" => out = PathBuf::from(args.next().ok_or("argument manquant après --out")?),
@@ -43,6 +45,7 @@ fn parse_args() -> Result<Args, String> {
                 eval_every = args.next().ok_or("argument manquant")?.parse().map_err(|_| "eval-every invalide")?;
             }
             "--tiny" => tiny = true,
+            "--overfit" => overfit = true,
             other => return Err(format!("option inconnue : {other}")),
         }
     }
@@ -70,6 +73,20 @@ fn run() -> Result<(), String> {
     let mut weights = Weights::init(arch, &mut rng);
     let mut opt = AdamW::new(&weights);
     let mut stdout = io::stdout().lock();
+    if args.overfit {
+        tc.lr_max = 3e-3;
+        tc.lr_min = 3e-4;
+        tc.lambda_anti = 0.0;
+    }
+    let fixed: Option<Vec<Vec<u8>>> = args.overfit.then(|| {
+        (0..args.batch)
+            .map(|_| {
+                let mut s = generator::periodic_mixed(12, 2, &mut rng);
+                generator::permute_sa(&mut s, &mut rng);
+                s
+            })
+            .collect()
+        });
     for step in 0..args.steps {
         let (cur, phase, eps_gr) = Curriculum::for_step(step, args.steps);
         tc.eps_gr = eps_gr;
@@ -85,7 +102,10 @@ fn run() -> Result<(), String> {
         } else {
             cur
         };
-        let batch = generator::sample_batch(args.batch, cur, &mut rng);
+        let batch = match &fixed {
+            Some(b) => b.clone(),
+            None => generator::sample_batch(args.batch, cur, &mut rng),
+        };
         let t0 = std::time::Instant::now();
         match trainer::train_step(&mut weights, &mut opt, &cfg, &tc, &batch, lr, ram_limit, &mut rng) {
             Ok(m) => {
