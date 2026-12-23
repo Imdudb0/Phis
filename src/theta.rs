@@ -4,7 +4,12 @@ use crate::mat::{Mat, Real};
 use crate::rng::Rng;
 use crate::tape::{Tape, Var};
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Init { Const(Real), Glorot(f64), Freqs }
+pub enum Init {
+    Const(Real),
+    Glorot(f64),
+    Freqs,
+    Block { index: usize, count: usize, value: Real },
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
     pub name: &'static str,
@@ -26,6 +31,9 @@ impl Spec {
                 let u = j as f64 / (c.max(2) - 1) as f64;
                 (std::f64::consts::PI / 64.0 * 64f64.powf(u)) as Real
             }),
+            Init::Block { index, count, value } => {
+                Mat::from_fn(r, c, |_, j| if j * count / c == index { value } else { 0.0 })
+            }
         }
     }
 }
@@ -204,7 +212,10 @@ impl<T> Builder<'_, T> {
             gamma2: self.row("ref.gamma2", h, 1.0),
         }
     }
-    fn transition(&mut self, h: usize) -> Transition<T> {
+    fn block_row(&mut self, name: &'static str, c: usize, index: usize, count: usize, value: Real) -> T {
+        self.tensor(name, 1, c, Init::Block { index, count, value }, false)
+    }
+    fn transition(&mut self, h: usize, m: usize) -> Transition<T> {
         Transition {
             wq_pos: self.weight("wq_pos", h, h),
             wk_pos: self.weight("wk_pos", h, h),
@@ -213,13 +224,15 @@ impl<T> Builder<'_, T> {
             w_alpha: self.weight("w_alpha", h, 3),
             b_alpha: self.row("b_alpha", 3, 0.0),
             w_pi: self.weight("w_pi", h, 4),
-            b_pi: self.row("b_pi", 4, 0.0),
+            b_pi: self.block_row("b_pi", 4, m % 4, 4, 3.5),
         }
     }
-    fn channel(&mut self, d: usize, gamma_bias: Real) -> Channel<T> {
-        Channel { w_ctx: self.weight("w_ctx", d, d),
-        w_gamma: self.gate("w_gamma", d, d),
-        b_gamma: self.row("b_gamma", d, gamma_bias) }
+    fn channel(&mut self, d: usize, m: usize, count: usize) -> Channel<T> {
+        Channel {
+            w_ctx: self.weight("w_ctx", d, d),
+            w_gamma: self.gate("w_gamma", d, d),
+            b_gamma: self.block_row("b_gamma", d, m, count, 3.5),
+        }
     }
 }
 impl<T> Theta<T> {
@@ -229,10 +242,10 @@ impl<T> Theta<T> {
         let grow = GrowP {
             w_gr: b.gate("w_gr", h, 1),
             w_gc: b.gate("w_gc", h, 1),
-            b_gr: b.row("b_gr", 1, -0.5),
-            b_gc: b.row("b_gc", 1, -0.5),
-            alpha_gr: b.row("alpha_gr", 1, 1.0),
-            alpha_gc: b.row("alpha_gc", 1, 1.0),
+            b_gr: b.row("b_gr", 1, 2.0),
+            b_gc: b.row("b_gc", 1, 2.0),
+            alpha_gr: b.row("alpha_gr", 1, 0.55),
+            alpha_gc: b.row("alpha_gc", 1, 0.55),
         };
         let hyp = HypP {
             w_in: b.weight("w_in", a.d_feat(), h),
@@ -257,7 +270,7 @@ impl<T> Theta<T> {
             b_sr: b.row("b_sr", 1, -2.0),
             w_init: b.weight("w_init", h, d),
             b_init: b.row("b_init", d, 0.0),
-            trans: (0..a.k_f).map(|_| b.transition(h)).collect(),
+            trans: (0..a.k_f).map(|m| b.transition(h, m)).collect(),
             att_c: b.mha(h),
             gamma_c1: b.row("gamma_c1", h, 1.0),
             att_cau: b.mha(h),
@@ -270,14 +283,14 @@ impl<T> Theta<T> {
             w_qc: b.weight("w_qc", h, h),
         };
         let rec = RecP {
-            channels: (0..=a.k_f).map(|_| b.channel(d, 0.0)).collect(),
+            channels: (0..=a.k_f).map(|m| b.channel(d, m, a.k_f + 1)).collect(),
             b_ctx: b.row("b_ctx", d, 0.0),
             w_z: b.weight("w_z", d, d),
             b_z: b.row("b_z", d, 0.0),
             w_f: b.gate("w_f", d, d),
-            b_f: b.row("b_f", d, 2.0),
+            b_f: b.row("b_f", d, 3.0),
             w_i: b.gate("w_i", d, d),
-            b_i: b.row("b_i", d, -2.0),
+            b_i: b.row("b_i", d, -3.0),
             w_u: b.gate("w_u", d, d),
             b_u: b.row("b_u", d, 0.0),
             w_q: b.weight("w_q", d, 1),
