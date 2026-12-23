@@ -229,10 +229,10 @@ impl<T> Theta<T> {
         let grow = GrowP {
             w_gr: b.gate("w_gr", h, 1),
             w_gc: b.gate("w_gc", h, 1),
-            b_gr: b.row("b_gr", 1, 2.0),
-            b_gc: b.row("b_gc", 1, 2.0),
-            alpha_gr: b.row("alpha_gr", 1, 0.55),
-            alpha_gc: b.row("alpha_gc", 1, 0.55),
+            b_gr: b.row("b_gr", 1, -0.5),
+            b_gc: b.row("b_gc", 1, -0.5),
+            alpha_gr: b.row("alpha_gr", 1, 1.0),
+            alpha_gc: b.row("alpha_gc", 1, 1.0),
         };
         let hyp = HypP {
             w_in: b.weight("w_in", a.d_feat(), h),
