@@ -107,7 +107,7 @@ pub struct RamLayout {
     pub flags: u8,
 }
 impl RamLayout {
-    pub const REFERENCE: Self = Self { bin: 1, flt: 4, idx: 8, flags: 0 };
+    pub const REFERENCE: Self = Self { bin: 1, flt: 4, idx: 8, flags: 2 };
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
