@@ -84,7 +84,7 @@ pub struct Hyper {
 }
 impl Hyper {
     pub const REFERENCE: Self = Self {
-        mu0: 0.5, eps_r: 0.15, tau_v: 2.0 / 3.0, tau_h: 1.0, tau_g: 1.0, tau_s: 1.0,
+        mu0: 0.5, eps_r: 0.15, tau_v: 0.5, tau_h: 1.0, tau_g: 1.0, tau_s: 1.0,
         alpha_mp: 8.0, beta_v: 2.0, beta_adm: 10.0, beta_err: 1.0, beta_r: 1.0,
         m_big: 100.0, eps: 1e-6,
     };
