@@ -151,17 +151,10 @@ pub fn soft_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize, tau: Real) -> 
     let m_c_row = t.transpose(m_c);
     let s1 = t.sigmoid(t.scale(t.offset(ell, -0.5), inv));
     let s2 = t.sigmoid(t.scale(t.offset(t.neg(ell), horizon as Real - 0.5), inv));
-    let open_prob = t.sigmoid(t.scale(t.offset(charges, -0.5), inv));
-    let factor = t.offset(t.neg(t.mul(m_c_row, t.offset(t.neg(open_prob), 1.0))), 1.0);
-    let mut prod = t.slice_cols(factor, 0, 1);
-    for j in 1..c_cap {
-        prod = t.mul(prod, t.slice_cols(factor, j, 1));
-    }
     let min_n = min_active_charge(t, charges, m_c_row);
     let s3 = t.sigmoid(t.scale(t.offset(min_n, -0.5), inv));
     let max_n = max_active_charge(t, charges, m_c_row);
     let s4 = t.sigmoid(t.scale(t.offset(max_n, -1.5), inv));
-    t.mul(t.mul(s1, s2), t.mul(prod, s4))
     t.mul(t.mul(s1, s2), t.mul(s3, s4))
 }
 pub fn soft_adm(
