@@ -250,9 +250,9 @@ pub fn abd_loop(
             _ => false,
         };
         let g = growth::grow(t, &theta.grow, hyp.summary, (r, c), failed, force, ram, load, rem);
-        if input.record && failed && r >= 1 && c >= 1 && (r < load.view || c + 1 < load.view) {
-            grow_steps.push((failed, (r, c), g));
-        }
+        if input.record && r >= 1 && c >= 1 && (r < load.view || c + 1 < load.view) {
+             grow_steps.push((failed, (r, c), g));
+         }
         r += g.step.0;
         c += g.step.1;
         if g.step == (0, 0) {
