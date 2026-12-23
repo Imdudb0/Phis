@@ -116,7 +116,11 @@ pub fn sample_batch(batch_size: usize, cur: Curriculum, rng: &mut Rng) -> Vec<Ve
     assert!(batch_size >= 2, "batch >= 2 requis pour L_anti");
     let mut out = Vec::with_capacity(batch_size);
     while out.len() < batch_size {
-        let len = rng.between(cur.len_min, cur.len_max);
+        let len = if rng.chance(0.03) {
+            rng.between(0, 3)
+        } else {
+            rng.between(cur.len_min, cur.len_max)
+        };
         let pair_left = batch_size - out.len();
         if pair_left >= 2 && len >= 2 && rng.chance(0.15) {
             let (mut a, mut b) = hard_pair(len, cur.p_max, rng);
@@ -425,17 +429,26 @@ fn noise(len: usize, rng: &mut Rng) -> Vec<u8> {
         }
     }
 }
+pub fn periodic_mixed(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
+    let p = rng.between(2, p_max.clamp(2, len.max(2)));
+    let alpha = rng.between(2, p.min(A));
+    let mut motif: Vec<u8> = (0..p).map(|i| (i % alpha) as u8).collect();
+    for i in (1..p).rev() {
+        motif.swap(i, rng.below(i + 1));
+    }
+    (0..len).map(|i| motif[i % p]).collect()
+}
+
 pub fn hard_pair(len: usize, p_max: usize, rng: &mut Rng) -> (Vec<u8>, Vec<u8>) {
     if len <= 1 {
         return (vec![0; len], vec![0; len]);
     }
-    if rng.chance(0.5) {
+    if rng.chance(0.1) {
         let mut a = vec![0u8; len];
-        let b = vec![0u8; len];
         a[len - 1] = 1;
-        (a, b)
+        (a, vec![0u8; len])
     } else {
-        let base = periodic(len, p_max.max(2), rng);
+        let base = periodic_mixed(len, p_max, rng);
         let mut defect = base.clone();
         let pos = rng.below(len);
         defect[pos] = defect[pos].wrapping_add(1);
@@ -457,15 +470,7 @@ fn hard_single(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
             }
             s
         }
-        _ => {
-            let short = rng.between(0, 3).min(len);
-            let mut s = periodic(short.max(1), 2, rng);
-            if len > s.len() {
-                s = periodic(len, p_max.max(2), rng);
-            }
-            s.truncate(len);
-            s
-        }
+        _ => periodic(len, p_max.max(2), rng),
     }
 }
 pub fn sample_ood(idx: usize, len: usize, rng: &mut Rng) -> (Family, Vec<u8>) {
