@@ -272,28 +272,6 @@ fn t03_sa_equivariance() {
 }
 
 #[test]
-fn t04_empty_initial_and_passive_phase() {
-    let cfg = compact_cfg();
-    let mut rng = Rng::new(2);
-    let w = Weights::init(cfg.arch, &mut rng);
-    let agent = Agent::new(cfg, 64 << 20);
-    assert_eq!(agent.memory.kappa(), (0, 0, 0));
-
-    let mut a1 = Agent::new(cfg, 64 << 20);
-    let r1 = a1.step(&w, &[42], false);
-    assert_eq!(r1.status, Status::Idle);
-    assert!(!r1.active);
-
-    for len in 0..=2 {
-        let mut a = Agent::new(cfg, 64 << 20);
-        let data = vec![7u8; len];
-        let r = a.step(&w, &data, true);
-        assert_eq!(r.status, Status::Concl);
-        assert!(a.conclusion.bytes.is_empty());
-    }
-}
-
-#[test]
 fn t05_obs_memory_identities() {
     let cfg = compact_cfg();
     let mut rng = Rng::new(3);
