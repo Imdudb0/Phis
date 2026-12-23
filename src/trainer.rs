@@ -78,6 +78,7 @@ pub fn objective_survives(
     seq: &[u8],
     prev_len: usize,
     next_len: usize,
+    z_true: &Mat,
 ) -> bool {
     if conclusion_bytes.is_empty() || mold.rho() == 0 || mold.ell() == 0 || prev_len >= next_len {
         return false;
@@ -125,7 +126,6 @@ pub fn objective_survives(
     if full_err >= limit || tail_err >= limit {
         return false;
     }
-    let z_true = engine::embed_sequence(weights, cfg, &seq[..next_len]);
     let z_hat = engine::embed_sequence(weights, cfg, &hat);
     let d_sq: Real = z_true.d.iter().zip(&z_hat.d).map(|(a, b)| (a - b) * (a - b)).sum();
     let d_abs = d_sq.sqrt() / (cfg.arch.d_abs as Real).sqrt();
@@ -166,6 +166,10 @@ pub fn run_trajectory(
         acc_len += d;
         boundaries.push(acc_len);
     }
+    let boundary_emb: Vec<Mat> = boundaries
+        .iter()
+        .map(|&n| engine::embed_sequence(weights_snapshot, cfg, &seq[..n]))
+        .collect();
     let mut obs = Memory::new(arch).obs;
     let mut conclusion = Conclusion::empty(arch, 0);
     let mut live: Option<LiveMold> = None;
@@ -561,6 +565,8 @@ pub fn run_trajectory(
                     seq,
                     boundaries[u - 1],
                     boundaries[u],
+                    &boundary_emb[u],
+                    
                 )
             })
         } else {
@@ -624,6 +630,7 @@ pub fn run_trajectory(
                     seq,
                     boundaries[u - 1],
                     boundaries[u],
+                    &boundary_emb[u],
                 )
             });
         let g_surv_s = loss::soft_surv_obj(
@@ -738,7 +745,7 @@ pub fn train_step(
         let mut rollbacks = 0usize;
         let mut recovered = 0usize;
         for seq in batch {
-            let deltas = schedule::sample_train(seq.len(), Some(6), rng);
+            let deltas = schedule::sample_train(seq.len(), tc.max_train_steps, rng);
             let tr = run_trajectory(&tape, &theta, &snapshot, cfg, tc, seq, &deltas, ram_limit, rng);
             rollbacks += tr.rollbacks;
             recovered += tr.recovered;
@@ -795,55 +802,69 @@ pub fn train_step(
     Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered })
 }
 #[derive(Clone, Copy, Debug, Default)]
-pub struct EvalSummary {
+ pub struct EvalSummary {
     pub struct_exact: f64,
+    pub periodic_exact: f64,
+    pub counter_exact: f64,
+    pub hier_exact: f64,
     pub noise_reject: f64,
+    pub str_adm: f64,
+    pub mean_v: f64,
     pub ood_sa_gap: f64,
 }
 pub fn quick_eval(weights: &Weights, cfg: &Config, ram_limit: u64, seed: u64) -> EvalSummary {
+    const N: usize = 32;
+    const OOD_LEN: usize = 128; // ≥ 2·64 : la période OOD est réellement observable
     let mut rng = Rng::new(seed);
     let model = crate::phis::Model {
         config: *cfg,
-        weights: Weights {
-            arch: weights.arch,
-            specs: weights.specs.clone(),
-            tensors: weights.tensors.clone(),
-        },
+        weights: Weights { arch: weights.arch, specs: weights.specs.clone(), tensors: weights.tensors.clone() },
     };
-    let (mut ok_str, mut tot_str) = (0usize, 0usize);
-    for _ in 0..8 {
-        let s = generator::sample(Family::Periodic, 24, 6, &mut rng);
-        let c = engine::ask_bytes(&model, &s, ram_limit);
-        let r = engine::eval(weights, &c.bytes, &c.mold);
-        ok_str += usize::from(r == s);
-        tot_str += 1;
+    let fams = [
+        (Family::Periodic, 24usize, 6usize),
+        (Family::Counter, 24, 6),
+        (Family::Hierarchical, 24, 6),
+    ];
+    let mut exact = [0.0f64; 3];
+    let (mut adm, mut v_sum, mut v_n) = (0usize, 0.0f64, 0usize);
+    for (fi, &(fam, len, pm)) in fams.iter().enumerate() {
+        let mut ok = 0usize;
+        for _ in 0..N {
+            let s = generator::sample(fam, len, pm, &mut rng);
+            let pr = engine::probe_bytes(&model, &s, ram_limit);
+            let r = engine::eval(weights, &pr.conclusion.bytes, &pr.conclusion.mold);
+            ok += usize::from(r == s);
+            adm += usize::from(pr.has_adm);
+            if pr.has_v { v_sum += f64::from(pr.mean_v); v_n += 1; }
+        }
+        exact[fi] = ok as f64 / N as f64;
     }
-    let (mut rej, mut tot_noise) = (0usize, 0usize);
-    for _ in 0..8 {
+    let mut rej = 0usize;
+    for _ in 0..N {
         let s = generator::sample(Family::Noise, 32, 6, &mut rng);
-        let c = engine::ask_bytes(&model, &s, ram_limit);
-        rej += usize::from(!c.active());
-        tot_noise += 1;
+        rej += usize::from(!engine::ask_bytes(&model, &s, ram_limit).active());
     }
     let mut gap = 0usize;
-    for idx in 0..5 {
-        let (_, mut s) = generator::sample_ood(idx, 24, &mut rng);
+    const OOD_N: usize = 8;
+    for idx in 0..OOD_N {
+        let (_, s) = generator::sample_ood(idx, OOD_LEN, &mut rng);
         let c1 = engine::ask_bytes(&model, &s, ram_limit);
         let r1 = engine::eval(weights, &c1.bytes, &c1.mold);
         let pi = rng.permutation(crate::config::A);
-        let mut s2 = s.clone();
-        for x in &mut s2 {
-            *x = pi[usize::from(*x)] as u8;
-        }
+        let s2: Vec<u8> = s.iter().map(|&x| pi[usize::from(x)] as u8).collect();
         let c2 = engine::ask_bytes(&model, &s2, ram_limit);
         let r2 = engine::eval(weights, &c2.bytes, &c2.mold);
         gap += usize::from((r1 == s) != (r2 == s2));
-        let _ = &mut s;
     }
     EvalSummary {
-        struct_exact: ok_str as f64 / tot_str.max(1) as f64,
-        noise_reject: rej as f64 / tot_noise.max(1) as f64,
-        ood_sa_gap: gap as f64 / 5.0,
+        struct_exact: (exact[0] + exact[1] + exact[2]) / 3.0,
+        periodic_exact: exact[0],
+        counter_exact: exact[1],
+        hier_exact: exact[2],
+        noise_reject: rej as f64 / N as f64,
+        str_adm: adm as f64 / (3 * N) as f64,
+        mean_v: if v_n > 0 { v_sum / v_n as f64 } else { 0.0 },
+        ood_sa_gap: gap as f64 / OOD_N as f64,
     }
 }
 fn track_score_val(
