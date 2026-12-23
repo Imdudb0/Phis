@@ -125,6 +125,12 @@ impl Ram {
         let width = u128::from(self.layout.flt).max(std::mem::size_of::<Real>() as u128);
         u64::try_from(scalars * width + tape_nodes(self.arch) * NODE).unwrap_or(u64::MAX)
     }
+    pub fn cache(&self, seen: usize, rho: usize, ell: usize) -> u64 {
+        let (bin, flt, idx) = self.widths();
+        flt.saturating_mul((rho as u64).saturating_mul(self.arch.d as u64).saturating_add(1))
+            .saturating_add(idx.saturating_mul((ell as u64).saturating_add(2)))
+            .saturating_add(bin.saturating_mul(seen as u64))
+    }
 }
 fn abstraction(a: Arch, h: u128, c: u128) -> u128 {
     let w = |x: usize| x as u128;
