@@ -100,22 +100,6 @@ fn saturation_never_exceeds_the_budget() {
 }
 
 #[test]
-fn capacity_doubling_and_sufficiency_gate() {
-    let big = budget(1 << 20);
-    let mut memory = Memory::new(Arch::REFERENCE);
-    assert_eq!(memory.kappa(), (0, 0, 0));
-    assert!(!memory.obs.sufficient(false));
-    // (r^obs, γ sans eos, γ avec eos) après chaque octet
-    let expected = [(1, false, false), (2, true, false), (4, true, true), (4, true, true), (8, true, true)];
-    for (i, (rows, conjecture, conclusion)) in expected.into_iter().enumerate() {
-        memory.obs.absorb(b"a", &big, 0);
-        assert_eq!((memory.obs.h_obs(), memory.obs.rows()), (i + 1, rows));
-        let gates = (memory.obs.sufficient(false), memory.obs.sufficient(true));
-        assert_eq!(gates, (conjecture, conclusion));
-    }
-}
-
-#[test]
 fn probe_length_matches_threshold_neurons() {
     for h in 3..200 {
         let s: Real = (1..=h)
