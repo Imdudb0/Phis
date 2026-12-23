@@ -224,14 +224,14 @@ impl<T> Builder<'_, T> {
             w_alpha: self.weight("w_alpha", h, 3),
             b_alpha: self.row("b_alpha", 3, 0.0),
             w_pi: self.weight("w_pi", h, 4),
-            b_pi: self.block_row("b_pi", 4, m % 4, 4, 3.5),
+            b_pi: self.block_row("b_pi", 4, m % 4, 4, 5.5),
         }
     }
     fn channel(&mut self, d: usize, m: usize, count: usize) -> Channel<T> {
         Channel {
             w_ctx: self.weight("w_ctx", d, d),
             w_gamma: self.gate("w_gamma", d, d),
-            b_gamma: self.block_row("b_gamma", d, m, count, 3.5),
+            b_gamma: self.block_row("b_gamma", d, m, count, 5.5),
         }
     }
 }
@@ -288,12 +288,12 @@ impl<T> Theta<T> {
             w_z: b.weight("w_z", d, d),
             b_z: b.row("b_z", d, 0.0),
             w_f: b.gate("w_f", d, d),
-            b_f: b.row("b_f", d, 3.0),
+            b_f: b.row("b_f", d, 5.0),
             w_i: b.gate("w_i", d, d),
-            b_i: b.row("b_i", d, -3.0),
+            b_i: b.row("b_i", d, -4.5),
             w_u: b.gate("w_u", d, d),
             b_u: b.row("b_u", d, 0.0),
-            w_q: b.weight("w_q", d, 1),
+            w_q: b.tensor("w_q", d, 1, Init::Glorot(0.3), true),
         };
         let abst = AbsP {
             rel: b.mlp(a.m_lag + 4, a.d_r, a.d_r),
