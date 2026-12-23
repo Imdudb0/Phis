@@ -27,35 +27,21 @@ impl Target {
     }
 }
 
-/// Mesures d'une relecture Û = A_rt·C̃.
 #[derive(Clone, Copy, Debug)]
 pub struct Measure {
-    /// A_rt : h × c
-    pub routing: Var,
-    /// Û : h × c_t
     pub hat: Var,
-    /// e_full, e_tail, d_R : 1 × 1
     pub e_full: Var,
     pub e_tail: Var,
     pub distance: Var,
-    /// ℛ_Θ(Û)
     pub embedding: Var,
 }
-
-/// `tail` : premier instant jamais vu par ce qui a produit C̃.
-fn measure(
-    t: &Tape,
-    theta: &Theta<Var>,
-    cfg: &Config,
-    target: &Target,
-    routing: Var,
-    pointers: Var,
-    tail: usize,
-) -> Measure {
-    let (h, c_t) = t.shape(target.u);
-    // colonnes nulles pour les symboles apparus après C̃ (C4)
+fn expand(t: &Tape, routing: Var, pointers: Var, target: &Target) -> Var {
+    let c_t = t.shape(target.u).1;
     let wide = t.pad(pointers, t.shape(pointers).0, c_t);
-    let hat = t.matmul(routing, wide);
+    t.matmul(routing, wide)
+}
+fn measure(t: &Tape, theta: &Theta<Var>, cfg: &Config, target: &Target, hat: Var, tail: usize) -> Measure {
+    let h = t.shape(target.u).0;
     let hits = t.row_dot(target.u, hat);
     let e_tail = match h.checked_sub(tail) {
         Some(n) if n > 0 => miss(t, t.slice_rows(hits, tail, n)),
@@ -63,12 +49,69 @@ fn measure(
     };
     let embedding = embed(t, &theta.abst, cfg, hat);
     Measure {
-        routing,
         hat,
         e_full: miss(t, hits),
         e_tail,
         distance: distance(t, embedding, target.embedding),
         embedding,
+    }
+}
+
+pub fn survive(
+    t: &Tape,
+    theta: &Theta<Var>,
+    cfg: &Config,
+    frozen: &Frozen,
+    routing: Var,
+    target: &Target,
+) -> Survival {
+    let hat = expand(t, routing, frozen.pointers, target);
+    let charges = t.sum_rows(routing);
+    judge(t, theta, cfg, frozen, hat, charges, target)
+}
+pub fn judge(
+    t: &Tape,
+    theta: &Theta<Var>,
+    cfg: &Config,
+    frozen: &Frozen,
+    hat: Var,
+    charges: Var,
+    target: &Target,
+) -> Survival {
+    let hp = cfg.hp;
+    let (h, c_t) = t.shape(target.u);
+    assert!(frozen.seen < h, "aucun octet nouveau à vérifier");
+    let measure = measure(t, theta, cfg, target, hat, frozen.seen);
+    let non_trivial = non_trivial(&t.value(charges).d, frozen.ell, h);
+    let new_symbol = c_t > frozen.symbols;
+    let limit = hp.mu0 as Real * target.base;
+    let holds = !new_symbol
+        && non_trivial
+        && t.item(measure.e_tail) < limit
+        && t.item(measure.e_full) < limit
+        && t.item(measure.distance) < hp.eps_r as Real;
+    let value = appraise(t, theta, target, &measure, frozen.summary, non_trivial);
+    let diagnostic = make_diagnostic(
+        t,
+        measure.e_tail,
+        measure.e_full,
+        target.base,
+        measure.distance,
+        new_symbol,
+        (h - frozen.seen) as Real / h as Real,
+        target.embedding,
+        frozen.embedding,
+        Some(measure.embedding),
+    );
+    Survival {
+        measure,
+        charges,
+        value,
+        non_trivial,
+        new_symbol,
+        holds,
+        survives: holds && t.item(value) > hp.tau_v as Real,
+        diagnostic,
     }
 }
 
@@ -208,7 +251,8 @@ pub fn verify(
         .iter()
         .map(|k| {
             let routing = unroll(t, &theta.rec, cfg, MoldVars::from(k), h, mode);
-            let measure = measure(t, theta, cfg, target, routing, k.pointers, probe);
+            let hat = expand(t, routing, k.pointers, target);
+            let measure = measure(t, theta, cfg, target, hat, probe);
             let charges = t.sum_rows(t.slice_rows(routing, 0, probe));
             let non_trivial = non_trivial(&t.value(charges).d, k.ell, probe);
             let (e_full, d_abs) = (t.item(measure.e_full), t.item(measure.distance));
@@ -270,54 +314,4 @@ pub struct Survival {
     pub survives: bool,
     /// sg δ_diag : 1 × (6 + 2 d_R)
     pub diagnostic: Var,
-}
-
-/// Détecteur de survie (§2.8.5). `routing` = Rec_Θ(Moule gelé) à l'horizon
-/// actuel ; l'appelant écarte le cas o^ram = 1.
-pub fn survive(
-    t: &Tape,
-    theta: &Theta<Var>,
-    cfg: &Config,
-    frozen: &Frozen,
-    routing: Var,
-    target: &Target,
-) -> Survival {
-    let hp = cfg.hp;
-    let (h, c_t) = t.shape(target.u);
-    assert!(frozen.seen < h, "aucun octet nouveau à vérifier");
-    let measure = measure(t, theta, cfg, target, routing, frozen.pointers, frozen.seen);
-    let charges = t.sum_rows(routing);
-    let non_trivial = non_trivial(&t.value(charges).d, frozen.ell, h);
-    let new_symbol = c_t > frozen.symbols;
-    let limit = hp.mu0 as Real * target.base;
-    let holds = !new_symbol
-        && non_trivial
-        && t.item(measure.e_tail) < limit
-        && t.item(measure.e_full) < limit
-        && t.item(measure.distance) < hp.eps_r as Real;
-    let value = appraise(t, theta, target, &measure, frozen.summary, non_trivial);
-    let scalar = |x: Real| t.constant(Mat::scalar(x));
-    // δ_diag (§2.9), détaché : aucun canal codé vers la leçon (§4.0(4))
-    let diagnostic = make_diagnostic(
-        t,
-        measure.e_tail,
-        measure.e_full,
-        target.base,
-        measure.distance,
-        new_symbol,
-        (h - frozen.seen) as Real / h as Real,
-        target.embedding,
-        frozen.embedding,
-        Some(measure.embedding),
-    );
-    Survival {
-        measure,
-        charges,
-        value,
-        non_trivial,
-        new_symbol,
-        holds,
-        survives: holds && t.item(value) > hp.tau_v as Real,
-        diagnostic,
-    }
 }
