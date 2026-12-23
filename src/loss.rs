@@ -123,22 +123,27 @@ pub fn max_active_charge(t: &Tape, charges: Var, m_c_row: Var) -> Var {
         t.constant(Mat::scalar(0.0))
     }
 }
+pub fn min_active_charge(t: &Tape, charges: Var, m_c_row: Var) -> Var {
+    let m_val = t.value(m_c_row);
+    if m_val.d.iter().any(|&x| x > 0.5) {
+        t.neg(t.max_all(t.neg(charges), Some(&m_val)))
+    } else {
+        t.constant(Mat::scalar(0.0))
+    }
+}
 pub fn p_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize) -> Var {
     let ell = t.sum(m_c);
     let m_c_row = t.transpose(m_c);
     let t1 = t.relu(t.offset(t.neg(ell), 1.0));
     let t2 = t.relu(t.offset(ell, -((horizon.saturating_sub(1)) as Real)));
     let deficits = t.relu(t.offset(t.neg(charges), 1.0));
-    let ell_val = t.item(ell);
-    let inv_ell = if ell_val > 0.5 { ell_val.recip() } else { 0.0 };
-    let t3 = t.scale(t.sum(t.mul(m_c_row, deficits)), inv_ell);
+    let t3 = t.sum(t.mul(m_c_row, deficits));
     let max_n = max_active_charge(t, charges, m_c_row);
     let t4 = t.relu(t.offset(t.neg(max_n), 2.0));
     t.add(t.add(t1, t2), t.add(t3, t4))
 }
 pub fn soft_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize, tau: Real) -> Var {
-    let c_cap = t.shape(m_c).0;
-    if c_cap == 0 {
+    if t.shape(m_c).0 == 0 {
         return t.constant(Mat::scalar(0.0));
     }
     let inv = tau.recip();
@@ -152,9 +157,12 @@ pub fn soft_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize, tau: Real) -> 
     for j in 1..c_cap {
         prod = t.mul(prod, t.slice_cols(factor, j, 1));
     }
+    let min_n = min_active_charge(t, charges, m_c_row);
+    let s3 = t.sigmoid(t.scale(t.offset(min_n, -0.5), inv));
     let max_n = max_active_charge(t, charges, m_c_row);
     let s4 = t.sigmoid(t.scale(t.offset(max_n, -1.5), inv));
     t.mul(t.mul(s1, s2), t.mul(prod, s4))
+    t.mul(t.mul(s1, s2), t.mul(s3, s4))
 }
 pub fn soft_adm(
     t: &Tape,
