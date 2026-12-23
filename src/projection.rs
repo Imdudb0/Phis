@@ -120,10 +120,20 @@ fn track(
         }
     };
     let (c, h) = (t.shape(z_c).0, t.shape(e).0);
-    let mu = (0..c).map(|j| j + 1 < h).collect();
-    let m_c = t.stick_break(t.affine(z_c, p.w_st, p.b_st), mu, Stick::Positions, tau_h);
+    // m_c[0] = 1 toujours : l'abstention passe par `emit = false`.
+    let first = t.constant(Mat::scalar(1.0));
+    let m_c = if c == 1 {
+        first
+    } else {
+        let logits = t.affine(t.slice_rows(z_c, 1, c - 1), p.w_st, p.b_st);
+        let mu = (1..c).map(|j| j + 1 < h).collect();
+        let tail = t.stick_break(logits, mu, Stick::Positions, tau_h);
+        t.concat_rows(&[first, tail])
+    };
     let raw = t.matmul_t(t.matmul(z_r, p.w_qr), t.matmul(z_c, p.w_qc));
-    let q = t.scale_cols(t.scale_rows(t.scale(raw, scale), m_r), m_c);
+    // Pas de masque m_c : `route` limite déjà l'argmax aux positions ouvertes, et une
+    // position fermée garde ainsi le logit qu'elle aurait si on l'ouvrait.
+    let q = t.scale_rows(t.scale(raw, scale), m_r);
     let open = |m: Var| t.value(m).d.iter().filter(|&&x| x > 0.5).count();
     Candidate {
         f,
