@@ -97,7 +97,27 @@ pub fn mold_summary(t: &Tape, k: &Candidate) -> Var {
     t.concat_cols(&[slots, mix, signs])
 }
 
-/// v = σ(MLP_𝒱(sg z)), z = (e_full, e_tail, e_base, d_R, ℛ̂, ℛ, ℛ̂ − ℛ, μ, g_NT1).
+#[allow(clippy::too_many_arguments)]
+pub fn appraise_fields(
+    t: &Tape,
+    theta: &Theta<Var>,
+    target: &Target,
+    e_full: Var,
+    e_tail: Var,
+    dist: Var,
+    hat_emb: Var,
+    summary: Var,
+    non_trivial: bool,
+) -> Var {
+    let base = t.constant(Mat::scalar(target.base));
+    let gate = t.constant(Mat::scalar(if non_trivial { 1.0 } else { 0.0 }));
+    let gap = t.sub(hat_emb, target.embedding);
+    let z = t.concat_cols(&[
+        e_full, e_tail, base, dist, hat_emb, target.embedding, gap, summary, gate,
+    ]);
+    t.sigmoid(nn::mlp(t, &theta.critic, t.detach(z)))
+}
+
 fn appraise(
     t: &Tape,
     theta: &Theta<Var>,
@@ -106,13 +126,39 @@ fn appraise(
     summary: Var,
     non_trivial: bool,
 ) -> Var {
-    let base = t.constant(Mat::scalar(target.base));
-    let gate = t.constant(Mat::scalar(if non_trivial { 1.0 } else { 0.0 }));
-    let gap = t.sub(m.embedding, target.embedding);
-    let z = t.concat_cols(&[
-        m.e_full, m.e_tail, base, m.distance, m.embedding, target.embedding, gap, summary, gate,
-    ]);
-    t.sigmoid(nn::mlp(t, &theta.critic, t.detach(z)))
+    appraise_fields(
+        t, theta, target, m.e_full, m.e_tail, m.distance, m.embedding, summary, non_trivial,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn make_diagnostic(
+    t: &Tape,
+    e_tail: Var,
+    e_full: Var,
+    base: Real,
+    dist: Var,
+    new_symbol: bool,
+    tail_frac: Real,
+    target_emb: Var,
+    frozen_emb: Var,
+    hat_emb: Option<Var>,
+) -> Var {
+    let scalar = |x: Real| t.constant(Mat::scalar(x));
+    let delta_fit = match hat_emb {
+        Some(h) => t.sub(h, target_emb),
+        None => t.constant(Mat::zeros(1, t.shape(target_emb).1)),
+    };
+    t.detach(t.concat_cols(&[
+        e_tail,
+        e_full,
+        scalar(base),
+        dist,
+        scalar(if new_symbol { 1.0 } else { 0.0 }),
+        scalar(tail_frac),
+        t.sub(target_emb, frozen_emb),
+        delta_fit,
+    ]))
 }
 
 /// Compte rendu d'une piste.
@@ -252,16 +298,18 @@ pub fn survive(
     let value = appraise(t, theta, target, &measure, frozen.summary, non_trivial);
     let scalar = |x: Real| t.constant(Mat::scalar(x));
     // δ_diag (§2.9), détaché : aucun canal codé vers la leçon (§4.0(4))
-    let diagnostic = t.concat_cols(&[
+    let diagnostic = make_diagnostic(
+        t,
         measure.e_tail,
         measure.e_full,
-        scalar(target.base),
+        target.base,
         measure.distance,
-        scalar(if new_symbol { 1.0 } else { 0.0 }),
-        scalar((h - frozen.seen) as Real / h as Real),
-        t.sub(target.embedding, frozen.embedding),
-        t.sub(measure.embedding, target.embedding),
-    ]);
+        new_symbol,
+        (h - frozen.seen) as Real / h as Real,
+        target.embedding,
+        frozen.embedding,
+        Some(measure.embedding),
+    );
     Survival {
         measure,
         charges,
@@ -270,6 +318,6 @@ pub fn survive(
         new_symbol,
         holds,
         survives: holds && t.item(value) > hp.tau_v as Real,
-        diagnostic: t.detach(diagnostic),
+        diagnostic,
     }
 }
