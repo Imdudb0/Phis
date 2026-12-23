@@ -14,8 +14,8 @@ use crate::ram::{Load, Ram};
 use crate::tape::{Tape, Var};
 use crate::theta::{Theta, Weights};
 use crate::verification::{self, Target, Verdict};
-use crate::abstraction::{distance, embed};
-use crate::reconstruction::{self, Cursor, MoldVars};
+use crate::abstraction::embed;
+use crate::verification::{self, Frozen, Target, Verdict};
 use crate::reflection;
 const STREAM_CHUNK_CAP: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +96,7 @@ pub struct AbdInput<'a> {
     pub eps_gr: f64,
     pub tau_pi: Real,
     pub record: bool,
+    pub cap_max: usize,
 }
 pub fn abd_loop(
     t: &Tape,
@@ -150,10 +151,9 @@ pub fn abd_loop(
     }
     peak_bytes = peak_bytes.max(enc_need);
     let hyp = hypothesis::hypothesize(t, &theta.hyp, cfg, input.view.trace(), input.lesson);
-    let (mut r, mut c) = (
-        input.init_cap.0.min(load.view),
-        input.init_cap.1.min(load.view.saturating_sub(1)),
-    );
+    let max_r = load.view.min(input.cap_max);
+    let max_c = load.view.saturating_sub(1).min(input.cap_max);
+    let (mut r, mut c) = (input.init_cap.0.min(max_r), input.init_cap.1.min(max_c));
     if r > 0 && c > 0 {
         let init_need = base_bytes.saturating_add(ram.rel(r, c)).saturating_add(ram.work(load, r, c));
         if !ram.fits(init_need) {
@@ -250,10 +250,12 @@ pub fn abd_loop(
             (Mode::Gumbel(rng), true) if input.eps_gr > 0.0 => rng.chance(input.eps_gr),
             _ => false,
         };
-        let g = growth::grow(t, &theta.grow, hyp.summary, (r, c), failed, force, ram, load, rem);
-        if input.record && r >= 1 && c >= 1 && (r < load.view || c + 1 < load.view) {
-             grow_steps.push((failed, (r, c), g));
-         }
+        let g = growth::grow(
+            t, &theta.grow, hyp.summary, (r, c), failed, force, input.cap_max, ram, load, rem,
+        );
+        if input.record && r >= 1 && c >= 1 && (r < max_r || c < max_c) {
+            grow_steps.push((failed, (r, c), g));
+        }
         r += g.step.0;
         c += g.step.1;
         if g.step == (0, 0) {
@@ -280,9 +282,18 @@ pub struct StepReport {
 #[derive(Clone, Debug)]
 struct PhaseCCache {
     cursor: Cursor,
-    hits_sum: usize,
     charges: Vec<usize>,
     hat: Vec<u8>,
+}
+impl PhaseCCache {
+    fn matrices(&self, c_sym: usize) -> (Mat, Mat) {
+        let mut hat = Mat::zeros(self.hat.len(), c_sym);
+        for (i, &k) in self.hat.iter().enumerate() {
+            *hat.at_mut(i, usize::from(k)) = 1.0;
+        }
+        let charges = self.charges.iter().map(|&n| n as Real).collect();
+        (hat, Mat::from_vec(1, self.charges.len(), charges))
+    }
 }
 impl PhaseCCache {
     fn new(mold: &Mold, ell: usize, cap: usize) -> Self {
@@ -293,6 +304,37 @@ impl PhaseCCache {
             hat: Vec::with_capacity(cap),
         }
     }
+}
+fn replay(
+    weights: &Weights,
+    conclusion: &Conclusion,
+    cached: Option<PhaseCCache>,
+    symbols: &[u8],
+    seen: usize,
+    len: usize,
+) -> Option<PhaseCCache> {
+    let ell = conclusion.bytes.len();
+    let slot_symbol = conclusion
+        .bytes
+        .iter()
+        .map(|&b| symbols.iter().position(|&s| s == b).map(|i| i as u8))
+        .collect::<Option<Vec<u8>>>()?;
+    let mut cache = cached
+        .filter(|c| c.cursor.emitted() == seen && c.charges.len() == ell && c.hat.len() == seen)
+        .unwrap_or_else(|| PhaseCCache {
+            cursor: Cursor::new(&conclusion.mold),
+            charges: vec![0; ell],
+            hat: Vec::with_capacity(len),
+        });
+    let rec = reconstruction::rec_weights(weights);
+    let ops: Vec<&Mat> = conclusion.mold.f.iter().collect();
+    cache.hat.reserve(len.saturating_sub(cache.hat.len()));
+    while cache.cursor.emitted() < len {
+        let j = cache.cursor.advance_with_ops(&rec, &ops, &conclusion.mold)?;
+        cache.charges[j] += 1;
+        cache.hat.push(slot_symbol[j]);
+    }
+    Some(cache)
 }
 pub struct Agent {
     pub config: Config,
