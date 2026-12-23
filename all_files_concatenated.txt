@@ -340,7 +340,11 @@ fn run() -> Result<(), String> {
     for step in 0..args.steps {
         let (cur, phase, eps_gr) = Curriculum::for_step(step, args.steps);
         tc.eps_gr = eps_gr;
-        tc.max_train_steps = if phase >= 3 { None } else { Some(6) };
+        (tc.max_train_steps, tc.cap_max) = match phase {
+            1 => (Some(6), 16),
+            2 => (Some(6), 32),
+            _ => (Some(10), 64),
+        };
         optim::anneal(step, args.steps, &mut cfg.hp, &mut tc);
         let lr = optim::cosine_lr(step, args.steps, &tc);
         let cur = if args.tiny {
@@ -356,16 +360,16 @@ fn run() -> Result<(), String> {
                 if step == 0 || (step + 1) % args.eval_every.max(1) == 0 || step + 1 == args.steps {
                     let ev = trainer::quick_eval(&weights, &cfg, ram_limit, args.seed);
                     writeln!(
-                        stdout,
-                        "step={}/{} phase={phase} lr={lr:.2e} ms={ms:.0} loss={:.4} fit={:.4} anti={:.4} sep={:.4} val={:.4} dec={:.4} rev={:.4} rbf={:.4} cons={:.4} grow={:.4} nrb={} nrec={} gnorm={:.3} | per={:.2} cnt={:.2} hie={:.2} adm={:.2} v={:.3} rej={:.2} gap={:.2}",
-                        step + 1, args.steps,
-                        m.loss.total, m.loss.fit, m.loss.anti, m.loss.sep, m.loss.val, m.loss.dec,
-                        m.loss.rev_dyn, m.loss.rb_fit, m.loss.cons, m.loss.grow,
-                        m.rollbacks, m.recovered, m.grad_norm,
-                        ev.periodic_exact, ev.counter_exact, ev.hier_exact,
-                        ev.str_adm, ev.mean_v, ev.noise_reject, ev.ood_sa_gap,
-                    )
-                    .map_err(|e| e.to_string())?;
+    stdout,
+    "step={}/{} phase={phase} lr={lr:.2e} ms={ms:.0} loss={:.4} fit={:.4} anti={:.4} sep={:.4} val={:.4} dec={:.4} rev={:.4} rbf={:.4} cons={:.4} grow={:.4} nrb={} nrec={} gnorm={:.3} | const={:.2} per_nc={:.2} cnt={:.2} hie={:.2} adm={:.2} r={:.1} c={:.1} v={:.3} rej={:.2} gap={:.2}",
+    step + 1, args.steps,
+    m.loss.total, m.loss.fit, m.loss.anti, m.loss.sep, m.loss.val, m.loss.dec,
+    m.loss.rev_dyn, m.loss.rb_fit, m.loss.cons, m.loss.grow,
+    m.rollbacks, m.recovered, m.grad_norm,
+    ev.const_exact, ev.per_nc_exact, ev.counter_exact, ev.hier_exact,
+    ev.str_adm, ev.mean_r, ev.mean_c, ev.mean_v, ev.noise_reject, ev.ood_sa_gap,
+)
+.map_err(|e| e.to_string())?;
                 }
             }
             Err(why) => {
@@ -483,7 +487,7 @@ pub struct Hyper {
 }
 impl Hyper {
     pub const REFERENCE: Self = Self {
-        mu0: 0.5, eps_r: 0.15, tau_v: 2.0 / 3.0, tau_h: 1.0, tau_g: 1.0, tau_s: 1.0,
+        mu0: 0.5, eps_r: 0.15, tau_v: 0.5, tau_h: 1.0, tau_g: 1.0, tau_s: 1.0,
         alpha_mp: 8.0, beta_v: 2.0, beta_adm: 10.0, beta_err: 1.0, beta_r: 1.0,
         m_big: 100.0, eps: 1e-6,
     };
@@ -557,10 +561,10 @@ use crate::projection::{self, Candidate, Mode};
 use crate::ram::{Load, Ram};
 use crate::tape::{Tape, Var};
 use crate::theta::{Theta, Weights};
-use crate::verification::{self, Target, Verdict};
-use crate::abstraction::{distance, embed};
-use crate::reconstruction::{self, Cursor, MoldVars};
+use crate::abstraction::embed;
+use crate::verification::{self, Frozen, Target, Verdict};
 use crate::reflection;
+use crate::reconstruction::*;
 const STREAM_CHUNK_CAP: usize = 64 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -640,6 +644,7 @@ pub struct AbdInput<'a> {
     pub eps_gr: f64,
     pub tau_pi: Real,
     pub record: bool,
+    pub cap_max: usize,
 }
 pub fn abd_loop(
     t: &Tape,
@@ -694,10 +699,9 @@ pub fn abd_loop(
     }
     peak_bytes = peak_bytes.max(enc_need);
     let hyp = hypothesis::hypothesize(t, &theta.hyp, cfg, input.view.trace(), input.lesson);
-    let (mut r, mut c) = (
-        input.init_cap.0.min(load.view),
-        input.init_cap.1.min(load.view.saturating_sub(1)),
-    );
+    let max_r = load.view.min(input.cap_max);
+    let max_c = load.view.saturating_sub(1).min(input.cap_max);
+    let (mut r, mut c) = (input.init_cap.0.min(max_r), input.init_cap.1.min(max_c));
     if r > 0 && c > 0 {
         let init_need = base_bytes.saturating_add(ram.rel(r, c)).saturating_add(ram.work(load, r, c));
         if !ram.fits(init_need) {
@@ -794,10 +798,12 @@ pub fn abd_loop(
             (Mode::Gumbel(rng), true) if input.eps_gr > 0.0 => rng.chance(input.eps_gr),
             _ => false,
         };
-        let g = growth::grow(t, &theta.grow, hyp.summary, (r, c), failed, force, ram, load, rem);
-        if input.record && r >= 1 && c >= 1 && (r < load.view || c + 1 < load.view) {
-             grow_steps.push((failed, (r, c), g));
-         }
+        let g = growth::grow(
+            t, &theta.grow, hyp.summary, (r, c), failed, force, input.cap_max, ram, load, rem,
+        );
+        if input.record && r >= 1 && c >= 1 && (r < max_r || c < max_c) {
+            grow_steps.push((failed, (r, c), g));
+        }
         r += g.step.0;
         c += g.step.1;
         if g.step == (0, 0) {
@@ -824,19 +830,58 @@ pub struct StepReport {
 #[derive(Clone, Debug)]
 struct PhaseCCache {
     cursor: Cursor,
-    hits_sum: usize,
     charges: Vec<usize>,
     hat: Vec<u8>,
+}
+impl PhaseCCache {
+    fn matrices(&self, c_sym: usize) -> (Mat, Mat) {
+        let mut hat = Mat::zeros(self.hat.len(), c_sym);
+        for (i, &k) in self.hat.iter().enumerate() {
+            *hat.at_mut(i, usize::from(k)) = 1.0;
+        }
+        let charges = self.charges.iter().map(|&n| n as Real).collect();
+        (hat, Mat::from_vec(1, self.charges.len(), charges))
+    }
 }
 impl PhaseCCache {
     fn new(mold: &Mold, ell: usize, cap: usize) -> Self {
         Self {
             cursor: Cursor::new(mold),
-            hits_sum: 0,
             charges: vec![0usize; ell],
             hat: Vec::with_capacity(cap),
         }
     }
+}
+fn replay(
+    weights: &Weights,
+    conclusion: &Conclusion,
+    cached: Option<PhaseCCache>,
+    symbols: &[u8],
+    seen: usize,
+    len: usize,
+) -> Option<PhaseCCache> {
+    let ell = conclusion.bytes.len();
+    let slot_symbol = conclusion
+        .bytes
+        .iter()
+        .map(|&b| symbols.iter().position(|&s| s == b).map(|i| i as u8))
+        .collect::<Option<Vec<u8>>>()?;
+    let mut cache = cached
+        .filter(|c| c.cursor.emitted() == seen && c.charges.len() == ell && c.hat.len() == seen)
+        .unwrap_or_else(|| PhaseCCache {
+            cursor: Cursor::new(&conclusion.mold),
+            charges: vec![0; ell],
+            hat: Vec::with_capacity(len),
+        });
+    let rec = rec_weights(weights);
+    let ops: Vec<&Mat> = conclusion.mold.f.iter().collect();
+    cache.hat.reserve(len.saturating_sub(cache.hat.len()));
+    while cache.cursor.emitted() < len {
+        let j = cache.cursor.advance_with_ops(&rec, &ops, &conclusion.mold)?;
+        cache.charges[j] += 1;
+        cache.hat.push(slot_symbol[j]);
+    }
+    Some(cache)
 }
 pub struct Agent {
     pub config: Config,
@@ -887,6 +932,7 @@ impl Agent {
         let (theta, _) = weights.bind(&tape, false);
         let mut survived = false;
         let mut revised = false;
+        let mut new_symbol = false;
         let mut lesson: Option<Var> = None;
         let mut obs_emb = Mat::zeros(1, arch.d_abs);
         let mut target_opt: Option<Target> = None;
@@ -902,302 +948,118 @@ impl Agent {
                     if prev_seen == view.len() {
                         survived = true;
                     } else {
-                        let new_len = view.len();
-                        let tail_len = new_len - prev_seen;
-                        let tail_frac = tail_len as Real / new_len as Real;
-                        let new_symbol = view.c_sym() > prev_symbols;
-                        if new_symbol {
-                            let prev_hits = self
-                                .phase_c
-                                .take()
-                                .filter(|c| c.cursor.emitted() == prev_seen)
-                                .map(|c| c.hits_sum);
-                            let e_tail: Real = 1.0;
-                            let e_full: Real = prev_hits.map_or(1.0, |h| {
-                                1.0 - (h as Real) * (new_len as Real).recip()
-                            });
-                            revised = true;
-                            if sufficient {
-                                let diag = verification::make_diagnostic(
-                                    &tape,
-                                    tape.constant(Mat::scalar(e_tail)),
-                                    tape.constant(Mat::scalar(e_full)),
-                                    target.base,
-                                    tape.constant(Mat::scalar(1.0)),
-                                    true,
-                                    tail_frac,
-                                    target.embedding,
-                                    tape.constant(prev_emb.clone()),
-                                    None,
-                                );
-                                lesson = reflection::reflect(&tape, &theta.lesson, diag, true);
-                            }
+                        new_symbol = view.c_sym() > prev_symbols;
+                        let load = Load {
+                            view: view.len(),
+                            view_sym: view.c_sym(),
+                            eval: view.len(),
+                            eval_sym: view.c_sym(),
+                        };
+                        let need = obs_bytes
+                            .saturating_add(snap_base)
+                            .saturating_add(self.ram.cache(view.len(), prev_rho, prev_ell))
+                            .saturating_add(self.ram.audit(load, prev_rho, prev_ell));
+                        let cached = self.phase_c.take();
+                        let replayed = if self.ram.fits(need) {
+                            replay(weights, &self.conclusion, cached, view.symbols(), prev_seen, view.len())
                         } else {
-                            let cache_bytes_new = self.ram.cache(new_len, prev_rho, prev_ell);
-                            let cache_need = obs_bytes
-                                .saturating_add(snap_base)
-                                .saturating_add(cache_bytes_new)
-                                .saturating_add(self.ram.target(new_len, view.c_sym()));
-                            if !self.ram.fits(cache_need) {
-                                self.phase_c = None;
-                                revised = true;
-                            } else {
-                                peak_bytes = peak_bytes.max(cache_need);
-                                let sym_idx: Option<Vec<u8>> = self
-                                    .conclusion
-                                    .bytes
-                                    .iter()
-                                    .map(|&b| {
-                                        view.symbols()
-                                            .iter()
-                                            .position(|&s| s == b)
-                                            .map(|i| i as u8)
-                                    })
-                                    .collect();
-                                if let Some(sym_idx) = sym_idx {
-                                    let mut cache = self
-                                        .phase_c
-                                        .take()
-                                        .filter(|c| {
-                                            c.cursor.emitted() == prev_seen
-                                                && c.charges.len() == prev_ell
-                                                && c.hat.len() == prev_seen
-                                        })
-                                        .unwrap_or_else(|| {
-                                            PhaseCCache::new(&self.conclusion.mold, prev_ell, new_len)
-                                        });
-                                    let rec_w = reconstruction::rec_weights(weights);
-                                    let ops: Vec<&Mat> =
-                                        self.conclusion.mold.f.iter().collect();
-                                    let trace = view.trace();
-                                    let mut ok = true;
-                                    if cache.cursor.emitted() == 0 {
-                                        while cache.cursor.emitted() < prev_seen {
-                                            let pos = cache.cursor.emitted();
-                                            let Some(j) = cache.cursor.advance_with_ops(
-                                                &rec_w,
-                                                &ops,
-                                                &self.conclusion.mold,
-                                            ) else {
-                                                ok = false;
-                                                break;
-                                            };
-                                            cache.charges[j] += 1;
-                                            let sym = sym_idx[j];
-                                            cache.hat.push(sym);
-                                            if sym == trace[pos] {
-                                                cache.hits_sum += 1;
-                                            }
-                                        }
-                                    }
-                                    let mut tail_hits = 0usize;
-                                    if ok && cache.cursor.emitted() == prev_seen {
-                                        cache.hat.reserve(tail_len);
-                                        while cache.cursor.emitted() < new_len {
-                                            let pos = cache.cursor.emitted();
-                                            let Some(j) = cache.cursor.advance_with_ops(
-                                                &rec_w,
-                                                &ops,
-                                                &self.conclusion.mold,
-                                            ) else {
-                                                ok = false;
-                                                break;
-                                            };
-                                            cache.charges[j] += 1;
-                                            let sym = sym_idx[j];
-                                            cache.hat.push(sym);
-                                            if sym == trace[pos] {
-                                                tail_hits += 1;
-                                            }
-                                        }
-                                    } else {
-                                        ok = false;
-                                    }
-                                    cache.hits_sum += tail_hits;
-                                    if !ok || cache.cursor.emitted() != new_len {
-                                        revised = true;
-                                    } else {
-                                        let e_tail: Real =
-                                            1.0 - (tail_hits as Real) * (tail_len as Real).recip();
-                                        let e_full: Real = 1.0
-                                            - (cache.hits_sum as Real) * (new_len as Real).recip();
-                                        let non_trivial = (1..new_len).contains(&prev_ell)
-                                            && cache.charges.iter().all(|&n| n >= 1)
-                                            && cache.charges.iter().any(|&n| n >= 2);
-                                        let limit = self.config.hp.mu0 as Real * target.base;
-                                        if !non_trivial || e_tail >= limit || e_full >= limit {
-                                            revised = true;
-                                            if sufficient {
-                                                let diag = verification::make_diagnostic(
-                                                    &tape,
-                                                    tape.constant(Mat::scalar(e_tail)),
-                                                    tape.constant(Mat::scalar(e_full)),
-                                                    target.base,
-                                                    tape.constant(Mat::scalar(1.0)),
-                                                    false,
-                                                    tail_frac,
-                                                    target.embedding,
-                                                    tape.constant(prev_emb.clone()),
-                                                    None,
-                                                );
-                                                lesson = reflection::reflect(
-                                                    &tape,
-                                                    &theta.lesson,
-                                                    diag,
-                                                    true,
-                                                );
-                                            }
-                                        } else {
-                                            let load = Load {
-                                                view: new_len,
-                                                view_sym: view.c_sym(),
-                                                eval: new_len,
-                                                eval_sym: view.c_sym(),
-                                            };
-                                            let audit_need = obs_bytes
-                                                .saturating_add(snap_base)
-                                                .saturating_add(cache_bytes_new)
-                                                .saturating_add(self.ram.audit(
-                                                    load,
-                                                    prev_rho,
-                                                    prev_ell,
-                                                ));
-                                            if !self.ram.fits(audit_need) {
-                                                revised = true;
-                                            } else {
-                                                peak_bytes = peak_bytes.max(audit_need);
-                                                let mut hat_mat = Mat::zeros(new_len, view.c_sym());
-                                                for (i, &sym) in cache.hat.iter().enumerate() {
-                                                    *hat_mat.at_mut(i, usize::from(sym)) = 1.0;
-                                                }
-                                                let hat_emb = embed(
-                                                    &tape,
-                                                    &theta.abst,
-                                                    &self.config,
-                                                    tape.constant(hat_mat),
-                                                );
-                                                let dist = distance(&tape, hat_emb, target.embedding);
-                                                let holds =
-                                                    tape.item(dist) < self.config.hp.eps_r as Real;
-                                                let e_full_v = tape.constant(Mat::scalar(e_full));
-                                                let e_tail_v = tape.constant(Mat::scalar(e_tail));
-                                                let summary_v = tape.constant(Mat::row_vec(
-                                                    &self.conclusion.summary,
-                                                ));
-                                                let value = verification::appraise_fields(
-                                                    &tape,
-                                                    &theta,
-                                                    &target,
-                                                    e_full_v,
-                                                    e_tail_v,
-                                                    dist,
-                                                    hat_emb,
-                                                    summary_v,
-                                                    non_trivial,
-                                                );
-                                                survived = holds
-                                                    && tape.item(value)
-                                                        > self.config.hp.tau_v as Real;
-                                                revised = !survived;
-                                                if survived {
-                                                    self.phase_c = Some(cache);
-                                                } else if sufficient {
-                                                    let diag = verification::make_diagnostic(
-                                                        &tape,
-                                                        e_tail_v,
-                                                        e_full_v,
-                                                        target.base,
-                                                        dist,
-                                                        false,
-                                                        tail_frac,
-                                                        target.embedding,
-                                                        tape.constant(prev_emb.clone()),
-                                                        Some(hat_emb),
-                                                    );
-                                                    lesson = reflection::reflect(
-                                                        &tape,
-                                                        &theta.lesson,
-                                                        diag,
-                                                        true,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    self.phase_c = None;
-                                    revised = true;
-                                }
-                            }
+                            None
+                        };
+                        if let Some(cache) = replayed {
+                            peak_bytes = peak_bytes.max(need);
+                            let (hat, charges) = cache.matrices(view.c_sym());
+                            let frozen = Frozen {
+                                pointers: tape.constant(self.conclusion.pointers(view.symbols())),
+                                summary: tape.constant(Mat::row_vec(&self.conclusion.summary)),
+                            embedding: tape.constant(prev_emb),
+                            ell: prev_ell,
+                            seen: prev_seen,
+                            symbols: prev_symbols,
+                        };
+                        let surv = verification::judge(
+                            &tape,
+                            &theta,
+                            &self.config,
+                            &frozen,
+                            tape.constant(hat),
+                            tape.constant(charges),
+                            &target,
+                        );
+                        survived = surv.survives;
+                        if survived {
+                            self.phase_c = Some(cache);
+                        } else if sufficient {
+                            lesson = reflection::reflect(&tape, &theta.lesson, surv.diagnostic, true);
                         }
                     }
+                    revised = !survived;
                 }
-                target_opt = Some(target);
-            } else if self.conclusion.active() {
-                revised = true;
             }
+            target_opt = Some(target);
         } else if self.conclusion.active() {
-            revised = saturated;
+            revised = true;
         }
-        if !survived {
-            self.phase_c = None;
-        }
-        let mut iters = 0;
-        if survived {
-            self.conclusion.mold.h_len = self.memory.obs.h_len();
-        } else if sufficient && target_opt.is_some() {
-            let probe = memory::probe_len(view.len());
-            let probe_view = view.prefix(probe);
-            let init_cap = if revised {
-                (
-                    self.conclusion.mold.rho().min(probe),
-                    self.conclusion.mold.ell().min(probe.saturating_sub(1)),
-                )
-            } else {
-                (0, 0)
-            };
-            let target = target_opt.as_ref().expect("cible initialisée");
-            let res = abd_loop(
-                &tape,
-                &theta,
-                &self.config,
-                AbdInput {
-                    view: probe_view,
-                    eval: view,
-                    target,
-                    eos,
-                    lesson,
-                    init_cap,
-                    ram: &self.ram,
-                    snap_bytes: snap_base,
-                    obs_rows: self.memory.obs.rows(),
-                    obs_sym: self.memory.obs.c_sym(),
-                    h_len: self.memory.obs.h_len(),
-                    eps_gr: 0.0,
-                    tau_pi: 1.0,
-                    record: false,
-                },
-                &mut Mode::Hard,
-            );
-            iters = res.iters;
-            peak_bytes = peak_bytes.max(res.peak_bytes);
-            self.conclusion = res.conclusion;
+    } else if self.conclusion.active() {
+        revised = saturated;
+    }
+    if !survived {
+        self.phase_c = None;
+    }
+    let mut iters = 0;
+    if survived {
+        self.conclusion.mold.h_len = self.memory.obs.h_len();
+    } else if let Some(target) = target_opt.as_ref().filter(|_| sufficient) {
+        let probe = memory::probe_len(view.len());
+        let init_cap = if revised && !new_symbol {
+            (
+                self.conclusion.mold.rho().min(probe),
+                self.conclusion.mold.ell().min(probe.saturating_sub(1)),
+            )
         } else {
-            self.conclusion = Conclusion::empty(arch, self.memory.obs.h_len());
-        }
-        self.last_embedding = obs_emb;
-        self.status = match (eos, sufficient) {
-            (true, _) => Status::Concl,
-            (false, true) => Status::Conj,
-            (false, false) => Status::Idle,
+            (0, 0)
         };
-        StepReport {
-            status: self.status,
-            active: self.conclusion.active(),
-            survived,
-            revised,
-            saturated,
-            conclusion_len: self.conclusion.bytes.len(),
+        let res = abd_loop(
+            &tape,
+            &theta,
+            &self.config,
+            AbdInput {
+                view: view.prefix(probe),
+                eval: view,
+                target,
+                eos,
+                lesson,
+                init_cap,
+                cap_max: usize::MAX,
+                ram: &self.ram,
+                snap_bytes: snap_base,
+                obs_rows: self.memory.obs.rows(),
+                obs_sym: self.memory.obs.c_sym(),
+                h_len: self.memory.obs.h_len(),
+                eps_gr: 0.0,
+                tau_pi: 1.0,
+                record: false,
+            },
+            &mut Mode::Hard,
+        );
+        iters = res.iters;
+        peak_bytes = peak_bytes.max(res.peak_bytes);
+        self.conclusion = res.conclusion;
+    } else {
+        self.conclusion = Conclusion::empty(arch, self.memory.obs.h_len());
+    }
+    self.last_embedding = obs_emb;
+    self.status = match (eos, sufficient) {
+        (true, _) => Status::Concl,
+        (false, true) => Status::Conj,
+        (false, false) => Status::Idle,
+    };
+    StepReport {
+        status: self.status,
+        active: self.conclusion.active(),
+        survived,
+        revised,
+        saturated,
+        conclusion_len: self.conclusion.bytes.len(),
             iters,
             peak_bytes,
         }
@@ -1222,8 +1084,8 @@ pub fn eval(weights: &Weights, conclusion: &[u8], mold: &Mold) -> Vec<u8> {
     if conclusion.is_empty() {
         return Vec::new();
     }
-    let rec = reconstruction::rec_weights(weights);
-    reconstruction::evaluate(&rec, conclusion, mold)
+    let rec = rec_weights(weights);
+    evaluate(&rec, conclusion, mold)
 }
 pub fn ask_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Conclusion {
     let mut agent = Agent::new(model.config, ram_limit);
@@ -1293,6 +1155,7 @@ pub struct Probe {
     pub has_adm: bool,
     pub mean_v: Real,
     pub has_v: bool,
+    pub cap: (usize, usize),
 }
 pub fn probe_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Probe {
     let cfg = &model.config;
@@ -1302,7 +1165,7 @@ pub fn probe_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Probe {
     let mut obs = Memory::new(arch).obs;
     obs.absorb(data, &ram, snap_bytes);
     if obs.saturated() || !obs.sufficient(true) {
-        return Probe { conclusion: Conclusion::empty(arch, obs.h_len()), has_adm: false, mean_v: 0.0, has_v: false };
+        return Probe { conclusion: Conclusion::empty(arch, obs.h_len()), has_adm: false, mean_v: 0.0, has_v: false, cap: (0, 0) };
     }
     let view = obs.view();
     let tape = Tape::new();
@@ -1316,6 +1179,7 @@ pub fn probe_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Probe {
             lesson: None, init_cap: (0, 0), ram: &ram, snap_bytes,
             obs_rows: obs.rows(), obs_sym: obs.c_sym(), h_len: obs.h_len(),
             eps_gr: 0.0, tau_pi: 1.0, record: true,
+            cap_max: usize::MAX,
         },
         &mut Mode::Hard,
     );
@@ -1326,7 +1190,7 @@ pub fn probe_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Probe {
         }
         _ => (0.0, false),
     };
-    Probe { conclusion: res.conclusion, has_adm: res.has_adm, mean_v, has_v }
+    Probe { conclusion: res.conclusion, has_adm: res.has_adm, mean_v, has_v, cap: res.last_cap }
 }
 
 
@@ -1452,7 +1316,11 @@ pub fn sample_batch(batch_size: usize, cur: Curriculum, rng: &mut Rng) -> Vec<Ve
     assert!(batch_size >= 2, "batch >= 2 requis pour L_anti");
     let mut out = Vec::with_capacity(batch_size);
     while out.len() < batch_size {
-        let len = rng.between(cur.len_min, cur.len_max);
+        let len = if rng.chance(0.03) {
+            rng.between(0, 3)
+        } else {
+            rng.between(cur.len_min, cur.len_max)
+        };
         let pair_left = batch_size - out.len();
         if pair_left >= 2 && len >= 2 && rng.chance(0.15) {
             let (mut a, mut b) = hard_pair(len, cur.p_max, rng);
@@ -1760,17 +1628,25 @@ fn noise(len: usize, rng: &mut Rng) -> Vec<u8> {
         }
     }
 }
+pub fn periodic_mixed(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
+    let p = rng.between(2, p_max.clamp(2, len.max(2)));
+    let alpha = rng.between(2, p.min(A));
+    let mut motif: Vec<u8> = (0..p).map(|i| (i % alpha) as u8).collect();
+    for i in (1..p).rev() {
+        motif.swap(i, rng.below(i + 1));
+    }
+    (0..len).map(|i| motif[i % p]).collect()
+}
 pub fn hard_pair(len: usize, p_max: usize, rng: &mut Rng) -> (Vec<u8>, Vec<u8>) {
     if len <= 1 {
         return (vec![0; len], vec![0; len]);
     }
-    if rng.chance(0.5) {
+    if rng.chance(0.1) {
         let mut a = vec![0u8; len];
-        let b = vec![0u8; len];
         a[len - 1] = 1;
-        (a, b)
+        (a, vec![0u8; len])
     } else {
-        let base = periodic(len, p_max.max(2), rng);
+        let base = periodic_mixed(len, p_max, rng);
         let mut defect = base.clone();
         let pos = rng.below(len);
         defect[pos] = defect[pos].wrapping_add(1);
@@ -1792,15 +1668,7 @@ fn hard_single(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
             }
             s
         }
-        _ => {
-            let short = rng.between(0, 3).min(len);
-            let mut s = periodic(short.max(1), 2, rng);
-            if len > s.len() {
-                s = periodic(len, p_max.max(2), rng);
-            }
-            s.truncate(len);
-            s
-        }
+        _ => periodic(len, p_max.max(2), rng),
     }
 }
 pub fn sample_ood(idx: usize, len: usize, rng: &mut Rng) -> (Family, Vec<u8>) {
@@ -1833,13 +1701,13 @@ pub fn gram_rel_distance(a: &[u8], b: &[u8], base_a: Real, base_b: Real) -> Real
 ========================================
 File: ./src/growth.rs
 ========================================
+use crate::mat::Mat;
 use crate::ram::{Load, Ram};
 use crate::tape::{Tape, Var};
 use crate::theta::GrowP;
 #[derive(Clone, Copy, Debug)]
 pub struct Growth {
-    pub u_r: Var,
-    pub u_c: Var,
+    pub summary: Var,
     pub step: (usize, usize),
 }
 pub fn max_iterations(view: usize) -> usize {
@@ -1848,6 +1716,10 @@ pub fn max_iterations(view: usize) -> usize {
 pub fn increment(size: usize, cap: usize) -> usize {
     size.max(1).min(cap.saturating_sub(size))
 }
+pub fn signal(t: &Tape, summaries: Var, w: Var, b: Var, alpha: Var, failed: Var) -> Var {
+    t.add(t.affine(summaries, w, b), t.scale_by(failed, t.softplus(alpha)))
+}
+#[allow(clippy::too_many_arguments)]
 pub fn grow(
     t: &Tape,
     p: &GrowP<Var>,
@@ -1855,20 +1727,26 @@ pub fn grow(
     (r, c): (usize, usize),
     failed: bool,
     force: bool,
+    cap_max: usize,
     ram: &Ram,
     load: Load,
     rem: u64,
 ) -> Growth {
-    let signal = |w: Var, b: Var, alpha: Var| {
-        let u = t.affine(summary, w, b);
-        if failed { t.add(u, t.softplus(alpha)) } else { u }
+    let flag = t.constant(Mat::scalar(if failed { 1.0 } else { 0.0 }));
+    let open = |w: Var, b: Var, alpha: Var, size: usize| {
+        size == 0 || force || t.item(signal(t, summary, w, b, alpha, flag)) > 0.0
     };
-    let u_r = signal(p.w_gr, p.b_gr, p.alpha_gr);
-    let u_c = signal(p.w_gc, p.b_gc, p.alpha_gc);
-    let open = |u: Var, size: usize| size == 0 || force || t.item(u) > 0.0;
-    let dr = if open(u_r, r) { increment(r, load.view) } else { 0 };
-    let dc = if open(u_c, c) { increment(c, load.view.saturating_sub(1)) } else { 0 };
-    Growth { u_r, u_c, step: ram.growth((r, c), (dr, dc), load, rem) }
+    let dr = if open(p.w_gr, p.b_gr, p.alpha_gr, r) {
+        increment(r, load.view.min(cap_max))
+    } else {
+        0
+    };
+    let dc = if open(p.w_gc, p.b_gc, p.alpha_gc, c) {
+        increment(c, load.view.saturating_sub(1).min(cap_max))
+    } else {
+        0
+    };
+    Growth { summary, step: ram.growth((r, c), (dr, dc), load, rem) }
 }
 
 
@@ -2037,6 +1915,7 @@ pub struct TrainConfig {
     pub sigma_0: Real,
     pub lambda_val: Real,
     pub lambda_miss: Real,
+    pub cap_max: usize,
     pub lambda_rev: Real,
     pub lambda_rev_dyn: Real,
     pub lambda_rb: Real,
@@ -2069,7 +1948,8 @@ impl TrainConfig {
         sigma_0: 0.5,
         lambda_val: 1.0,
         lambda_miss: 1.0,
-        lambda_rev: 2.0,
+        cap_max: usize::MAX,
+        lambda_rev: 1.0,
         lambda_rev_dyn: 0.5,
         lambda_rb: 1.0,
         lambda_cons: 0.5,
@@ -2077,7 +1957,7 @@ impl TrainConfig {
         lambda_grow: 0.25,
         tau_s_prime: 0.1,
         tau_e: 0.05,
-        tau_alpha: 0.05,
+        tau_alpha: 0.10,
         tau_pi: 1.0,
         eps_gr: 0.3,
         lr_max: 3e-4,
@@ -3198,6 +3078,8 @@ pub fn anneal(step: usize, total: usize, hp: &mut Hyper, tc: &mut TrainConfig) {
     hp.tau_s = lerp(1.0, 0.5);
     hp.tau_h = lerp(1.0, 0.3);
     tc.tau_pi = lerp(1.0, 0.25) as Real;
+    let ramp = tc.warmup_steps.max(total / 5).max(1);
+    tc.lambda_nt1 = (0.1 + 0.9 * ((step + 1) as f64 / ramp as f64).min(1.0)) as Real;
     tc.apply_to(hp);
 }
 
@@ -3305,7 +3187,7 @@ fn ensure(ok: bool, what: &str) -> Result<(), String> {
 }
 fn check(config: &Config) -> Result<(), String> {
     config.validate()?;
-    ensure(config.ram.flags <= 3, "flags inconnus")
+    ensure(config.ram.flags & !2 == 0, "flags non pris en charge (bit-pack absent)")
 }
 fn bytes<const N: usize>(b: &[u8], at: usize) -> [u8; N] {
     std::array::from_fn(|i| b[at + i])
@@ -3344,11 +3226,8 @@ pub fn decode(b: &[u8]) -> Result<Model, String> {
     let word = |at: usize| u32::from_le_bytes(bytes(b, at));
     ensure(word(8) == HEADER as u32, "header_bytes")?;
     ensure(b[160..HEADER].iter().all(|&x| x == 0), "octets réservés non nuls")?;
-    let width: usize = match word(12) {
-        1 => 4,
-        2 => 8,
-        _ => return Err("sharp.phis rejeté : dtype_code".into()),
-    };
+    ensure(word(12) == DTYPE, "dtype_code différent de la précision de ce binaire")?;
+    let width = std::mem::size_of::<Real>();
     ensure(word(16) == 0, "sym_group_code")?;
     ensure(word(20) == A as u32, "alphabet_size")?;
     let arch = Arch::from_array(std::array::from_fn(|i| word(24 + 4 * i)));
@@ -3363,10 +3242,9 @@ pub fn decode(b: &[u8]) -> Result<Model, String> {
     ensure(b.len() == HEADER + payload + DIGEST, "taille du fichier")?;
     let end = HEADER + payload;
     ensure(sha256(&b[..end])[..] == b[end..], "empreinte SHA-256")?;
-    let mut values = b[HEADER..end].chunks_exact(width).map(|chunk| match width {
-        4 => f32::from_le_bytes(bytes(chunk, 0)) as Real,
-        _ => f64::from_le_bytes(bytes(chunk, 0)) as Real,
-    });
+    let mut values = b[HEADER..end]
+        .chunks_exact(width)
+        .map(|chunk| Real::from_le_bytes(bytes(chunk, 0)));
     let specs = Weights::specs_of(arch);
     let tensors = specs
         .iter()
@@ -3382,7 +3260,7 @@ pub fn save(path: &Path, config: &Config, weights: &Weights) -> Result<(), Strin
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(dir).map_err(fail)?;
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     fs::write(&tmp, data).and_then(|()| fs::rename(&tmp, path)).map_err(fail)
 }
 pub fn load(path: &Path) -> Result<Model, String> {
@@ -5067,7 +4945,12 @@ use crate::mat::{Mat, Real};
 use crate::rng::Rng;
 use crate::tape::{Tape, Var};
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Init { Const(Real), Glorot(f64), Freqs }
+pub enum Init {
+    Const(Real),
+    Glorot(f64),
+    Freqs,
+    Block { index: usize, count: usize, value: Real },
+}
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
     pub name: &'static str,
@@ -5089,6 +4972,9 @@ impl Spec {
                 let u = j as f64 / (c.max(2) - 1) as f64;
                 (std::f64::consts::PI / 64.0 * 64f64.powf(u)) as Real
             }),
+            Init::Block { index, count, value } => {
+                Mat::from_fn(r, c, |_, j| if j * count / c == index { value } else { 0.0 })
+            }
         }
     }
 }
@@ -5267,7 +5153,10 @@ impl<T> Builder<'_, T> {
             gamma2: self.row("ref.gamma2", h, 1.0),
         }
     }
-    fn transition(&mut self, h: usize) -> Transition<T> {
+    fn block_row(&mut self, name: &'static str, c: usize, index: usize, count: usize, value: Real) -> T {
+        self.tensor(name, 1, c, Init::Block { index, count, value }, false)
+    }
+    fn transition(&mut self, h: usize, m: usize) -> Transition<T> {
         Transition {
             wq_pos: self.weight("wq_pos", h, h),
             wk_pos: self.weight("wk_pos", h, h),
@@ -5276,13 +5165,15 @@ impl<T> Builder<'_, T> {
             w_alpha: self.weight("w_alpha", h, 3),
             b_alpha: self.row("b_alpha", 3, 0.0),
             w_pi: self.weight("w_pi", h, 4),
-            b_pi: self.row("b_pi", 4, 0.0),
+            b_pi: self.block_row("b_pi", 4, m % 4, 4, 3.5),
         }
     }
-    fn channel(&mut self, d: usize, gamma_bias: Real) -> Channel<T> {
-        Channel { w_ctx: self.weight("w_ctx", d, d),
-        w_gamma: self.gate("w_gamma", d, d),
-        b_gamma: self.row("b_gamma", d, gamma_bias) }
+    fn channel(&mut self, d: usize, m: usize, count: usize) -> Channel<T> {
+        Channel {
+            w_ctx: self.weight("w_ctx", d, d),
+            w_gamma: self.gate("w_gamma", d, d),
+            b_gamma: self.block_row("b_gamma", d, m, count, 3.5),
+        }
     }
 }
 impl<T> Theta<T> {
@@ -5292,10 +5183,10 @@ impl<T> Theta<T> {
         let grow = GrowP {
             w_gr: b.gate("w_gr", h, 1),
             w_gc: b.gate("w_gc", h, 1),
-            b_gr: b.row("b_gr", 1, -0.5),
-            b_gc: b.row("b_gc", 1, -0.5),
-            alpha_gr: b.row("alpha_gr", 1, 1.0),
-            alpha_gc: b.row("alpha_gc", 1, 1.0),
+            b_gr: b.row("b_gr", 1, 2.0),
+            b_gc: b.row("b_gc", 1, 2.0),
+            alpha_gr: b.row("alpha_gr", 1, 0.55),
+            alpha_gc: b.row("alpha_gc", 1, 0.55),
         };
         let hyp = HypP {
             w_in: b.weight("w_in", a.d_feat(), h),
@@ -5320,7 +5211,7 @@ impl<T> Theta<T> {
             b_sr: b.row("b_sr", 1, -2.0),
             w_init: b.weight("w_init", h, d),
             b_init: b.row("b_init", d, 0.0),
-            trans: (0..a.k_f).map(|_| b.transition(h)).collect(),
+            trans: (0..a.k_f).map(|m| b.transition(h, m)).collect(),
             att_c: b.mha(h),
             gamma_c1: b.row("gamma_c1", h, 1.0),
             att_cau: b.mha(h),
@@ -5333,14 +5224,14 @@ impl<T> Theta<T> {
             w_qc: b.weight("w_qc", h, h),
         };
         let rec = RecP {
-            channels: (0..=a.k_f).map(|_| b.channel(d, 0.0)).collect(),
+            channels: (0..=a.k_f).map(|m| b.channel(d, m, a.k_f + 1)).collect(),
             b_ctx: b.row("b_ctx", d, 0.0),
             w_z: b.weight("w_z", d, d),
             b_z: b.row("b_z", d, 0.0),
             w_f: b.gate("w_f", d, d),
-            b_f: b.row("b_f", d, 2.0),
+            b_f: b.row("b_f", d, 3.0),
             w_i: b.gate("w_i", d, d),
-            b_i: b.row("b_i", d, -2.0),
+            b_i: b.row("b_i", d, -3.0),
             w_u: b.gate("w_u", d, d),
             b_u: b.row("b_u", d, 0.0),
             w_q: b.weight("w_q", d, 1),
@@ -5402,10 +5293,10 @@ impl Weights {
 File: ./src/trainer.rs
 ========================================
 use crate::abstraction::{distance, embed};
-use crate::config::Config;
+use crate::config::{A, Config};
+use crate::growth::{self, Growth};
 use crate::engine::{self, AbdInput, LiveMold};
 use crate::generator::{self, Family};
-use crate::growth::Growth;
 use crate::loss::{self, LossReport, TrainConfig};
 use crate::mat::{Mat, Real};
 use crate::memory::{self, Memory, Mold, View};
@@ -5435,6 +5326,8 @@ struct ActRecord {
     orig_mold: Option<(Vec<u8>, Mold)>,
     orig_adm: bool,
     grow_steps: Vec<(bool, (usize, usize), Growth)>,
+    symbols: usize,
+    z_true: Var,
 }
 struct PrevRecord {
     step: usize,
@@ -5469,71 +5362,78 @@ pub struct TrajectoryTerms {
     pub rev_dyn: Var,
     pub rb_fit: Var,
     pub cons: Var,
-    pub grow: Var,
+    pub grow: Vec<GrowSample>,
     pub final_emb: Option<(Var, Vec<u8>, Real)>,
     pub rollbacks: usize,
     pub recovered: usize,
 }
-pub fn objective_survives(
-    weights: &Weights,
-    cfg: &Config,
-    conclusion_bytes: &[u8],
-    mold: &Mold,
-    seq: &[u8],
-    prev_len: usize,
-    next_len: usize,
-    z_true: &Mat,
-) -> bool {
-    if conclusion_bytes.is_empty() || mold.rho() == 0 || mold.ell() == 0 || prev_len >= next_len {
-        return false;
+struct Horizon<'a> {
+    weights: &'a Weights,
+    cfg: &'a Config,
+    seq: &'a [u8],
+    ends: Vec<usize>,
+    emb: Vec<Option<Mat>>,
+}
+impl Horizon<'_> {
+    fn survives_from(&mut self, bytes: &[u8], mold: &Mold, first: usize) -> bool {
+        if first >= self.ends.len() {
+            return true;
+        }
+        if bytes.is_empty() || mold.rho() == 0 || mold.ell() == 0 {
+            return false;
+        }
+        let rec = reconstruction::rec_weights(self.weights);
+        let ops: Vec<&Mat> = mold.f.iter().collect();
+        let mut cursor = Cursor::new(mold);
+        let mut charges = vec![0.0 as Real; mold.ell()];
+        let mut hat: Vec<u8> = Vec::new();
+        let mut counts = [0usize; A];
+        let (mut distinct, mut top, mut hits) = (0usize, 0usize, 0usize);
+        for u in 0..self.ends.len() {
+            let (start, end) = (hat.len(), self.ends[u]);
+            let (mut fresh, mut tail_hits) = (false, 0usize);
+            for &x in &self.seq[start..end] {
+                let k = usize::from(x);
+                if counts[k] == 0 {
+                    distinct += 1;
+                    fresh = true;
+                }
+                counts[k] += 1;
+                top = top.max(counts[k]);
+                let Some(j) = cursor.advance_with_ops(&rec, &ops, mold) else {
+                    return false;
+                };
+                charges[j] += 1.0;
+                hat.push(bytes[j]);
+                tail_hits += usize::from(bytes[j] == x);
+            }
+            hits += tail_hits;
+            if u < first {
+                continue;
+            }
+            let constant = if distinct == 1 { 1.0 - (A as Real).recip() } else { 0.0 };
+            let base = 1.0 - top as Real / end as Real + constant;
+            let limit = self.cfg.hp.mu0 as Real * base;
+            let e_full = 1.0 - hits as Real / end as Real;
+            let e_tail = 1.0 - tail_hits as Real / (end - start) as Real;
+            if fresh
+                || e_full >= limit
+                || e_tail >= limit
+                || !verification::non_trivial(&charges, mold.ell(), end)
+            {
+                return false;
+            }
+            let (weights, cfg, prefix) = (self.weights, self.cfg, &self.seq[..end]);
+            let z_true = self.emb[u]
+                .get_or_insert_with(|| engine::embed_sequence(weights, cfg, prefix));
+            let z_hat = engine::embed_sequence(weights, cfg, &hat);
+            let gap: Real = z_true.d.iter().zip(&z_hat.d).map(|(a, b)| (a - b) * (a - b)).sum();
+            if (gap / cfg.arch.d_abs as Real).sqrt() >= cfg.hp.eps_r as Real {
+                return false;
+            }
+        }
+        true
     }
-    let prefix = &seq[..prev_len];
-    let new_symbol = seq[prev_len..next_len].iter().any(|b| !prefix.contains(b));
-    if new_symbol {
-        return false;
-    }
-    let rec = reconstruction::rec_weights(weights);
-    let mut ext = mold.clone();
-    ext.h_len = next_len;
-    let mut cursor = Cursor::new(&ext);
-    let mut charges = vec![0.0 as Real; ext.ell()];
-    let mut hat = Vec::with_capacity(next_len);
-    for _ in 0..next_len {
-        let Some(j) = cursor.advance(&rec, &ext) else { return false };
-        charges[j] += 1.0;
-        hat.push(conclusion_bytes[j]);
-    }
-    if !verification::non_trivial(&charges, ext.ell(), next_len) {
-        return false;
-    }
-    let mut obs_true = Memory::new(cfg.arch).obs;
-    let big_ram = Ram { limit: u64::MAX / 2, layout: cfg.ram, arch: cfg.arch };
-    obs_true.absorb(&seq[..next_len], &big_ram, 0);
-    let view_true = obs_true.view();
-    let base = view_true.baseline();
-    let limit = cfg.hp.mu0 as Real * base;
-    let full_err = 1.0
-        - seq[..next_len]
-            .iter()
-            .zip(&hat)
-            .filter(|(a, b)| a == b)
-            .count() as Real
-            / next_len as Real;
-    let tail_len = next_len - prev_len;
-    let tail_err = 1.0
-        - seq[prev_len..next_len]
-            .iter()
-            .zip(&hat[prev_len..next_len])
-            .filter(|(a, b)| a == b)
-            .count() as Real
-            / tail_len as Real;
-    if full_err >= limit || tail_err >= limit {
-        return false;
-    }
-    let z_hat = engine::embed_sequence(weights, cfg, &hat);
-    let d_sq: Real = z_true.d.iter().zip(&z_hat.d).map(|(a, b)| (a - b) * (a - b)).sum();
-    let d_abs = d_sq.sqrt() / (cfg.arch.d_abs as Real).sqrt();
-    d_abs < cfg.hp.eps_r as Real
 }
 pub fn run_trajectory(
     tape: &Tape,
@@ -5558,22 +5458,26 @@ pub fn run_trajectory(
             rev_dyn: zero,
             rb_fit: zero,
             cons: zero,
-            grow: zero,
+            grow: Vec::new(),
             final_emb: None,
             rollbacks: 0,
             recovered: 0,
         };
     }
-    let mut boundaries = Vec::with_capacity(deltas.len());
-    let mut acc_len = 0usize;
-    for &d in deltas {
-        acc_len += d;
-        boundaries.push(acc_len);
-    }
-    let boundary_emb: Vec<Mat> = boundaries
+    let ends: Vec<usize> = deltas
         .iter()
-        .map(|&n| engine::embed_sequence(weights_snapshot, cfg, &seq[..n]))
+        .scan(0, |end, &d| {
+            *end += d;
+            Some(*end)
+        })
         .collect();
+    let mut future = Horizon {
+        weights: weights_snapshot,
+        cfg,
+        seq,
+        emb: vec![None; ends.len()],
+        ends,
+    };
     let mut obs = Memory::new(arch).obs;
     let mut conclusion = Conclusion::empty(arch, 0);
     let mut live: Option<LiveMold> = None;
@@ -5707,6 +5611,7 @@ pub fn run_trajectory(
                         eps_gr: 0.0,
                         tau_pi: tc.tau_pi,
                         record: true,
+                        cap_max: tc.cap_max,
                     },
                     &mut Mode::Gumbel(rng),
                 );
@@ -5726,7 +5631,7 @@ pub fn run_trajectory(
                     cfg,
                     rb_live.vars(),
                     view.len(),
-                    &mut Mode::Gumbel(rng),
+                    &mut Mode::Hard,
                 );
                 let rb_frozen = Frozen {
                     pointers: rb_live.pointers,
@@ -5770,7 +5675,7 @@ pub fn run_trajectory(
                         cfg,
                         MoldVars::from(cand),
                         view.len(),
-                        &mut Mode::Gumbel(rng),
+                        &mut Mode::Hard,
                     );
                     let fz = Frozen {
                         pointers: cand.pointers,
@@ -5836,40 +5741,47 @@ pub fn run_trajectory(
                     eps_gr: tc.eps_gr,
                     tau_pi: tc.tau_pi,
                     record: true,
+                    cap_max: tc.cap_max,
                 },
                 &mut Mode::Gumbel(rng),
             );
             if let Some(mut tr) = res.trace {
-                let mut best_raw: Option<(usize, Real)> = None;
-                for (ei, ev) in tr.all_evals.iter().enumerate() {
-                    let best_v = ev
-                        .verdict
-                        .reports
-                        .iter()
-                        .zip(&ev.tracks)
-                        .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
-                        .fold(Real::INFINITY, Real::min);
-                    if best_raw.is_none_or(|(_, old)| best_v < old) {
-                        best_raw = Some((ei, best_v));
-                    }
-                }
-                let picked = if let Some((tracks, verdict, sel)) = tr.best_eval {
-                    Some((tracks, verdict, sel, true))
-                 } else if let Some((ei, _)) = best_raw {
-                     let ev = tr.all_evals.swap_remove(ei);
-                    let mut sel = ev.verdict.winner;
-                    let mut best = Real::INFINITY;
-                    for (k, (rep, cand)) in ev.verdict.reports.iter().zip(&ev.tracks).enumerate() {
-                        let v = track_score_val(tape, rep, cand, probe, tc);
-                        if v < best {
-                            best = v;
-                            sel = k;
-                        }
-                    }
-                    Some((ev.tracks, ev.verdict, sel, false))
-                } else {
-                    None
-                };
+                let floor = probe_view.c_sym().min(8).min(probe.saturating_sub(1)).min(tc.cap_max);
+let mut best_raw: Option<(bool, Real, usize)> = None;
+for (ei, ev) in tr.all_evals.iter().enumerate() {
+    let roomy = ev.cap.0 >= floor && ev.cap.1 >= floor;
+    let err = ev
+        .verdict
+        .reports
+        .iter()
+        .map(|rep| {
+            let e = tape.item(rep.measure.e_full).max(tape.item(rep.measure.e_tail));
+            e + tc.lambda_r_fit * tape.item(rep.measure.distance)
+        })
+        .fold(Real::INFINITY, Real::min);
+    if best_raw.is_none_or(|(r, e, _)| (roomy && !r) || (roomy == r && err < e)) {
+        best_raw = Some((roomy, err, ei));
+    }
+}
+let picked = if let Some((tracks, verdict, sel)) = tr.best_eval {
+    Some((tracks, verdict, sel, true))
+} else if let Some((_, _, ei)) = best_raw {
+    let ev = tr.all_evals.swap_remove(ei);
+    let sel = ev
+        .verdict
+        .reports
+        .iter()
+        .zip(&ev.tracks)
+        .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
+        .enumerate()
+        .fold((ev.verdict.winner, Real::INFINITY), |best, (k, v)| {
+            if v < best.1 { (k, v) } else { best }
+        })
+        .0;
+    Some((ev.tracks, ev.verdict, sel, false))
+} else {
+    None
+};
                 if let Some((tracks, verdict, selected, is_adm)) = picked {
                     let orig_mold = if is_adm { tr.best_cand } else { None };
                     act_records.push(ActRecord {
@@ -5885,6 +5797,8 @@ pub fn run_trajectory(
                         orig_mold,
                         orig_adm: is_adm,
                         grow_steps: tr.grow_steps,
+                        symbols: view.c_sym(),
+                        z_true: target.embedding,
                     });
                 }
                 live = if res.emit { tr.live_best } else { None };
@@ -5898,155 +5812,111 @@ pub fn run_trajectory(
         }
     }
     let mut fit_terms = Vec::new();
-    let mut sep_terms = Vec::new();
-    let mut val_terms = Vec::new();
-    let mut dec_terms = Vec::new();
-    let mut grow_terms = Vec::new();
-    let limit_mu = cfg.hp.mu0 as Real;
-    for act in &act_records {
-        let rep_star = &act.verdict.reports[act.selected];
-        let cand_star = &act.tracks[act.selected];
-        let l_star = loss::track_loss(
+let mut sep_terms = Vec::new();
+let mut val_terms = Vec::new();
+let mut dec_terms = Vec::new();
+let mut grow = Vec::new();
+let limit_mu = cfg.hp.mu0 as Real;
+for act in &act_records {
+    let rep_star = &act.verdict.reports[act.selected];
+    let cand_star = &act.tracks[act.selected];
+    let l_star = loss::track_loss(
+        tape,
+        rep_star.measure.e_full,
+        rep_star.measure.e_tail,
+        rep_star.measure.distance,
+        rep_star.charges,
+        cand_star.m_c,
+        act.probe,
+        tc,
+    );
+    let mut best_track = l_star;
+    let mut best_track_val = tape.item(l_star);
+    for (idx, (rep, cand)) in act.verdict.reports.iter().zip(&act.tracks).enumerate() {
+        if idx == act.selected {
+            continue;
+        }
+        let lk = loss::track_loss(
             tape,
-            rep_star.measure.e_full,
-            rep_star.measure.e_tail,
-            rep_star.measure.distance,
-            rep_star.charges,
-            cand_star.m_c,
+            rep.measure.e_full,
+            rep.measure.e_tail,
+            rep.measure.distance,
+            rep.charges,
+            cand.m_c,
             act.probe,
             tc,
         );
-        let mut best_track = l_star;
-        let mut best_track_val = tape.item(l_star);
-        for (idx, (rep, cand)) in act.verdict.reports.iter().zip(&act.tracks).enumerate() {
-            if idx == act.selected {
-                continue;
-            }
-            let lk = loss::track_loss(
-                tape,
-                rep.measure.e_full,
-                rep.measure.e_tail,
-                rep.measure.distance,
-                rep.charges,
-                cand.m_c,
-                act.probe,
-                tc,
-            );
-            let lv = tape.item(lk);
-            if lv < best_track_val {
-                best_track_val = lv;
-                best_track = lk;
-            }
+        let lv = tape.item(lk);
+        if lv < best_track_val {
+            best_track_val = lv;
+            best_track = lk;
         }
-        fit_terms.push(tape.add(l_star, tape.scale(best_track, tc.eta_exp)));
-        let max_err = tape.item(rep_star.measure.e_full).max(tape.item(rep_star.measure.e_tail));
-        if max_err > limit_mu * act.base {
-            let z_hat = embed(tape, &theta.abst, cfg, tape.detach(rep_star.measure.hat));
-            let u_ref = {
-                let mut obs_tmp = Memory::new(arch).obs;
-                let big = Ram { limit: u64::MAX / 2, layout: cfg.ram, arch };
-                obs_tmp.absorb(&seq[..act.eval_len], &big, 0);
-                tape.constant(obs_tmp.view().u())
-            };
-            let z_true = embed(tape, &theta.abst, cfg, u_ref);
-            let d_sep = distance(tape, z_hat, z_true);
-            let margin = 2.0 * cfg.hp.eps_r as Real * (max_err / act.base.max(cfg.hp.eps as Real)).min(1.0);
-            sep_terms.push(tape.relu(tape.offset(tape.neg(d_sep), margin)));
-        }
-        let y_hold = if !act.orig_adm {
-            false
-        } else if let Some((ref bytes, ref mold)) = act.orig_mold {
-            (act.step + 1..deltas.len()).all(|u| {
-                objective_survives(
-                    weights_snapshot,
-                    cfg,
-                    bytes,
-                    mold,
-                    seq,
-                    boundaries[u - 1],
-                    boundaries[u],
-                    &boundary_emb[u],
-                )
-            })
+    }
+    fit_terms.push(tape.add(l_star, tape.scale(best_track, tc.eta_exp)));
+    let max_err = tape.item(rep_star.measure.e_full).max(tape.item(rep_star.measure.e_tail));
+    if max_err > limit_mu * act.base {
+        let z_hat = embed(tape, &theta.abst, cfg, tape.detach(rep_star.measure.hat));
+        let d_sep = distance(tape, z_hat, act.z_true);
+        let margin = 2.0
+            * cfg.hp.eps_r as Real
+            * (max_err / act.base.max(cfg.hp.eps as Real)).min(1.0);
+        sep_terms.push(tape.relu(tape.offset(tape.neg(d_sep), margin)));
+    }
+    let y_hold = act.orig_adm
+        && act
+            .orig_mold
+            .as_ref()
+            .is_some_and(|(bytes, mold)| future.survives_from(bytes, mold, act.step + 1));
+    let g_adm_s = loss::soft_adm(
+        tape,
+        rep_star.measure.e_full,
+        rep_star.measure.e_tail,
+        rep_star.measure.distance,
+        rep_star.charges,
+        cand_star.m_c,
+        act.probe,
+        act.eval_len,
+        act.eos,
+        act.base,
+        &cfg.hp,
+        tc,
+    );
+    val_terms.push(loss::brier_loss(tape, rep_star.value, y_hold));
+    dec_terms.push(loss::decision_loss(tape, rep_star.value, g_adm_s, y_hold, &cfg.hp, tc));
+    let mut seen_adm = false;
+    for &(failed, _, g) in &act.grow_steps {
+        seen_adm |= !failed;
+        let label = if seen_adm {
+            GrowLabel::Useless
+        } else if act.has_adm && y_hold {
+            GrowLabel::Needed
         } else {
-            false
+            GrowLabel::Unresolved
         };
-        let g_adm_s = loss::soft_adm(
-            tape,
-            rep_star.measure.e_full,
-            rep_star.measure.e_tail,
-            rep_star.measure.distance,
-            rep_star.charges,
-            cand_star.m_c,
-            act.probe,
-            act.eval_len,
-            act.eos,
-            act.base,
-            &cfg.hp,
-            tc,
-        );
-        val_terms.push(loss::brier_loss(tape, rep_star.value, y_hold));
-        dec_terms.push(loss::decision_loss(tape, rep_star.value, g_adm_s, y_hold, &cfg.hp, tc));
-        let mut needed: Vec<Var> = Vec::new();
-        let mut useless: Vec<Var> = Vec::new();
-        let mut seen_adm = false;
-        for &(failed, _cap, g) in &act.grow_steps {
-            if !failed {
-                seen_adm = true;
-            }
-            let is_needed = failed && !seen_adm && act.has_adm && y_hold;
-            let y: Real = if is_needed { 1.0 } else { 0.0 };
-            let sr = tape.square(tape.offset(tape.sigmoid(g.u_r), -y));
-            let sc = tape.square(tape.offset(tape.sigmoid(g.u_c), -y));
-            let term = tape.add(sr, sc);
-            if is_needed { needed.push(term) } else { useless.push(term) }
-        }
-        let balanced = match (needed.is_empty(), useless.is_empty()) {
-            (true, true) => None,
-            (false, true) => Some(loss::mean_vars(tape, &needed)),
-            (true, false) => Some(loss::mean_vars(tape, &useless)),
-            (false, false) => Some(tape.scale(
-                tape.add(loss::mean_vars(tape, &needed), loss::mean_vars(tape, &useless)),
-                0.5,
-            )),
-        };
-        if let Some(term) = balanced {
-            grow_terms.push(term);
-        }
+        let summary = tape.value(g.summary).as_ref().clone();
+        grow.push(GrowSample { summary, failed, symbols: act.symbols, label });
     }
-    let mut prev_val_terms = Vec::new();
-    let mut prev_dec_terms = Vec::new();
-    for pr in &prev_records {
-        let y_prev_hold = pr.surv.holds
-            && (pr.step + 1..deltas.len()).all(|u| {
-                objective_survives(
-                    weights_snapshot,
-                    cfg,
-                    &pr.frozen_mold.0,
-                    &pr.frozen_mold.1,
-                    seq,
-                    boundaries[u - 1],
-                    boundaries[u],
-                    &boundary_emb[u],
-                )
-            });
-        let g_surv_s = loss::soft_surv_obj(
-            tape,
-            pr.surv.measure.e_full,
-            pr.surv.measure.e_tail,
-            pr.surv.measure.distance,
-            pr.surv.charges,
-            pr.m_c,
-            pr.eval_len,
-            pr.new_symbol,
-            pr.saturated,
-            pr.base,
-            &cfg.hp,
-            tc,
-        );
-        prev_val_terms.push(loss::brier_loss(tape, pr.surv.value, y_prev_hold));
-        prev_dec_terms.push(loss::decision_loss(tape, pr.surv.value, g_surv_s, y_prev_hold, &cfg.hp, tc));
-    }
+}
+for pr in &prev_records {
+    let y_prev_hold = pr.surv.holds
+        && future.survives_from(&pr.frozen_mold.0, &pr.frozen_mold.1, pr.step + 1);
+    let g_surv_s = loss::soft_surv_obj(
+        tape,
+        pr.surv.measure.e_full,
+        pr.surv.measure.e_tail,
+        pr.surv.measure.distance,
+        pr.surv.charges,
+        pr.m_c,
+        pr.eval_len,
+        pr.new_symbol,
+        pr.saturated,
+        pr.base,
+        &cfg.hp,
+        tc,
+    );
+    val_terms.push(loss::brier_loss(tape, pr.surv.value, y_prev_hold));
+    dec_terms.push(loss::decision_loss(tape, pr.surv.value, g_surv_s, y_prev_hold, &cfg.hp, tc));
+}
     let rb_terms: Vec<Var> = rb_records
         .iter()
         .filter(|r| !r.new_symbol)
@@ -6080,21 +5950,15 @@ pub fn run_trajectory(
         }
         tape.scale(acc, ((deltas.len() - 1) as Real).recip())
     };
-    let mut all_val = val_terms;
-    all_val.extend(prev_val_terms);
-    let mut all_dec = dec_terms;
-    all_dec.extend(prev_dec_terms);
-    let val = loss::mean_vars(tape, &all_val);
-    let dec = loss::mean_vars(tape, &all_dec);
     TrajectoryTerms {
         fit: loss::mean_vars(tape, &fit_terms),
         sep: loss::mean_vars(tape, &sep_terms),
-        val,
-        dec,
+        val: loss::mean_vars(tape, &val_terms),
+        dec: loss::mean_vars(tape, &dec_terms),
         rev_dyn,
         rb_fit: loss::mean_vars(tape, &rb_terms),
         cons: loss::mean_vars(tape, &cons_terms),
-        grow: loss::mean_vars(tape, &grow_terms),
+        grow,
         final_emb,
         rollbacks,
         recovered,
@@ -6131,6 +5995,7 @@ struct TrajSummary {
     final_emb: Option<(Mat, Vec<u8>, Real)>,
     rollbacks: usize,
     recovered: usize,
+    grow: Vec<GrowSample>,
 }
 struct WorkerOut {
     grads: Vec<Option<Mat>>,
@@ -6195,33 +6060,28 @@ pub fn train_step(
                 &mut local_rng,
             );
             let total_b = tape.add(
-                tape.add(
-                    tape.add(tr.fit, tape.scale(tr.sep, tc.lambda_sep)),
-                    tape.add(tape.scale(tr.val, tc.lambda_val), tr.dec),
-                ),
-                tape.add(
-                    tape.add(
-                        tape.scale(tr.rev_dyn, tc.lambda_rev_dyn),
-                        tape.scale(tr.rb_fit, tc.lambda_rb),
-                    ),
-                    tape.add(
-                        tape.scale(tr.cons, tc.lambda_cons),
-                        tape.scale(tr.grow, tc.lambda_grow),
-                    ),
-                ),
-            );
-            let sums = LossReport {
-                total: 0.0,
-                fit: tape.item(tr.fit),
-                anti: 0.0,
-                sep: tape.item(tr.sep),
-                val: tape.item(tr.val),
-                dec: tape.item(tr.dec),
-                rev_dyn: tape.item(tr.rev_dyn),
-                rb_fit: tape.item(tr.rb_fit),
-                cons: tape.item(tr.cons),
-                grow: tape.item(tr.grow),
-            };
+    tape.add(
+        tape.add(tr.fit, tape.scale(tr.sep, tc.lambda_sep)),
+        tape.add(tape.scale(tr.val, tc.lambda_val), tr.dec),
+    ),
+    tape.add(
+        tape.add(
+            tape.scale(tr.rev_dyn, tc.lambda_rev_dyn),
+            tape.scale(tr.rb_fit, tc.lambda_rb),
+        ),
+        tape.scale(tr.cons, tc.lambda_cons),
+    ),
+);
+let sums = LossReport {
+    fit: tape.item(tr.fit),
+    sep: tape.item(tr.sep),
+    val: tape.item(tr.val),
+    dec: tape.item(tr.dec),
+    rev_dyn: tape.item(tr.rev_dyn),
+    rb_fit: tape.item(tr.rb_fit),
+    cons: tape.item(tr.cons),
+    ..LossReport::default()
+};
             let total_b_val = tape.item(total_b);
             let final_emb = tr
                 .final_emb
@@ -6243,6 +6103,7 @@ pub fn train_step(
                     final_emb,
                     rollbacks: tr.rollbacks,
                     recovered: tr.recovered,
+                    grow: tr.grow,
                 },
             ));
         }
@@ -6300,6 +6161,7 @@ pub fn train_step(
     let mut recovered = 0usize;
     let anti_tape = Tape::new();
     let mut anti_items: Vec<(Var, Vec<u8>, Real)> = Vec::with_capacity(batch.len());
+    let mut grow_samples: Vec<GrowSample> = Vec::new();
     for item in ordered.into_iter().flatten() {
         rollbacks += item.rollbacks;
         recovered += item.recovered;
@@ -6311,7 +6173,7 @@ pub fn train_step(
         sums.rev_dyn += item.sums.rev_dyn;
         sums.rb_fit += item.sums.rb_fit;
         sums.cons += item.sums.cons;
-        sums.grow += item.sums.grow;
+        grow_samples.extend(item.grow);
         if let Some((emb, trace, base)) = item.final_emb {
             let z_var = anti_tape.param(emb);
             anti_items.push((z_var, trace, base));
@@ -6355,58 +6217,94 @@ pub fn train_step(
             }
         }
     }
-    let report = LossReport {
-        total: sum_total_b * inv_b + tc.lambda_anti * anti_val,
-        fit: sums.fit * inv_b,
-        anti: anti_val,
-        sep: sums.sep * inv_b,
-        val: sums.val * inv_b,
-        dec: sums.dec * inv_b,
-        rev_dyn: sums.rev_dyn * inv_b,
-        rb_fit: sums.rb_fit * inv_b,
-        cons: sums.cons * inv_b,
-        grow: sums.grow * inv_b,
-    };
+    let mut grow_val: Real = 0.0;
+{
+    let grow_tape = Tape::new();
+    let (grow_theta, grow_vars) = weights.bind(&grow_tape, true);
+    if let Some(term) = grow_loss(&grow_tape, &grow_theta, tc, &grow_samples) {
+        grow_val = grow_tape.item(term);
+        let grads = grow_tape.backward(grow_tape.scale(term, tc.lambda_grow));
+        for (slot, &var) in total_grads.iter_mut().zip(&grow_vars) {
+            if let Some(g) = grads.get(var) {
+                match slot {
+                    Some(acc) => acc.add_assign(g),
+                    None => *slot = Some(g.clone()),
+                }
+            }
+        }
+    }
+}
+let report = LossReport {
+    total: sum_total_b * inv_b + tc.lambda_anti * anti_val + tc.lambda_grow * grow_val,
+    fit: sums.fit * inv_b,
+    anti: anti_val,
+    sep: sums.sep * inv_b,
+    val: sums.val * inv_b,
+    dec: sums.dec * inv_b,
+    rev_dyn: sums.rev_dyn * inv_b,
+    rb_fit: sums.rb_fit * inv_b,
+    cons: sums.cons * inv_b,
+    grow: grow_val,
+};
     let grad_norm = opt.step_raw(weights, &total_grads, lr, tc.weight_decay, tc.grad_clip)?;
     Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered })
 }
 #[derive(Clone, Copy, Debug, Default)]
- pub struct EvalSummary {
+pub struct EvalSummary {
     pub struct_exact: f64,
-    pub periodic_exact: f64,
+    pub const_exact: f64,
+    pub per_nc_exact: f64,
     pub counter_exact: f64,
     pub hier_exact: f64,
     pub noise_reject: f64,
     pub str_adm: f64,
     pub mean_v: f64,
+    pub mean_r: f64,
+    pub mean_c: f64,
     pub ood_sa_gap: f64,
 }
 pub fn quick_eval(weights: &Weights, cfg: &Config, ram_limit: u64, seed: u64) -> EvalSummary {
     const N: usize = 32;
-    const OOD_LEN: usize = 128; 
+    const OOD_N: usize = 8;
+    const OOD_LEN: usize = 128;
     let mut rng = Rng::new(seed);
     let model = crate::phis::Model {
         config: *cfg,
-        weights: Weights { arch: weights.arch, specs: weights.specs.clone(), tensors: weights.tensors.clone() },
+        weights: Weights {
+            arch: weights.arch,
+            specs: weights.specs.clone(),
+            tensors: weights.tensors.clone(),
+        },
     };
-    let fams = [
-        (Family::Periodic, 24usize, 6usize),
-        (Family::Counter, 24, 6),
-        (Family::Hierarchical, 24, 6),
-    ];
-    let mut exact = [0.0f64; 3];
-    let (mut adm, mut v_sum, mut v_n) = (0usize, 0.0f64, 0usize);
-    for (fi, &(fam, len, pm)) in fams.iter().enumerate() {
+    let mut exact = [0.0f64; 4];
+    let (mut adm, mut r_sum, mut c_sum) = (0usize, 0usize, 0usize);
+    let (mut v_sum, mut v_n) = (0.0f64, 0usize);
+    for (set, slot) in exact.iter_mut().enumerate() {
         let mut ok = 0usize;
         for _ in 0..N {
-            let s = generator::sample(fam, len, pm, &mut rng);
+            let s = match set {
+                0 => generator::periodic_exact(24, 1, &mut rng),
+                1 => {
+                    let mut s = generator::periodic_mixed(24, 6, &mut rng);
+                    generator::permute_sa(&mut s, &mut rng);
+                    s
+                }
+                2 => generator::sample(Family::Counter, 24, 6, &mut rng),
+                _ => generator::sample(Family::Hierarchical, 24, 6, &mut rng),
+            };
             let pr = engine::probe_bytes(&model, &s, ram_limit);
-            let r = engine::eval(weights, &pr.conclusion.bytes, &pr.conclusion.mold);
-            ok += usize::from(r == s);
-            adm += usize::from(pr.has_adm);
-            if pr.has_v { v_sum += f64::from(pr.mean_v); v_n += 1; }
+            ok += usize::from(engine::eval(weights, &pr.conclusion.bytes, &pr.conclusion.mold) == s);
+            if pr.has_v {
+                v_sum += f64::from(pr.mean_v);
+                v_n += 1;
+            }
+            if set > 0 {
+                adm += usize::from(pr.has_adm);
+                r_sum += pr.cap.0;
+                c_sum += pr.cap.1;
+            }
         }
-        exact[fi] = ok as f64 / N as f64;
+        *slot = ok as f64 / N as f64;
     }
     let mut rej = 0usize;
     for _ in 0..N {
@@ -6414,25 +6312,28 @@ pub fn quick_eval(weights: &Weights, cfg: &Config, ram_limit: u64, seed: u64) ->
         rej += usize::from(!engine::ask_bytes(&model, &s, ram_limit).active());
     }
     let mut gap = 0usize;
-    const OOD_N: usize = 8;
     for idx in 0..OOD_N {
         let (_, s) = generator::sample_ood(idx, OOD_LEN, &mut rng);
         let c1 = engine::ask_bytes(&model, &s, ram_limit);
         let r1 = engine::eval(weights, &c1.bytes, &c1.mold);
-        let pi = rng.permutation(crate::config::A);
+        let pi = rng.permutation(A);
         let s2: Vec<u8> = s.iter().map(|&x| pi[usize::from(x)] as u8).collect();
         let c2 = engine::ask_bytes(&model, &s2, ram_limit);
         let r2 = engine::eval(weights, &c2.bytes, &c2.mold);
         gap += usize::from((r1 == s) != (r2 == s2));
     }
+    let varied = (3 * N) as f64;
     EvalSummary {
-        struct_exact: (exact[0] + exact[1] + exact[2]) / 3.0,
-        periodic_exact: exact[0],
-        counter_exact: exact[1],
-        hier_exact: exact[2],
+        struct_exact: (exact[1] + exact[2] + exact[3]) / 3.0,
+        const_exact: exact[0],
+        per_nc_exact: exact[1],
+        counter_exact: exact[2],
+        hier_exact: exact[3],
         noise_reject: rej as f64 / N as f64,
-        str_adm: adm as f64 / (3 * N) as f64,
+        str_adm: adm as f64 / varied,
         mean_v: if v_n > 0 { v_sum / v_n as f64 } else { 0.0 },
+        mean_r: r_sum as f64 / varied,
+        mean_c: c_sum as f64 / varied,
         ood_sa_gap: gap as f64 / OOD_N as f64,
     }
 }
@@ -6466,6 +6367,52 @@ fn track_score_val(
     let t4 = if any_active { (2.0 - max_n).max(0.0) } else { 2.0 };
     err + tc.lambda_r_fit * dist + tc.lambda_nt1 * (t1 + t2 + t3 + t4)
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrowLabel {
+    Needed,
+    Useless,
+    Unresolved,
+}
+#[derive(Clone, Debug)]
+pub struct GrowSample {
+    pub summary: Mat,
+    pub failed: bool,
+    pub symbols: usize,
+    pub label: GrowLabel,
+}
+fn grow_loss(t: &Tape, theta: &Theta<Var>, tc: &TrainConfig, samples: &[GrowSample]) -> Option<Var> {
+    let mature = tc.eps_gr == 0.0
+        && samples.iter().any(|s| s.label == GrowLabel::Needed && s.symbols >= 2);
+    let kept: Vec<(&GrowSample, bool)> = samples
+        .iter()
+        .filter_map(|s| match s.label {
+            GrowLabel::Needed => Some((s, true)),
+            GrowLabel::Useless => Some((s, false)),
+            GrowLabel::Unresolved => mature.then_some((s, false)),
+        })
+        .collect();
+    let pos = kept.iter().filter(|k| k.1).count();
+    if pos == 0 {
+        return None;
+    }
+    let neg = kept.len() - pos;
+    let share: Real = if neg == 0 { 1.0 } else { 0.5 };
+    let (n, d_h) = (kept.len(), kept[0].0.summary.c);
+    let summaries = t.constant(Mat::from_fn(n, d_h, |i, j| kept[i].0.summary.d[j]));
+    let failed = t.constant(Mat::from_fn(n, 1, |i, _| if kept[i].0.failed { 1.0 } else { 0.0 }));
+    let y = t.constant(Mat::from_fn(n, 1, |i, _| if kept[i].1 { 1.0 } else { 0.0 }));
+    let weight = t.constant(Mat::from_fn(n, 1, |i, _| {
+        let class = if kept[i].1 { pos } else { neg };
+        share / class as Real
+    }));
+    let term = |w: Var, b: Var, alpha: Var| {
+        let u = growth::signal(t, summaries, w, b, alpha, failed);
+        t.square(t.sub(t.sigmoid(u), y))
+    };
+    let g = &theta.grow;
+    let both = t.add(term(g.w_gr, g.b_gr, g.alpha_gr), term(g.w_gc, g.b_gc, g.alpha_gc));
+    Some(t.sum(t.mul(both, weight)))
+}
 
 
 
@@ -6496,25 +6443,19 @@ impl Target {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Measure {
-    pub routing: Var,
     pub hat: Var,
     pub e_full: Var,
     pub e_tail: Var,
     pub distance: Var,
     pub embedding: Var,
 }
-fn measure(
-    t: &Tape,
-    theta: &Theta<Var>,
-    cfg: &Config,
-    target: &Target,
-    routing: Var,
-    pointers: Var,
-    tail: usize,
-) -> Measure {
-    let (h, c_t) = t.shape(target.u);
+fn expand(t: &Tape, routing: Var, pointers: Var, target: &Target) -> Var {
+    let c_t = t.shape(target.u).1;
     let wide = t.pad(pointers, t.shape(pointers).0, c_t);
-    let hat = t.matmul(routing, wide);
+    t.matmul(routing, wide)
+}
+fn measure(t: &Tape, theta: &Theta<Var>, cfg: &Config, target: &Target, hat: Var, tail: usize) -> Measure {
+    let h = t.shape(target.u).0;
     let hits = t.row_dot(target.u, hat);
     let e_tail = match h.checked_sub(tail) {
         Some(n) if n > 0 => miss(t, t.slice_rows(hits, tail, n)),
@@ -6522,12 +6463,68 @@ fn measure(
     };
     let embedding = embed(t, &theta.abst, cfg, hat);
     Measure {
-        routing,
         hat,
         e_full: miss(t, hits),
         e_tail,
         distance: distance(t, embedding, target.embedding),
         embedding,
+    }
+}
+pub fn survive(
+    t: &Tape,
+    theta: &Theta<Var>,
+    cfg: &Config,
+    frozen: &Frozen,
+    routing: Var,
+    target: &Target,
+) -> Survival {
+    let hat = expand(t, routing, frozen.pointers, target);
+    let charges = t.sum_rows(routing);
+    judge(t, theta, cfg, frozen, hat, charges, target)
+}
+pub fn judge(
+    t: &Tape,
+    theta: &Theta<Var>,
+    cfg: &Config,
+    frozen: &Frozen,
+    hat: Var,
+    charges: Var,
+    target: &Target,
+) -> Survival {
+    let hp = cfg.hp;
+    let (h, c_t) = t.shape(target.u);
+    assert!(frozen.seen < h, "aucun octet nouveau à vérifier");
+    let measure = measure(t, theta, cfg, target, hat, frozen.seen);
+    let non_trivial = non_trivial(&t.value(charges).d, frozen.ell, h);
+    let new_symbol = c_t > frozen.symbols;
+    let limit = hp.mu0 as Real * target.base;
+    let holds = !new_symbol
+        && non_trivial
+        && t.item(measure.e_tail) < limit
+        && t.item(measure.e_full) < limit
+        && t.item(measure.distance) < hp.eps_r as Real;
+    let value = appraise(t, theta, target, &measure, frozen.summary, non_trivial);
+    let diagnostic = make_diagnostic(
+        t,
+        measure.e_tail,
+        measure.e_full,
+        target.base,
+        measure.distance,
+        new_symbol,
+        (h - frozen.seen) as Real / h as Real,
+        target.embedding,
+        frozen.embedding,
+        Some(measure.embedding),
+    );
+    Survival {
+        measure,
+        charges,
+        value,
+        non_trivial,
+        new_symbol,
+        holds,
+        survives: holds && t.item(value) > hp.tau_v as Real,
+        diagnostic,
     }
 }
 fn miss(t: &Tape, hits: Var) -> Var {
@@ -6642,7 +6639,8 @@ pub fn verify(
         .iter()
         .map(|k| {
             let routing = unroll(t, &theta.rec, cfg, MoldVars::from(k), h, mode);
-            let measure = measure(t, theta, cfg, target, routing, k.pointers, probe);
+            let hat = expand(t, routing, k.pointers, target);
+            let measure = measure(t, theta, cfg, target, hat, probe);
             let charges = t.sum_rows(t.slice_rows(routing, 0, probe));
             let non_trivial = non_trivial(&t.value(charges).d, k.ell, probe);
             let (e_full, d_abs) = (t.item(measure.e_full), t.item(measure.distance));
@@ -6689,52 +6687,6 @@ pub struct Survival {
     pub holds: bool,
     pub survives: bool,
     pub diagnostic: Var,
-}
-pub fn survive(
-    t: &Tape,
-    theta: &Theta<Var>,
-    cfg: &Config,
-    frozen: &Frozen,
-    routing: Var,
-    target: &Target,
-) -> Survival {
-    let hp = cfg.hp;
-    let (h, c_t) = t.shape(target.u);
-    assert!(frozen.seen < h, "aucun octet nouveau à vérifier");
-    let measure = measure(t, theta, cfg, target, routing, frozen.pointers, frozen.seen);
-    let charges = t.sum_rows(routing);
-    let non_trivial = non_trivial(&t.value(charges).d, frozen.ell, h);
-    let new_symbol = c_t > frozen.symbols;
-    let limit = hp.mu0 as Real * target.base;
-    let holds = !new_symbol
-        && non_trivial
-        && t.item(measure.e_tail) < limit
-        && t.item(measure.e_full) < limit
-        && t.item(measure.distance) < hp.eps_r as Real;
-    let value = appraise(t, theta, target, &measure, frozen.summary, non_trivial);
-    let scalar = |x: Real| t.constant(Mat::scalar(x));
-    let diagnostic = make_diagnostic(
-        t,
-        measure.e_tail,
-        measure.e_full,
-        target.base,
-        measure.distance,
-        new_symbol,
-        (h - frozen.seen) as Real / h as Real,
-        target.embedding,
-        frozen.embedding,
-        Some(measure.embedding),
-    );
-    Survival {
-        measure,
-        charges,
-        value,
-        non_trivial,
-        new_symbol,
-        holds,
-        survives: holds && t.item(value) > hp.tau_v as Real,
-        diagnostic,
-    }
 }
 
 
