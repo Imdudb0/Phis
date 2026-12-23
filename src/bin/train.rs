@@ -73,7 +73,11 @@ fn run() -> Result<(), String> {
     for step in 0..args.steps {
         let (cur, phase, eps_gr) = Curriculum::for_step(step, args.steps);
         tc.eps_gr = eps_gr;
-        tc.max_train_steps = if phase >= 3 { None } else { Some(6) };
+        (tc.max_train_steps, tc.cap_max) = match phase {
+            1 => (Some(6), 16),
+            2 => (Some(6), 32),
+            _ => (Some(10), 64),
+        };
         optim::anneal(step, args.steps, &mut cfg.hp, &mut tc);
         let lr = optim::cosine_lr(step, args.steps, &tc);
         let cur = if args.tiny {
@@ -89,16 +93,16 @@ fn run() -> Result<(), String> {
                 if step == 0 || (step + 1) % args.eval_every.max(1) == 0 || step + 1 == args.steps {
                     let ev = trainer::quick_eval(&weights, &cfg, ram_limit, args.seed);
                     writeln!(
-                        stdout,
-                        "step={}/{} phase={phase} lr={lr:.2e} ms={ms:.0} loss={:.4} fit={:.4} anti={:.4} sep={:.4} val={:.4} dec={:.4} rev={:.4} rbf={:.4} cons={:.4} grow={:.4} nrb={} nrec={} gnorm={:.3} | per={:.2} cnt={:.2} hie={:.2} adm={:.2} v={:.3} rej={:.2} gap={:.2}",
-                        step + 1, args.steps,
-                        m.loss.total, m.loss.fit, m.loss.anti, m.loss.sep, m.loss.val, m.loss.dec,
-                        m.loss.rev_dyn, m.loss.rb_fit, m.loss.cons, m.loss.grow,
-                        m.rollbacks, m.recovered, m.grad_norm,
-                        ev.periodic_exact, ev.counter_exact, ev.hier_exact,
-                        ev.str_adm, ev.mean_v, ev.noise_reject, ev.ood_sa_gap,
-                    )
-                    .map_err(|e| e.to_string())?;
+    stdout,
+    "step={}/{} phase={phase} lr={lr:.2e} ms={ms:.0} loss={:.4} fit={:.4} anti={:.4} sep={:.4} val={:.4} dec={:.4} rev={:.4} rbf={:.4} cons={:.4} grow={:.4} nrb={} nrec={} gnorm={:.3} | const={:.2} per_nc={:.2} cnt={:.2} hie={:.2} adm={:.2} r={:.1} c={:.1} v={:.3} rej={:.2} gap={:.2}",
+    step + 1, args.steps,
+    m.loss.total, m.loss.fit, m.loss.anti, m.loss.sep, m.loss.val, m.loss.dec,
+    m.loss.rev_dyn, m.loss.rb_fit, m.loss.cons, m.loss.grow,
+    m.rollbacks, m.recovered, m.grad_norm,
+    ev.const_exact, ev.per_nc_exact, ev.counter_exact, ev.hier_exact,
+    ev.str_adm, ev.mean_r, ev.mean_c, ev.mean_v, ev.noise_reject, ev.ood_sa_gap,
+)
+.map_err(|e| e.to_string())?;
                 }
             }
             Err(why) => {
