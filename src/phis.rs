@@ -1,6 +1,3 @@
-//! Format binaire `sharp.phis` (§4.5) : en-tête de 192 octets, Θ, SHA-256.
-//! Le fichier ne contient aucune mémoire M_t.
-
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
@@ -27,7 +24,7 @@ fn ensure(ok: bool, what: &str) -> Result<(), String> {
 
 fn check(config: &Config) -> Result<(), String> {
     config.validate()?;
-    ensure(config.ram.flags <= 3, "flags inconnus")
+    ensure(config.ram.flags & !2 == 0, "flags non pris en charge (bit-pack absent)")
 }
 
 fn bytes<const N: usize>(b: &[u8], at: usize) -> [u8; N] {
@@ -70,11 +67,8 @@ pub fn decode(b: &[u8]) -> Result<Model, String> {
     let word = |at: usize| u32::from_le_bytes(bytes(b, at));
     ensure(word(8) == HEADER as u32, "header_bytes")?;
     ensure(b[160..HEADER].iter().all(|&x| x == 0), "octets réservés non nuls")?;
-    let width: usize = match word(12) {
-        1 => 4,
-        2 => 8,
-        _ => return Err("sharp.phis rejeté : dtype_code".into()),
-    };
+    ensure(word(12) == DTYPE, "dtype_code différent de la précision de ce binaire")?;
+    let width = std::mem::size_of::<Real>();
     ensure(word(16) == 0, "sym_group_code")?;
     ensure(word(20) == A as u32, "alphabet_size")?;
     let arch = Arch::from_array(std::array::from_fn(|i| word(24 + 4 * i)));
@@ -90,10 +84,9 @@ pub fn decode(b: &[u8]) -> Result<Model, String> {
     let end = HEADER + payload;
     ensure(sha256(&b[..end])[..] == b[end..], "empreinte SHA-256")?;
 
-    let mut values = b[HEADER..end].chunks_exact(width).map(|chunk| match width {
-        4 => f32::from_le_bytes(bytes(chunk, 0)) as Real,
-        _ => f64::from_le_bytes(bytes(chunk, 0)) as Real,
-    });
+    let mut values = b[HEADER..end]
+        .chunks_exact(width)
+        .map(|chunk| Real::from_le_bytes(bytes(chunk, 0)));
     let specs = Weights::specs_of(arch);
     let tensors = specs
         .iter()
@@ -111,7 +104,7 @@ pub fn save(path: &Path, config: &Config, weights: &Weights) -> Result<(), Strin
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(dir).map_err(fail)?;
     }
-    let tmp = path.with_extension("tmp");
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     fs::write(&tmp, data).and_then(|()| fs::rename(&tmp, path)).map_err(fail)
 }
 
