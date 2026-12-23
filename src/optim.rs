@@ -124,9 +124,11 @@ pub fn anneal(step: usize, total: usize, hp: &mut Hyper, tc: &mut TrainConfig) {
     let lerp = |a: f64, b: f64| (a + (b - a) * p) as f32;
     hp.tau_g = lerp(1.0, 0.5);
     hp.tau_s = lerp(1.0, 0.5);
-    hp.tau_h = lerp(1.0, 0.3);
+    hp.tau_h = lerp(1.0, 0.5);
     tc.tau_pi = lerp(1.0, 0.25) as Real;
-    let ramp = tc.warmup_steps.max(total / 5).max(1);
-    tc.lambda_nt1 = (0.1 + 0.9 * ((step + 1) as f64 / ramp as f64).min(1.0)) as Real;
+    // NT1 : 0,05 -> 0,5 sur le premier tiers, puis 0,5 -> 1 sur le deuxième.
+    let x = 3.0 * p;
+    let nt1 = if x < 1.0 { 0.05 + 0.45 * x } else { 0.5 + 0.5 * (x - 1.0).min(1.0) };
+    tc.lambda_nt1 = nt1 as Real;
     tc.apply_to(hp);
 }
