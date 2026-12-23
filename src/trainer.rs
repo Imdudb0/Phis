@@ -442,7 +442,6 @@ pub fn run_trajectory(
                         .zip(&ev.tracks)
                         .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
                         .fold(Real::INFINITY, Real::min);
-                    eval_curve.push((ev.cap, best_v));
                     let any_adm = ev.verdict.reports.iter().any(|r| r.admissible);
                     eval_curve.push((ev.cap, best_v, any_adm));
                     if best_raw.is_none_or(|(_, old)| best_v < old) {
