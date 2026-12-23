@@ -1,7 +1,7 @@
 use std::rc::Rc;
 use crate::config::Hyper;
 use crate::loss::TrainConfig;
-use crate::mat::Real;
+use crate::mat::{Mat, Real};
 use crate::tape::{Grads, Var};
 use crate::theta::Weights;
 
@@ -24,7 +24,7 @@ impl AdamW {
     pub fn step_count(&self) -> u64 {
         self.step
     }
-
+    
     pub fn step(
         &mut self,
         weights: &mut Weights,
@@ -35,16 +35,37 @@ impl AdamW {
         clip: Real,
     ) -> Result<Real, &'static str> {
         assert_eq!(vars.len(), weights.tensors.len(), "arité gradients/poids");
+        let list: Vec<Option<&Mat>> = vars.iter().map(|&v| grads.get(v)).collect();
+        self.apply(weights, &list, lr, weight_decay, clip)
+    }
+    pub fn step_raw(
+        &mut self,
+        weights: &mut Weights,
+        grads: &[Option<Mat>],
+        lr: Real,
+        weight_decay: Real,
+        clip: Real,
+    ) -> Result<Real, &'static str> {
+        assert_eq!(grads.len(), weights.tensors.len(), "arité gradients/poids");
+        let list: Vec<Option<&Mat>> = grads.iter().map(Option::as_ref).collect();
+        self.apply(weights, &list, lr, weight_decay, clip)
+    }
+    fn apply(
+        &mut self,
+        weights: &mut Weights,
+        grads: &[Option<&Mat>],
+        lr: Real,
+        weight_decay: Real,
+        clip: Real,
+    ) -> Result<Real, &'static str> {
         let mut norm_sq: f64 = 0.0;
-        for &var in vars {
-            if let Some(g) = grads.get(var) {
-                for &x in &g.d {
-                    if !x.is_finite() {
-                        return Err("gradient non fini");
-                    }
-                    let xf = x as f64;
-                    norm_sq += xf * xf;
+        for g in grads.iter().flatten() {
+            for &x in &g.d {
+                if !x.is_finite() {
+                    return Err("gradient non fini");
                 }
+                let xf = x as f64;
+                norm_sq += xf * xf;
             }
         }
         if !norm_sq.is_finite() {
@@ -52,21 +73,19 @@ impl AdamW {
         }
         let norm = norm_sq.sqrt();
         let scale = if clip > 0.0 && norm > clip as f64 { clip as f64 / norm } else { 1.0 };
-
         self.step += 1;
         let bc1 = 1.0 - self.beta1.powi(self.step as i32);
         let bc2 = 1.0 - self.beta2.powi(self.step as i32);
         let lr_f = lr as f64;
         let wd_f = weight_decay as f64;
-
-        for (i, ((spec, w), &var)) in weights
+        for (i, ((spec, w), g_opt)) in weights
             .specs
             .iter()
             .zip(&mut weights.tensors)
-            .zip(vars)
+            .zip(grads)
             .enumerate()
         {
-            let g_slice = grads.get(var).map(|m| m.d.as_slice());
+            let g_slice = g_opt.map(|m| m.d.as_slice());
             let wd = if spec.decay { 1.0 - lr_f * wd_f } else { 1.0 };
             let m = &mut self.m[i];
             let v = &mut self.v[i];
