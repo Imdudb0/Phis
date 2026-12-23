@@ -1,9 +1,3 @@
-//! Rec_Θ (§2.6, §4.1.3) : du Moule au routage A_rt = [q_1 … q_h]ᵀ.
-//!
-//! Ni M^obs ni X n'entrent ici (Thm 1.3). Û = A_rt·C̃ et n = 1ᵀA_rt restent des
-//! opérations ordinaires de la bande ; seule la récurrence a un adjoint
-//! explicite, avec un état conservé tous les ⌈√h⌉ pas.
-
 use std::rc::Rc;
 
 use crate::config::Config;
@@ -404,23 +398,27 @@ impl Cursor {
     pub fn new(mold: &Mold) -> Self {
         Self { state: mold.s0.clone(), emitted: 0 }
     }
-
-    /// Octets déjà lus.
     pub fn emitted(&self) -> usize {
         self.emitted
     }
-
-    /// Position de C lue à l'instant suivant ; `None` si le Moule est vide.
-    pub fn advance(&mut self, w: &RecP<Rc<Mat>>, mold: &Mold) -> Option<usize> {
+    pub fn advance_with_ops(
+        &mut self,
+        w: &RecP<Rc<Mat>>,
+        ops: &[&Mat],
+        mold: &Mold,
+    ) -> Option<usize> {
         if mold.rho() == 0 || mold.ell() == 0 {
             return None;
         }
         if self.emitted > 0 {
-            let ops: Vec<&Mat> = mold.f.iter().collect();
-            self.state = step(w, &ops, &self.state, None).0;
+            self.state = step(w, ops, &self.state, None).0;
         }
         self.emitted += 1;
         argmax(&mold.q.t_matmul(&self.state.matmul(&w.w_q)).d, |_| true)
+    }
+    pub fn advance(&mut self, w: &RecP<Rc<Mat>>, mold: &Mold) -> Option<usize> {
+        let ops: Vec<&Mat> = mold.f.iter().collect();
+        self.advance_with_ops(w, &ops, mold)
     }
 }
 
