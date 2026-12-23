@@ -4,7 +4,7 @@ use crate::mat::{Mat, Real};
 use crate::rng::Rng;
 use crate::tape::{Tape, Var};
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Init { Const(Real), Glorot(f64), Freqs, PiCycle }
+pub enum Init { Const(Real), Glorot(f64), Freqs }
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
     pub name: &'static str,
@@ -26,10 +26,6 @@ impl Spec {
                 let u = j as f64 / (c.max(2) - 1) as f64;
                 (std::f64::consts::PI / 64.0 * 64f64.powf(u)) as Real
             }),
-            Init::PiCycle => {
-                assert_eq!((r, c), (1, 4), "PiCycle réservé à b_pi");
-                Mat::from_vec(1, 4, vec![-3.0, 3.0, -3.0, -3.0])
-            }
         }
     }
 }
@@ -217,7 +213,7 @@ impl<T> Builder<'_, T> {
             w_alpha: self.weight("w_alpha", h, 3),
             b_alpha: self.row("b_alpha", 3, 0.0),
             w_pi: self.weight("w_pi", h, 4),
-            b_pi: self.tensor("b_pi", 1, 4, Init::PiCycle, false),
+            b_pi: self.row("b_pi", 4, 0.0),
         }
     }
     fn channel(&mut self, d: usize, gamma_bias: Real) -> Channel<T> {
@@ -274,14 +270,14 @@ impl<T> Theta<T> {
             w_qc: b.weight("w_qc", h, h),
         };
         let rec = RecP {
-            channels: (0..=a.k_f).map(|m| b.channel(d, if m == 0 { -4.0 } else { 0.0 })).collect(),
+            channels: (0..=a.k_f).map(|_| b.channel(d, 0.0)).collect(),
             b_ctx: b.row("b_ctx", d, 0.0),
             w_z: b.weight("w_z", d, d),
             b_z: b.row("b_z", d, 0.0),
             w_f: b.gate("w_f", d, d),
-            b_f: b.row("b_f", d, 5.0),    // 2.0 → 5.0 : σ=0.9933, k_max≈75, 0.9933²³≈0.86
+            b_f: b.row("b_f", d, 2.0),
             w_i: b.gate("w_i", d, d),
-            b_i: b.row("b_i", d, -5.0),   // -2.0 → -5.0 : i=0.0067, injection O(i·h)≈0.16
+            b_i: b.row("b_i", d, -2.0),
             w_u: b.gate("w_u", d, d),
             b_u: b.row("b_u", d, 0.0),
             w_q: b.weight("w_q", d, 1),
