@@ -72,6 +72,7 @@ pub struct TrajectoryTerms {
     pub final_emb: Option<(Var, Vec<u8>, Real)>,
     pub rollbacks: usize,
     pub recovered: usize,
+    pub diag: Diag
 }
 struct Horizon<'a> {
     weights: &'a Weights,
@@ -168,6 +169,7 @@ pub fn run_trajectory(
             final_emb: None,
             rollbacks: 0,
             recovered: 0,
+            diag: Diag::default(),
         };
     }
     /*let mut boundaries = Vec::with_capacity(deltas.len());
@@ -331,9 +333,6 @@ pub fn run_trajectory(
                     },
                     &mut Mode::Gumbel(rng),
                 );
-                if !rb_res.emit {
-                    break;
-                }
                 let Some(rb_live) = rb_res.trace.and_then(|tr| tr.live_best) else {
                     break;
                 };
@@ -366,6 +365,9 @@ pub fn run_trajectory(
                     dist: rb_surv.measure.distance,
                     p_nt1: p_nt1_rb,
                 });
+                if !rb_res.emit {
+                    break;
+                }
                 if rb_surv.survives {
                     survived_rb = true;
                     recovered += 1;
@@ -466,18 +468,15 @@ pub fn run_trajectory(
 let mut best_raw: Option<(bool, Real, usize)> = None;
 for (ei, ev) in tr.all_evals.iter().enumerate() {
     let roomy = ev.cap.0 >= floor && ev.cap.1 >= floor;
-    // Sans P_NT1 : il est identiquement nul en (1,1).
-    let err = ev
+    let score = ev
         .verdict
         .reports
         .iter()
-        .map(|rep| {
-            let e = tape.item(rep.measure.e_full).max(tape.item(rep.measure.e_tail));
-            e + tc.lambda_r_fit * tape.item(rep.measure.distance)
-        })
+        .zip(&ev.tracks)
+        .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
         .fold(Real::INFINITY, Real::min);
-    if best_raw.is_none_or(|(r, e, _)| (roomy && !r) || (roomy == r && err < e)) {
-        best_raw = Some((roomy, err, ei));
+    if best_raw.is_none_or(|(r, s, _)| (roomy && !r) || (roomy == r && score < s)) {
+        best_raw = Some((roomy, score, ei));
     }
 }
 let picked = if let Some((tracks, verdict, sel)) = tr.best_eval {
@@ -534,9 +533,16 @@ let mut val_terms = Vec::new();
 let mut dec_terms = Vec::new();
 let mut grow = Vec::new();
 let limit_mu = cfg.hp.mu0 as Real;
+let mut diag = Diag::default();
 for act in &act_records {
     let rep_star = &act.verdict.reports[act.selected];
     let cand_star = &act.tracks[act.selected];
+    diag.n += 1;
+    diag.adm += usize::from(act.has_adm);
+    diag.ell += cand_star.ell as Real;
+    diag.e_full += tape.item(rep_star.measure.e_full);
+    diag.e_tail += tape.item(rep_star.measure.e_tail);
+    diag.nt1 += tape.item(loss::p_nt1(tape, rep_star.charges, cand_star.m_c, act.probe));
     let l_star = loss::track_loss(
         tape,
         rep_star.measure.e_full,
@@ -679,6 +685,7 @@ for pr in &prev_records {
         final_emb,
         rollbacks,
         recovered,
+        diag,
     }
 }
 fn soft_score(t: &Tape, rep: &verification::Report, cfg: &Config) -> Var {
@@ -697,6 +704,30 @@ pub struct StepMetrics {
     pub grad_norm: Real,
     pub rollbacks: usize,
     pub recovered: usize,
+    pub diag: Diag
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Diag {
+    pub n: usize,
+    pub adm: usize,
+    pub ell: Real,
+    pub e_full: Real,
+    pub e_tail: Real,
+    pub nt1: Real,
+}
+
+impl Diag {
+    fn merge(&mut self, o: &Diag) {
+        self.n += o.n;
+        self.adm += o.adm;
+        self.ell += o.ell;
+        self.e_full += o.e_full;
+        self.e_tail += o.e_tail;
+        self.nt1 += o.nt1;
+    }
+    pub fn mean(&self, sum: Real) -> Real {
+        sum / self.n.max(1) as Real
+    }
 }
 fn trace_to_u(trace: &[u8]) -> Mat {
     let c_sym = trace.iter().max().map_or(0, |&k| usize::from(k) + 1);
@@ -714,6 +745,7 @@ struct TrajSummary {
     rollbacks: usize,
     recovered: usize,
     grow: Vec<GrowSample>,
+    diag: Diag
 }
 
 struct WorkerOut {
@@ -825,6 +857,7 @@ let sums = LossReport {
                     rollbacks: tr.rollbacks,
                     recovered: tr.recovered,
                     grow: tr.grow,
+                    diag: tr.diag,
                 },
             ));
         }
@@ -887,6 +920,7 @@ let sums = LossReport {
     let anti_tape = Tape::new();
     let mut anti_items: Vec<(Var, Vec<u8>, Real)> = Vec::with_capacity(batch.len());
     let mut grow_samples: Vec<GrowSample> = Vec::new();
+    let mut diag = Diag::default();
     for item in ordered.into_iter().flatten() {
         rollbacks += item.rollbacks;
         recovered += item.recovered;
@@ -903,6 +937,7 @@ let sums = LossReport {
             let z_var = anti_tape.param(emb);
             anti_items.push((z_var, trace, base));
         }
+        diag.merge(&item.diag);
     }
 
     let anti = loss::anti_collapse_loss(&anti_tape, &anti_items, cfg.hp.eps as Real, tc);
@@ -973,7 +1008,7 @@ let report = LossReport {
     grow: grow_val,
 };
     let grad_norm = opt.step_raw(weights, &total_grads, lr, tc.weight_decay, tc.grad_clip)?;
-    Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered })
+    Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered, diag })
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EvalSummary {
@@ -1070,28 +1105,16 @@ fn track_score_val(
     horizon: usize,
     tc: &TrainConfig,
 ) -> Real {
-    let err = t.item(rep.measure.e_full).max(t.item(rep.measure.e_tail));
-    let dist = t.item(rep.measure.distance);
-    let m_c = t.value(cand.m_c);
-    let ch = t.value(rep.charges);
-    let ell: Real = m_c.d.iter().sum();
-    let t1 = (1.0 - ell).max(0.0);
-    let t2 = (ell - horizon.saturating_sub(1) as Real).max(0.0);
-    let mut deficit_sum: Real = 0.0;
-    let mut max_n = Real::NEG_INFINITY;
-    let mut any_active = false;
-    for (&mj, &nj) in m_c.d.iter().zip(&ch.d) {
-        if mj > 0.5 {
-            any_active = true;
-            deficit_sum += (1.0 - nj).max(0.0);
-            if nj > max_n {
-                max_n = nj;
-            }
-        }
-    }
-    let t3 = deficit_sum;
-    let t4 = if any_active { (2.0 - max_n).max(0.0) } else { 2.0 };
-    err + tc.lambda_r_fit * dist + tc.lambda_nt1 * (t1 + t2 + t3 + t4)
+    t.item(loss::track_loss(
+        t,
+        rep.measure.e_full,
+        rep.measure.e_tail,
+        rep.measure.distance,
+        rep.charges,
+        cand.m_c,
+        horizon,
+        tc,
+    ))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrowLabel {
