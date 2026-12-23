@@ -275,18 +275,21 @@ pub fn anti_collapse_loss(
     let mean = t.scale(t.sum_rows(z), inv_b);
     let centered = t.add_row(z, t.neg(mean));
     let cov = t.scale(t.t_matmul(centered, centered), inv_b);
-    let diag: Vec<usize> = (0..d_abs).map(|k| k * d_abs + k).collect();
-    let stds = t.sqrt_eps(t.take(cov, diag), eps);
+    let diag_idx: Vec<usize> = (0..d_abs).map(|k| k * d_abs + k).collect();
+    let diag_v = t.take(cov, diag_idx);
+    let stds = t.sqrt_eps(diag_v, eps);
     let var_loss = t.scale(
         t.sum(t.relu(t.offset(t.neg(stds), tc.sigma_0))),
         (d_abs as Real).recip(),
     );
     let cov_loss = if d_abs >= 2 {
-        let off: Vec<usize> = (0..d_abs)
-            .flat_map(|r| (0..d_abs).filter(move |&c| c != r).map(move |c| r * d_abs + c))
-            .collect();
+        let rank = (b - 1).min(d_abs) as Real;
+        let tr = t.sum(diag_v);
+        let d2 = t.sum(t.square(diag_v));
+        let off2 = t.sub(t.sum(t.square(cov)), d2);
+        let floor = t.relu(t.sub(t.scale(t.square(tr), rank.recip()), d2));
         t.scale(
-            t.sum(t.square(t.take(cov, off))),
+            t.relu(t.sub(off2, floor)),
             ((d_abs * (d_abs - 1)) as Real).recip(),
         )
     } else {
