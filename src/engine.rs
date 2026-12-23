@@ -436,7 +436,6 @@ impl Agent {
         } else {
             self.conclusion = Conclusion::empty(arch, self.memory.obs.h_len());
         }
-        self.memory.rel = self.conclusion.mold.clone();
         self.last_embedding = obs_emb;
         self.status = match (eos, sufficient) {
             (true, _) => Status::Concl,
@@ -489,17 +488,19 @@ pub fn ask_file(model: &Model, path: &Path, ram_limit: u64) -> Result<Vec<u8>, S
     if file_len == 0 {
         return Ok(Vec::new());
     }
-    if file_len <= ram_limit {
+    if file_len <= ram_limit / 2 {
         let mut data = Vec::with_capacity(file_len as usize);
         BufReader::new(file).read_to_end(&mut data).map_err(fail)?;
-        return Ok(ask_bytes(model, &data, ram_limit).bytes);
+        let budget = ram_limit.saturating_sub(data.capacity() as u64);
+        return Ok(ask_bytes(model, &data, budget).bytes);
     }
-    let chunk_size = STREAM_CHUNK_CAP.min(ram_limit.max(1) as usize);
+    let chunk_size = STREAM_CHUNK_CAP.min((ram_limit / 4).max(1) as usize);
+    let budget = ram_limit.saturating_sub(2 * chunk_size as u64);
     let mut reader = BufReader::new(file);
     let mut cur = vec![0u8; chunk_size];
     let mut next = vec![0u8; chunk_size];
     let mut n_cur = read_full(&mut reader, &mut cur).map_err(fail)?;
-    let mut agent = Agent::new(model.config, ram_limit);
+    let mut agent = Agent::new(model.config, budget);
     while n_cur > 0 {
         let n_next = read_full(&mut reader, &mut next).map_err(fail)?;
         let eos = n_next == 0;
@@ -536,4 +537,49 @@ pub fn embed_sequence(weights: &Weights, cfg: &Config, seq: &[u8]) -> Mat {
     let u = tape.constant(obs.view().u());
     let z = embed(&tape, &theta.abst, cfg, u);
     tape.value(z).as_ref().clone()
+}
+#[derive(Clone, Debug)]
+pub struct Probe {
+    pub conclusion: Conclusion,
+    pub has_adm: bool,
+    pub mean_v: Real,
+    pub has_v: bool,
+}
+
+/// Diagnostic d'évaluation, hors contrat `ask` : rejoue un pas mono-bloc en
+/// enregistrant les pistes. `record: true` alloue au-delà de β_work — réservé
+/// à l'évaluation, jamais utilisé par `ask_file`.
+pub fn probe_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Probe {
+    let cfg = &model.config;
+    let arch = cfg.arch;
+    let ram = Ram { limit: ram_limit, layout: cfg.ram, arch };
+    let snap_bytes = ram.snap(0, 0);
+    let mut obs = Memory::new(arch).obs;
+    obs.absorb(data, &ram, snap_bytes);
+    if obs.saturated() || !obs.sufficient(true) {
+        return Probe { conclusion: Conclusion::empty(arch, obs.h_len()), has_adm: false, mean_v: 0.0, has_v: false };
+    }
+    let view = obs.view();
+    let tape = Tape::new();
+    let (theta, _) = model.weights.bind(&tape, false);
+    let target = Target::new(&tape, &theta, cfg, view);
+    let probe = memory::probe_len(view.len());
+    let res = abd_loop(
+        &tape, &theta, cfg,
+        AbdInput {
+            view: view.prefix(probe), eval: view, target: &target, eos: true,
+            lesson: None, init_cap: (0, 0), ram: &ram, snap_bytes,
+            obs_rows: obs.rows(), obs_sym: obs.c_sym(), h_len: obs.h_len(),
+            eps_gr: 0.0, tau_pi: 1.0, record: true,
+        },
+        &mut Mode::Hard,
+    );
+    let (mean_v, has_v) = match res.trace.as_ref().and_then(|tr| tr.last_eval.as_ref()) {
+        Some((_, v)) if !v.reports.is_empty() => {
+            let s: Real = v.reports.iter().map(|r| tape.item(r.value)).sum();
+            (s / v.reports.len() as Real, true)
+        }
+        _ => (0.0, false),
+    };
+    Probe { conclusion: res.conclusion, has_adm: res.has_adm, mean_v, has_v }
 }
