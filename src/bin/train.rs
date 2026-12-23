@@ -104,8 +104,7 @@ fn run() -> Result<(), String> {
 )
 .map_err(|e| e.to_string())?;
                 }
-            }
-            let d = &m.diag;
+                            let d = &m.diag;
 writeln!(
     stdout,
     "  diag: ell={:.2} e_full={:.3} e_tail={:.3} nt1={:.2} adm={:.2}",
@@ -116,6 +115,7 @@ writeln!(
     d.adm as f64 / d.n.max(1) as f64
 )
 .map_err(|e| e.to_string())?;
+            }
             Err(why) => {
                 writeln!(io::stderr(), "step {} ignoré : {why}", step + 1).ok();
             }
