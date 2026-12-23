@@ -291,11 +291,14 @@ fn hierarchical(len: usize, rng: &mut Rng) -> Vec<u8> {
     match rng.below(4) {
         0 => morphism(len, &[&[0, 1], &[0]]),
         1 => morphism(len, &[&[0, 1], &[1, 0]]),
-        2 => {
+        2 => loop {
             let r0 = [rng.below(2) as u8, rng.below(2) as u8];
             let r1 = [1 - r0[0], rng.below(2) as u8];
-            morphism(len, &[&r0, &r1])
-        }
+            let s = morphism(len, &[&r0, &r1]);
+            if len < 4 || s.windows(2).any(|w| w[0] != w[1]) {
+                break s;
+            }
+        },
         _ => {
             let width = rng.between(2, 8.min(len.max(2)));
             let alpha = rng.between(2, 4);
