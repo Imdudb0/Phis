@@ -30,7 +30,7 @@ struct ActRecord {
     orig_mold: Option<(Vec<u8>, Mold)>,
     orig_adm: bool,
     grow_steps: Vec<(bool, (usize, usize), Growth)>,
-    eval_curve: Vec<((usize, usize), Real)>, 
+    eval_curve: Vec<((usize, usize), Real, bool)>,
 }
 struct PrevRecord {
     step: usize,
@@ -443,6 +443,8 @@ pub fn run_trajectory(
                         .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
                         .fold(Real::INFINITY, Real::min);
                     eval_curve.push((ev.cap, best_v));
+                    let any_adm = ev.verdict.reports.iter().any(|r| r.admissible);
+                    eval_curve.push((ev.cap, best_v, any_adm));
                     if best_raw.is_none_or(|(_, old)| best_v < old) {
                         best_raw = Some((ei, best_v));
                     }
@@ -573,20 +575,33 @@ pub fn run_trajectory(
         );
         val_terms.push(loss::brier_loss(tape, rep_star.value, y_hold));
         dec_terms.push(loss::decision_loss(tape, rep_star.value, g_adm_s, y_hold, &cfg.hp, tc));
-        let y_grow = if act.has_adm && y_hold { 1.0 } else { 0.0 };
-        for &(failed, cap, g) in &act.grow_steps {
-            let improved = act
+        let mut needed: Vec<Var> = Vec::new();
+        let mut useless: Vec<Var> = Vec::new();
+        for &(_, cap, g) in &act.grow_steps {
+            let already_adm = act
                 .eval_curve
                 .iter()
-                .position(|&(c, _)| c == cap)
-                .is_some_and(|pos| {
-                    let cur = act.eval_curve[pos].1;
-                    act.eval_curve[pos + 1..].iter().any(|&(_, next)| next + 0.02 < cur)
-                });
-            let y_grow: Real = if (act.has_adm && y_hold) || (failed && improved) { 1.0 } else { 0.0 };
-            let sr = tape.square(tape.offset(tape.sigmoid(g.u_r), -y_grow));
-            let sc = tape.square(tape.offset(tape.sigmoid(g.u_c), -y_grow));
-            grow_terms.push(tape.add(sr, sc));
+                .find(|&&(c, _, _)| c == cap)
+                .is_some_and(|&(_, _, adm)| adm);
+            let is_needed = act.has_adm && y_hold && !already_adm;
+            let y: Real = if is_needed { 1.0 } else { 0.0 };
+            let sr = tape.square(tape.offset(tape.sigmoid(g.u_r), -y));
+            let sc = tape.square(tape.offset(tape.sigmoid(g.u_c), -y));
+            let term = tape.add(sr, sc);
+            if is_needed { needed.push(term) } else { useless.push(term) }
+        }
+        // Moyenne par classe puis par pas : sinon les ~G_max termes y=0 noient les rares y=1.
+        let balanced = match (needed.is_empty(), useless.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(loss::mean_vars(tape, &needed)),
+            (true, false) => Some(loss::mean_vars(tape, &useless)),
+            (false, false) => Some(tape.scale(
+                tape.add(loss::mean_vars(tape, &needed), loss::mean_vars(tape, &useless)),
+                0.5,
+            )),
+        };
+        if let Some(term) = balanced {
+            grow_terms.push(term);
         }
     }
     let mut prev_val_terms = Vec::new();
