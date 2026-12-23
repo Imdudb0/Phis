@@ -340,6 +340,7 @@ fn run() -> Result<(), String> {
     for step in 0..args.steps {
         let (cur, phase, eps_gr) = Curriculum::for_step(step, args.steps);
         tc.eps_gr = eps_gr;
+        tc.max_train_steps = if phase >= 3 { None } else { Some(6) };
         optim::anneal(step, args.steps, &mut cfg.hp, &mut tc);
         let lr = optim::cosine_lr(step, args.steps, &tc);
         let cur = if args.tiny {
@@ -348,26 +349,21 @@ fn run() -> Result<(), String> {
             cur
         };
         let batch = generator::sample_batch(args.batch, cur, &mut rng);
+        let t0 = std::time::Instant::now();
         match trainer::train_step(&mut weights, &mut opt, &cfg, &tc, &batch, lr, ram_limit, &mut rng) {
             Ok(m) => {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 if step == 0 || (step + 1) % args.eval_every.max(1) == 0 || step + 1 == args.steps {
-                    let ev = trainer::quick_eval(&weights, &cfg, ram_limit, args.seed ^ (step as u64 + 1));
+                    let ev = trainer::quick_eval(&weights, &cfg, ram_limit, args.seed);
                     writeln!(
                         stdout,
-                        "step={}/{} phase={phase} lr={lr:.2e} loss={:.4} fit={:.4} anti={:.4} val={:.4} dec={:.4} rb={} rec={} gnorm={:.3} str_exact={:.2} noise_rej={:.2} ood_sa_gap={:.2}",
-                        step + 1,
-                        args.steps,
-                        m.loss.total,
-                        m.loss.fit,
-                        m.loss.anti,
-                        m.loss.val,
-                        m.loss.dec,
-                        m.rollbacks,
-                        m.recovered,
-                        m.grad_norm,
-                        ev.struct_exact,
-                        ev.noise_reject,
-                        ev.ood_sa_gap,
+                        "step={}/{} phase={phase} lr={lr:.2e} ms={ms:.0} loss={:.4} fit={:.4} anti={:.4} sep={:.4} val={:.4} dec={:.4} rev={:.4} rbf={:.4} cons={:.4} grow={:.4} nrb={} nrec={} gnorm={:.3} | per={:.2} cnt={:.2} hie={:.2} adm={:.2} v={:.3} rej={:.2} gap={:.2}",
+                        step + 1, args.steps,
+                        m.loss.total, m.loss.fit, m.loss.anti, m.loss.sep, m.loss.val, m.loss.dec,
+                        m.loss.rev_dyn, m.loss.rb_fit, m.loss.cons, m.loss.grow,
+                        m.rollbacks, m.recovered, m.grad_norm,
+                        ev.periodic_exact, ev.counter_exact, ev.hier_exact,
+                        ev.str_adm, ev.mean_v, ev.noise_reject, ev.ood_sa_gap,
                     )
                     .map_err(|e| e.to_string())?;
                 }
@@ -510,7 +506,7 @@ pub struct RamLayout {
     pub flags: u8,
 }
 impl RamLayout {
-    pub const REFERENCE: Self = Self { bin: 1, flt: 4, idx: 8, flags: 0 };
+    pub const REFERENCE: Self = Self { bin: 1, flt: 4, idx: 8, flags: 2 };
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
@@ -799,9 +795,9 @@ pub fn abd_loop(
             _ => false,
         };
         let g = growth::grow(t, &theta.grow, hyp.summary, (r, c), failed, force, ram, load, rem);
-        if input.record && failed && r >= 1 && c >= 1 && (r < load.view || c + 1 < load.view) {
-            grow_steps.push((failed, (r, c), g));
-        }
+        if input.record && r >= 1 && c >= 1 && (r < load.view || c + 1 < load.view) {
+             grow_steps.push((failed, (r, c), g));
+         }
         r += g.step.0;
         c += g.step.1;
         if g.step == (0, 0) {
@@ -985,7 +981,6 @@ impl Agent {
         } else {
             self.conclusion = Conclusion::empty(arch, self.memory.obs.h_len());
         }
-        self.memory.rel = self.conclusion.mold.clone();
         self.last_embedding = obs_emb;
         self.status = match (eos, sufficient) {
             (true, _) => Status::Concl,
@@ -1038,17 +1033,19 @@ pub fn ask_file(model: &Model, path: &Path, ram_limit: u64) -> Result<Vec<u8>, S
     if file_len == 0 {
         return Ok(Vec::new());
     }
-    if file_len <= ram_limit {
+    if file_len <= ram_limit / 2 {
         let mut data = Vec::with_capacity(file_len as usize);
         BufReader::new(file).read_to_end(&mut data).map_err(fail)?;
-        return Ok(ask_bytes(model, &data, ram_limit).bytes);
+        let budget = ram_limit.saturating_sub(data.capacity() as u64);
+        return Ok(ask_bytes(model, &data, budget).bytes);
     }
-    let chunk_size = STREAM_CHUNK_CAP.min(ram_limit.max(1) as usize);
+    let chunk_size = STREAM_CHUNK_CAP.min((ram_limit / 4).max(1) as usize);
+    let budget = ram_limit.saturating_sub(2 * chunk_size as u64);
     let mut reader = BufReader::new(file);
     let mut cur = vec![0u8; chunk_size];
     let mut next = vec![0u8; chunk_size];
     let mut n_cur = read_full(&mut reader, &mut cur).map_err(fail)?;
-    let mut agent = Agent::new(model.config, ram_limit);
+    let mut agent = Agent::new(model.config, budget);
     while n_cur > 0 {
         let n_next = read_full(&mut reader, &mut next).map_err(fail)?;
         let eos = n_next == 0;
@@ -1085,6 +1082,47 @@ pub fn embed_sequence(weights: &Weights, cfg: &Config, seq: &[u8]) -> Mat {
     let u = tape.constant(obs.view().u());
     let z = embed(&tape, &theta.abst, cfg, u);
     tape.value(z).as_ref().clone()
+}
+#[derive(Clone, Debug)]
+pub struct Probe {
+    pub conclusion: Conclusion,
+    pub has_adm: bool,
+    pub mean_v: Real,
+    pub has_v: bool,
+}
+pub fn probe_bytes(model: &Model, data: &[u8], ram_limit: u64) -> Probe {
+    let cfg = &model.config;
+    let arch = cfg.arch;
+    let ram = Ram { limit: ram_limit, layout: cfg.ram, arch };
+    let snap_bytes = ram.snap(0, 0);
+    let mut obs = Memory::new(arch).obs;
+    obs.absorb(data, &ram, snap_bytes);
+    if obs.saturated() || !obs.sufficient(true) {
+        return Probe { conclusion: Conclusion::empty(arch, obs.h_len()), has_adm: false, mean_v: 0.0, has_v: false };
+    }
+    let view = obs.view();
+    let tape = Tape::new();
+    let (theta, _) = model.weights.bind(&tape, false);
+    let target = Target::new(&tape, &theta, cfg, view);
+    let probe = memory::probe_len(view.len());
+    let res = abd_loop(
+        &tape, &theta, cfg,
+        AbdInput {
+            view: view.prefix(probe), eval: view, target: &target, eos: true,
+            lesson: None, init_cap: (0, 0), ram: &ram, snap_bytes,
+            obs_rows: obs.rows(), obs_sym: obs.c_sym(), h_len: obs.h_len(),
+            eps_gr: 0.0, tau_pi: 1.0, record: true,
+        },
+        &mut Mode::Hard,
+    );
+    let (mean_v, has_v) = match res.trace.as_ref().and_then(|tr| tr.last_eval.as_ref()) {
+        Some((_, v)) if !v.reports.is_empty() => {
+            let s: Real = v.reports.iter().map(|r| tape.item(r.value)).sum();
+            (s / v.reports.len() as Real, true)
+        }
+        _ => (0.0, false),
+    };
+    Probe { conclusion: res.conclusion, has_adm: res.has_adm, mean_v, has_v }
 }
 
 
@@ -1191,7 +1229,12 @@ pub fn sample_family(rng: &mut Rng, allow_breaks: bool) -> Family {
     }
 }
 pub fn sample(family: Family, len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
-    let mut seq = match family {
+    let mut seq = sample_raw(family, len, p_max, rng);
+    permute_sa(&mut seq, rng);
+    seq
+}
+pub fn sample_raw(family: Family, len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
+    match family {
         Family::Periodic => periodic(len, p_max, rng),
         Family::Automaton => automaton(len, p_max, rng),
         Family::Counter => counter(len, rng),
@@ -1199,10 +1242,8 @@ pub fn sample(family: Family, len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8
         Family::Break => with_breaks(len, p_max, rng),
         Family::Noise => noise(len, rng),
         Family::Hard => hard_single(len, p_max, rng),
-    };
-    permute_sa(&mut seq, rng);
-    seq
-}
+    }
+ }
 pub fn sample_batch(batch_size: usize, cur: Curriculum, rng: &mut Rng) -> Vec<Vec<u8>> {
     assert!(batch_size >= 2, "batch >= 2 requis pour L_anti");
     let mut out = Vec::with_capacity(batch_size);
@@ -1417,28 +1458,29 @@ fn with_breaks(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
     cuts.sort_unstable();
     cuts.dedup();
     let pool = [Family::Periodic, Family::Automaton, Family::Counter, Family::Hierarchical];
-    let mut out = Vec::with_capacity(len);
-    let mut base_alpha = 0u8;
+    let mut out: Vec<u8> = Vec::with_capacity(len);
+    let mut used: Vec<u8> = Vec::new();
+    let mut seen = [false; A];
     for win in cuts.windows(2) {
         let seg_len = win[1] - win[0];
         let fam = pool[rng.below(pool.len())];
-        let mut seg = sample(fam, seg_len, p_max, rng);
-        let disjoint = out.is_empty() || rng.chance(0.5);
-        if disjoint {
-            for x in &mut seg {
-                *x = x.wrapping_add(base_alpha);
+        let mut seg = sample_raw(fam, seg_len, p_max, rng);
+        if !used.is_empty() {
+            if rng.chance(0.5) {
+                let base = used.len();
+                for x in &mut seg {
+                    *x = ((base + usize::from(*x)).min(A - 1)) as u8;
+                }
+            } else {
+                for x in &mut seg {
+                    *x = used[usize::from(*x) % used.len()];
+                }
             }
-            base_alpha = base_alpha.wrapping_add(rng.between(2, 16) as u8);
-        } else {
-            let distinct = out
-                .iter()
-                .copied()
-                .max()
-                .unwrap_or(0u8)
-                .saturating_add(1)
-                .max(2);
-            for x in &mut seg {
-                *x %= distinct;
+        }
+        for &x in &seg {
+            if !seen[usize::from(x)] {
+                seen[usize::from(x)] = true;
+                used.push(x);
             }
         }
         out.extend(seg);
@@ -1560,7 +1602,8 @@ fn hard_single(len: usize, p_max: usize, rng: &mut Rng) -> Vec<u8> {
 pub fn sample_ood(idx: usize, len: usize, rng: &mut Rng) -> (Family, Vec<u8>) {
     let mut seq = match idx % 5 {
         0 => {
-            let p = rng.between(49, 64.min(len.max(49)));
+            let hi = 64.min(len / 2);
+            let p = if hi >= 49 { rng.between(49, hi) } else { rng.between(2, hi.max(2)) };
             return (Family::Periodic, periodic_exact(len, p, rng));
         }
         1 => morphism(len, &[&[0, 1], &[0, 2], &[0]]),
@@ -1778,6 +1821,7 @@ use crate::tape::{Tape, Var};
 #[derive(Clone, Copy, Debug)]
 pub struct TrainConfig {
     pub r_max: usize,
+    pub max_train_steps: Option<usize>,
     pub lambda_r_fit: Real,
     pub lambda_nt1: Real,
     pub eta_exp: Real,
@@ -1809,6 +1853,7 @@ pub struct TrainConfig {
 impl TrainConfig {
     pub const REFERENCE: Self = Self {
         r_max: 2,
+        max_train_steps: None,
         lambda_r_fit: 0.5,
         lambda_nt1: 1.0,
         eta_exp: 0.25,
@@ -1826,7 +1871,7 @@ impl TrainConfig {
         lambda_cons: 0.5,
         m_sigma: 0.2,
         lambda_grow: 0.25,
-        tau_s_prime: 0.5,
+        tau_s_prime: 0.1,
         tau_e: 0.05,
         tau_alpha: 0.05,
         tau_pi: 1.0,
@@ -1897,22 +1942,27 @@ pub fn max_active_charge(t: &Tape, charges: Var, m_c_row: Var) -> Var {
         t.constant(Mat::scalar(0.0))
     }
 }
+pub fn min_active_charge(t: &Tape, charges: Var, m_c_row: Var) -> Var {
+    let m_val = t.value(m_c_row);
+    if m_val.d.iter().any(|&x| x > 0.5) {
+        t.neg(t.max_all(t.neg(charges), Some(&m_val)))
+    } else {
+        t.constant(Mat::scalar(0.0))
+    }
+}
 pub fn p_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize) -> Var {
     let ell = t.sum(m_c);
     let m_c_row = t.transpose(m_c);
     let t1 = t.relu(t.offset(t.neg(ell), 1.0));
     let t2 = t.relu(t.offset(ell, -((horizon.saturating_sub(1)) as Real)));
     let deficits = t.relu(t.offset(t.neg(charges), 1.0));
-    let ell_val = t.item(ell);
-    let inv_ell = if ell_val > 0.5 { ell_val.recip() } else { 0.0 };
-    let t3 = t.scale(t.sum(t.mul(m_c_row, deficits)), inv_ell);
+    let t3 = t.sum(t.mul(m_c_row, deficits));
     let max_n = max_active_charge(t, charges, m_c_row);
     let t4 = t.relu(t.offset(t.neg(max_n), 2.0));
     t.add(t.add(t1, t2), t.add(t3, t4))
 }
 pub fn soft_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize, tau: Real) -> Var {
-    let c_cap = t.shape(m_c).0;
-    if c_cap == 0 {
+    if t.shape(m_c).0 == 0 {
         return t.constant(Mat::scalar(0.0));
     }
     let inv = tau.recip();
@@ -1920,15 +1970,11 @@ pub fn soft_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize, tau: Real) -> 
     let m_c_row = t.transpose(m_c);
     let s1 = t.sigmoid(t.scale(t.offset(ell, -0.5), inv));
     let s2 = t.sigmoid(t.scale(t.offset(t.neg(ell), horizon as Real - 0.5), inv));
-    let open_prob = t.sigmoid(t.scale(t.offset(charges, -0.5), inv));
-    let factor = t.offset(t.neg(t.mul(m_c_row, t.offset(t.neg(open_prob), 1.0))), 1.0);
-    let mut prod = t.slice_cols(factor, 0, 1);
-    for j in 1..c_cap {
-        prod = t.mul(prod, t.slice_cols(factor, j, 1));
-    }
+    let min_n = min_active_charge(t, charges, m_c_row);
+    let s3 = t.sigmoid(t.scale(t.offset(min_n, -0.5), inv));
     let max_n = max_active_charge(t, charges, m_c_row);
     let s4 = t.sigmoid(t.scale(t.offset(max_n, -1.5), inv));
-    t.mul(t.mul(s1, s2), t.mul(prod, s4))
+    t.mul(t.mul(s1, s2), t.mul(s3, s4))
 }
 pub fn soft_adm(
     t: &Tape,
@@ -2048,18 +2094,21 @@ pub fn anti_collapse_loss(
     let mean = t.scale(t.sum_rows(z), inv_b);
     let centered = t.add_row(z, t.neg(mean));
     let cov = t.scale(t.t_matmul(centered, centered), inv_b);
-    let diag: Vec<usize> = (0..d_abs).map(|k| k * d_abs + k).collect();
-    let stds = t.sqrt_eps(t.take(cov, diag), eps);
+    let diag_idx: Vec<usize> = (0..d_abs).map(|k| k * d_abs + k).collect();
+    let diag_v = t.take(cov, diag_idx);
+    let stds = t.sqrt_eps(diag_v, eps);
     let var_loss = t.scale(
         t.sum(t.relu(t.offset(t.neg(stds), tc.sigma_0))),
         (d_abs as Real).recip(),
     );
     let cov_loss = if d_abs >= 2 {
-        let off: Vec<usize> = (0..d_abs)
-            .flat_map(|r| (0..d_abs).filter(move |&c| c != r).map(move |c| r * d_abs + c))
-            .collect();
+        let rank = (b - 1).min(d_abs) as Real;
+        let tr = t.sum(diag_v);
+        let d2 = t.sum(t.square(diag_v));
+        let off2 = t.sub(t.sum(t.square(cov)), d2);
+        let floor = t.relu(t.sub(t.scale(t.square(tr), rank.recip()), d2));
         t.scale(
-            t.sum(t.square(t.take(cov, off))),
+            t.relu(t.sub(off2, floor)),
             ((d_abs * (d_abs - 1)) as Real).recip(),
         )
     } else {
@@ -2252,7 +2301,7 @@ impl ObsMem {
         let step = if full { self.rows.max(1).min(ram.obs_room(self.rows, c, other)) } else { 0 };
         let rows = self.rows + step;
         let fits = self.trace.len() < rows && ram.fits(ram.obs(rows, c).saturating_add(other));
-        if (full || hit.is_none()) && !fits {
+        if !fits {
             self.saturated = true;
             return;
         }
@@ -2367,8 +2416,8 @@ impl Memory {
     pub fn new(arch: Arch) -> Self {
         Self { obs: ObsMem::new(), rel: Mold::empty(arch.k_f, arch.d, 0) }
     }
-    pub fn kappa(&self) -> (usize, usize, usize) {
-        (self.obs.rows(), self.rel.rho(), self.rel.ell())
+    pub fn kappa(&self, rel: &Mold) -> (usize, usize, usize) {
+        (self.obs.rows(), rel.rho(), rel.ell())
     }
 }
 
@@ -4465,7 +4514,7 @@ use crate::mat::{Mat, Real};
 use crate::rng::Rng;
 use crate::tape::{Tape, Var};
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Init { Const(Real), Glorot(f64), Freqs, PiCycle }
+pub enum Init { Const(Real), Glorot(f64), Freqs }
 #[derive(Clone, Copy, Debug)]
 pub struct Spec {
     pub name: &'static str,
@@ -4487,10 +4536,6 @@ impl Spec {
                 let u = j as f64 / (c.max(2) - 1) as f64;
                 (std::f64::consts::PI / 64.0 * 64f64.powf(u)) as Real
             }),
-            Init::PiCycle => {
-                assert_eq!((r, c), (1, 4), "PiCycle réservé à b_pi");
-                Mat::from_vec(1, 4, vec![-3.0, 3.0, -3.0, -3.0])
-            }
         }
     }
 }
@@ -4678,7 +4723,7 @@ impl<T> Builder<'_, T> {
             w_alpha: self.weight("w_alpha", h, 3),
             b_alpha: self.row("b_alpha", 3, 0.0),
             w_pi: self.weight("w_pi", h, 4),
-            b_pi: self.tensor("b_pi", 1, 4, Init::PiCycle, false),
+            b_pi: self.row("b_pi", 4, 0.0),
         }
     }
     fn channel(&mut self, d: usize, gamma_bias: Real) -> Channel<T> {
@@ -4735,14 +4780,14 @@ impl<T> Theta<T> {
             w_qc: b.weight("w_qc", h, h),
         };
         let rec = RecP {
-            channels: (0..=a.k_f).map(|m| b.channel(d, if m == 0 { -4.0 } else { 0.0 })).collect(),
+            channels: (0..=a.k_f).map(|_| b.channel(d, 0.0)).collect(),
             b_ctx: b.row("b_ctx", d, 0.0),
             w_z: b.weight("w_z", d, d),
             b_z: b.row("b_z", d, 0.0),
             w_f: b.gate("w_f", d, d),
-            b_f: b.row("b_f", d, 5.0),    
+            b_f: b.row("b_f", d, 2.0),
             w_i: b.gate("w_i", d, d),
-            b_i: b.row("b_i", d, -5.0),   
+            b_i: b.row("b_i", d, -2.0),
             w_u: b.gate("w_u", d, d),
             b_u: b.row("b_u", d, 0.0),
             w_q: b.weight("w_q", d, 1),
@@ -4835,7 +4880,7 @@ struct ActRecord {
     orig_mold: Option<(Vec<u8>, Mold)>,
     orig_adm: bool,
     grow_steps: Vec<(bool, (usize, usize), Growth)>,
-    eval_curve: Vec<((usize, usize), Real)>, 
+    eval_curve: Vec<((usize, usize), Real, bool)>,
 }
 struct PrevRecord {
     step: usize,
@@ -4883,6 +4928,7 @@ pub fn objective_survives(
     seq: &[u8],
     prev_len: usize,
     next_len: usize,
+    z_true: &Mat,
 ) -> bool {
     if conclusion_bytes.is_empty() || mold.rho() == 0 || mold.ell() == 0 || prev_len >= next_len {
         return false;
@@ -4930,7 +4976,6 @@ pub fn objective_survives(
     if full_err >= limit || tail_err >= limit {
         return false;
     }
-    let z_true = engine::embed_sequence(weights, cfg, &seq[..next_len]);
     let z_hat = engine::embed_sequence(weights, cfg, &hat);
     let d_sq: Real = z_true.d.iter().zip(&z_hat.d).map(|(a, b)| (a - b) * (a - b)).sum();
     let d_abs = d_sq.sqrt() / (cfg.arch.d_abs as Real).sqrt();
@@ -4971,6 +5016,10 @@ pub fn run_trajectory(
         acc_len += d;
         boundaries.push(acc_len);
     }
+    let boundary_emb: Vec<Mat> = boundaries
+        .iter()
+        .map(|&n| engine::embed_sequence(weights_snapshot, cfg, &seq[..n]))
+        .collect();
     let mut obs = Memory::new(arch).obs;
     let mut conclusion = Conclusion::empty(arch, 0);
     let mut live: Option<LiveMold> = None;
@@ -5021,7 +5070,7 @@ pub fn run_trajectory(
                     cfg,
                     cur_live.vars(),
                     view.len(),
-                    &mut Mode::Gumbel(rng),
+                    &mut Mode::Hard,
                 );
                 let frozen = Frozen {
                     pointers: cur_live.pointers,
@@ -5247,16 +5296,25 @@ pub fn run_trajectory(
                         .zip(&ev.tracks)
                         .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
                         .fold(Real::INFINITY, Real::min);
-                    eval_curve.push((ev.cap, best_v));
+                    let any_adm = ev.verdict.reports.iter().any(|r| r.admissible);
+                    eval_curve.push((ev.cap, best_v, any_adm));
                     if best_raw.is_none_or(|(_, old)| best_v < old) {
                         best_raw = Some((ei, best_v));
                     }
                 }
                 let picked = if let Some((tracks, verdict, sel)) = tr.best_eval {
                     Some((tracks, verdict, sel, true))
-                } else if let Some((ei, _)) = best_raw {
-                    let ev = tr.all_evals.swap_remove(ei);
-                    let sel = ev.verdict.winner;
+                 } else if let Some((ei, _)) = best_raw {
+                     let ev = tr.all_evals.swap_remove(ei);
+                    let mut sel = ev.verdict.winner;
+                    let mut best = Real::INFINITY;
+                    for (k, (rep, cand)) in ev.verdict.reports.iter().zip(&ev.tracks).enumerate() {
+                        let v = track_score_val(tape, rep, cand, probe, tc);
+                        if v < best {
+                            best = v;
+                            sel = k;
+                        }
+                    }
                     Some((ev.tracks, ev.verdict, sel, false))
                 } else {
                     None
@@ -5357,6 +5415,7 @@ pub fn run_trajectory(
                     seq,
                     boundaries[u - 1],
                     boundaries[u],
+                    &boundary_emb[u],
                 )
             })
         } else {
@@ -5378,20 +5437,32 @@ pub fn run_trajectory(
         );
         val_terms.push(loss::brier_loss(tape, rep_star.value, y_hold));
         dec_terms.push(loss::decision_loss(tape, rep_star.value, g_adm_s, y_hold, &cfg.hp, tc));
-        let y_grow = if act.has_adm && y_hold { 1.0 } else { 0.0 };
-        for &(failed, cap, g) in &act.grow_steps {
-            let improved = act
+        let mut needed: Vec<Var> = Vec::new();
+        let mut useless: Vec<Var> = Vec::new();
+        for &(_, cap, g) in &act.grow_steps {
+            let already_adm = act
                 .eval_curve
                 .iter()
-                .position(|&(c, _)| c == cap)
-                .is_some_and(|pos| {
-                    let cur = act.eval_curve[pos].1;
-                    act.eval_curve[pos + 1..].iter().any(|&(_, next)| next + 0.02 < cur)
-                });
-            let y_grow: Real = if (act.has_adm && y_hold) || (failed && improved) { 1.0 } else { 0.0 };
-            let sr = tape.square(tape.offset(tape.sigmoid(g.u_r), -y_grow));
-            let sc = tape.square(tape.offset(tape.sigmoid(g.u_c), -y_grow));
-            grow_terms.push(tape.add(sr, sc));
+                .find(|&&(c, _, _)| c == cap)
+                .is_some_and(|&(_, _, adm)| adm);
+            let is_needed = act.has_adm && y_hold && !already_adm;
+            let y: Real = if is_needed { 1.0 } else { 0.0 };
+            let sr = tape.square(tape.offset(tape.sigmoid(g.u_r), -y));
+            let sc = tape.square(tape.offset(tape.sigmoid(g.u_c), -y));
+            let term = tape.add(sr, sc);
+            if is_needed { needed.push(term) } else { useless.push(term) }
+        }
+        let balanced = match (needed.is_empty(), useless.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(loss::mean_vars(tape, &needed)),
+            (true, false) => Some(loss::mean_vars(tape, &useless)),
+            (false, false) => Some(tape.scale(
+                tape.add(loss::mean_vars(tape, &needed), loss::mean_vars(tape, &useless)),
+                0.5,
+            )),
+        };
+        if let Some(term) = balanced {
+            grow_terms.push(term);
         }
     }
     let mut prev_val_terms = Vec::new();
@@ -5407,6 +5478,7 @@ pub fn run_trajectory(
                     seq,
                     boundaries[u - 1],
                     boundaries[u],
+                    &boundary_emb[u],
                 )
             });
         let g_surv_s = loss::soft_surv_obj(
@@ -5459,8 +5531,12 @@ pub fn run_trajectory(
         }
         tape.scale(acc, ((deltas.len() - 1) as Real).recip())
     };
-    let val = tape.add(loss::mean_vars(tape, &val_terms), loss::mean_vars(tape, &prev_val_terms));
-    let dec = tape.add(loss::mean_vars(tape, &dec_terms), loss::mean_vars(tape, &prev_dec_terms));
+    let mut all_val = val_terms;
+    all_val.extend(prev_val_terms);
+    let mut all_dec = dec_terms;
+    all_dec.extend(prev_dec_terms);
+    let val = loss::mean_vars(tape, &all_val);
+    let dec = loss::mean_vars(tape, &all_dec);
     TrajectoryTerms {
         fit: loss::mean_vars(tape, &fit_terms),
         sep: loss::mean_vars(tape, &sep_terms),
@@ -5517,7 +5593,7 @@ pub fn train_step(
         let mut rollbacks = 0usize;
         let mut recovered = 0usize;
         for seq in batch {
-            let deltas = schedule::sample_train(seq.len(), Some(6), rng);
+            let deltas = schedule::sample_train(seq.len(), tc.max_train_steps, rng);
             let tr = run_trajectory(&tape, &theta, &snapshot, cfg, tc, seq, &deltas, ram_limit, rng);
             rollbacks += tr.rollbacks;
             recovered += tr.recovered;
@@ -5574,55 +5650,69 @@ pub fn train_step(
     Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered })
 }
 #[derive(Clone, Copy, Debug, Default)]
-pub struct EvalSummary {
+ pub struct EvalSummary {
     pub struct_exact: f64,
+    pub periodic_exact: f64,
+    pub counter_exact: f64,
+    pub hier_exact: f64,
     pub noise_reject: f64,
+    pub str_adm: f64,
+    pub mean_v: f64,
     pub ood_sa_gap: f64,
 }
 pub fn quick_eval(weights: &Weights, cfg: &Config, ram_limit: u64, seed: u64) -> EvalSummary {
+    const N: usize = 32;
+    const OOD_LEN: usize = 128; 
     let mut rng = Rng::new(seed);
     let model = crate::phis::Model {
         config: *cfg,
-        weights: Weights {
-            arch: weights.arch,
-            specs: weights.specs.clone(),
-            tensors: weights.tensors.clone(),
-        },
+        weights: Weights { arch: weights.arch, specs: weights.specs.clone(), tensors: weights.tensors.clone() },
     };
-    let (mut ok_str, mut tot_str) = (0usize, 0usize);
-    for _ in 0..8 {
-        let s = generator::sample(Family::Periodic, 24, 6, &mut rng);
-        let c = engine::ask_bytes(&model, &s, ram_limit);
-        let r = engine::eval(weights, &c.bytes, &c.mold);
-        ok_str += usize::from(r == s);
-        tot_str += 1;
+    let fams = [
+        (Family::Periodic, 24usize, 6usize),
+        (Family::Counter, 24, 6),
+        (Family::Hierarchical, 24, 6),
+    ];
+    let mut exact = [0.0f64; 3];
+    let (mut adm, mut v_sum, mut v_n) = (0usize, 0.0f64, 0usize);
+    for (fi, &(fam, len, pm)) in fams.iter().enumerate() {
+        let mut ok = 0usize;
+        for _ in 0..N {
+            let s = generator::sample(fam, len, pm, &mut rng);
+            let pr = engine::probe_bytes(&model, &s, ram_limit);
+            let r = engine::eval(weights, &pr.conclusion.bytes, &pr.conclusion.mold);
+            ok += usize::from(r == s);
+            adm += usize::from(pr.has_adm);
+            if pr.has_v { v_sum += f64::from(pr.mean_v); v_n += 1; }
+        }
+        exact[fi] = ok as f64 / N as f64;
     }
-    let (mut rej, mut tot_noise) = (0usize, 0usize);
-    for _ in 0..8 {
+    let mut rej = 0usize;
+    for _ in 0..N {
         let s = generator::sample(Family::Noise, 32, 6, &mut rng);
-        let c = engine::ask_bytes(&model, &s, ram_limit);
-        rej += usize::from(!c.active());
-        tot_noise += 1;
+        rej += usize::from(!engine::ask_bytes(&model, &s, ram_limit).active());
     }
     let mut gap = 0usize;
-    for idx in 0..5 {
-        let (_, mut s) = generator::sample_ood(idx, 24, &mut rng);
+    const OOD_N: usize = 8;
+    for idx in 0..OOD_N {
+        let (_, s) = generator::sample_ood(idx, OOD_LEN, &mut rng);
         let c1 = engine::ask_bytes(&model, &s, ram_limit);
         let r1 = engine::eval(weights, &c1.bytes, &c1.mold);
         let pi = rng.permutation(crate::config::A);
-        let mut s2 = s.clone();
-        for x in &mut s2 {
-            *x = pi[usize::from(*x)] as u8;
-        }
+        let s2: Vec<u8> = s.iter().map(|&x| pi[usize::from(x)] as u8).collect();
         let c2 = engine::ask_bytes(&model, &s2, ram_limit);
         let r2 = engine::eval(weights, &c2.bytes, &c2.mold);
         gap += usize::from((r1 == s) != (r2 == s2));
-        let _ = &mut s;
     }
     EvalSummary {
-        struct_exact: ok_str as f64 / tot_str.max(1) as f64,
-        noise_reject: rej as f64 / tot_noise.max(1) as f64,
-        ood_sa_gap: gap as f64 / 5.0,
+        struct_exact: (exact[0] + exact[1] + exact[2]) / 3.0,
+        periodic_exact: exact[0],
+        counter_exact: exact[1],
+        hier_exact: exact[2],
+        noise_reject: rej as f64 / N as f64,
+        str_adm: adm as f64 / (3 * N) as f64,
+        mean_v: if v_n > 0 { v_sum / v_n as f64 } else { 0.0 },
+        ood_sa_gap: gap as f64 / OOD_N as f64,
     }
 }
 fn track_score_val(
@@ -5651,7 +5741,7 @@ fn track_score_val(
             }
         }
     }
-    let t3 = if ell > 0.5 { deficit_sum / ell } else { 0.0 };
+    let t3 = deficit_sum;
     let t4 = if any_active { (2.0 - max_n).max(0.0) } else { 2.0 };
     err + tc.lambda_r_fit * dist + tc.lambda_nt1 * (t1 + t2 + t3 + t4)
 }
