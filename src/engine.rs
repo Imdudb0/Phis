@@ -385,6 +385,7 @@ impl Agent {
         let (theta, _) = weights.bind(&tape, false);
         let mut survived = false;
         let mut revised = false;
+        let mut new_symbol = false;
         let mut lesson: Option<Var> = None;
         let mut obs_emb = Mat::zeros(1, arch.d_abs);
         let mut target_opt: Option<Target> = None;
@@ -400,303 +401,118 @@ impl Agent {
                     if prev_seen == view.len() {
                         survived = true;
                     } else {
-                        let new_len = view.len();
-                        let tail_len = new_len - prev_seen;
-                        let tail_frac = tail_len as Real / new_len as Real;
-                        let new_symbol = view.c_sym() > prev_symbols;
-                        if new_symbol {
-                            let prev_hits = self
-                                .phase_c
-                                .take()
-                                .filter(|c| c.cursor.emitted() == prev_seen)
-                                .map(|c| c.hits_sum);
-                            let e_tail: Real = 1.0;
-                            let e_full: Real = prev_hits.map_or(1.0, |h| {
-                                1.0 - (h as Real) * (new_len as Real).recip()
-                            });
-                            revised = true;
-                            if sufficient {
-                                let diag = verification::make_diagnostic(
-                                    &tape,
-                                    tape.constant(Mat::scalar(e_tail)),
-                                    tape.constant(Mat::scalar(e_full)),
-                                    target.base,
-                                    tape.constant(Mat::scalar(1.0)),
-                                    true,
-                                    tail_frac,
-                                    target.embedding,
-                                    tape.constant(prev_emb.clone()),
-                                    None,
-                                );
-                                lesson = reflection::reflect(&tape, &theta.lesson, diag, true);
-                            }
+                        new_symbol = view.c_sym() > prev_symbols;
+                        let load = Load {
+                            view: view.len(),
+                            view_sym: view.c_sym(),
+                            eval: view.len(),
+                            eval_sym: view.c_sym(),
+                        };
+                        let need = obs_bytes
+                            .saturating_add(snap_base)
+                            .saturating_add(self.ram.cache(view.len(), prev_rho, prev_ell))
+                            .saturating_add(self.ram.audit(load, prev_rho, prev_ell));
+                        let cached = self.phase_c.take();
+                        let replayed = if self.ram.fits(need) {
+                            replay(weights, &self.conclusion, cached, view.symbols(), prev_seen, view.len())
                         } else {
-                            let cache_bytes_new = self.ram.cache(new_len, prev_rho, prev_ell);
-                            let cache_need = obs_bytes
-                                .saturating_add(snap_base)
-                                .saturating_add(cache_bytes_new)
-                                .saturating_add(self.ram.target(new_len, view.c_sym()));
-                            if !self.ram.fits(cache_need) {
-                                self.phase_c = None;
-                                revised = true;
-                            } else {
-                                peak_bytes = peak_bytes.max(cache_need);
-                                let sym_idx: Option<Vec<u8>> = self
-                                    .conclusion
-                                    .bytes
-                                    .iter()
-                                    .map(|&b| {
-                                        view.symbols()
-                                            .iter()
-                                            .position(|&s| s == b)
-                                            .map(|i| i as u8)
-                                    })
-                                    .collect();
-                                if let Some(sym_idx) = sym_idx {
-                                    let mut cache = self
-                                        .phase_c
-                                        .take()
-                                        .filter(|c| {
-                                            c.cursor.emitted() == prev_seen
-                                                && c.charges.len() == prev_ell
-                                                && c.hat.len() == prev_seen
-                                        })
-                                        .unwrap_or_else(|| {
-                                            PhaseCCache::new(&self.conclusion.mold, prev_ell, new_len)
-                                        });
-                                    let rec_w = reconstruction::rec_weights(weights);
-                                    let ops: Vec<&Mat> =
-                                        self.conclusion.mold.f.iter().collect();
-                                    let trace = view.trace();
-                                    let mut ok = true;
-                                    if cache.cursor.emitted() == 0 {
-                                        while cache.cursor.emitted() < prev_seen {
-                                            let pos = cache.cursor.emitted();
-                                            let Some(j) = cache.cursor.advance_with_ops(
-                                                &rec_w,
-                                                &ops,
-                                                &self.conclusion.mold,
-                                            ) else {
-                                                ok = false;
-                                                break;
-                                            };
-                                            cache.charges[j] += 1;
-                                            let sym = sym_idx[j];
-                                            cache.hat.push(sym);
-                                            if sym == trace[pos] {
-                                                cache.hits_sum += 1;
-                                            }
-                                        }
-                                    }
-                                    let mut tail_hits = 0usize;
-                                    if ok && cache.cursor.emitted() == prev_seen {
-                                        cache.hat.reserve(tail_len);
-                                        while cache.cursor.emitted() < new_len {
-                                            let pos = cache.cursor.emitted();
-                                            let Some(j) = cache.cursor.advance_with_ops(
-                                                &rec_w,
-                                                &ops,
-                                                &self.conclusion.mold,
-                                            ) else {
-                                                ok = false;
-                                                break;
-                                            };
-                                            cache.charges[j] += 1;
-                                            let sym = sym_idx[j];
-                                            cache.hat.push(sym);
-                                            if sym == trace[pos] {
-                                                tail_hits += 1;
-                                            }
-                                        }
-                                    } else {
-                                        ok = false;
-                                    }
-                                    cache.hits_sum += tail_hits;
-                                    if !ok || cache.cursor.emitted() != new_len {
-                                        revised = true;
-                                    } else {
-                                        let e_tail: Real =
-                                            1.0 - (tail_hits as Real) * (tail_len as Real).recip();
-                                        let e_full: Real = 1.0
-                                            - (cache.hits_sum as Real) * (new_len as Real).recip();
-                                        let non_trivial = (1..new_len).contains(&prev_ell)
-                                            && cache.charges.iter().all(|&n| n >= 1)
-                                            && cache.charges.iter().any(|&n| n >= 2);
-                                        let limit = self.config.hp.mu0 as Real * target.base;
-                                        if !non_trivial || e_tail >= limit || e_full >= limit {
-                                            // Court-circuit : ni embed(hat) ni appraise.
-                                            revised = true;
-                                            if sufficient {
-                                                let diag = verification::make_diagnostic(
-                                                    &tape,
-                                                    tape.constant(Mat::scalar(e_tail)),
-                                                    tape.constant(Mat::scalar(e_full)),
-                                                    target.base,
-                                                    tape.constant(Mat::scalar(1.0)),
-                                                    false,
-                                                    tail_frac,
-                                                    target.embedding,
-                                                    tape.constant(prev_emb.clone()),
-                                                    None,
-                                                );
-                                                lesson = reflection::reflect(
-                                                    &tape,
-                                                    &theta.lesson,
-                                                    diag,
-                                                    true,
-                                                );
-                                            }
-                                        } else {
-                                            let load = Load {
-                                                view: new_len,
-                                                view_sym: view.c_sym(),
-                                                eval: new_len,
-                                                eval_sym: view.c_sym(),
-                                            };
-                                            let audit_need = obs_bytes
-                                                .saturating_add(snap_base)
-                                                .saturating_add(cache_bytes_new)
-                                                .saturating_add(self.ram.audit(
-                                                    load,
-                                                    prev_rho,
-                                                    prev_ell,
-                                                ));
-                                            if !self.ram.fits(audit_need) {
-                                                revised = true;
-                                            } else {
-                                                peak_bytes = peak_bytes.max(audit_need);
-                                                let mut hat_mat = Mat::zeros(new_len, view.c_sym());
-                                                for (i, &sym) in cache.hat.iter().enumerate() {
-                                                    *hat_mat.at_mut(i, usize::from(sym)) = 1.0;
-                                                }
-                                                let hat_emb = embed(
-                                                    &tape,
-                                                    &theta.abst,
-                                                    &self.config,
-                                                    tape.constant(hat_mat),
-                                                );
-                                                let dist = distance(&tape, hat_emb, target.embedding);
-                                                let holds =
-                                                    tape.item(dist) < self.config.hp.eps_r as Real;
-                                                let e_full_v = tape.constant(Mat::scalar(e_full));
-                                                let e_tail_v = tape.constant(Mat::scalar(e_tail));
-                                                let summary_v = tape.constant(Mat::row_vec(
-                                                    &self.conclusion.summary,
-                                                ));
-                                                let value = verification::appraise_fields(
-                                                    &tape,
-                                                    &theta,
-                                                    &target,
-                                                    e_full_v,
-                                                    e_tail_v,
-                                                    dist,
-                                                    hat_emb,
-                                                    summary_v,
-                                                    non_trivial,
-                                                );
-                                                survived = holds
-                                                    && tape.item(value)
-                                                        > self.config.hp.tau_v as Real;
-                                                revised = !survived;
-                                                if survived {
-                                                    self.phase_c = Some(cache);
-                                                } else if sufficient {
-                                                    let diag = verification::make_diagnostic(
-                                                        &tape,
-                                                        e_tail_v,
-                                                        e_full_v,
-                                                        target.base,
-                                                        dist,
-                                                        false,
-                                                        tail_frac,
-                                                        target.embedding,
-                                                        tape.constant(prev_emb.clone()),
-                                                        Some(hat_emb),
-                                                    );
-                                                    lesson = reflection::reflect(
-                                                        &tape,
-                                                        &theta.lesson,
-                                                        diag,
-                                                        true,
-                                                    );
-                                                }
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    self.phase_c = None;
-                                    revised = true;
-                                }
-                            }
+                            None
+                        };
+                        if let Some(cache) = replayed {
+                            peak_bytes = peak_bytes.max(need);
+                            let (hat, charges) = cache.matrices(view.c_sym());
+                            let frozen = Frozen {
+                                pointers: tape.constant(self.conclusion.pointers(view.symbols())),
+                                summary: tape.constant(Mat::row_vec(&self.conclusion.summary)),
+                            embedding: tape.constant(prev_emb),
+                            ell: prev_ell,
+                            seen: prev_seen,
+                            symbols: prev_symbols,
+                        };
+                        let surv = verification::judge(
+                            &tape,
+                            &theta,
+                            &self.config,
+                            &frozen,
+                            tape.constant(hat),
+                            tape.constant(charges),
+                            &target,
+                        );
+                        survived = surv.survives;
+                        if survived {
+                            self.phase_c = Some(cache);
+                        } else if sufficient {
+                            lesson = reflection::reflect(&tape, &theta.lesson, surv.diagnostic, true);
                         }
                     }
+                    revised = !survived;
                 }
-                target_opt = Some(target);
-            } else if self.conclusion.active() {
-                revised = true;
             }
+            target_opt = Some(target);
         } else if self.conclusion.active() {
-            revised = saturated;
+            revised = true;
         }
-        if !survived {
-            self.phase_c = None;
-        }
-        let mut iters = 0;
-        if survived {
-            self.conclusion.mold.h_len = self.memory.obs.h_len();
-        } else if sufficient && target_opt.is_some() {
-            let probe = memory::probe_len(view.len());
-            let probe_view = view.prefix(probe);
-            let init_cap = if revised {
-                (
-                    self.conclusion.mold.rho().min(probe),
-                    self.conclusion.mold.ell().min(probe.saturating_sub(1)),
-                )
-            } else {
-                (0, 0)
-            };
-            let target = target_opt.as_ref().expect("cible initialisée");
-            let res = abd_loop(
-                &tape,
-                &theta,
-                &self.config,
-                AbdInput {
-                    view: probe_view,
-                    eval: view,
-                    target,
-                    eos,
-                    lesson,
-                    init_cap,
-                    ram: &self.ram,
-                    snap_bytes: snap_base,
-                    obs_rows: self.memory.obs.rows(),
-                    obs_sym: self.memory.obs.c_sym(),
-                    h_len: self.memory.obs.h_len(),
-                    eps_gr: 0.0,
-                    tau_pi: 1.0,
-                    record: false,
-                },
-                &mut Mode::Hard,
-            );
-            iters = res.iters;
-            peak_bytes = peak_bytes.max(res.peak_bytes);
-            self.conclusion = res.conclusion;
+    } else if self.conclusion.active() {
+        revised = saturated;
+    }
+    if !survived {
+        self.phase_c = None;
+    }
+    let mut iters = 0;
+    if survived {
+        self.conclusion.mold.h_len = self.memory.obs.h_len();
+    } else if let Some(target) = target_opt.as_ref().filter(|_| sufficient) {
+        let probe = memory::probe_len(view.len());
+        let init_cap = if revised && !new_symbol {
+            (
+                self.conclusion.mold.rho().min(probe),
+                self.conclusion.mold.ell().min(probe.saturating_sub(1)),
+            )
         } else {
-            self.conclusion = Conclusion::empty(arch, self.memory.obs.h_len());
-        }
-        self.last_embedding = obs_emb;
-        self.status = match (eos, sufficient) {
-            (true, _) => Status::Concl,
-            (false, true) => Status::Conj,
-            (false, false) => Status::Idle,
+            (0, 0)
         };
-        StepReport {
-            status: self.status,
-            active: self.conclusion.active(),
-            survived,
-            revised,
-            saturated,
-            conclusion_len: self.conclusion.bytes.len(),
+        let res = abd_loop(
+            &tape,
+            &theta,
+            &self.config,
+            AbdInput {
+                view: view.prefix(probe),
+                eval: view,
+                target,
+                eos,
+                lesson,
+                init_cap,
+                cap_max: usize::MAX,
+                ram: &self.ram,
+                snap_bytes: snap_base,
+                obs_rows: self.memory.obs.rows(),
+                obs_sym: self.memory.obs.c_sym(),
+                h_len: self.memory.obs.h_len(),
+                eps_gr: 0.0,
+                tau_pi: 1.0,
+                record: false,
+            },
+            &mut Mode::Hard,
+        );
+        iters = res.iters;
+        peak_bytes = peak_bytes.max(res.peak_bytes);
+        self.conclusion = res.conclusion;
+    } else {
+        self.conclusion = Conclusion::empty(arch, self.memory.obs.h_len());
+    }
+    self.last_embedding = obs_emb;
+    self.status = match (eos, sufficient) {
+        (true, _) => Status::Concl,
+        (false, true) => Status::Conj,
+        (false, false) => Status::Idle,
+    };
+    StepReport {
+        status: self.status,
+        active: self.conclusion.active(),
+        survived,
+        revised,
+        saturated,
+        conclusion_len: self.conclusion.bytes.len(),
             iters,
             peak_bytes,
         }
