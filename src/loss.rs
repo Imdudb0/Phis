@@ -4,6 +4,7 @@ use crate::tape::{Tape, Var};
 #[derive(Clone, Copy, Debug)]
 pub struct TrainConfig {
     pub r_max: usize,
+    pub max_train_steps: Option<usize>,
     pub lambda_r_fit: Real,
     pub lambda_nt1: Real,
     pub eta_exp: Real,
@@ -35,6 +36,7 @@ pub struct TrainConfig {
 impl TrainConfig {
     pub const REFERENCE: Self = Self {
         r_max: 2,
+        max_train_steps: None,
         lambda_r_fit: 0.5,
         lambda_nt1: 1.0,
         eta_exp: 0.25,
