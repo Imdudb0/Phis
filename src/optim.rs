@@ -119,7 +119,6 @@ pub fn cosine_lr(step: usize, total: usize, tc: &TrainConfig) -> Real {
     let cos = 0.5 * (1.0 + (std::f64::consts::PI * progress).cos());
     (tc.lr_min as f64 + (tc.lr_max as f64 - tc.lr_min as f64) * cos) as Real
 }
-
 pub fn anneal(step: usize, total: usize, hp: &mut Hyper, tc: &mut TrainConfig) {
     let p = (step as f64 / total.max(1) as f64).clamp(0.0, 1.0);
     let lerp = |a: f64, b: f64| (a + (b - a) * p) as f32;
@@ -127,5 +126,7 @@ pub fn anneal(step: usize, total: usize, hp: &mut Hyper, tc: &mut TrainConfig) {
     hp.tau_s = lerp(1.0, 0.5);
     hp.tau_h = lerp(1.0, 0.3);
     tc.tau_pi = lerp(1.0, 0.25) as Real;
+    let ramp = tc.warmup_steps.max(total / 5).max(1);
+    tc.lambda_nt1 = (0.1 + 0.9 * ((step + 1) as f64 / ramp as f64).min(1.0)) as Real;
     tc.apply_to(hp);
 }
