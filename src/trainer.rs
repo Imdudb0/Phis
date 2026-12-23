@@ -437,7 +437,6 @@ pub fn run_trajectory(
                 &mut Mode::Gumbel(rng),
             );
             if let Some(mut tr) = res.trace {
-                let mut eval_curve = Vec::with_capacity(tr.all_evals.len());
                 let mut best_raw: Option<(usize, Real)> = None;
                 for (ei, ev) in tr.all_evals.iter().enumerate() {
                     let best_v = ev
