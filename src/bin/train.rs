@@ -82,26 +82,21 @@ fn run() -> Result<(), String> {
             cur
         };
         let batch = generator::sample_batch(args.batch, cur, &mut rng);
+        let t0 = std::time::Instant::now();
         match trainer::train_step(&mut weights, &mut opt, &cfg, &tc, &batch, lr, ram_limit, &mut rng) {
             Ok(m) => {
+                let ms = t0.elapsed().as_secs_f64() * 1000.0;
                 if step == 0 || (step + 1) % args.eval_every.max(1) == 0 || step + 1 == args.steps {
-                    let ev = trainer::quick_eval(&weights, &cfg, ram_limit, args.seed ^ (step as u64 + 1));
+                    let ev = trainer::quick_eval(&weights, &cfg, ram_limit, args.seed);
                     writeln!(
                         stdout,
-                        "step={}/{} phase={phase} lr={lr:.2e} loss={:.4} fit={:.4} anti={:.4} val={:.4} dec={:.4} rb={} rec={} gnorm={:.3} str_exact={:.2} noise_rej={:.2} ood_sa_gap={:.2}",
-                        step + 1,
-                        args.steps,
-                        m.loss.total,
-                        m.loss.fit,
-                        m.loss.anti,
-                        m.loss.val,
-                        m.loss.dec,
-                        m.rollbacks,
-                        m.recovered,
-                        m.grad_norm,
-                        ev.struct_exact,
-                        ev.noise_reject,
-                        ev.ood_sa_gap,
+                        "step={}/{} phase={phase} lr={lr:.2e} ms={ms:.0} loss={:.4} fit={:.4} anti={:.4} sep={:.4} val={:.4} dec={:.4} rev={:.4} rbf={:.4} cons={:.4} grow={:.4} nrb={} nrec={} gnorm={:.3} | per={:.2} cnt={:.2} hie={:.2} adm={:.2} v={:.3} rej={:.2} gap={:.2}",
+                        step + 1, args.steps,
+                        m.loss.total, m.loss.fit, m.loss.anti, m.loss.sep, m.loss.val, m.loss.dec,
+                        m.loss.rev_dyn, m.loss.rb_fit, m.loss.cons, m.loss.grow,
+                        m.rollbacks, m.recovered, m.grad_norm,
+                        ev.periodic_exact, ev.counter_exact, ev.hier_exact,
+                        ev.str_adm, ev.mean_v, ev.noise_reject, ev.ood_sa_gap,
                     )
                     .map_err(|e| e.to_string())?;
                 }
