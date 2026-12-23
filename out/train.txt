@@ -26,43 +26,49 @@
    [1m[94m|[0m     [1m[33m^^^^[0m
 
 [1m[33mwarning[0m: `phisharp` (lib) generated 3 warnings (run `cargo fix --lib -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/train --steps 800 --batch 8 --out out/sharp__.phis`
-step=1/800 phase=1 lr=1.50e-5 ms=107 loss=1.6520 fit=0.9651 anti=0.1249 sep=0.0035 val=0.5155 dec=0.0428 rev=0.1242 rbf=0.0031 cons=0.0000 grow=0.0000 nrb=1 nrec=0 gnorm=2.460 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.753 rej=1.00 gap=0.00
-step=20/800 phase=1 lr=3.00e-4 ms=35 loss=1.3170 fit=0.8479 anti=0.1719 sep=0.0107 val=0.2518 dec=0.1194 rev=0.0185 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=1.132 | const=0.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.524 rej=1.00 gap=0.00
-step=40/800 phase=1 lr=3.00e-4 ms=124 loss=1.0410 fit=0.6111 anti=0.3137 sep=0.0060 val=0.1963 dec=0.0684 rev=0.0135 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.983 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.474 rej=1.00 gap=0.00
-step=60/800 phase=1 lr=2.98e-4 ms=88 loss=1.0651 fit=0.7685 anti=0.2575 sep=0.0129 val=0.0947 dec=0.0631 rev=0.0135 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.974 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.413 rej=1.00 gap=0.00
-step=80/800 phase=1 lr=2.96e-4 ms=119 loss=0.9574 fit=0.7895 anti=0.1523 sep=0.0072 val=0.0897 dec=0.0003 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.974 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.405 rej=1.00 gap=0.00
-step=100/800 phase=1 lr=2.93e-4 ms=36 loss=0.9923 fit=0.6463 anti=0.1995 sep=0.0169 val=0.1049 dec=0.1254 rev=0.0236 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=1.061 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.355 rej=1.00 gap=0.00
-step=120/800 phase=1 lr=2.89e-4 ms=67 loss=1.1521 fit=1.0194 anti=0.1522 sep=0.0054 val=0.0545 dec=0.0008 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.757 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.340 rej=1.00 gap=0.00
-step=140/800 phase=1 lr=2.84e-4 ms=144 loss=1.1012 fit=0.6997 anti=0.3578 sep=0.0372 val=0.1039 dec=0.1036 rev=0.0117 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=1.054 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.246 rej=1.00 gap=0.00
-step=160/800 phase=1 lr=2.78e-4 ms=133 loss=0.9618 fit=0.8453 anti=0.1352 sep=0.0000 val=0.0157 dec=0.0265 rev=0.0135 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.578 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.315 rej=1.00 gap=0.00
-step=180/800 phase=1 lr=2.71e-4 ms=71 loss=1.0458 fit=0.8624 anti=0.2110 sep=0.0141 val=0.0359 dec=0.0317 rev=0.0135 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.493 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.255 rej=1.00 gap=0.00
-step=200/800 phase=1 lr=2.64e-4 ms=97 loss=1.1532 fit=0.8003 anti=0.4116 sep=0.0060 val=0.0676 dec=0.0702 rev=0.0157 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.406 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.207 rej=1.00 gap=0.00
-step=220/800 phase=1 lr=2.56e-4 ms=53 loss=0.9663 fit=0.8175 anti=0.1617 sep=0.0011 val=0.0398 dec=0.0211 rev=0.0135 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.422 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.215 rej=1.00 gap=0.00
-step=240/800 phase=1 lr=2.47e-4 ms=57 loss=1.0334 fit=0.8790 anti=0.1898 sep=0.0034 val=0.0182 dec=0.0336 rev=0.0135 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.839 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.244 rej=1.00 gap=0.00
-step=260/800 phase=1 lr=2.38e-4 ms=32 loss=0.8514 fit=0.7205 anti=0.1633 sep=0.0002 val=0.0246 dec=0.0178 rev=0.0135 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.408 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.274 rej=1.00 gap=0.00
-step=280/800 phase=1 lr=2.28e-4 ms=82 loss=1.1076 fit=0.7325 anti=0.3487 sep=0.0158 val=0.0873 dec=0.1034 rev=0.0121 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.427 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.173 rej=1.00 gap=0.00
-step=300/800 phase=2 lr=2.18e-4 ms=747 loss=1.2600 fit=1.1351 anti=0.2105 sep=0.0114 val=0.0164 dec=0.0004 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.674 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.255 rej=1.00 gap=0.00
-step=320/800 phase=2 lr=2.07e-4 ms=281 loss=1.1106 fit=0.9399 anti=0.3353 sep=0.0000 val=0.0031 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.443 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.194 rej=1.00 gap=0.00
-step=340/800 phase=2 lr=1.96e-4 ms=488 loss=1.1109 fit=0.9835 anti=0.2093 sep=0.0008 val=0.0065 dec=0.0127 rev=0.0067 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.549 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.235 rej=1.00 gap=0.00
-step=360/800 phase=2 lr=1.85e-4 ms=531 loss=0.9318 fit=0.7641 anti=0.2509 sep=0.0114 val=0.0118 dec=0.0209 rev=0.0135 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.420 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.218 rej=1.00 gap=0.00
-step=380/800 phase=2 lr=1.73e-4 ms=544 loss=1.1616 fit=1.1068 anti=0.1028 sep=0.0000 val=0.0035 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.624 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.167 rej=1.00 gap=0.00
-step=400/800 phase=2 lr=1.61e-4 ms=692 loss=1.1600 fit=1.1270 anti=0.0606 sep=0.0009 val=0.0025 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.321 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.212 rej=1.00 gap=0.00
-step=420/800 phase=2 lr=1.50e-4 ms=450 loss=0.7003 fit=0.6455 anti=0.0892 sep=0.0166 val=0.0060 dec=0.0001 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.297 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.178 rej=1.00 gap=0.00
-step=440/800 phase=2 lr=1.38e-4 ms=681 loss=1.1201 fit=0.9720 anti=0.2769 sep=0.0093 val=0.0074 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.436 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.201 rej=1.00 gap=0.00
-step=460/800 phase=2 lr=1.27e-4 ms=462 loss=1.0815 fit=0.9045 anti=0.2906 sep=0.0240 val=0.0098 dec=0.0125 rev=0.0067 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.408 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.252 rej=1.00 gap=0.00
-step=480/800 phase=2 lr=1.15e-4 ms=687 loss=1.0818 fit=1.0382 anti=0.0812 sep=0.0000 val=0.0030 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.444 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.115 rej=1.00 gap=0.00
-step=500/800 phase=2 lr=1.04e-4 ms=703 loss=0.9480 fit=0.7827 anti=0.2394 sep=0.0265 val=0.0207 dec=0.0183 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.933 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.140 rej=1.00 gap=0.00
-step=520/800 phase=2 lr=9.34e-5 ms=511 loss=0.9959 fit=0.8242 anti=0.2636 sep=0.0353 val=0.0120 dec=0.0157 rev=0.0067 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.455 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.180 rej=1.00 gap=0.00
-step=540/800 phase=2 lr=8.30e-5 ms=624 loss=1.1289 fit=1.0412 anti=0.1378 sep=0.0096 val=0.0039 dec=0.0091 rev=0.0067 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.404 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.199 rej=1.00 gap=0.00
-step=560/800 phase=2 lr=7.31e-5 ms=780 loss=1.2055 fit=1.1416 anti=0.1214 sep=0.0000 val=0.0032 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.726 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.202 rej=1.00 gap=0.00
-step=580/800 phase=3 lr=6.37e-5 ms=5908 loss=1.3905 fit=1.2521 anti=0.2616 sep=0.0190 val=0.0028 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.395 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.181 rej=1.00 gap=0.00
-step=600/800 phase=3 lr=5.50e-5 ms=5510 loss=1.0252 fit=0.9087 anti=0.2046 sep=0.0326 val=0.0059 dec=0.0001 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.356 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.163 rej=1.00 gap=0.00
-step=620/800 phase=3 lr=4.69e-5 ms=6777 loss=1.0697 fit=0.9707 anti=0.1746 sep=0.0377 val=0.0023 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.272 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.165 rej=1.00 gap=0.00
-step=640/800 phase=3 lr=3.94e-5 ms=4867 loss=1.0729 fit=0.9086 anti=0.1332 sep=0.0543 val=0.0333 dec=0.0467 rev=0.0082 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.316 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.176 rej=1.00 gap=0.00
-step=660/800 phase=3 lr=3.28e-5 ms=5935 loss=1.0715 fit=0.9827 anti=0.1540 sep=0.0223 val=0.0063 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.390 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.177 rej=1.00 gap=0.00
-step=680/800 phase=3 lr=2.69e-5 ms=2789 loss=1.0184 fit=0.8783 anti=0.2561 sep=0.0284 val=0.0050 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.406 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.172 rej=1.00 gap=0.00
-step=700/800 phase=3 lr=2.18e-5 ms=7305 loss=1.1885 fit=1.0973 anti=0.1732 sep=0.0101 val=0.0021 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.375 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.166 rej=1.00 gap=0.00
-step=720/800 phase=3 lr=1.76e-5 ms=2228 loss=1.0886 fit=1.0388 anti=0.0956 sep=0.0018 val=0.0015 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.484 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.167 rej=1.00 gap=0.00
-step=740/800 phase=3 lr=1.44e-5 ms=6056 loss=1.1312 fit=1.0565 anti=0.1304 sep=0.0349 val=0.0007 dec=0.0000 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=0.360 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.167 rej=1.00 gap=0.00
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.08s
+[1m[92m     Running[0m `target/release/train --steps 40 --batch 8 --out out/sharp___.phis`
+step=1/40 phase=1 lr=1.50e-5 ms=146 loss=1.6520 fit=0.9651 anti=0.1249 sep=0.0035 val=0.5155 dec=0.0428 rev=0.1242 rbf=0.0031 cons=0.0000 grow=0.0000 nrb=1 nrec=0 gnorm=2.460 | const=1.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.753 rej=1.00 gap=0.00
+  diag: ell=7.48 e_full=0.437 e_tail=0.361 nt1=0.17 adm=0.09
+  diag: ell=4.90 e_full=0.262 e_tail=0.209 nt1=0.07 adm=0.19
+  diag: ell=6.80 e_full=0.483 e_tail=0.480 nt1=0.18 adm=0.05
+  diag: ell=4.35 e_full=0.248 e_tail=0.292 nt1=0.09 adm=0.41
+  diag: ell=4.39 e_full=0.304 e_tail=0.322 nt1=0.08 adm=0.09
+  diag: ell=4.50 e_full=0.382 e_tail=0.306 nt1=0.11 adm=0.00
+  diag: ell=4.90 e_full=0.397 e_tail=0.316 nt1=0.03 adm=0.10
+  diag: ell=5.81 e_full=0.385 e_tail=0.309 nt1=0.10 adm=0.08
+  diag: ell=2.67 e_full=0.257 e_tail=0.297 nt1=0.03 adm=0.22
+  diag: ell=5.52 e_full=0.612 e_tail=0.600 nt1=0.12 adm=0.03
+  diag: ell=3.75 e_full=0.267 e_tail=0.306 nt1=0.02 adm=0.20
+  diag: ell=5.28 e_full=0.368 e_tail=0.287 nt1=0.06 adm=0.08
+  diag: ell=5.73 e_full=0.497 e_tail=0.471 nt1=0.04 adm=0.09
+  diag: ell=2.92 e_full=0.358 e_tail=0.319 nt1=0.03 adm=0.04
+  diag: ell=10.79 e_full=0.536 e_tail=0.488 nt1=0.02 adm=0.00
+  diag: ell=7.66 e_full=0.480 e_tail=0.451 nt1=0.01 adm=0.00
+  diag: ell=6.20 e_full=0.389 e_tail=0.309 nt1=0.05 adm=0.08
+  diag: ell=7.07 e_full=0.489 e_tail=0.496 nt1=0.02 adm=0.04
+  diag: ell=10.94 e_full=0.622 e_tail=0.602 nt1=0.04 adm=0.00
+step=20/40 phase=2 lr=3.00e-4 ms=973 loss=1.6907 fit=1.3325 anti=0.0762 sep=0.0254 val=0.3130 dec=0.0009 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=2.103 | const=0.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.479 rej=1.00 gap=0.00
+  diag: ell=14.56 e_full=0.729 e_tail=0.694 nt1=0.04 adm=0.00
+  diag: ell=10.33 e_full=0.610 e_tail=0.556 nt1=0.00 adm=0.00
+  diag: ell=8.64 e_full=0.582 e_tail=0.602 nt1=0.01 adm=0.00
+  diag: ell=7.48 e_full=0.465 e_tail=0.448 nt1=0.00 adm=0.15
+  diag: ell=5.82 e_full=0.470 e_tail=0.432 nt1=0.01 adm=0.00
+  diag: ell=9.96 e_full=0.657 e_tail=0.623 nt1=0.03 adm=0.00
+  diag: ell=10.20 e_full=0.488 e_tail=0.487 nt1=0.01 adm=0.00
+  diag: ell=9.92 e_full=0.667 e_tail=0.700 nt1=0.02 adm=0.08
+  diag: ell=7.11 e_full=0.447 e_tail=0.434 nt1=0.02 adm=0.00
+  diag: ell=11.00 e_full=0.718 e_tail=0.697 nt1=0.00 adm=0.00
+  diag: ell=18.27 e_full=0.764 e_tail=0.751 nt1=0.00 adm=0.00
+  diag: ell=16.20 e_full=0.529 e_tail=0.529 nt1=0.00 adm=0.00
+  diag: ell=13.89 e_full=0.344 e_tail=0.302 nt1=0.00 adm=0.00
+  diag: ell=16.77 e_full=0.561 e_tail=0.549 nt1=0.00 adm=0.00
+  diag: ell=19.53 e_full=0.514 e_tail=0.558 nt1=0.00 adm=0.08
+  diag: ell=15.10 e_full=0.632 e_tail=0.608 nt1=0.00 adm=0.00
+  diag: ell=18.67 e_full=0.603 e_tail=0.586 nt1=0.00 adm=0.00
+  diag: ell=20.38 e_full=0.643 e_tail=0.635 nt1=0.00 adm=0.00
+  diag: ell=23.84 e_full=0.246 e_tail=0.219 nt1=0.01 adm=0.42
+  diag: ell=10.72 e_full=0.492 e_tail=0.496 nt1=0.01 adm=0.21
+step=40/40 phase=3 lr=1.18e-5 ms=6855 loss=1.1388 fit=0.9479 anti=0.1831 sep=0.0340 val=0.0899 dec=0.0009 rev=0.0000 rbf=0.0000 cons=0.0000 grow=0.0000 nrb=0 nrec=0 gnorm=1.059 | const=0.00 per_nc=0.00 cnt=0.00 hie=0.00 adm=0.00 r=18.0 c=17.0 v=0.292 rej=1.00 gap=0.00
+  diag: ell=12.87 e_full=0.506 e_tail=0.480 nt1=0.00 adm=0.00
+sauvegardé : out/sharp___.phis (378635 paramètres)
