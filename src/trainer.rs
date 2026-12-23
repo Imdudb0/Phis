@@ -3,7 +3,6 @@ use crate::config::{A, Config};
 use crate::growth::{self, Growth};
 use crate::engine::{self, AbdInput, LiveMold};
 use crate::generator::{self, Family};
-use crate::growth::Growth;
 use crate::loss::{self, LossReport, TrainConfig};
 use crate::mat::{Mat, Real};
 use crate::memory::{self, Memory, Mold, View};
