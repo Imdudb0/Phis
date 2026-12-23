@@ -285,6 +285,7 @@ struct Args {
     seed: u64,
     eval_every: usize,
     tiny: bool,
+    overfit: bool,
 }
 fn parse_args() -> Result<Args, String> {
     let mut args = std::env::args().skip(1);
@@ -294,6 +295,7 @@ fn parse_args() -> Result<Args, String> {
     let mut seed = 42u64;
     let mut eval_every = 20usize;
     let mut tiny = false;
+    let mut overfit = false;
     while let Some(flag) = args.next() {
         match flag.as_str() {
             "--out" => out = PathBuf::from(args.next().ok_or("argument manquant après --out")?),
@@ -310,13 +312,14 @@ fn parse_args() -> Result<Args, String> {
                 eval_every = args.next().ok_or("argument manquant")?.parse().map_err(|_| "eval-every invalide")?;
             }
             "--tiny" => tiny = true,
+            "--overfit" => overfit = true,
             other => return Err(format!("option inconnue : {other}")),
         }
     }
     if batch < 2 {
         return Err("batch >= 2 requis".into());
     }
-    Ok(Args { out, steps, batch, seed, eval_every, tiny })
+    Ok(Args { out, steps, batch, seed, eval_every, tiny, overfit })
 }
 fn tiny_arch() -> Arch {
     Arch {
@@ -337,6 +340,20 @@ fn run() -> Result<(), String> {
     let mut weights = Weights::init(arch, &mut rng);
     let mut opt = AdamW::new(&weights);
     let mut stdout = io::stdout().lock();
+    if args.overfit {
+        tc.lr_max = 3e-3;
+        tc.lr_min = 3e-4;
+        tc.lambda_anti = 0.0;
+    }
+    let fixed: Option<Vec<Vec<u8>>> = args.overfit.then(|| {
+        (0..args.batch)
+            .map(|_| {
+                let mut s = generator::periodic_mixed(12, 2, &mut rng);
+                generator::permute_sa(&mut s, &mut rng);
+                s
+            })
+            .collect()
+        });
     for step in 0..args.steps {
         let (cur, phase, eps_gr) = Curriculum::for_step(step, args.steps);
         tc.eps_gr = eps_gr;
@@ -352,7 +369,10 @@ fn run() -> Result<(), String> {
         } else {
             cur
         };
-        let batch = generator::sample_batch(args.batch, cur, &mut rng);
+        let batch = match &fixed {
+            Some(b) => b.clone(),
+            None => generator::sample_batch(args.batch, cur, &mut rng),
+        };
         let t0 = std::time::Instant::now();
         match trainer::train_step(&mut weights, &mut opt, &cfg, &tc, &batch, lr, ram_limit, &mut rng) {
             Ok(m) => {
@@ -371,6 +391,17 @@ fn run() -> Result<(), String> {
 )
 .map_err(|e| e.to_string())?;
                 }
+                            let d = &m.diag;
+writeln!(
+    stdout,
+    "  diag: ell={:.2} e_full={:.3} e_tail={:.3} nt1={:.2} adm={:.2}",
+    d.mean(d.ell),
+    d.mean(d.e_full),
+    d.mean(d.e_tail),
+    d.mean(d.nt1),
+    d.adm as f64 / d.n.max(1) as f64
+)
+.map_err(|e| e.to_string())?;
             }
             Err(why) => {
                 writeln!(io::stderr(), "step {} ignoré : {why}", step + 1).ok();
@@ -1491,11 +1522,14 @@ fn hierarchical(len: usize, rng: &mut Rng) -> Vec<u8> {
     match rng.below(4) {
         0 => morphism(len, &[&[0, 1], &[0]]),
         1 => morphism(len, &[&[0, 1], &[1, 0]]),
-        2 => {
+        2 => loop {
             let r0 = [rng.below(2) as u8, rng.below(2) as u8];
             let r1 = [1 - r0[0], rng.below(2) as u8];
-            morphism(len, &[&r0, &r1])
-        }
+            let s = morphism(len, &[&r0, &r1]);
+            if len < 4 || s.windows(2).any(|w| w[0] != w[1]) {
+                break s;
+            }
+        },
         _ => {
             let width = rng.between(2, 8.min(len.max(2)));
             let alpha = rng.between(2, 4);
@@ -2036,11 +2070,17 @@ pub fn min_active_charge(t: &Tape, charges: Var, m_c_row: Var) -> Var {
 }
 pub fn p_nt1(t: &Tape, charges: Var, m_c: Var, horizon: usize) -> Var {
     let ell = t.sum(m_c);
+    let ell_val = t.item(ell);
     let m_c_row = t.transpose(m_c);
     let t1 = t.relu(t.offset(t.neg(ell), 1.0));
     let t2 = t.relu(t.offset(ell, -((horizon.saturating_sub(1)) as Real)));
-    let deficits = t.relu(t.offset(t.neg(charges), 1.0));
-    let t3 = t.sum(t.mul(m_c_row, deficits));
+    let t3 = if ell_val > 0.5 {
+        let open = t.detach(m_c_row);
+        let deficits = t.mul(open, t.relu(t.offset(t.neg(charges), 1.0)));
+        t.scale(t.sum(t.mul(m_c_row, deficits)), ell_val.recip())
+    } else {
+        t.constant(Mat::scalar(0.0))
+    };
     let max_n = max_active_charge(t, charges, m_c_row);
     let t4 = t.relu(t.offset(t.neg(max_n), 2.0));
     t.add(t.add(t1, t2), t.add(t3, t4))
@@ -3076,10 +3116,11 @@ pub fn anneal(step: usize, total: usize, hp: &mut Hyper, tc: &mut TrainConfig) {
     let lerp = |a: f64, b: f64| (a + (b - a) * p) as f32;
     hp.tau_g = lerp(1.0, 0.5);
     hp.tau_s = lerp(1.0, 0.5);
-    hp.tau_h = lerp(1.0, 0.3);
+    hp.tau_h = lerp(1.0, 0.5);
     tc.tau_pi = lerp(1.0, 0.25) as Real;
-    let ramp = tc.warmup_steps.max(total / 5).max(1);
-    tc.lambda_nt1 = (0.1 + 0.9 * ((step + 1) as f64 / ramp as f64).min(1.0)) as Real;
+    let x = 3.0 * p;
+    let nt1 = if x < 1.0 { 0.05 + 0.45 * x } else { 0.5 + 0.5 * (x - 1.0).min(1.0) };
+    tc.lambda_nt1 = nt1 as Real;
     tc.apply_to(hp);
 }
 
@@ -3395,10 +3436,17 @@ fn track(
         }
     };
     let (c, h) = (t.shape(z_c).0, t.shape(e).0);
-    let mu = (0..c).map(|j| j + 1 < h).collect();
-    let m_c = t.stick_break(t.affine(z_c, p.w_st, p.b_st), mu, Stick::Positions, tau_h);
+    let first = t.constant(Mat::scalar(1.0));
+    let m_c = if c == 1 {
+        first
+    } else {
+        let logits = t.affine(t.slice_rows(z_c, 1, c - 1), p.w_st, p.b_st);
+        let mu = (1..c).map(|j| j + 1 < h).collect();
+        let tail = t.stick_break(logits, mu, Stick::Positions, tau_h);
+        t.concat_rows(&[first, tail])
+    };
     let raw = t.matmul_t(t.matmul(z_r, p.w_qr), t.matmul(z_c, p.w_qc));
-    let q = t.scale_cols(t.scale_rows(t.scale(raw, scale), m_r), m_c);
+    let q = t.scale_rows(t.scale(raw, scale), m_r);
     let open = |m: Var| t.value(m).d.iter().filter(|&&x| x > 0.5).count();
     Candidate {
         f,
@@ -5165,14 +5213,14 @@ impl<T> Builder<'_, T> {
             w_alpha: self.weight("w_alpha", h, 3),
             b_alpha: self.row("b_alpha", 3, 0.0),
             w_pi: self.weight("w_pi", h, 4),
-            b_pi: self.block_row("b_pi", 4, m % 4, 4, 3.5),
+            b_pi: self.block_row("b_pi", 4, m % 4, 4, 5.5),
         }
     }
     fn channel(&mut self, d: usize, m: usize, count: usize) -> Channel<T> {
         Channel {
             w_ctx: self.weight("w_ctx", d, d),
             w_gamma: self.gate("w_gamma", d, d),
-            b_gamma: self.block_row("b_gamma", d, m, count, 3.5),
+            b_gamma: self.block_row("b_gamma", d, m, count, 5.5),
         }
     }
 }
@@ -5229,12 +5277,12 @@ impl<T> Theta<T> {
             w_z: b.weight("w_z", d, d),
             b_z: b.row("b_z", d, 0.0),
             w_f: b.gate("w_f", d, d),
-            b_f: b.row("b_f", d, 3.0),
+            b_f: b.row("b_f", d, 5.0),
             w_i: b.gate("w_i", d, d),
-            b_i: b.row("b_i", d, -3.0),
+            b_i: b.row("b_i", d, -4.5),
             w_u: b.gate("w_u", d, d),
             b_u: b.row("b_u", d, 0.0),
-            w_q: b.weight("w_q", d, 1),
+            w_q: b.tensor("w_q", d, 1, Init::Glorot(0.3), true),
         };
         let abst = AbsP {
             rel: b.mlp(a.m_lag + 4, a.d_r, a.d_r),
@@ -5366,6 +5414,7 @@ pub struct TrajectoryTerms {
     pub final_emb: Option<(Var, Vec<u8>, Real)>,
     pub rollbacks: usize,
     pub recovered: usize,
+    pub diag: Diag
 }
 struct Horizon<'a> {
     weights: &'a Weights,
@@ -5462,6 +5511,7 @@ pub fn run_trajectory(
             final_emb: None,
             rollbacks: 0,
             recovered: 0,
+            diag: Diag::default(),
         };
     }
     let ends: Vec<usize> = deltas
@@ -5615,9 +5665,6 @@ pub fn run_trajectory(
                     },
                     &mut Mode::Gumbel(rng),
                 );
-                if !rb_res.emit {
-                    break;
-                }
                 let Some(rb_live) = rb_res.trace.and_then(|tr| tr.live_best) else {
                     break;
                 };
@@ -5650,6 +5697,9 @@ pub fn run_trajectory(
                     dist: rb_surv.measure.distance,
                     p_nt1: p_nt1_rb,
                 });
+                if !rb_res.emit {
+                    break;
+                }
                 if rb_surv.survives {
                     survived_rb = true;
                     recovered += 1;
@@ -5750,17 +5800,15 @@ pub fn run_trajectory(
 let mut best_raw: Option<(bool, Real, usize)> = None;
 for (ei, ev) in tr.all_evals.iter().enumerate() {
     let roomy = ev.cap.0 >= floor && ev.cap.1 >= floor;
-    let err = ev
+    let score = ev
         .verdict
         .reports
         .iter()
-        .map(|rep| {
-            let e = tape.item(rep.measure.e_full).max(tape.item(rep.measure.e_tail));
-            e + tc.lambda_r_fit * tape.item(rep.measure.distance)
-        })
+        .zip(&ev.tracks)
+        .map(|(rep, cand)| track_score_val(tape, rep, cand, probe, tc))
         .fold(Real::INFINITY, Real::min);
-    if best_raw.is_none_or(|(r, e, _)| (roomy && !r) || (roomy == r && err < e)) {
-        best_raw = Some((roomy, err, ei));
+    if best_raw.is_none_or(|(r, s, _)| (roomy && !r) || (roomy == r && score < s)) {
+        best_raw = Some((roomy, score, ei));
     }
 }
 let picked = if let Some((tracks, verdict, sel)) = tr.best_eval {
@@ -5817,9 +5865,16 @@ let mut val_terms = Vec::new();
 let mut dec_terms = Vec::new();
 let mut grow = Vec::new();
 let limit_mu = cfg.hp.mu0 as Real;
+let mut diag = Diag::default();
 for act in &act_records {
     let rep_star = &act.verdict.reports[act.selected];
     let cand_star = &act.tracks[act.selected];
+    diag.n += 1;
+    diag.adm += usize::from(act.has_adm);
+    diag.ell += cand_star.ell as Real;
+    diag.e_full += tape.item(rep_star.measure.e_full);
+    diag.e_tail += tape.item(rep_star.measure.e_tail);
+    diag.nt1 += tape.item(loss::p_nt1(tape, rep_star.charges, cand_star.m_c, act.probe));
     let l_star = loss::track_loss(
         tape,
         rep_star.measure.e_full,
@@ -5962,6 +6017,7 @@ for pr in &prev_records {
         final_emb,
         rollbacks,
         recovered,
+        diag,
     }
 }
 fn soft_score(t: &Tape, rep: &verification::Report, cfg: &Config) -> Var {
@@ -5980,6 +6036,29 @@ pub struct StepMetrics {
     pub grad_norm: Real,
     pub rollbacks: usize,
     pub recovered: usize,
+    pub diag: Diag
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Diag {
+    pub n: usize,
+    pub adm: usize,
+    pub ell: Real,
+    pub e_full: Real,
+    pub e_tail: Real,
+    pub nt1: Real,
+}
+impl Diag {
+    fn merge(&mut self, o: &Diag) {
+        self.n += o.n;
+        self.adm += o.adm;
+        self.ell += o.ell;
+        self.e_full += o.e_full;
+        self.e_tail += o.e_tail;
+        self.nt1 += o.nt1;
+    }
+    pub fn mean(&self, sum: Real) -> Real {
+        sum / self.n.max(1) as Real
+    }
 }
 fn trace_to_u(trace: &[u8]) -> Mat {
     let c_sym = trace.iter().max().map_or(0, |&k| usize::from(k) + 1);
@@ -5996,6 +6075,7 @@ struct TrajSummary {
     rollbacks: usize,
     recovered: usize,
     grow: Vec<GrowSample>,
+    diag: Diag
 }
 struct WorkerOut {
     grads: Vec<Option<Mat>>,
@@ -6104,6 +6184,7 @@ let sums = LossReport {
                     rollbacks: tr.rollbacks,
                     recovered: tr.recovered,
                     grow: tr.grow,
+                    diag: tr.diag,
                 },
             ));
         }
@@ -6162,6 +6243,7 @@ let sums = LossReport {
     let anti_tape = Tape::new();
     let mut anti_items: Vec<(Var, Vec<u8>, Real)> = Vec::with_capacity(batch.len());
     let mut grow_samples: Vec<GrowSample> = Vec::new();
+    let mut diag = Diag::default();
     for item in ordered.into_iter().flatten() {
         rollbacks += item.rollbacks;
         recovered += item.recovered;
@@ -6178,6 +6260,7 @@ let sums = LossReport {
             let z_var = anti_tape.param(emb);
             anti_items.push((z_var, trace, base));
         }
+        diag.merge(&item.diag);
     }
     let anti = loss::anti_collapse_loss(&anti_tape, &anti_items, cfg.hp.eps as Real, tc);
     let anti_val = anti_tape.item(anti);
@@ -6247,7 +6330,7 @@ let report = LossReport {
     grow: grow_val,
 };
     let grad_norm = opt.step_raw(weights, &total_grads, lr, tc.weight_decay, tc.grad_clip)?;
-    Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered })
+    Ok(StepMetrics { loss: report, grad_norm, rollbacks, recovered, diag })
 }
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EvalSummary {
@@ -6344,28 +6427,16 @@ fn track_score_val(
     horizon: usize,
     tc: &TrainConfig,
 ) -> Real {
-    let err = t.item(rep.measure.e_full).max(t.item(rep.measure.e_tail));
-    let dist = t.item(rep.measure.distance);
-    let m_c = t.value(cand.m_c);
-    let ch = t.value(rep.charges);
-    let ell: Real = m_c.d.iter().sum();
-    let t1 = (1.0 - ell).max(0.0);
-    let t2 = (ell - horizon.saturating_sub(1) as Real).max(0.0);
-    let mut deficit_sum: Real = 0.0;
-    let mut max_n = Real::NEG_INFINITY;
-    let mut any_active = false;
-    for (&mj, &nj) in m_c.d.iter().zip(&ch.d) {
-        if mj > 0.5 {
-            any_active = true;
-            deficit_sum += (1.0 - nj).max(0.0);
-            if nj > max_n {
-                max_n = nj;
-            }
-        }
-    }
-    let t3 = deficit_sum;
-    let t4 = if any_active { (2.0 - max_n).max(0.0) } else { 2.0 };
-    err + tc.lambda_r_fit * dist + tc.lambda_nt1 * (t1 + t2 + t3 + t4)
+    t.item(loss::track_loss(
+        t,
+        rep.measure.e_full,
+        rep.measure.e_tail,
+        rep.measure.distance,
+        rep.charges,
+        cand.m_c,
+        horizon,
+        tc,
+    ))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GrowLabel {
