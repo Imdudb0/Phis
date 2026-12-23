@@ -73,6 +73,7 @@ fn run() -> Result<(), String> {
     for step in 0..args.steps {
         let (cur, phase, eps_gr) = Curriculum::for_step(step, args.steps);
         tc.eps_gr = eps_gr;
+        tc.max_train_steps = if phase >= 3 { None } else { Some(6) };
         optim::anneal(step, args.steps, &mut cfg.hp, &mut tc);
         let lr = optim::cosine_lr(step, args.steps, &tc);
         let cur = if args.tiny {
