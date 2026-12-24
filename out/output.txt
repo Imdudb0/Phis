@@ -1,4 +1,19 @@
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/phisharp eval 200`
-niveau 1 : 0/200 justes, 0/200 aussi sous σ, 0 hors contrainte
-niveau 2 : 0/200 justes, 0/200 aussi sous σ, 0 hors contrainte
+[1m[92m     Running[0m `target/release/phisharp 7 2`
+muk>vil
+zar>rog
+zar>bav
+gaz>kam
+gaz>kam
+ven>sun
+ven>pim
+rub zar guz
+rub muk viz
+rub ven guz
+rub gaz viz
+nez bir>rig
+bir rig>mip
+sab muv>lib
+bir nez>sab
+rub bir nez muv
+attendu : viz
