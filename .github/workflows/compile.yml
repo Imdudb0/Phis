@@ -33,7 +33,7 @@ jobs:
           #cargo run --release -- test > out/self_test.txt 2>&1
           #cargo run --release --bin ask -- --model out/sharp.phis --file perceived.eff > out/ask.txt 2>&1
           #cargo run --release -- ask benchmark --model out/sharp.phis --trials 10 --min-len 10 --max-len 10 > out/benchmark.txt 2>&1
-          cargo run --release -- eval 200 > out/output.txt 2>&1
+          cargo run --release -- 7 2 > out/output.txt 2>&1
         env:
           RUSTFLAGS: "-C target-cpu=native"
 
