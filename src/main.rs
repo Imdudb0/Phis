@@ -1,5 +1,8 @@
 use std::collections::HashSet;
 
+mod solveur;
+use solveur::systeme;
+
 /// SplitMix64 : aléa reproductible sans dépendance.
 struct Rng(u64);
 
@@ -212,11 +215,6 @@ fn appliquer(s: &[u8; 256], x: &[u8]) -> Vec<u8> {
 
 fn sous_chaine(y: &[u8], x: &[u8]) -> bool {
     y.is_empty() || x.windows(y.len()).any(|w| w == y)
-}
-
-/// BRANCHEZ VOTRE SYSTÈME ICI. Il ne reçoit que des octets.
-fn systeme(_x: &[u8]) -> Vec<u8> {
-    Vec::new()
 }
 
 fn evaluer(n: u64) {
