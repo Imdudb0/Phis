@@ -154,7 +154,7 @@ let mut r = if rng.coin() {
         regle(&a, &bc, &autre),
     ]
 } else {
-    vec![regle(&a, &b, &ab), regle(g, d, &ab)]
+    vec![regle(&a, &b, &ab), regle(g, d, &bc)] // &bc au lieu de &ab
 };
         
         /*let mut r = if rng.coin() {
