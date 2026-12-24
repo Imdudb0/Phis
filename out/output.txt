@@ -1,4 +1,4 @@
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp eval 200`
-niveau 1 : 0/200 justes, 0/200 aussi sous σ, 0 hors contrainte
+niveau 1 : 200/200 justes, 200/200 aussi sous σ, 0 hors contrainte
 niveau 2 : 0/200 justes, 0/200 aussi sous σ, 0 hors contrainte
