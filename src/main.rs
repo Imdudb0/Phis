@@ -248,6 +248,69 @@ fn main() {
     }
 }
 
+fn partagent(u: &str, v: &str) -> bool {
+    u.bytes().any(|c| v.bytes().any(|d| c == d))
+}
+
+fn constante(mut it: impl Iterator<Item = bool>) -> bool {
+    let premier = it.next();
+    it.all(|v| Some(v) == premier)
+}
+
+/// Deux mots neufs, avec la même lecture ou non.
+fn paire(rng: &mut Rng, pris: &mut HashSet<Mot>, memes: bool) -> (Terme, Vec<Regle>) {
+    let [a, b, d, autre]: [Mot; 4] = std::array::from_fn(|_| mot(rng, pris));
+    let e = if memes { d.clone() } else { autre };
+    let regles = vec![
+        Regle { gauche: vec![a.clone()], droite: d },
+        Regle { gauche: vec![b.clone()], droite: e },
+    ];
+    (vec![a, b], regles)
+}
+
+/// Niveau 3 : deux mots sont synonymes s'ils ont la même lecture.
+fn synonymie(rng: &mut Rng) -> Option<Instance> {
+    let mut pris = HashSet::new();
+    let marque = mot(rng, &mut pris);
+    let oui = mot(rng, &mut pris);
+    let non = mot(rng, &mut pris);
+
+    let mut etiquettes = [true, true, false, false];
+    rng.shuffle(&mut etiquettes);
+    let exemples = etiquettes.map(|y| (paire(rng, &mut pris, y), y));
+
+    // Rivales : « les mots (ou les lectures) partagent une lettre ».
+    if constante(exemples.iter().map(|((t, _), y)| partagent(&t[0], &t[1]) == *y))
+        || constante(exemples.iter().map(|((_, r), y)| partagent(&r[0].droite, &r[1].droite) == *y))
+    {
+        return None;
+    }
+
+    let reponse = rng.coin();
+    let (requete, ajout) = paire(rng, &mut pris, reponse);
+    let mut texte: Vec<String> = Vec::new();
+    let mut regles: Vec<Regle> = Vec::new();
+    let mut questions = Vec::new();
+    for ((t, r), y) in exemples {
+        texte.extend(r.iter().map(ligne));
+        regles.extend(r);
+        let rep = if y { &oui } else { &non };
+        questions.push(format!("{marque} {} {rep}", t.join(" ")));
+    }
+    texte.append(&mut questions);
+    texte.extend(ajout.iter().map(ligne));
+    texte.push(format!("{marque} {}", requete.join(" ")));
+    regles.extend(ajout);
+    let attendu = if reponse { oui } else { non };
+    Some(Instance {
+        x: texte.join("\n").into_bytes(),
+        attendu: attendu.into_bytes(),
+        regles,
+        requete,
+        reponse,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
