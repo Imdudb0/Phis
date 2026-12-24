@@ -143,7 +143,21 @@ fn essai(rng: &mut Rng, niveau: u8) -> Option<Instance> {
             gauche: vec![g.clone(), d.clone()],
             droite: droite.clone(),
         };
-        let mut r = if rng.coin() {
+        
+        // « b c » ouvre un second chemin ; « b a » ne s'applique jamais.
+let (g, d) = if reponse { (&b, &c) } else { (&b, &a) };
+let mut r = if rng.coin() {
+    vec![
+        regle(&a, &b, &ab),
+        regle(g, d, &bc),
+        regle(&ab, &c, &fin),
+        regle(&a, &bc, &autre),
+    ]
+} else {
+    vec![regle(&a, &b, &ab), regle(g, d, &ab)]
+};
+        
+        /*let mut r = if rng.coin() {
             // Deux chemins de deux pas : les fins diffèrent ou coïncident.
             let fin2 = if reponse { &autre } else { &fin };
             vec![
@@ -158,7 +172,7 @@ fn essai(rng: &mut Rng, niveau: u8) -> Option<Instance> {
         } else {
             // Piège : membres droits différents, même forme normale.
             vec![regle(&a, &b, &a), regle(&b, &c, &c)]
-        };
+        };*/
         rng.shuffle(&mut r);
         (vec![a, b, c], r)
     };
