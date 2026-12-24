@@ -1,5 +1,5 @@
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/phisharp 7 2`
+[1m[92m     Running[0m `target/release/phisharp 7 1`
 muk>vil
 zar>rog
 zar>bav
@@ -11,9 +11,6 @@ rub zar guz
 rub muk viz
 rub ven guz
 rub gaz viz
-nez bir>rig
-bir rig>mip
-sab muv>lib
-bir nez>sab
-rub bir nez muv
+bir>mim
+rub bir
 attendu : viz
