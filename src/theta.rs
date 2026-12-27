@@ -35,4 +35,20 @@ impl Theta {
         }
         (s, h)
     }
+
+    /// g += coef · ∂score/∂θ
+    pub fn add_grad(&self, g: &mut [f32], x: &[f32; F], h: &[f32; H], coef: f32) {
+        let v = &self.0[F + H * F + H..];
+        for i in 0..F {
+            g[i] += coef * x[i];
+        }
+        for k in 0..H {
+            let d = coef * v[k] * (1.0 - h[k] * h[k]);
+            for i in 0..F {
+                g[F + k * F + i] += d * x[i];
+            }
+            g[F + H * F + k] += d;
+            g[F + H * F + H + k] += coef * h[k];
+        }
+    }
 }
