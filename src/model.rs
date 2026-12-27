@@ -2,8 +2,7 @@ use crate::calib::Cfg;
 use crate::theta::{LEN, Theta};
 use std::{fs, io};
 
-/// À changer à chaque modification de Φ_fix.
-const PHI: &str = "phi1:runs512,affine4,block64,mirror;depth4,beam4;firstuse;M1,M3";
+const PHI: &str = "phi2:runs512,affine4,block64,mirror;fam3;depth4,beam4;flux3,fuel4;firstuse;M1,M2,M3";
 const HEAD: usize = 6 + 8 + 12 + 8;
 
 pub struct Model {
