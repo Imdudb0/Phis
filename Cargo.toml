@@ -1,17 +1,7 @@
 [package]
-name = "phisharp"
+name = "sharp"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-f64 = [] # calcul en double précision (vérification des gradients)
-
-[dependencies]
-
-[profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
-
 [profile.test]
-opt-level = 2
+opt-level = 3
