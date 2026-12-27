@@ -18,7 +18,7 @@ fn fnv(b: &[u8]) -> u64 {
 
 impl Model {
     pub fn new(theta: Theta) -> Self {
-        Model { theta, cfg: Cfg { b0: 40, b1: 999, alpha_inv: 100, seed: 0x5EED } }
+        Model { theta, cfg: Cfg { b0: 40, b1: 1999, alpha_inv: 100, seed: 0x5EED } }
     }
 
     pub fn save(&self, path: &str) -> io::Result<()> {
