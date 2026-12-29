@@ -1,16 +1,21 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
-[1m[92m     Running[0m `target/release/phisharp 7 1`
-muk>vil
-zar>rog
-zar>bav
-gaz>kam
-gaz>kam
-ven>sun
-ven>pim
-rub zar guz
-rub muk viz
-rub ven guz
-rub gaz viz
-bir>mim
-rub bir
-attendu : viz
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.04s
+[1m[92m     Running[0m `target/release/phisharp essais`
+1. ab x k (k=2..24) -> ab : ok
+2. équivariance au renommage (200 tirages) : 0 échecs
+3. prolongation (44 motifs, k=2..9) : 102 échecs
+4. substitution du motif : 0 échecs
+
+5. cas courts (dérivés à la main, non vérifiés par moi) :
+                      -> C=         expliqués   0  ni   0  lois   0  +0 -0
+                    a -> C=         expliqués   0  ni   1  lois   0  +0 -0
+                   ab -> C=         expliqués   0  ni   2  lois   0  +0 -0
+                   aa -> C=a        expliqués   1  ni   0  lois   1  +0 -0
+                 aaaa -> C=a        expliqués   2  ni   1  lois   1  +1 -0
+                 abab -> C=ab       expliqués   2  ni   0  lois   1  +0 -0
+               abaaba -> C=aba      expliqués   3  ni   0  lois   1  +0 -1
+       ababababababaa -> C=ab       expliqués  10  ni   2  lois   2  +7 -1
+     aaababababababab -> C=ab       expliqués  11  ni   3  lois   1  +9 -0
+                aabaa -> C=a        expliqués   1  ni   3  lois   1  +0 -0
+            abcabcabc -> C=abc      expliqués   6  ni   0  lois   1  +3 -0
+
+TOTAL : 102 échecs d'assertion
