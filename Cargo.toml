@@ -1,7 +1,16 @@
 [package]
-name = "sharp"
+name = "phisharp"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 
-[profile.test]
+[[bin]]
+name = "phisharp"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
 opt-level = 3
+lto = "thin"
+codegen-units = 1
