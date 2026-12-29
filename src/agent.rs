@@ -4,8 +4,8 @@
 //! Ici la recherche tient la place des poids. Ce qui est figé le resterait
 //! identique avec un réseau ; ce qui est cherché deviendrait la procédure apprise.
 
-use crate::mold::{self, Moule};
-use crate::view::Vue;
+use crate::moule::{self, Moule};
+use crate::vue::Vue;
 
 pub struct BitSet {
     mots: Vec<u64>,
