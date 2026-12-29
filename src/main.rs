@@ -3,9 +3,9 @@
 //! Aucun poids appris ici : la recherche tient la place des poids, et c'est dit.
 
 mod agent;
-mod trials;
-mod mold;
-mod view;
+mod essais;
+mod moule;
+mod vue;
 
 use std::io::{Read, Write};
 
