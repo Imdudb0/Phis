@@ -1,45 +1,75 @@
+[1m[33mwarning[0m[1m: field `t` is never read[0m
+  [1m[94m--> [0msrc/engine.rs:51:9
+   [1m[94m|[0m
+[1m[94m50[0m [1m[94m|[0m pub struct DenseWmCache {
+   [1m[94m|[0m            [1m[94m------------[0m [1m[94mfield in this struct[0m
+[1m[94m51[0m [1m[94m|[0m     pub t: usize,
+   [1m[94m|[0m         [1m[33m^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `DenseWmCache` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m[1m: field `row_max_val` is never read[0m
+  [1m[94m--> [0msrc/engine.rs:77:9
+   [1m[94m|[0m
+[1m[94m67[0m [1m[94m|[0m pub struct MoldEval {
+   [1m[94m|[0m            [1m[94m--------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m77[0m [1m[94m|[0m     pub row_max_val: Vec<f32>,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `MoldEval` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: field `act_q` is never read[0m
+   [1m[94m--> [0msrc/engine.rs:106:9
+    [1m[94m|[0m
+[1m[94m102[0m [1m[94m|[0m pub struct DiffusionCache {
+    [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfield in this struct[0m
+[1m[94m...[0m
+[1m[94m106[0m [1m[94m|[0m     pub act_q: Vec<f32>,        // N_s
+    [1m[94m|[0m         [1m[33m^^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `DiffusionCache` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: method `next_f32_range` is never used[0m
+  [1m[94m--> [0msrc/primitives.rs:30:12
+   [1m[94m|[0m
+[1m[94m11[0m [1m[94m|[0m impl Rng {
+   [1m[94m|[0m [1m[94m--------[0m [1m[94mmethod in this implementation[0m
+[1m[94m...[0m
+[1m[94m30[0m [1m[94m|[0m     pub fn next_f32_range(&mut self, lo: f32, hi: f32) -> f32 {
+   [1m[94m|[0m            [1m[33m^^^^^^^^^^^^^^[0m
+
+[1m[33mwarning[0m[1m: fields `vocab_bytes`, `q_bwd`, and `in_tot` are never read[0m
+  [1m[94m--> [0msrc/primitives.rs:71:9
+   [1m[94m|[0m
+[1m[94m66[0m [1m[94m|[0m pub struct Perception {
+   [1m[94m|[0m            [1m[94m----------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m71[0m [1m[94m|[0m     pub vocab_bytes: Vec<u8>,
+   [1m[94m|[0m         [1m[33m^^^^^^^^^^^[0m
+[1m[94m...[0m
+[1m[94m77[0m [1m[94m|[0m     pub q_bwd: Vec<u32>,
+   [1m[94m|[0m         [1m[33m^^^^^[0m
+[1m[94m78[0m [1m[94m|[0m     pub out_tot: Vec<u32>,
+[1m[94m79[0m [1m[94m|[0m     pub in_tot: Vec<u32>,
+   [1m[94m|[0m         [1m[33m^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `Perception` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+[1m[33mwarning[0m[1m: method `p_bwd` is never used[0m
+   [1m[94m--> [0msrc/primitives.rs:312:12
+    [1m[94m|[0m
+[1m[94m 90[0m [1m[94m|[0m impl Perception {
+    [1m[94m|[0m [1m[94m---------------[0m [1m[94mmethod in this implementation[0m
+[1m[94m...[0m
+[1m[94m312[0m [1m[94m|[0m     pub fn p_bwd(&self, a: usize, b: usize) -> f32 {
+    [1m[94m|[0m            [1m[33m^^^^^[0m
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 6 warnings
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/ask --model out/sharp.phis --file perceived.eff --trace`
-language, a system of conventional spoken, manual (signed), or written symbols by means of which human beings, as members of a social group and participants in its culture, express themselves. The functions of language include communication, the expression of identity, play, imaginative expression, and emotional release.
-
-A system is a group of interacting or interrelated elements that according to a set of rules or set of constraints to form a unified whole. A system, surrounded and influenced by its environment, is described by its boundaries, structure and purpose and is expressed in its functioning. Systems are the subjects of study of systems theory, systems engineering, and other systems sciences.
-
-human being, a culture-bearing primate classified in the genus Homo, especially the species H. sapiens. Human beings are anatomically similar and related to the great apes but are distinguished by a more highly developed brain and a resultant capacity for articulate speech and abstract reasoning. 
-
-social group, any set of who either are, recently have been, or anticipate being in some kind of interrelation. The term group, or, has been used to designate many kinds of aggregations of humans. Atwo members andthat include the total population of a large nation-state have been called groups.
-
-culture, behaviour peculiar to Homo sapiens, together with material objects used as an integral part of this behaviour. Thus, culture includes language, ideas, beliefs, customs, codes, institutions, tools, techniques, works of art, rituals, and ceremonies, among other elements.
-
-change of meanings between individuals through a common system of symbols.
-
-personal identity, in metaphysics, the problem of the nature of the identity of persons and their persistence through time.
-
-play, in zoologyrformed in the absence of normal stimuli or behaviour elicited bybut not followed to the completion of the ritualized behaviour pattern. Play has been documented only among mammals and birds. Play is common among immature animals, apparently part of the process of learning adult behaviour. Much of the play of kittens and other young predators serves to develop hunting skills. The movements of a kitten following a ball or string prepare the animal for stalking prey; likewise leaping and jumping in play are preparation for springing after a bird in flight.
-
-emotion, a complex experience of consciousness, bodily sensation, and behaviour that reflects the personal significance of a thing, an event, or a state of affairs.
-
-Meaning, in philosophy and linguistics, is the sense of a linguisticsometimes understood in contrast to its referent. For examples “the morning star” and “the evehave different meanings, though their referent (Venus) is the same. And som, when used, have meanings but no referents (“the present king of France”) or referents but no meanings (“that”).
-
-philosophy, (from Greek, by way of Latin, philosophia, “love of wisdom”) the rational, abstract, and methodical consideration of reality as a whole or of fundamental dimens existence and experience. Philosophical inquiry is a central element in the intellectual history of many civilizations.
-
-existenceat which applies neutrally to all and only those things that are real.
-
-, branch of history that deals with the historical propagation and dissemination of ideas. Iis closelyhistory of ideas, atreats ideas as objects of formal analysis. Like considers the formally articulated ideas of scholarly and literary figures, but it also encompasses the sentiments of ordinary people—even popular delusions come within the ambit of. In this respectintersects with psychohistory (the study of history using psychological or psychoanalytic methods) and the culturentalités, or popular attitudes and unconscious preconceptions.
-
-Latin language, Indo-European language in the Italic group and ancestral to the modern Romance languages.
-
-s, family of languages spoken in most of Europe and areas of European settlement and in much of Southwest and South Asia. The term Indo-Hittite is used by scholars who believe that Hittite and the other Anatolian languages are not just one branch ofbut rather a branch coordinate with all the rest put together; thus,has been used for a family consistingproper plus Anatolian. As long as this view is neither definitively proved nor disproved, it is convenient to keep the traditional use of tEuropean.
-
-the scientific stud. The word was first used in the middle of the 19th century to emphasize the difference between a newer approach to language that was then developing and the morapproach of philology. Ts were and are largely matters of attitude, emphasis, and purpose. The philologist is concerned primarilydevelopmentas it is manifest in written texts and in the context of the associated literature and culture. The linguist, though he may be interesteddevelopmentthrough time, tends to give priority to spokend to the problems of analyzing them as they operate at a given point in time.
-
-philology, traditionally,the histor, includingstudy of literary texts. It is also called comparative philology when the emphasis is on the comparisonical states of different languagescal tradition is one of painstaking textual analysis, often related to literary history and using a fairlydescriptive framework. It has been largely supplanted by modernwhich studiesata more selectively asdiscussion of broader issues in linguistic theory, such aslanguage change. However, soms continue to work outsides frame of reference, and their influence can be seen in the names of some university departments (e.g., Romance philology) and journals.
-
-history, discipline that studies the chronological record of events, usually attempting, on the basis of a critical examination of source materials, to explain events.
-
-comparativestudy of the relationships or correspondences between two or morehe techniques used to discover whether the languages have a common ancestor. Comparative grammar was the most important branch ofinin Europe. A, the study was originally stimulated by the discovery by Sir William Jones in 1786 that Sanskrit was related to Latin, Greek, and German.
-
-reference frame, in dynamics, system of graduated lines symbolically attached to a body that serve to describe the position of points relative to the body. Ta point on the surface of the Earth, for example, can bedegrees of latitude, measured north and south from the Equator, andongeast and west from the great circle passing through Greenwich, England, and the poles.
-
-Venus, second planet from the Sun and sixth in the solar system in size and mass. No planet approaches closer to Earth than Venus; at its nearest it is the closest large body to Earth other than the Moon. Because Venus’s orbit is nearer the Sun than Earth’s, the planet is always roughly in the same direction in the sky as the Sun and can be seen only in the hours near sunrise or sunset. When it is visible, it is the most brilliant planet in the sky. Venus is designated by the symbol ♀.
-
-Sun, star around which Earthcomponents ofrevolve. It is the dominant body of the system, constituting more than 99 percent of its entire mass. The Sun is the source of an enormous amount of energy, a portion of which provides Earth with the light and heat necessary to support life. It i"observable universe," the region of space that humans can actually or theoretically observe with the aid of technology. Unlike the observable universe, the universe is possibly infinit
+[1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff --trace`
+[phisharp] erreur: option inconnue pour ask: --trace
+Usage:
+  phisharp ask --model <out/sharp.phis> --file <perceived.eff> [--inspect]
+  phisharp train --out <out/sharp.phis> [--steps <N>] [--seed <S>] [--lr <F>]
