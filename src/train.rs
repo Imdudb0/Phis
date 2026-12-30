@@ -247,8 +247,6 @@ fn mold_p_backward(
     }
 }
 
-/// Rétropropagation de `f_state` vers les états GRU `h` : enseigne l'invariance de phase
-/// par bisimulation directement dans la représentation récurrente.
 fn f_state_h_backward(
     p: &Perception,
     h_states: &[f32],
@@ -583,6 +581,7 @@ fn diffusion_backward(
         return;
     }
     let nf = n as f32;
+    let k_lin = dc.ch_nodes.len();
     let beta = softplus(model.diff_bg_beta[0]);
     let conv_beta = softplus(model.diff_conv_beta[0]);
     let damp = softplus(model.diff_damp[0]);
@@ -591,10 +590,6 @@ fn diffusion_backward(
     let mut d_b1 = vec![0.0f32; n];
     let mut d_am = vec![0.0f32; n];
     let mut d_bm = vec![0.0f32; n];
-    let mut d_cq2 = vec![0.0f32; n];
-    let mut d_cb2 = vec![0.0f32; n];
-    let mut d_cq3 = vec![0.0f32; n];
-    let mut d_cb3 = vec![0.0f32; n];
     let mut d_beta = 0.0f32;
     let mut d_conv_beta = 0.0f32;
     let mut d_damp = 0.0f32;
@@ -615,23 +610,6 @@ fn diffusion_backward(
         d_am[i] += dpm / denm;
         d_beta -= dpm * dc.bm[i] / denm;
         d_bm[i] += dpm * (-beta / denm - 0.5 * dc.raw_pmi_m[i] / (dc.bm[i] + 1e-4));
-
-        let m = dc.m_not1[i];
-        let s2 = m * nf * nf;
-
-        let dc2 = d_conv_2[i] * (1.0 - dc.conv_2[i] * dc.conv_2[i]);
-        let c2b_n = dc.cb2[i] * s2;
-        let den2 = (c2b_n + 0.05).sqrt();
-        d_cq2[i] += dc2 * s2 / den2;
-        d_conv_beta -= dc2 * c2b_n / den2;
-        d_cb2[i] += dc2 * s2 * (-conv_beta / den2 - 0.5 * dc.raw_conv_2[i] / (c2b_n + 0.05));
-
-        let dc3 = d_conv_3[i] * (1.0 - dc.conv_3[i] * dc.conv_3[i]);
-        let c3b_n = dc.cb3[i] * s2;
-        let den3 = (c3b_n + 0.05).sqrt();
-        d_cq3[i] += dc3 * s2 / den3;
-        d_conv_beta -= dc3 * c3b_n / den3;
-        d_cb3[i] += dc3 * s2 * (-conv_beta / den3 - 0.5 * dc.raw_conv_3[i] / (c3b_n + 0.05));
     }
 
     let mut d_w_cols: Vec<Vec<f32>> = dc
@@ -641,85 +619,160 @@ fn diffusion_backward(
         .map(|v| vec![0.0f32; v.len()])
         .collect();
 
-    // Rétropropagation convergence 3-hop
-    let mut d_pq2 = vec![0.0f32; n];
-    let mut d_pb2 = vec![0.0f32; n];
-    for src in 0..n {
-        let gate_q = (-damp * nf * dc.a1[src]).clamp(-20.0, 0.0).exp();
-        let gate_b = (-damp * nf * dc.b1[src]).clamp(-20.0, 0.0).exp();
-        let aq = dc.pq2[src] * gate_q;
-        let ab = dc.pb2[src] * gate_b;
-        let mut d_aq = 0.0f32;
-        let mut d_ab = 0.0f32;
-        for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
-            if dc.cq3[dst] > 0.0 {
-                let d_mq = d_cq3[dst] * 2.0 * (dc.s1q3[dst] - w * aq);
-                d_aq += d_mq * w;
-                d_w_cols[src][ei] += d_mq * aq;
+    if k_lin > 0 {
+        let mut d_alpha = vec![0.0f32; k_lin];
+        let mut d_gq = vec![0.0f32; n];
+        let mut d_f2_n = vec![0.0f32; k_lin * n];
+        let mut d_b2_n = vec![0.0f32; n];
+        let mut d_f1 = vec![0.0f32; k_lin * n];
+        let mut d_b1_h = vec![0.0f32; n];
+
+        // 1. Convergence 3-saut -> d_f2_n, d_b2_n, d_alpha, d_conv_beta
+        for i in 0..n {
+            let d_lin = d_conv_3[i] * (1.0 - dc.conv_3[i] * dc.conv_3[i]) * 4.0;
+            if d_lin.abs() <= 1e-12 {
+                continue;
             }
-            if dc.cb3[dst] > 0.0 {
-                let d_mb = d_cb3[dst] * 2.0 * (dc.s1b3[dst] - w * ab);
-                d_ab += d_mb * w;
-                d_w_cols[src][ei] += d_mb * ab;
+            let bi = dc.b2_n[i];
+            let den = (bi + 1e-4).sqrt();
+            let s1 = dc.s1_2[i];
+            for c in 0..k_lin {
+                let idx = c * n + i;
+                let ec = dc.e2[idx];
+                let d_ec = d_lin * 2.0 * (s1 - ec);
+                let r = dc.r2[idx];
+                let d_sr = 0.5 * (1.0 + r / (r * r + 1e-4).sqrt());
+                let d_r = d_ec * d_sr;
+                d_f2_n[idx] += d_r / den;
+                d_conv_beta -= d_r * dc.alpha[c] * bi / den;
+                d_alpha[c] -= d_r * conv_beta * bi / den;
+                d_b2_n[i] += d_r * (-conv_beta * dc.alpha[c] / den - 0.5 * r / (bi + 1e-4));
             }
         }
-        d_pq2[src] += d_aq * gate_q;
-        d_pb2[src] += d_ab * gate_b;
-        let d_gq = d_aq * aq;
-        let d_gb = d_ab * ab;
-        if damp * nf * dc.a1[src] < 20.0 {
-            d_damp -= d_gq * nf * dc.a1[src];
-            d_a1[src] -= d_gq * damp * nf;
+
+        // 2. Normalisation F2 -> F2_n et B2_h -> B2_n
+        let mut d_f2 = vec![0.0f32; k_lin * n];
+        for c in 0..k_lin {
+            let base = c * n;
+            let den_c = dc.f2_den[c];
+            if den_c <= 1e-8 {
+                continue;
+            }
+            let ac = dc.alpha[c];
+            let mut dot_c = 0.0f32;
+            for i in 0..n {
+                dot_c += d_f2_n[base + i] * dc.f2_n[base + i];
+            }
+            let inv_den = 1.0 / den_c;
+            for i in 0..n {
+                d_f2[base + i] += (d_f2_n[base + i] * ac - dot_c) * inv_den;
+            }
+            d_alpha[c] += dot_c * (dc.f2_sum[c] / (ac.max(1e-8) * den_c));
         }
-        if damp * nf * dc.b1[src] < 20.0 {
-            d_damp -= d_gb * nf * dc.b1[src];
-            d_b1[src] -= d_gb * damp * nf;
+
+        let mut d_b2_h = vec![0.0f32; n];
+        if dc.sum_b2_h > 1e-8 {
+            let mut dot_b2 = 0.0f32;
+            for i in 0..n {
+                dot_b2 += d_b2_n[i] * dc.b2_n[i];
+            }
+            let inv = 1.0 / dc.sum_b2_h;
+            for i in 0..n {
+                d_b2_h[i] += (d_b2_n[i] - dot_b2) * inv;
+            }
+        }
+
+        // 3. Propagation F1 -> F2 et B1_h -> B2_h
+        for c in 0..k_lin {
+            let base = c * n;
+            for src in 0..n {
+                let fs = dc.f1[base + src];
+                if fs <= 1e-12 {
+                    continue;
+                }
+                for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+                    let df = d_f2[base + dst];
+                    d_gq[dst] += df * fs * w;
+                    let d_u2 = df * dc.g_q[dst];
+                    d_w_cols[src][ei] += d_u2 * fs;
+                    d_f1[base + src] += d_u2 * w;
+                }
+            }
+        }
+        for src in 0..n {
+            let ab = dc.b1_h[src];
+            if ab <= 1e-12 {
+                continue;
+            }
+            for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+                let d_u2b = d_b2_h[dst] * dc.m_not0[dst];
+                d_w_cols[src][ei] += d_u2b * ab;
+                d_b1_h[src] += d_u2b * w;
+            }
+        }
+
+        // 4. Convergence 2-saut -> d_f1, d_b1_h, d_alpha, d_conv_beta
+        for i in 0..n {
+            let d_lin = d_conv_2[i] * (1.0 - dc.conv_2[i] * dc.conv_2[i]) * 4.0;
+            if d_lin.abs() <= 1e-12 {
+                continue;
+            }
+            let bi = dc.b1_h[i];
+            let den = (bi + 1e-4).sqrt();
+            let s1 = dc.s1_1[i];
+            for c in 0..k_lin {
+                let idx = c * n + i;
+                let ec = dc.e1[idx];
+                let d_ec = d_lin * 2.0 * (s1 - ec);
+                let r = dc.r1[idx];
+                let d_sr = 0.5 * (1.0 + r / (r * r + 1e-4).sqrt());
+                let d_r = d_ec * d_sr;
+                d_f1[idx] += d_r / den;
+                d_conv_beta -= d_r * dc.alpha[c] * bi / den;
+                d_alpha[c] -= d_r * conv_beta * bi / den;
+                d_b1_h[i] += d_r * (-conv_beta * dc.alpha[c] / den - 0.5 * r / (bi + 1e-4));
+            }
+        }
+
+        // 5. Propagation ch_nodes -> F1 et b1 -> B1_h
+        for c in 0..k_lin {
+            let src = dc.ch_nodes[c];
+            let ac = dc.alpha[c];
+            let base = c * n;
+            for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+                let df = d_f1[base + dst];
+                d_gq[dst] += df * ac * w;
+                let d_u1 = df * dc.g_q[dst];
+                d_alpha[c] += d_u1 * w;
+                d_w_cols[src][ei] += d_u1 * ac;
+            }
+        }
+        for src in 0..n {
+            let ab = dc.b1[src];
+            if ab <= 1e-12 {
+                continue;
+            }
+            for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+                let d_u1b = d_b1_h[dst] * dc.m_not0[dst];
+                d_w_cols[src][ei] += d_u1b * ab;
+                d_b1[src] += d_u1b * w;
+            }
+        }
+
+        // 6. d_alpha et d_gq -> d_a1, d_damp
+        for c in 0..k_lin {
+            d_a1[dc.ch_nodes[c]] += d_alpha[c];
+        }
+        for i in 0..n {
+            if damp * nf * dc.a1[i] < 20.0 {
+                let dg = d_gq[i] * dc.g_q[i];
+                d_damp -= dg * nf * dc.a1[i];
+                d_a1[i] -= dg * damp * nf;
+            }
         }
     }
 
-    // Rétropropagation normalisation pq2 / pb2 + convergence 2-hop
-    let mut d_s1q2 = vec![0.0f32; n];
-    let mut d_s1b2 = vec![0.0f32; n];
-    let mut dot_pq2 = 0.0f32;
-    let mut dot_pb2 = 0.0f32;
-    for i in 0..n {
-        dot_pq2 += d_pq2[i] * dc.pq2[i];
-        dot_pb2 += d_pb2[i] * dc.pb2[i];
-    }
-    let inv_nq2 = 1.0 / dc.nq2;
-    let inv_nb2 = 1.0 / dc.nb2;
-    for i in 0..n {
-        let m = dc.m_not1[i];
-        if dc.raw_sq2_sum > 1e-6 {
-            d_s1q2[i] += (d_pq2[i] - dot_pq2) * m * inv_nq2;
-        } else {
-            d_s1q2[i] += d_pq2[i] * m * inv_nq2;
-        }
-        if dc.raw_sb2_sum > 1e-6 {
-            d_s1b2[i] += (d_pb2[i] - dot_pb2) * m * inv_nb2;
-        } else {
-            d_s1b2[i] += d_pb2[i] * m * inv_nb2;
-        }
-    }
-    for src in 0..n {
-        let aq = dc.a1[src];
-        let ab = dc.b1[src];
-        for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
-            let mut d_mq = d_s1q2[dst];
-            let mut d_mb = d_s1b2[dst];
-            if dc.cq2[dst] > 0.0 {
-                d_mq += d_cq2[dst] * 2.0 * (dc.s1q2[dst] - w * aq);
-            }
-            if dc.cb2[dst] > 0.0 {
-                d_mb += d_cb2[dst] * 2.0 * (dc.s1b2[dst] - w * ab);
-            }
-            d_a1[src] += d_mq * w;
-            d_b1[src] += d_mb * w;
-            d_w_cols[src][ei] += d_mq * aq + d_mb * ab;
-        }
-    }
-
-    // Rétropropagation normalisation a1/b1 et am/bm vers q_hist/bg_hist
+    // Normalisation a1/b1 et am/bm -> q_hist/bg_hist
     let mut d_qh = vec![vec![0.0f32; n]; N_DIFF + 1];
     let mut d_bh = vec![vec![0.0f32; n]; N_DIFF + 1];
     if dc.sum_q1 > 1e-8 {
@@ -729,7 +782,7 @@ fn diffusion_backward(
         }
         let inv = 1.0 / dc.sum_q1;
         for i in 0..n {
-            d_qh[1][i] += (d_a1[i] - dq1_dot) * dc.m_not1[i] * inv;
+            d_qh[1][i] += (d_a1[i] - dq1_dot) * dc.m_not0[i] * inv;
         }
     }
     if dc.sum_b1 > 1e-8 {
@@ -739,7 +792,7 @@ fn diffusion_backward(
         }
         let inv = 1.0 / dc.sum_b1;
         for i in 0..n {
-            d_bh[1][i] += (d_b1[i] - db1_dot) * dc.m_not1[i] * inv;
+            d_bh[1][i] += (d_b1[i] - db1_dot) * dc.m_not0[i] * inv;
         }
     }
     let inv_m = 1.0 / ((N_DIFF - 1).max(1) as f32);
@@ -750,7 +803,7 @@ fn diffusion_backward(
         }
         let inv = 1.0 / dc.sum_qm;
         for i in 0..n {
-            let g = (d_am[i] - dqm_dot) * dc.m_not1[i] * inv * inv_m;
+            let g = (d_am[i] - dqm_dot) * dc.m_not0[i] * inv * inv_m;
             for step in 2..=N_DIFF {
                 d_qh[step][i] += g;
             }
@@ -763,14 +816,13 @@ fn diffusion_backward(
         }
         let inv = 1.0 / dc.sum_bm;
         for i in 0..n {
-            let g = (d_bm[i] - dbm_dot) * dc.m_not1[i] * inv * inv_m;
+            let g = (d_bm[i] - dbm_dot) * dc.m_not0[i] * inv * inv_m;
             for step in 2..=N_DIFF {
                 d_bh[step][i] += g;
             }
         }
     }
 
-    // Rétropropagation sauts N_DIFF -> 2
     for step in (1..N_DIFF).rev() {
         let eta = sigmoid(model.diff_eta[step - 1]);
         let one_m = 1.0 - eta;
@@ -804,7 +856,6 @@ fn diffusion_backward(
         grad.diff_eta[step - 1] += d_eta * eta * (1.0 - eta);
     }
 
-    // Rétropropagation saut 1 -> w_cols
     for src in 0..n {
         let aq = dc.q_hist[0][src];
         let ab = dc.bg_hist[0][src];
@@ -813,7 +864,6 @@ fn diffusion_backward(
         }
     }
 
-    // Rétropropagation w_cols -> diff_head_w
     for src in 0..n {
         let cs = dc.graph.col_sums[src];
         if cs <= 1e-8 {
@@ -830,7 +880,6 @@ fn diffusion_backward(
         }
     }
 
-    // Rétropropagation direct -> diff_head_w
     if dc.max_dir_val > 1e-8 {
         let mut d_raw_dir = vec![0.0f32; n];
         let inv = 1.0 / dc.max_dir_val;
@@ -890,14 +939,18 @@ fn step_task_generative(
         let mut motif = Vec::with_capacity(ml);
         let kind = rng.usize_range(5);
         if ml == 4 && kind == 0 {
-            motif.extend_from_slice(&[alpha[0], alpha[0], alpha[1 % alpha.len()], alpha[1 % alpha.len()]]);
+            motif.extend_from_slice(&[
+                alpha[0],
+                alpha[0],
+                alpha[1 % alpha.len()],
+                alpha[1 % alpha.len()],
+            ]);
         } else if ml == 3 && kind == 1 {
             motif.extend_from_slice(&[alpha[0], alpha[0], alpha[1 % alpha.len()]]);
         } else if ml == 6 && kind == 2 && alpha.len() >= 2 {
             motif.extend_from_slice(&[alpha[0]; 5]);
             motif.push(alpha[1]);
         } else if ml == 8 && kind == 3 && alpha.len() >= 4 {
-            // Motif hiérarchique primitif (ex. ababcdcd)
             motif.extend_from_slice(&[
                 alpha[0], alpha[1], alpha[0], alpha[1], alpha[2], alpha[3], alpha[2], alpha[3],
             ]);
@@ -911,12 +964,10 @@ fn step_task_generative(
             }
         }
         let p_tmp = Perception::build(&motif);
-        // Utilise la vraie primitivité exacte (ne rejette plus aaaaab ni ababcdcd)
         if compute_exact_primitivity(&p_tmp, 0, ml) < 0.5 {
             continue;
         }
         motif_len = ml;
-        // Bruit de préfixe optionnel (ex. "xabababab")
         if rng.next_f32() < 0.18 {
             let np = 1 + rng.usize_range(2);
             let mset: HashSet<u8> = motif.iter().copied().collect();
@@ -975,7 +1026,7 @@ fn step_task_generative(
     };
     let target_start = p_off;
     let target_end = target_start + motif_len;
-    add(target_start, target_end); // cible = index 0
+    add(target_start, target_end);
     if target_start > 0 {
         add(0, motif_len);
     }
@@ -1029,7 +1080,6 @@ fn step_task_generative(
         f_state_h_backward(&p, h, &molds[i], d_feat[3], &mut d_h);
     }
 
-    // Entraînement de la mémoire de travail matricielle vers la bisimulation diagonale locale
     if t <= 64 {
         let wm = dense_wm_forward(model, &p, h);
         let mut b_target = vec![0.0f32; t * t];
@@ -1161,7 +1211,6 @@ fn step_task_irreducible(
     let bytes = if rng.next_f32() < 0.55 {
         sample_distinct_bytes(rng, t)
     } else if rng.next_f32() < 0.5 {
-        // Phrase irréductible avec séparateur d'espace (évite de sur-segmenter du texte libre)
         let alpha = sample_distinct_bytes(rng, 14);
         let ws = alpha[0];
         let sym = &alpha[1..];
@@ -1253,11 +1302,9 @@ fn step_task_irreducible(
     (loss_ce, ok)
 }
 
-/// 8 prototypes structurels strictement disjoints (sans collision de palindromes).
 fn synthesize_prototype(kind: usize, rng: &mut Rng) -> Vec<usize> {
     match kind {
         0 => {
-            // Ambiguïté / fork : une même classe se branche vers des suites distinctes
             if rng.next_f32() < 0.5 {
                 vec![0, 1, 3, 0, 2, 4]
             } else {
@@ -1265,12 +1312,10 @@ fn synthesize_prototype(kind: usize, rng: &mut Rng) -> Vec<usize> {
             }
         }
         1 => {
-            // Injectif (aucune égalité hors diagonale)
             let n = 6 + rng.usize_range(3);
             (0..n).collect()
         }
         2 => {
-            // Périodique exact
             if rng.next_f32() < 0.5 {
                 vec![0, 1, 0, 1, 0, 1, 0, 1]
             } else {
@@ -1278,7 +1323,6 @@ fn synthesize_prototype(kind: usize, rng: &mut Rng) -> Vec<usize> {
             }
         }
         3 => {
-            // Palindrome symétrique
             let k = 3 + rng.usize_range(2);
             let mut out: Vec<usize> = (0..k).collect();
             if rng.next_f32() < 0.5 {
@@ -1290,25 +1334,15 @@ fn synthesize_prototype(kind: usize, rng: &mut Rng) -> Vec<usize> {
             out
         }
         4 => {
-            // Blocs contigus (runs)
             let r1 = 3 + rng.usize_range(2);
             let r2 = 2 + rng.usize_range(2);
             let mut out = vec![0usize; r1];
             out.extend(std::iter::repeat_n(1usize, r2));
             out
         }
-        5 => {
-            // Bifurcation de bigramme (ab -> c vs ab -> d)
-            vec![0, 1, 2, 3, 0, 1, 4, 5]
-        }
-        6 => {
-            // Double bloc périodique hiérarchique (ababcdcd)
-            vec![0, 1, 0, 1, 2, 3, 2, 3]
-        }
-        _ => {
-            // Constant (classe unique)
-            vec![0; 5 + rng.usize_range(3)]
-        }
+        5 => vec![0, 1, 2, 3, 0, 1, 4, 5],
+        6 => vec![0, 1, 0, 1, 2, 3, 2, 3],
+        _ => vec![0; 5 + rng.usize_range(3)],
     }
 }
 
@@ -1353,7 +1387,7 @@ fn step_task_structural_analogy(
     grad: &mut PhisharpModel,
     rng: &mut Rng,
 ) -> (f32, bool) {
-    let n_defs = 3 + rng.usize_range(4); // 3..=6
+    let n_defs = 3 + rng.usize_range(4);
     let mut protos: Vec<usize> = (0..8).collect();
     rng.shuffle(&mut protos);
     protos.truncate(n_defs);
@@ -1583,13 +1617,14 @@ fn step_task_structural_analogy(
     (loss_ce, ok)
 }
 
-/// Dictionnaire multi-sauts à 4 régimes non-conflictuels :
-/// 0: explicite 1-hop, 1: paraphrase 1-hop, 2: convergence 2-hop, 3: chaîne+convergence 3-hop.
+/// Dictionnaire fermé multi-sauts :
+/// 0: explicite 1-hop, 1: paraphrase 1-hop, 2: convergence 2-hop, 3: chaîne+convergence 3-hop
+/// avec distracteurs de même lignée et mots-outils partagés.
 fn step_task_multihop_dict(
     model: &PhisharpModel,
     grad: &mut PhisharpModel,
     rng: &mut Rng,
-) -> (f32, bool) {
+) -> (f32, bool, usize) {
     let alpha = sample_distinct_bytes(rng, 22);
     let rs = alpha[0];
     let fs = alpha[1];
@@ -1609,23 +1644,23 @@ fn step_task_multihop_dict(
     };
 
     let mut used_words = HashSet::new();
-    let n_defs = 8 + rng.usize_range(7); // 8..=14
+    let n_defs = 9 + rng.usize_range(6); // 9..=14
     let heads: Vec<Vec<u8>> = (0..n_defs).map(|_| make_word(rng, &mut used_words)).collect();
     let stops: Vec<Vec<u8>> = (0..3).map(|_| make_word(rng, &mut used_words)).collect();
     let bridge_terms: Vec<Vec<u8>> = (0..6).map(|_| make_word(rng, &mut used_words)).collect();
-    let noise_terms: Vec<Vec<u8>> = (0..18).map(|_| make_word(rng, &mut used_words)).collect();
+    let noise_terms: Vec<Vec<u8>> = (0..20).map(|_| make_word(rng, &mut used_words)).collect();
 
     let r_mode = rng.next_f32();
-    let mode = if r_mode < 0.25 {
+    let mode = if r_mode < 0.22 {
         0 // explicite 1-hop
-    } else if r_mode < 0.50 {
+    } else if r_mode < 0.44 {
         1 // paraphrase 1-hop
-    } else if r_mode < 0.80 {
+    } else if r_mode < 0.72 {
         2 // convergence 2-hop
     } else {
         3 // chaîne + convergence 3-hop
     };
-    let use_fs = rng.next_f32() < 0.80;
+    let use_fs = rng.next_f32() < 0.82;
 
     let target_def = 0usize;
     let h1 = 1usize;
@@ -1649,15 +1684,22 @@ fn step_task_multihop_dict(
             for w in &shared {
                 def_bodies[target_def].push(w.clone());
             }
-            query_words = vec![shared[0].clone(), shared[1].clone(), shared[2].clone(), stops[0].clone()];
+            query_words = vec![
+                shared[0].clone(),
+                shared[1].clone(),
+                shared[2].clone(),
+                stops[0].clone(),
+            ];
         }
         2 => {
-            // h1 & h2 partagent bridge_terms[0,1] avec target_def
             def_bodies[h1].push(bridge_terms[0].clone());
             def_bodies[h2].push(bridge_terms[1].clone());
             def_bodies[target_def].push(bridge_terms[0].clone());
             def_bodies[target_def].push(bridge_terms[1].clone());
-            if rng.next_f32() < 0.5 && n_defs > 5 {
+            // Pièges de même lignée (1 seul pont partagé)
+            def_bodies[5].push(bridge_terms[0].clone());
+            def_bodies[6].push(bridge_terms[1].clone());
+            if rng.next_f32() < 0.45 {
                 def_bodies[m1].push(bridge_terms[2].clone());
                 def_bodies[target_def].push(bridge_terms[2].clone());
                 query_words = vec![
@@ -1671,25 +1713,23 @@ fn step_task_multihop_dict(
             }
         }
         _ => {
-            // 3 sauts sans mots communs : query -> {h1, h2} -> {m1, m2} -> target_def
+            // Chaîne + convergence 3-sauts avec pièges frères intra-lignée (defs 5 et 6)
             def_bodies[h1].push(bridge_terms[0].clone());
             def_bodies[m1].push(bridge_terms[0].clone());
             def_bodies[m1].push(bridge_terms[1].clone());
             def_bodies[target_def].push(bridge_terms[1].clone());
+            def_bodies[5].push(bridge_terms[0].clone());
 
             def_bodies[h2].push(bridge_terms[2].clone());
             def_bodies[m2].push(bridge_terms[2].clone());
             def_bodies[m2].push(bridge_terms[3].clone());
             def_bodies[target_def].push(bridge_terms[3].clone());
+            def_bodies[6].push(bridge_terms[2].clone());
 
             query_words = vec![heads[h1].clone(), heads[h2].clone(), stops[0].clone()];
         }
     }
 
-    // Bruit réaliste + distracteur partageant 1 seul pont (force la vraie convergence)
-    if (mode == 2 || mode == 3) && n_defs > 6 {
-        def_bodies[5].push(bridge_terms[0].clone());
-    }
     for d in 0..n_defs {
         let n_sw = 1 + rng.usize_range(2);
         for _ in 0..n_sw {
@@ -1907,7 +1947,6 @@ fn step_task_multihop_dict(
         }
     }
 
-    // Pertes auxiliaires spécifiques au régime (zéro conflit entre 1-hop, 2-hop et 3-hop)
     let mut aux_logits = Vec::with_capacity(n_u);
     let mut aux_map = Vec::with_capacity(n_u);
     for ui in 0..n_u {
@@ -1954,7 +1993,7 @@ fn step_task_multihop_dict(
         &mut d_h,
     );
     gru_backward(model, grad, &p, &gru, &d_h);
-    (loss_ce, ok)
+    (loss_ce, ok, mode)
 }
 
 pub fn train_model(cfg: &TrainConfig) -> PhisharpModel {
@@ -1973,6 +2012,8 @@ pub fn train_model(cfg: &TrainConfig) -> PhisharpModel {
     let mut loss_acc = [0.0f32; 4];
     let mut ok_acc = [0usize; 4];
     let mut cnt_acc = [0usize; 4];
+    let mut hop_ok = [0usize; 4];
+    let mut hop_cnt = [0usize; 4];
     let log_every = (cfg.steps / 10).max(1);
 
     for step in 1..=cfg.steps {
@@ -1982,7 +2023,14 @@ pub fn train_model(cfg: &TrainConfig) -> PhisharpModel {
                 0 => step_task_generative(&model, &mut grad, &mut rng),
                 1 => step_task_irreducible(&model, &mut grad, &mut rng),
                 2 => step_task_structural_analogy(&model, &mut grad, &mut rng),
-                _ => step_task_multihop_dict(&model, &mut grad, &mut rng),
+                _ => {
+                    let (l, o, md) = step_task_multihop_dict(&model, &mut grad, &mut rng);
+                    hop_cnt[md] += 1;
+                    if o {
+                        hop_ok[md] += 1;
+                    }
+                    (l, o)
+                }
             };
             loss_acc[family] += loss;
             if ok {
@@ -2028,13 +2076,16 @@ pub fn train_model(cfg: &TrainConfig) -> PhisharpModel {
                 let c = cnt_acc[f].max(1) as f32;
                 (loss_acc[f] / c, (ok_acc[f] as f32) / c)
             };
+            let pct_h = |m: usize| -> f32 {
+                (hop_ok[m] as f32) * 100.0 / (hop_cnt[m].max(1) as f32)
+            };
             let (l0, a0) = fmt_f(0);
             let (l1, a1) = fmt_f(1);
             let (l2, a2) = fmt_f(2);
             let (l3, a3) = fmt_f(3);
             let _ = writeln!(
                 io::stderr(),
-                "[train {step:>4}/{}] lr={:.5} | gen={:.3}({:.0}%) irr={:.3}({:.0}%) ana={:.3}({:.0}%) hop={:.3}({:.0}%)",
+                "[train {step:>4}/{}] lr={:.5} | gen={:.3}({:.0}%) irr={:.3}({:.0}%) ana={:.3}({:.0}%) hop={:.3}({:.0}%) [h0:{:.0} h1:{:.0} h2:{:.0} h3:{:.0}]",
                 cfg.steps,
                 lr_t,
                 l0,
@@ -2045,10 +2096,16 @@ pub fn train_model(cfg: &TrainConfig) -> PhisharpModel {
                 a2 * 100.0,
                 l3,
                 a3 * 100.0,
+                pct_h(0),
+                pct_h(1),
+                pct_h(2),
+                pct_h(3),
             );
             loss_acc = [0.0; 4];
             ok_acc = [0; 4];
             cnt_acc = [0; 4];
+            hop_ok = [0; 4];
+            hop_cnt = [0; 4];
         }
     }
     model
