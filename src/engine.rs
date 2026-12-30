@@ -1,13 +1,13 @@
 use std::collections::{HashMap, HashSet};
-
 use crate::model::{
-    BND_DIM, D_ATT, D_H, D_S, D_SC, FEAT_DIM, GRU_CAT_DIM, IN_DIM, K_LIN, LnCache, N_BM, N_DIFF,
-    N_ITER, N_MOLD, PhisharpModel, QRY_DIM, STRUCT_DIM, T_DENSE_MAX, layer_norm_forward, sigmoid,
-    softplus,
+    BND_DIM, D_ATT, D_H, D_ROLE, D_S, D_SC, D_S_HID, FEAT_DIM, FLD_DIM, GRU_CAT_DIM, IN_DIM,
+    K_LIN, LnCache, N_BM, N_DIFF, N_ITER, N_MOLD, PhisharpModel, QRY_DIM, ROLE_DIM, STRUCT_DIM,
+    T_DENSE_MAX, layer_norm_forward, sigmoid, softplus,
 };
 use crate::primitives::{
-    EmergentDelimiters, Perception, SpanMotifs, UnitSpan, discover_delimiters, extract_span_motifs,
-    split_units, unit_token_spans,
+    EmergentDelimiters, Perception, SpanMotifs, UnitSpan, decode_edge_trim,
+    extract_class_role_features, extract_field_features, extract_span_motifs,
+    non_adjacent_clusters, split_units, unit_token_spans,
 };
 
 #[derive(Clone, Debug)]
@@ -59,6 +59,19 @@ pub struct DenseWmCache {
 #[derive(Clone)]
 pub struct BoundaryCache {
     pub feats: Vec<f32>,
+    pub probs: Vec<[f32; 3]>,
+}
+
+#[derive(Clone)]
+pub struct RoleCache {
+    pub feats: Vec<[f32; ROLE_DIM]>,
+    pub hidden: Vec<Vec<f32>>,
+    pub probs: Vec<[f32; 3]>,
+}
+
+#[derive(Clone)]
+pub struct FieldCache {
+    pub feats: Vec<[f32; FLD_DIM]>,
     pub probs: Vec<f32>,
 }
 
@@ -71,10 +84,16 @@ pub struct MoldEval {
     pub i_irr: f32,
     pub exact_prim: f32,
     pub is_whole: f32,
+    pub col_ext: f32,
+    pub seam: f32,
+    pub lag_m: f32,
     pub p_hist: Vec<Vec<f32>>,
     pub row_sum: Vec<f32>,
     pub row_max_idx: Vec<usize>,
     pub row_max_val: Vec<f32>,
+    pub col_max_idx: Vec<usize>,
+    pub seam_pairs: Vec<usize>,
+    pub seam_max_r: Vec<usize>,
     pub h_start: usize,
     pub h_end: usize,
     pub dense_tracked: bool,
@@ -83,26 +102,59 @@ pub struct MoldEval {
 #[derive(Clone)]
 pub struct StructEncCache {
     pub raw: Vec<f32>,
+    pub hid: Vec<f32>,
     pub z: Vec<f32>,
     pub cause: Vec<f32>,
     pub eff: Vec<f32>,
 }
 
 #[derive(Clone)]
-pub struct DiffusionGraph {
+pub struct BipartitePosting {
+    pub unit: usize,
+    pub tf: f32,
+    pub btf: f32,
+    pub htf: f32,
+}
+
+#[derive(Clone)]
+pub struct BipartiteMotif {
+    pub log_idf: f32,
+    pub is_head: bool,
+    pub posts: Vec<BipartitePosting>,
+    pub base_w: f32, // base_idf^idf_exp / (df - 1)
+}
+
+#[derive(Clone)]
+pub struct BipartiteGraph {
     pub n_units: usize,
-    pub cols: Vec<Vec<(usize, f32, f32)>>,
-    pub col_sums_1: Vec<f32>,
-    pub w1_cols: Vec<Vec<(usize, f32)>>,
-    pub col_sums_s: Vec<f32>,
-    pub ws_cols: Vec<Vec<(usize, f32)>>,
+    pub motifs: Vec<BipartiteMotif>,
+    pub base_idfs: Vec<f32>,
+    pub inv_dfs: Vec<f32>,
+}
+
+#[derive(Clone)]
+pub struct BipartiteStepCache {
+    pub na: Vec<f32>,
+    pub acc: Vec<f32>,
+    pub hop1: bool,
 }
 
 #[derive(Clone)]
 pub struct DiffusionCache {
-    pub graph: DiffusionGraph,
+    pub graph: BipartiteGraph,
+    pub wm: Vec<f32>,
+    pub sp_m: Vec<f32>,
+    pub r1_arr: Vec<f32>,
+    pub rs_arr: Vec<f32>,
+    pub z1: Vec<f32>,
+    pub zs: Vec<f32>,
     pub q_hist: Vec<Vec<f32>>,
     pub bg_hist: Vec<Vec<f32>>,
+    pub q_raw_hist: Vec<Vec<f32>>,
+    pub b_raw_hist: Vec<Vec<f32>>,
+    pub step_caches_q: Vec<BipartiteStepCache>,
+    pub step_caches_b: Vec<BipartiteStepCache>,
+    pub a1_r: Vec<f32>,
     pub a1: Vec<f32>,
     pub b1: Vec<f32>,
     pub sum_q1: f32,
@@ -112,39 +164,46 @@ pub struct DiffusionCache {
     pub sum_qm: f32,
     pub sum_bm: f32,
     pub m_not0: Vec<f32>,
+    pub mx_a1_idx: usize,
+    pub mx_a1: f32,
+    pub g_raw: Vec<f32>,
     pub g_q: Vec<f32>,
     pub ch_nodes: Vec<usize>,
     pub alpha: Vec<f32>,
-    pub f1: Vec<f32>,
-    pub f1_n: Vec<f32>,
+    pub f1_raw: Vec<Vec<f32>>,
+    pub f1_caches: Vec<BipartiteStepCache>,
+    pub f1_n: Vec<Vec<f32>>,
     pub f1_sum: Vec<f32>,
     pub f1_den: Vec<f32>,
-    pub b1_h: Vec<f32>,
-    pub b1_n: Vec<f32>,
-    pub sum_b1_h: f32,
-    pub f2: Vec<f32>,
-    pub f2_n: Vec<f32>,
+    pub gc_raw_all: Vec<Vec<f32>>,
+    pub gc_all: Vec<Vec<f32>>,
+    pub mx1_idx_all: Vec<usize>,
+    pub mx1_all: Vec<f32>,
+    pub f2_raw: Vec<Vec<f32>>,
+    pub f2_caches: Vec<BipartiteStepCache>,
+    pub f2_n: Vec<Vec<f32>>,
     pub f2_sum: Vec<f32>,
     pub f2_den: Vec<f32>,
-    pub b2_h: Vec<f32>,
-    pub b2_n: Vec<f32>,
-    pub sum_b2_h: f32,
-    pub r1: Vec<f32>,
-    pub e1: Vec<f32>,
-    pub s1_1: Vec<f32>,
-    pub r2: Vec<f32>,
-    pub e2: Vec<f32>,
+    pub fcum_n: Vec<Vec<f32>>,
     pub s1_2: Vec<f32>,
+    pub s1_3: Vec<f32>,
+    pub s1_cum: Vec<f32>,
     pub raw_pmi_1: Vec<f32>,
     pub pmi_1: Vec<f32>,
     pub raw_pmi_m: Vec<f32>,
     pub pmi_m: Vec<f32>,
     pub conv_2: Vec<f32>,
     pub conv_3: Vec<f32>,
+    pub conv_cum: Vec<f32>,
     pub raw_act_m: Vec<f32>,
     pub direct: Vec<f32>,
     pub max_dir_idx: usize,
     pub max_dir_val: f32,
+    pub q_cov_raw: Vec<f32>,
+    pub q_cov: Vec<f32>,
+    pub max_qcov_idx: usize,
+    pub max_qcov_val: f32,
+    pub q_tot_m: Vec<f32>,
     pub a1_sharpness: f32,
     pub max_conv: f32,
     pub q_seed: Vec<f32>,
@@ -161,11 +220,6 @@ pub struct CandidateSpan {
 pub struct ScorerCache {
     pub hidden: Vec<f32>,
     pub logit: f32,
-}
-
-#[inline]
-pub fn smooth_relu(r: f32) -> f32 {
-    0.5 * (r + (r * r + 1e-4).sqrt())
 }
 
 #[inline]
@@ -414,7 +468,7 @@ pub fn dense_wm_forward(model: &PhisharpModel, p: &Perception, h: &[f32]) -> Den
 pub fn boundary_forward(model: &PhisharpModel, p: &Perception, h: &[f32]) -> BoundaryCache {
     let t = p.len;
     let mut feats = vec![0.0f32; t * BND_DIM];
-    let mut probs = vec![0.0f32; t];
+    let mut probs = vec![[0.0f32; 3]; t];
     for i in 0..t {
         let f = &mut feats[i * BND_DIM..(i + 1) * BND_DIM];
         let hi = &h[i * D_H..(i + 1) * D_H];
@@ -443,9 +497,126 @@ pub fn boundary_forward(model: &PhisharpModel, p: &Perception, h: &[f32]) -> Bou
         f[2 * D_H + 2] = pf[14];
         f[2 * D_H + 3] = 0.5 * (pf[7] + pf[8]);
         f[2 * D_H + 4] = 0.5 * (pf[3] + pf[4]);
-        probs[i] = sigmoid(dot(&model.w_bnd, f) + model.b_bnd[0]);
+        for ch in 0..3 {
+            let w_row = &model.w_bnd[ch * BND_DIM..(ch + 1) * BND_DIM];
+            probs[i][ch] = sigmoid(dot(w_row, f) + model.b_bnd[ch]);
+        }
     }
     BoundaryCache { feats, probs }
+}
+
+pub fn role_forward(model: &PhisharpModel, feats: &[[f32; ROLE_DIM]]) -> RoleCache {
+    let mut hidden = Vec::with_capacity(feats.len());
+    let mut probs = Vec::with_capacity(feats.len());
+    for f in feats {
+        let mut hid = vec![0.0f32; D_ROLE];
+        for j in 0..D_ROLE {
+            hid[j] =
+                (dot(&model.w_role1[j * ROLE_DIM..(j + 1) * ROLE_DIM], f) + model.b_role1[j])
+                    .tanh();
+        }
+        let mut logits = [0.0f32; 3];
+        for k in 0..3 {
+            logits[k] = dot(&model.w_role2[k * D_ROLE..(k + 1) * D_ROLE], &hid) + model.b_role2[k];
+        }
+        let pr = softmax(&logits);
+        probs.push([pr[0], pr[1], pr[2]]);
+        hidden.push(hid);
+    }
+    RoleCache {
+        feats: feats.to_vec(),
+        hidden,
+        probs,
+    }
+}
+
+pub fn field_forward(model: &PhisharpModel, feats: &[[f32; FLD_DIM]]) -> FieldCache {
+    let mut probs = Vec::with_capacity(feats.len());
+    for f in feats {
+        probs.push(sigmoid(dot(&model.w_fld, f) + model.b_fld[0]));
+    }
+    FieldCache {
+        feats: feats.to_vec(),
+        probs,
+    }
+}
+
+/// Decouverte 100% connexioniste des delimiteurs emergents (RoleHead + FieldHead).
+pub fn discover_delimiters_neural(
+    model: &PhisharpModel,
+    p: &Perception,
+    bnd_probs: &[[f32; 3]],
+    max_gen_c_ext_n: f32,
+) -> EmergentDelimiters {
+    let v = p.vocab_size;
+    let empty = EmergentDelimiters {
+        record_sep: None,
+        field_sep: None,
+        word_sep: None,
+        edge_trim: vec![false; v],
+    };
+    if p.len < 6 || v < 3 {
+        return empty;
+    }
+    let rfeats = extract_class_role_features(p, bnd_probs, max_gen_c_ext_n);
+    let rcache = role_forward(model, &rfeats);
+
+    let mut word_sep: Option<usize> = None;
+    let mut best_ws_p = 0.50f32;
+    for c in 0..v {
+        if p.class_counts[c] < 3 || p.deg_in[c] < 2 || p.deg_out[c] < 2 {
+            continue;
+        }
+        let pw = rcache.probs[c][1];
+        if pw > best_ws_p {
+            best_ws_p = pw;
+            word_sep = Some(c);
+        }
+    }
+
+    let mut record_sep: Option<usize> = None;
+    let mut best_rs_p = 0.50f32;
+    for c in 0..v {
+        if Some(c) == word_sep {
+            continue;
+        }
+        let pr = rcache.probs[c][2];
+        if pr > best_rs_p {
+            let clusters = non_adjacent_clusters(&p.class_positions[c]);
+            if clusters.len() >= 2 {
+                best_rs_p = pr;
+                record_sep = Some(c);
+            }
+        }
+    }
+
+    let mut field_sep: Option<usize> = None;
+    if record_sep.is_some() {
+        let ffeats = extract_field_features(p, record_sep, word_sep, bnd_probs, max_gen_c_ext_n);
+        let fcache = field_forward(model, &ffeats);
+        let mut best_fs_p = 0.50f32;
+        for c in 0..v {
+            if Some(c) == word_sep || Some(c) == record_sep {
+                continue;
+            }
+            if p.class_counts[c] < 2 {
+                continue;
+            }
+            let pf = fcache.probs[c];
+            if pf > best_fs_p {
+                best_fs_p = pf;
+                field_sep = Some(c);
+            }
+        }
+    }
+
+    let edge_trim = decode_edge_trim(p, record_sep, field_sep, word_sep);
+    EmergentDelimiters {
+        record_sep,
+        field_sep,
+        word_sep,
+        edge_trim,
+    }
 }
 
 pub fn compute_exact_primitivity(p: &Perception, s: usize, e: usize) -> f32 {
@@ -476,11 +647,10 @@ pub fn compute_internal_irreducibility(p: &Perception, s: usize, e: usize) -> f3
     if l <= 1 {
         return 1.0;
     }
-    let max_d = l.min(256);
     let mut best_red = 0.0f32;
     let lf = l as f32;
     if l <= 192 {
-        for d in 1..max_d {
+        for d in 1..l {
             let mut m = 0usize;
             for r in 0..l {
                 let r1 = (r + 1) % l;
@@ -526,12 +696,53 @@ pub fn compute_internal_irreducibility(p: &Perception, s: usize, e: usize) -> f3
                     return 0.0;
                 }
             }
-            if tested >= 64 {
+            if tested >= 96 {
                 break;
             }
         }
     }
     (1.0 - best_red).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn compute_lag_match(p: &Perception, l: usize) -> f32 {
+    let t = p.len;
+    if l == 0 || l >= t {
+        return 0.0;
+    }
+    let n = t - l;
+    if n <= 2048 {
+        let mut eq = 0usize;
+        for i in 0..n {
+            if p.classes[i] == p.classes[i + l] {
+                eq += 1;
+            }
+        }
+        (eq as f32) / (n as f32)
+    } else {
+        let n_samp = 2048usize;
+        let mut eq = 0usize;
+        for k in 0..n_samp {
+            let mut h = (k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            h = (h ^ (h >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            let i = (h as usize) % n;
+            if p.classes[i] == p.classes[i + l] {
+                eq += 1;
+            }
+        }
+        (eq as f32) / (n_samp as f32)
+    }
+}
+
+#[inline]
+fn sample_pair(k: usize, t: usize) -> (usize, usize) {
+    let mut h1 = (k as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    h1 = (h1 ^ (h1 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let mut h2 = (k as u64)
+        .wrapping_add(0xD1B5_4A32_D192_ED03)
+        .wrapping_mul(0x94D0_49BB_1331_11EB);
+    h2 = (h2 ^ (h2 >> 29)).wrapping_mul(0x2545_F491_4F6C_DD1D);
+    ((h1 as usize) % t, (h2 as usize) % t)
 }
 
 pub fn evaluate_generative_mold(
@@ -555,10 +766,16 @@ pub fn evaluate_generative_mold(
             i_irr: 0.0,
             exact_prim: 0.0,
             is_whole: 0.0,
+            col_ext: 0.0,
+            seam: 0.0,
+            lag_m: 0.0,
             p_hist: Vec::new(),
             row_sum: Vec::new(),
             row_max_idx: Vec::new(),
             row_max_val: Vec::new(),
+            col_max_idx: Vec::new(),
+            seam_pairs: Vec::new(),
+            seam_max_r: Vec::new(),
             h_start,
             h_end,
             dense_tracked: false,
@@ -573,10 +790,16 @@ pub fn evaluate_generative_mold(
             i_irr,
             exact_prim,
             is_whole: 1.0,
+            col_ext: 0.0,
+            seam: 0.0,
+            lag_m: 0.0,
             p_hist: Vec::new(),
             row_sum: Vec::new(),
             row_max_idx: Vec::new(),
             row_max_val: Vec::new(),
+            col_max_idx: Vec::new(),
+            seam_pairs: Vec::new(),
+            seam_max_r: Vec::new(),
             h_start,
             h_end,
             dense_tracked: false,
@@ -584,6 +807,8 @@ pub fn evaluate_generative_mold(
     }
     let ext_denom = t.saturating_sub(l).max(1) as f32;
     let tf = t as f32;
+    let lag_m = compute_lag_match(p, l);
+
     if t.saturating_mul(l) <= 65_536 {
         let mut p_cur = vec![0.0f32; t * l];
         for i in 0..t {
@@ -635,6 +860,7 @@ pub fn evaluate_generative_mold(
                 p_hist.push(p_cur.clone());
             }
         }
+
         let mut row_max_idx = vec![0usize; t];
         let mut row_max_val = vec![0.0f32; t];
         let mut row_sum = vec![0.0f32; t];
@@ -642,7 +868,7 @@ pub fn evaluate_generative_mold(
         let mut c_tot_sum = 0.0f32;
         for i in 0..t {
             let row = &p_cur[i * l..(i + 1) * l];
-            let mut mx = 0.0f32;
+            let mut mx = -1.0f32;
             let mut mi = 0usize;
             let mut sm = 0.0f32;
             for (r, &val) in row.iter().enumerate() {
@@ -652,16 +878,78 @@ pub fn evaluate_generative_mold(
                     mi = r;
                 }
             }
+            let mx_c = mx.max(0.0);
             row_max_idx[i] = mi;
-            row_max_val[i] = mx;
+            row_max_val[i] = mx_c;
             row_sum[i] = sm;
-            c_tot_sum += mx;
+            c_tot_sum += mx_c;
             if i < h_start || i >= h_end {
-                c_ext_sum += mx;
+                c_ext_sum += mx_c;
             }
         }
         let c_ext_n = (c_ext_sum / ext_denom).clamp(0.0, 1.0);
         let c_tot = (c_tot_sum / tf).clamp(0.0, 1.0);
+
+        // Surjectivite externe (chaque phase r de H doit expliquer l'exterieur)
+        let first_ext = if h_start > 0 { 0 } else { h_end };
+        let mut col_max_idx = vec![first_ext; l];
+        let mut col_sum = 0.0f32;
+        for r in 0..l {
+            let mut mx = -1.0f32;
+            let mut mi = first_ext;
+            for i in 0..t {
+                if i >= h_start && i < h_end {
+                    continue;
+                }
+                let val = p_cur[i * l + r];
+                if val > mx {
+                    mx = val;
+                    mi = i;
+                }
+            }
+            col_max_idx[r] = mi;
+            col_sum += mx.max(0.0);
+        }
+        let col_ext = (col_sum / (l as f32)).clamp(0.0, 1.0);
+
+        // Continuite diagonale de couture (pas de teleportation entre phases r)
+        let mut seam_pairs = Vec::new();
+        let mut seam_max_r = Vec::new();
+        let mut seam_sum = 0.0f32;
+        for i in 0..t.saturating_sub(1) {
+            let touches_ext = (i < h_start || i >= h_end) || (i + 1 < h_start || i + 1 >= h_end);
+            if !touches_ext {
+                continue;
+            }
+            let mut mx = -1.0f32;
+            let mut mr = 0usize;
+            for r in 0..l {
+                let r1 = (r + 1) % l;
+                let prod = p_cur[i * l + r] * p_cur[(i + 1) * l + r1];
+                if prod > mx {
+                    mx = prod;
+                    mr = r;
+                }
+            }
+            seam_sum += mx.max(0.0);
+            if track_for_grad {
+                seam_pairs.push(i);
+                seam_max_r.push(mr);
+            }
+        }
+        let seam_cnt = if track_for_grad {
+            seam_pairs.len()
+        } else {
+            (0..t.saturating_sub(1))
+                .filter(|&i| (i < h_start || i >= h_end) || (i + 1 < h_start || i + 1 >= h_end))
+                .count()
+        };
+        let seam = if seam_cnt > 0 {
+            (seam_sum / (seam_cnt as f32)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+
         let mut local_map = [usize::MAX; 256];
         let mut loc_classes = vec![0usize; l];
         let mut vh = 0usize;
@@ -706,8 +994,7 @@ pub fn evaluate_generative_mold(
             let n_samp = 1024usize;
             let mut err = 0.0f32;
             for k in 0..n_samp {
-                let i = (k.wrapping_mul(131)) % t;
-                let j = (k.wrapping_mul(257).wrapping_add(17)) % t;
+                let (i, j) = sample_pair(k, t);
                 let e_true = if p.classes[i] == p.classes[j] { 1.0 } else { 0.0 };
                 let e_hat = dot(&z_proj[i * vh..(i + 1) * vh], &z_proj[j * vh..(j + 1) * vh]);
                 err += (e_hat - e_true).abs();
@@ -746,10 +1033,16 @@ pub fn evaluate_generative_mold(
             i_irr,
             exact_prim,
             is_whole: 0.0,
+            col_ext,
+            seam,
+            lag_m,
             p_hist,
             row_sum: if track_for_grad { row_sum } else { Vec::new() },
             row_max_idx,
             row_max_val,
+            col_max_idx: if track_for_grad { col_max_idx } else { Vec::new() },
+            seam_pairs,
+            seam_max_r,
             h_start,
             h_end,
             dense_tracked: track_for_grad,
@@ -760,6 +1053,7 @@ pub fn evaluate_generative_mold(
         let half_w = 0.5 * (sigmoid(mw[0] + mw[1] + mw[3]) + sigmoid(mw[0] + mw[2] + mw[3]));
         let mut explained = vec![0.0f32; t];
         let mut phase = vec![usize::MAX; t];
+        let mut col_hit = vec![0.0f32; l];
         for r in 0..l {
             explained[h_start + r] = full_w;
             phase[h_start + r] = r;
@@ -794,10 +1088,14 @@ pub fn evaluate_generative_mold(
                         explained[idx] = w;
                         phase[idx] = r;
                     }
+                    if (idx < h_start || idx >= h_end) && w > col_hit[r] {
+                        col_hit[r] = w;
+                    }
                 }
                 pos_i = start_cand + if complete { k.max(1) } else { 1 };
             }
         }
+        let col_ext = (col_hit.iter().sum::<f32>() / (l as f32)).clamp(0.0, 1.0);
         let mut c_ext_sum = 0.0f32;
         let mut c_tot_sum = 0.0f32;
         let mut state_sum = 0.0f32;
@@ -813,11 +1111,25 @@ pub fn evaluate_generative_mold(
                 state_sum += ex * cosine_sim(hr, hi).max(0.0);
             }
         }
+        let mut seam_sum = 0.0f32;
+        let mut seam_cnt = 0usize;
+        for i in 0..t.saturating_sub(1) {
+            if (i < h_start || i >= h_end) || (i + 1 < h_start || i + 1 >= h_end) {
+                seam_cnt += 1;
+                if phase[i] != usize::MAX && phase[i + 1] == (phase[i] + 1) % l {
+                    seam_sum += explained[i] * explained[i + 1];
+                }
+            }
+        }
+        let seam = if seam_cnt > 0 {
+            (seam_sum / (seam_cnt as f32)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let n_samp = 1024usize;
         let mut err = 0.0f32;
         for k in 0..n_samp {
-            let i = (k.wrapping_mul(131)) % t;
-            let j = (k.wrapping_mul(257).wrapping_add(17)) % t;
+            let (i, j) = sample_pair(k, t);
             let e_true = if p.classes[i] == p.classes[j] { 1.0 } else { 0.0 };
             let e_hat = if phase[i] != usize::MAX && phase[j] != usize::MAX {
                 if p.classes[h_start + phase[i]] == p.classes[h_start + phase[j]] {
@@ -838,10 +1150,16 @@ pub fn evaluate_generative_mold(
             i_irr,
             exact_prim,
             is_whole: 0.0,
+            col_ext,
+            seam,
+            lag_m,
             p_hist: Vec::new(),
             row_sum: Vec::new(),
             row_max_idx: Vec::new(),
             row_max_val: Vec::new(),
+            col_max_idx: Vec::new(),
+            seam_pairs: Vec::new(),
+            seam_max_r: Vec::new(),
             h_start,
             h_end,
             dense_tracked: false,
@@ -869,32 +1187,23 @@ pub fn compute_lag_resonance(p: &Perception, wm: Option<&DenseWmCache>) -> Vec<(
         let dense_cap = half.min(256);
         let mut seen = HashSet::new();
         for d in 1..=dense_cap {
-            let n = t - d;
-            let mut eq = 0usize;
-            for i in 0..n {
-                if p.classes[i] == p.classes[i + d] {
-                    eq += 1;
-                }
-            }
-            scores.push((d, (eq as f32) / (n as f32)));
+            scores.push((d, compute_lag_match(p, d)));
             seen.insert(d);
         }
-        let c0 = p.classes[0];
-        for &pos in &p.class_positions[c0] {
-            if pos > dense_cap && pos <= half && seen.insert(pos) {
-                let n = t - pos;
-                let mut eq = 0usize;
-                let step = (n / 512).max(1);
-                let mut cnt = 0usize;
-                let mut i = 0usize;
-                while i < n {
-                    if p.classes[i] == p.classes[i + pos] {
-                        eq += 1;
+        // Inclut egalement les decalages issus de positions repetees au debut ou vers le milieu
+        let anchors = [0usize, t / 4, t / 2];
+        for &anc in &anchors {
+            if anc >= t {
+                continue;
+            }
+            let ca = p.classes[anc];
+            for &pos in &p.class_positions[ca] {
+                if pos > anc {
+                    let d = pos - anc;
+                    if d > dense_cap && d <= half && seen.insert(d) {
+                        scores.push((d, compute_lag_match(p, d)));
                     }
-                    cnt += 1;
-                    i += step;
                 }
-                scores.push((pos, (eq as f32) / (cnt.max(1) as f32)));
             }
         }
     }
@@ -963,20 +1272,27 @@ pub fn propose_generative_candidates(
                 unit_idx: None,
             });
         }
+        // Recherche du premier decalage de phase exact sans troncature artificielle a 64
         if 2 * d <= t {
-            let mut best_a = 0usize;
-            let mut best_m = 0usize;
-            let limit = (t - 2 * d).min(64);
-            for a in 0..=limit {
-                let mut m = 0usize;
-                for r in 0..d {
-                    if p.classes[a + r] == p.classes[a + d + r] {
-                        m += 1;
-                    }
+            let mut eq = 0usize;
+            for r in 0..d {
+                if p.classes[r] == p.classes[d + r] {
+                    eq += 1;
                 }
-                if m > best_m {
-                    best_m = m;
-                    best_a = a;
+            }
+            let mut best_a = 0usize;
+            let mut best_m = eq;
+            let limit = (t - 2 * d).min(256);
+            for a in 0..limit {
+                if p.classes[a] == p.classes[a + d] {
+                    eq -= 1;
+                }
+                if p.classes[a + d] == p.classes[a + 2 * d] {
+                    eq += 1;
+                }
+                if eq > best_m {
+                    best_m = eq;
+                    best_a = a + 1;
                     if best_m == d {
                         break;
                     }
@@ -1001,6 +1317,7 @@ pub fn propose_generative_candidates(
     (cands, best_lag_score)
 }
 
+/// 28 invariants meta-relationnels purs (position + egalite + dynamique GRU).
 pub fn extract_structural_features(
     _p: &Perception,
     h_states: &[f32],
@@ -1018,26 +1335,45 @@ pub fn extract_structural_features(
     for &id in loc {
         counts[id] += 1;
     }
-
     let mut self_rep = 0usize;
     let mut in_run = 0usize;
+    let mut run_count = 0usize;
+    let mut max_run = 1usize;
+    let mut cur_run = 1usize;
     for i in 0..ul {
         let eq_l = i > 0 && loc[i] == loc[i - 1];
         let eq_r = i + 1 < ul && loc[i] == loc[i + 1];
         if eq_r {
             self_rep += 1;
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 1;
         }
         if eq_l || eq_r {
             in_run += 1;
+        }
+        if i == 0 || loc[i] != loc[i - 1] {
+            run_count += 1;
         }
     }
     let denom_adj = ul.saturating_sub(1).max(1) as f32;
     out[0] = (self_rep as f32) / denom_adj;
     out[15] = if ul > 1 { (in_run as f32) / ul_f } else { 0.0 };
+    out[26] = (run_count as f32) / ul_f;
+    out[27] = if ul > 1 {
+        ((max_run - 1) as f32) / denom_adj
+    } else {
+        0.0
+    };
 
     let mut off_eq = 0.0f32;
     let mut sum_p2 = 0.0f32;
     let mut pair_twice = 0usize;
+    let mut multi_cls = 0usize;
+    let mut max_cnt = 0usize;
     for &cnt in &counts {
         let cf = cnt as f32;
         off_eq += cf * (cf - 1.0);
@@ -1045,6 +1381,12 @@ pub fn extract_structural_features(
         sum_p2 += pr * pr;
         if cnt == 2 {
             pair_twice += 1;
+        }
+        if cnt >= 2 {
+            multi_cls += 1;
+        }
+        if cnt > max_cnt {
+            max_cnt = cnt;
         }
     }
     out[1] = if ul > 1 {
@@ -1054,7 +1396,10 @@ pub fn extract_structural_features(
     };
     out[2] = (lv as f32) / ul_f;
     out[3] = (1.0 - sum_p2).clamp(0.0, 1.0);
+    out[24] = (max_cnt as f32) / ul_f;
+    out[25] = (multi_cls as f32) / (lv.max(1) as f32);
 
+    // Periodicite lag-resonance sur l'unite
     let mut max_p = 0.0f32;
     let d_cap = (ul / 2).min(16);
     for d in 1..=d_cap {
@@ -1158,7 +1503,9 @@ pub fn extract_structural_features(
     }
     out[9] = (def_fwd_sum / denom_adj).clamp(0.0, 1.0);
     out[10] = (def_bwd_sum / denom_adj).clamp(0.0, 1.0);
+    out[16] = out[9] - out[10];
 
+    // Symetrie globale (palindrome) + symetrie locale (imbrication / miroir)
     if ul > 1 {
         let half = ul / 2;
         let mut pal = 0usize;
@@ -1168,8 +1515,19 @@ pub fn extract_structural_features(
             }
         }
         out[11] = (pal as f32) / (half.max(1) as f32);
+
+        let mut anti_diag_hits = 0usize;
+        for i in 0..ul {
+            for j in (i + 2)..ul {
+                if loc[i] == loc[j] && i + 1 < j - 1 && loc[i + 1] == loc[j - 1] {
+                    anti_diag_hits += 1;
+                }
+            }
+        }
+        out[22] = (anti_diag_hits as f32 / (ul_f * 0.5).max(1.0)).min(1.0);
     }
 
+    // Bigrammes repetes et fourches d'ordre 2
     if ul >= 2 {
         let mut bg_cnt: HashMap<u32, usize> = HashMap::new();
         let mut bg_next: HashMap<u32, HashSet<usize>> = HashMap::new();
@@ -1202,23 +1560,47 @@ pub fn extract_structural_features(
         };
     }
 
+    // Paires distantes (emboitement / parenthesage / retour d'identite) + croisement
     if pair_twice > 0 && lv > 0 {
         let mut first_pos = vec![usize::MAX; lv];
         let mut non_triv = 0usize;
+        let mut pair_spans: Vec<(usize, usize)> = Vec::new();
         for i in 0..ul {
             let v = loc[i];
             if counts[v] == 2 {
                 if first_pos[v] == usize::MAX {
                     first_pos[v] = i;
-                } else if i - first_pos[v] >= 2 {
-                    non_triv += 1;
+                } else {
+                    if i - first_pos[v] >= 2 {
+                        non_triv += 1;
+                    }
+                    pair_spans.push((first_pos[v], i));
                 }
             }
         }
         out[14] = (non_triv as f32) / (lv as f32);
+        let mut cross = 0usize;
+        let mut nest = 0usize;
+        let mut tot_pp = 0usize;
+        for a in 0..pair_spans.len() {
+            let (s1, e1) = pair_spans[a];
+            for b in (a + 1)..pair_spans.len() {
+                let (s2, e2) = pair_spans[b];
+                tot_pp += 1;
+                if (s1 < s2 && s2 < e1 && e1 < e2) || (s2 < s1 && s1 < e2 && e2 < e1) {
+                    cross += 1;
+                } else if (s1 < s2 && e2 < e1) || (s2 < s1 && e1 < e2) {
+                    nest += 1;
+                }
+            }
+        }
+        if tot_pp > 0 {
+            out[20] = (cross as f32) / (tot_pp as f32);
+            out[21] = (nest as f32) / (tot_pp as f32);
+        }
     }
-    out[16] = out[9] - out[10];
 
+    // Traits neuronaux GRU (differentiables)
     let mut tok_h = vec![0.0f32; ul * D_H];
     for (k, &(s, e)) in spans.iter().enumerate() {
         let inv = 1.0 / (e.saturating_sub(s).max(1) as f32);
@@ -1230,7 +1612,6 @@ pub fn extract_structural_features(
             }
         }
     }
-
     let mut h_mean = [0.0f32; D_H];
     for k in 0..ul {
         let hk = &tok_h[k * D_H..(k + 1) * D_H];
@@ -1254,7 +1635,6 @@ pub fn extract_structural_features(
         disp_sum += (sq + 1e-8).sqrt() * inv_norm;
     }
     out[17] = (disp_sum * inv_ul).clamp(0.0, 2.0);
-
     if ul > 1 {
         let mut jump_sum = 0.0f32;
         for k in 0..(ul - 1) {
@@ -1269,7 +1649,6 @@ pub fn extract_structural_features(
         }
         out[18] = (jump_sum / ((ul - 1) as f32)).clamp(0.0, 2.0);
     }
-
     let mut loc_eq_mean = vec![0.0f32; lv * D_H];
     for k in 0..ul {
         let v = loc[k];
@@ -1287,6 +1666,7 @@ pub fn extract_structural_features(
         }
     }
     let mut split_sum = 0.0f32;
+    let mut split_max = 0.0f32;
     for k in 0..ul {
         let v = loc[k];
         let hk = &tok_h[k * D_H..(k + 1) * D_H];
@@ -1296,16 +1676,26 @@ pub fn extract_structural_features(
             let diff = hk[d] - em[d];
             sq += diff * diff;
         }
-        split_sum += (sq + 1e-8).sqrt() * inv_norm;
+        let dist = (sq + 1e-8).sqrt() * inv_norm;
+        split_sum += dist;
+        if dist > split_max {
+            split_max = dist;
+        }
     }
     out[19] = (split_sum * inv_ul).clamp(0.0, 2.0);
+    out[23] = split_max.clamp(0.0, 2.0);
     out
 }
 
 pub fn encode_structural_mold(model: &PhisharpModel, raw: &[f32; STRUCT_DIM]) -> StructEncCache {
+    let mut hid = vec![0.0f32; D_S_HID];
+    for i in 0..D_S_HID {
+        hid[i] =
+            (dot(&model.w_s1[i * STRUCT_DIM..(i + 1) * STRUCT_DIM], raw) + model.b_s1[i]).tanh();
+    }
     let mut z = vec![0.0f32; D_S];
     for i in 0..D_S {
-        z[i] = (dot(&model.w_s[i * STRUCT_DIM..(i + 1) * STRUCT_DIM], raw) + model.b_s[i]).tanh();
+        z[i] = (dot(&model.w_s2[i * D_S_HID..(i + 1) * D_S_HID], &hid) + model.b_s2[i]).tanh();
     }
     let mut cause = vec![0.0f32; D_S];
     let mut eff = vec![0.0f32; D_S];
@@ -1315,189 +1705,258 @@ pub fn encode_structural_mold(model: &PhisharpModel, raw: &[f32; STRUCT_DIM]) ->
     }
     StructEncCache {
         raw: raw.to_vec(),
+        hid,
         z,
         cause,
         eff,
     }
 }
 
-pub fn build_diffusion_graph(span_motifs: &[SpanMotifs]) -> DiffusionGraph {
+pub fn build_bipartite_graph(span_motifs: &[SpanMotifs]) -> BipartiteGraph {
     let n = span_motifs.len();
     if n <= 1 {
-        return DiffusionGraph {
+        return BipartiteGraph {
             n_units: n,
-            cols: vec![Vec::new(); n],
-            col_sums_1: vec![0.0; n],
-            w1_cols: vec![Vec::new(); n],
-            col_sums_s: vec![0.0; n],
-            ws_cols: vec![Vec::new(); n],
+            motifs: Vec::new(),
+            base_idfs: Vec::new(),
+            inv_dfs: Vec::new(),
         };
     }
-    let mut inv_idx: HashMap<u64, Vec<(usize, f32, f32)>> = HashMap::new();
+    let mut inv_idx: HashMap<u64, Vec<BipartitePosting>> = HashMap::new();
     for (u, sm) in span_motifs.iter().enumerate() {
         for (&mk, &tf) in &sm.weights {
             let htf = *sm.head_weights.get(&mk).unwrap_or(&0.0);
             let tf_sub = (1.0 + tf.max(0.0)).ln();
             let htf_sub = if htf > 0.0 { (1.0 + htf).ln() } else { 0.0 };
-            inv_idx.entry(mk).or_default().push((u, tf_sub, htf_sub));
+            let btf_sub = (tf_sub - htf_sub).max(0.0);
+            if tf_sub > 1e-8 {
+                inv_idx.entry(mk).or_default().push(BipartitePosting {
+                    unit: u,
+                    tf: tf_sub,
+                    btf: btf_sub,
+                    htf: htf_sub,
+                });
+            }
         }
     }
     let nf = n as f32;
-    let mut unit_norm = vec![0.0f32; n];
-    let mut sym_maps: Vec<HashMap<usize, f32>> = vec![HashMap::new(); n];
-    let mut head_maps: Vec<HashMap<usize, f32>> = vec![HashMap::new(); n];
-    for postings in inv_idx.values() {
-        let df = postings.len();
-        if df == 0 || df >= n || df > 160 {
+    let mut motifs = Vec::new();
+    let mut base_idfs = Vec::new();
+    let mut inv_dfs = Vec::new();
+    for posts in inv_idx.into_values() {
+        let df = posts.len();
+        if df < 2 || df >= n {
             continue;
         }
-        if n >= 8 && df * 4 > n * 3 {
+        let log_idf = ((nf + 1.0) / ((df as f32) + 1.0)).ln().max(0.0);
+        if log_idf <= 1e-6 {
             continue;
         }
-        let idf = ((nf + 1.0) / ((df as f32) + 1.0)).ln().max(0.0);
-        if idf <= 1e-6 {
-            continue;
-        }
-        let idf2 = idf * idf;
-        for &(u, tf, _) in postings {
-            unit_norm[u] += tf * tf * idf2;
-        }
-        if df == 1 {
-            continue;
-        }
-        for i in 0..df {
-            let (src, tf_s, _) = postings[i];
-            for j in 0..df {
-                if i == j {
-                    continue;
+        let is_head = posts.iter().any(|p| p.htf > 0.0);
+        base_idfs.push(log_idf);
+        inv_dfs.push(1.0 / ((df - 1) as f32));
+        motifs.push(BipartiteMotif {
+            log_idf,
+            is_head,
+            posts,
+            base_w: 0.0,
+        });
+    }
+    BipartiteGraph {
+        n_units: n,
+        motifs,
+        base_idfs,
+        inv_dfs,
+    }
+}
+
+/// Propagation bipartite exacte O(|E|) sans auto-boucle u->m->u.
+pub fn bip_prop_forward(
+    graph: &BipartiteGraph,
+    wm: &[f32],
+    sp_m: &[f32],
+    r_arr: &[f32],
+    z_arr: &[f32],
+    x: &[f32],
+    hop1: bool,
+) -> (Vec<f32>, BipartiteStepCache) {
+    let n = graph.n_units;
+    let mut acc = vec![0.0f32; n];
+    let mut na = vec![0.0f32; n];
+    for (mi, m) in graph.motifs.iter().enumerate() {
+        let w = wm[mi];
+        let mut s_tf = 0.0f32;
+        let mut s_b = 0.0f32;
+        let mut s_h = 0.0f32;
+        for p in &m.posts {
+            let xu = x[p.unit];
+            if xu > 1e-12 {
+                s_tf += xu * p.tf;
+                if m.is_head {
+                    s_b += xu * p.btf;
+                    s_h += xu * p.htf;
                 }
-                let (dst, tf_d, htf_d) = postings[j];
-                let ws = tf_s * tf_d * idf2;
-                *sym_maps[src].entry(dst).or_insert(0.0) += ws;
-                if htf_d > 0.0 {
-                    let wh = tf_s * htf_d * idf2;
-                    *head_maps[src].entry(dst).or_insert(0.0) += wh;
+            }
+        }
+        if s_tf <= 1e-12 {
+            continue;
+        }
+        if m.is_head {
+            let sp = sp_m[mi];
+            let r = r_arr[mi];
+            for p in &m.posts {
+                let xu = x[p.unit];
+                let d_btf = p.btf;
+                let d_htf = p.htf;
+                let d_tf = p.tf;
+                let val_tf = d_tf * (s_tf - xu * d_tf);
+                let val_bh = d_htf * (s_b - xu * d_btf);
+                let val_hb = d_btf * (s_h - xu * d_htf);
+                let val_hh = d_htf * (s_h - xu * d_htf);
+                let mut term = val_tf;
+                if hop1 {
+                    term += r * val_bh + sp * val_hb + (sp - 1.0) * val_hh;
+                } else {
+                    term += r * val_bh + sp * (val_hb + val_hh);
+                }
+                if term > 0.0 {
+                    acc[p.unit] += w * term;
+                }
+            }
+        } else {
+            for p in &m.posts {
+                let xu = x[p.unit];
+                let term = p.tf * (s_tf - xu * p.tf);
+                if term > 0.0 {
+                    acc[p.unit] += w * term;
                 }
             }
         }
     }
-    let mut cols = vec![Vec::new(); n];
-    for src in 0..n {
-        let ns = unit_norm[src].max(1e-8).sqrt();
-        for (&dst, &ws) in &sym_maps[src] {
-            let nd = unit_norm[dst].max(1e-8).sqrt();
-            let denom = (ns * nd).max(1e-8);
-            let sym_n = ws / denom;
-            let head_n = (*head_maps[src].get(&dst).unwrap_or(&0.0)) / denom;
-            cols[src].push((dst, sym_n, head_n));
+    for i in 0..n {
+        let zi = z_arr[i];
+        if zi > 1e-12 {
+            na[i] = acc[i] / zi;
         }
     }
-    DiffusionGraph {
-        n_units: n,
-        cols,
-        col_sums_1: vec![0.0; n],
-        w1_cols: vec![Vec::new(); n],
-        col_sums_s: vec![0.0; n],
-        ws_cols: vec![Vec::new(); n],
-    }
+    (na.clone(), BipartiteStepCache { na, acc, hop1 })
 }
 
 pub fn run_diffusion(
     model: &PhisharpModel,
-    mut graph: DiffusionGraph,
+    mut graph: BipartiteGraph,
     q_seed: &[f32],
 ) -> DiffusionCache {
     let n = graph.n_units;
     let nf = n as f32;
+    let idf_exp = 0.5 + softplus(model.diff_idf_exp[0]);
     let hw = softplus(model.diff_head_w[0]);
     let hs_gate = sigmoid(model.diff_hop_head_w[0]);
     let hs = hw * hs_gate;
+    let sp = softplus(model.diff_head_sym_w[0]);
     let beta = softplus(model.diff_bg_beta[0]);
-    let conv_beta = softplus(model.diff_conv_beta[0]);
-    let damp = softplus(model.diff_damp[0]);
+    let damp_thr = softplus(model.diff_damp_thr[0]);
+    let ab_thr = softplus(model.diff_ab_thr[0]);
+    let conv_gain = softplus(model.diff_conv_gain[0]);
 
-    // w1_cols: saut 1 (orienté head) | ws_cols: sauts >= 2 (sémantique quasi-symétrique)
-    let mut col_sums_1 = vec![0.0f32; n];
-    let mut w1_cols = vec![Vec::new(); n];
-    let mut col_sums_s = vec![0.0f32; n];
-    let mut ws_cols = vec![Vec::new(); n];
-    for src in 0..n {
-        let mut s1 = 0.0f32;
-        let mut ss = 0.0f32;
-        for &(_, sym_n, head_n) in &graph.cols[src] {
-            s1 += sym_n + hw * head_n;
-            ss += sym_n + hs * head_n;
-        }
-        col_sums_1[src] = s1;
-        col_sums_s[src] = ss;
-        if s1 > 1e-8 {
-            let inv = 1.0 / s1;
-            let mut wc = Vec::with_capacity(graph.cols[src].len());
-            for &(dst, sym_n, head_n) in &graph.cols[src] {
-                wc.push((dst, (sym_n + hw * head_n) * inv));
-            }
-            w1_cols[src] = wc;
-        }
-        if ss > 1e-8 {
-            let inv = 1.0 / ss;
-            let mut wc = Vec::with_capacity(graph.cols[src].len());
-            for &(dst, sym_n, head_n) in &graph.cols[src] {
-                wc.push((dst, (sym_n + hs * head_n) * inv));
-            }
-            ws_cols[src] = wc;
+    let m_len = graph.motifs.len();
+    let mut wm = vec![0.0f32; m_len];
+    let mut sp_m = vec![0.0f32; m_len];
+    let mut r1_arr = vec![0.0f32; m_len];
+    let mut rs_arr = vec![0.0f32; m_len];
+    for mi in 0..m_len {
+        let bw = graph.base_idfs[mi].powf(idf_exp) * graph.inv_dfs[mi];
+        graph.motifs[mi].base_w = bw;
+        wm[mi] = bw;
+        if graph.motifs[mi].is_head {
+            sp_m[mi] = sp;
+            r1_arr[mi] = hw;
+            rs_arr[mi] = hs;
         }
     }
-    graph.col_sums_1 = col_sums_1;
-    graph.w1_cols = w1_cols;
-    graph.col_sums_s = col_sums_s;
-    graph.ws_cols = ws_cols;
+
+    // Normalisations exactes par source (equivalentes a sum_{d != s} W_sd)
+    let mut z1 = vec![0.0f32; n];
+    let mut zs = vec![0.0f32; n];
+    for (mi, m) in graph.motifs.iter().enumerate() {
+        let w = wm[mi];
+        let mut s_tf = 0.0f32;
+        let mut s_b = 0.0f32;
+        let mut s_h = 0.0f32;
+        for p in &m.posts {
+            s_tf += p.tf;
+            if m.is_head {
+                s_b += p.btf;
+                s_h += p.htf;
+            }
+        }
+        if m.is_head {
+            let r1 = r1_arr[mi];
+            let rs = rs_arr[mi];
+            let spv = sp_m[mi];
+            for p in &m.posts {
+                let d_tf = p.tf;
+                let d_b = p.btf;
+                let d_h = p.htf;
+                let base = d_tf * (s_tf - d_tf);
+                let out_hb = d_b * (s_h - d_h);
+                let out_bh = d_h * (s_b - d_b);
+                let out_hh = d_h * (s_h - d_h);
+                z1[p.unit] += w * (base + r1 * out_hb + spv * out_bh + (spv - 1.0) * out_hh);
+                zs[p.unit] += w * (base + rs * out_hb + spv * (out_bh + out_hh));
+            }
+        } else {
+            for p in &m.posts {
+                z1[p.unit] += w * p.tf * (s_tf - p.tf);
+            }
+            for p in &m.posts {
+                zs[p.unit] += w * p.tf * (s_tf - p.tf);
+            }
+        }
+    }
+    for i in 0..n {
+        if z1[i] < 1e-8 {
+            z1[i] = 1.0;
+        }
+        if zs[i] < 1e-8 {
+            zs[i] = 1.0;
+        }
+    }
 
     let bg_seed = vec![1.0 / (n.max(1) as f32); n];
     let mut q_hist = Vec::with_capacity(N_DIFF + 1);
     let mut bg_hist = Vec::with_capacity(N_DIFF + 1);
+    let mut q_raw_hist = Vec::with_capacity(N_DIFF);
+    let mut b_raw_hist = Vec::with_capacity(N_DIFF);
+    let mut step_caches_q = Vec::with_capacity(N_DIFF);
+    let mut step_caches_b = Vec::with_capacity(N_DIFF);
     q_hist.push(q_seed.to_vec());
     bg_hist.push(bg_seed);
 
-    // Saut 1 pur via w1_cols
-    let mut q1 = vec![0.0f32; n];
-    let mut b1_raw = vec![0.0f32; n];
-    for src in 0..n {
-        let aq = q_hist[0][src];
-        let ab = bg_hist[0][src];
-        if aq <= 1e-12 && ab <= 1e-12 {
-            continue;
-        }
-        for &(dst, w) in &graph.w1_cols[src] {
-            q1[dst] += w * aq;
-            b1_raw[dst] += w * ab;
-        }
-    }
+    let (q1, scq0) = bip_prop_forward(&graph, &wm, &sp_m, &r1_arr, &z1, &q_hist[0], true);
+    let (b1_raw, scb0) = bip_prop_forward(&graph, &wm, &sp_m, &r1_arr, &z1, &bg_hist[0], true);
+    q_raw_hist.push(q1.clone());
+    b_raw_hist.push(b1_raw.clone());
+    step_caches_q.push(scq0);
+    step_caches_b.push(scb0);
     q_hist.push(q1);
     bg_hist.push(b1_raw);
 
-    // Sauts 2..=N_DIFF via ws_cols
     for step in 1..N_DIFF {
         let eta = sigmoid(model.diff_eta[step - 1]);
         let one_m = 1.0 - eta;
-        let prev_q = &q_hist[step];
-        let prev_bg = &bg_hist[step];
+        let (pq, scq) = bip_prop_forward(&graph, &wm, &sp_m, &rs_arr, &zs, &q_hist[step], false);
+        let (pb, scb) = bip_prop_forward(&graph, &wm, &sp_m, &rs_arr, &zs, &bg_hist[step], false);
         let mut next_q = vec![0.0f32; n];
         let mut next_bg = vec![0.0f32; n];
         for i in 0..n {
-            next_q[i] = one_m * prev_q[i];
-            next_bg[i] = one_m * prev_bg[i];
+            next_q[i] = one_m * q_hist[step][i] + eta * pq[i];
+            next_bg[i] = one_m * bg_hist[step][i] + eta * pb[i];
         }
-        for src in 0..n {
-            let aq = prev_q[src];
-            let ab = prev_bg[src];
-            if aq <= 1e-12 && ab <= 1e-12 {
-                continue;
-            }
-            for &(dst, w) in &graph.ws_cols[src] {
-                next_q[dst] += eta * w * aq;
-                next_bg[dst] += eta * w * ab;
-            }
-        }
+        q_raw_hist.push(pq);
+        b_raw_hist.push(pb);
+        step_caches_q.push(scq);
+        step_caches_b.push(scb);
         q_hist.push(next_q);
         bg_hist.push(next_bg);
     }
@@ -1506,20 +1965,21 @@ pub fn run_diffusion(
     for i in 0..n {
         m_not0[i] = (1.0 - q_seed[i]).clamp(0.0, 1.0);
     }
+    let mut a1_r = vec![0.0f32; n];
     let mut a1 = vec![0.0f32; n];
     let mut b1 = vec![0.0f32; n];
     let mut sum_q1 = 0.0f32;
     let mut sum_b1 = 0.0f32;
     for i in 0..n {
-        a1[i] = q_hist[1][i] * m_not0[i];
+        a1_r[i] = q_hist[1][i] * m_not0[i];
         b1[i] = bg_hist[1][i] * m_not0[i];
-        sum_q1 += a1[i];
+        sum_q1 += a1_r[i];
         sum_b1 += b1[i];
     }
-    let inv_q1 = if sum_q1 > 1e-8 { 1.0 / sum_q1 } else { 0.0 };
-    let inv_b1 = if sum_b1 > 1e-8 { 1.0 / sum_b1 } else { 0.0 };
+    let inv_q1 = if sum_q1 > 1e-12 { 1.0 / sum_q1 } else { 0.0 };
+    let inv_b1 = if sum_b1 > 1e-12 { 1.0 / sum_b1 } else { 0.0 };
     for i in 0..n {
-        a1[i] *= inv_q1;
+        a1[i] = a1_r[i] * inv_q1;
         b1[i] *= inv_b1;
     }
 
@@ -1540,16 +2000,29 @@ pub fn run_diffusion(
         sum_qm += am[i];
         sum_bm += bm[i];
     }
-    let inv_qm = if sum_qm > 1e-8 { 1.0 / sum_qm } else { 0.0 };
-    let inv_bm = if sum_bm > 1e-8 { 1.0 / sum_bm } else { 0.0 };
+    let inv_qm = if sum_qm > 1e-12 { 1.0 / sum_qm } else { 0.0 };
+    let inv_bm = if sum_bm > 1e-12 { 1.0 / sum_bm } else { 0.0 };
     for i in 0..n {
         am[i] *= inv_qm;
         bm[i] *= inv_bm;
     }
 
+    // Amortissement relatif a max(a1): elimine l'auto-fuite des ancres sans tuer la cible
+    let mut mx_a1_idx = 0usize;
+    let mut mx_a1 = 0.0f32;
+    for i in 0..n {
+        if a1[i] > mx_a1 {
+            mx_a1 = a1[i];
+            mx_a1_idx = i;
+        }
+    }
+    let mx_a1_safe = mx_a1.max(1e-8);
+    let mut g_raw = vec![0.0f32; n];
     let mut g_q = vec![0.0f32; n];
     for i in 0..n {
-        g_q[i] = (-damp * nf * a1[i]).clamp(-20.0, 0.0).exp() * m_not0[i];
+        let gr = 8.0 * (damp_thr - a1[i] / mx_a1_safe);
+        g_raw[i] = gr;
+        g_q[i] = sigmoid(gr) * m_not0[i];
     }
 
     let mut order: Vec<(usize, f32)> = a1
@@ -1564,144 +2037,132 @@ pub fn run_diffusion(
     let ch_nodes: Vec<usize> = order.iter().map(|&(idx, _)| idx).collect();
     let alpha: Vec<f32> = order.iter().map(|&(_, v)| v).collect();
 
-    // Saut 2 par canal sur ws_cols + renormalisation F1 -> F1_n (compense la coupe query & g_q)
-    let mut f1 = vec![0.0f32; k_lin * n];
-    let mut f1_n = vec![0.0f32; k_lin * n];
+    // Canaux de lignees independantes (1 saut -> f1, 2 sauts -> f2)
+    let mut f1_raw = Vec::with_capacity(k_lin);
+    let mut f1_caches = Vec::with_capacity(k_lin);
+    let mut f1_n = Vec::with_capacity(k_lin);
     let mut f1_sum = vec![0.0f32; k_lin];
     let mut f1_den = vec![0.0f32; k_lin];
+    let mut seed_c = vec![0.0f32; n];
     for c in 0..k_lin {
-        let base = c * n;
-        let src = ch_nodes[c];
-        let ac = alpha[c];
+        seed_c.fill(0.0);
+        seed_c[ch_nodes[c]] = 1.0;
+        let (pr, sc) = bip_prop_forward(&graph, &wm, &sp_m, &rs_arr, &zs, &seed_c, false);
         let mut sm = 0.0f32;
-        for &(dst, w) in &graph.ws_cols[src] {
-            let v = g_q[dst] * ac * w;
-            f1[base + dst] += v;
-            sm += v;
-        }
-        let den_c = sm + 0.05 * ac;
-        f1_sum[c] = sm;
-        f1_den[c] = den_c;
-        if den_c > 1e-8 {
-            let scale = ac / den_c;
-            for i in 0..n {
-                f1_n[base + i] = f1[base + i] * scale;
-            }
-        }
-    }
-
-    let mut b1_h = vec![0.0f32; n];
-    for src in 0..n {
-        let ab = b1[src];
-        if ab <= 1e-12 {
-            continue;
-        }
-        for &(dst, w) in &graph.ws_cols[src] {
-            b1_h[dst] += m_not0[dst] * ab * w;
-        }
-    }
-    let sum_b1_h: f32 = b1_h.iter().sum();
-    let mut b1_n = vec![0.0f32; n];
-    if sum_b1_h > 1e-8 {
-        let inv = 1.0 / sum_b1_h;
         for i in 0..n {
-            b1_n[i] = b1_h[i] * inv;
+            sm += pr[i] * g_q[i];
         }
+        let den = sm + 1e-4;
+        let mut fn_c = vec![0.0f32; n];
+        let inv = 1.0 / den;
+        for i in 0..n {
+            fn_c[i] = pr[i] * g_q[i] * inv;
+        }
+        f1_raw.push(pr);
+        f1_caches.push(sc);
+        f1_n.push(fn_c);
+        f1_sum[c] = sm;
+        f1_den[c] = den;
     }
 
-    let mut r1 = vec![0.0f32; k_lin * n];
-    let mut e1 = vec![0.0f32; k_lin * n];
-    let mut s1_1 = vec![0.0f32; n];
-    let mut conv_2 = vec![0.0f32; n];
-    for i in 0..n {
-        let bi = b1_n[i];
-        let den = (bi + 1e-4).sqrt();
-        let mut s1 = 0.0f32;
-        let mut s2 = 0.0f32;
-        for c in 0..k_lin {
-            let idx = c * n + i;
-            let r = (f1_n[idx] - conv_beta * alpha[c] * bi) / den;
-            let e = smooth_relu(r);
-            r1[idx] = r;
-            e1[idx] = e;
-            s1 += e;
-            s2 += e * e;
-        }
-        s1_1[i] = s1;
-        conv_2[i] = (4.0 * (s1 * s1 - s2).max(0.0)).tanh();
-    }
-
-    // Saut 3 par canal depuis F1_n sur ws_cols + renormalisation F2 -> F2_n
-    let mut f2 = vec![0.0f32; k_lin * n];
-    let mut f2_n = vec![0.0f32; k_lin * n];
+    // Anti-backtrack relatif par canal pour le 2e saut
+    let mut gc_raw_all = Vec::with_capacity(k_lin);
+    let mut gc_all = Vec::with_capacity(k_lin);
+    let mut mx1_idx_all = vec![0usize; k_lin];
+    let mut mx1_all = vec![0.0f32; k_lin];
+    let mut f2_raw = Vec::with_capacity(k_lin);
+    let mut f2_caches = Vec::with_capacity(k_lin);
+    let mut f2_n = Vec::with_capacity(k_lin);
     let mut f2_sum = vec![0.0f32; k_lin];
     let mut f2_den = vec![0.0f32; k_lin];
+    let mut fcum_n = Vec::with_capacity(k_lin);
+
     for c in 0..k_lin {
-        let base = c * n;
-        let mut sm = 0.0f32;
-        for src in 0..n {
-            let fs = f1_n[base + src];
-            if fs <= 1e-12 {
-                continue;
-            }
-            for &(dst, w) in &graph.ws_cols[src] {
-                f2[base + dst] += g_q[dst] * fs * w;
-            }
-        }
+        let mut mi = 0usize;
+        let mut mv = 0.0f32;
         for i in 0..n {
-            sm += f2[base + i];
-        }
-        let ac = alpha[c];
-        let den_c = sm + 0.05 * ac;
-        f2_sum[c] = sm;
-        f2_den[c] = den_c;
-        if den_c > 1e-8 {
-            let scale = ac / den_c;
-            for i in 0..n {
-                f2_n[base + i] = f2[base + i] * scale;
+            if f1_n[c][i] > mv {
+                mv = f1_n[c][i];
+                mi = i;
             }
         }
+        mx1_idx_all[c] = mi;
+        mx1_all[c] = mv;
+        let mv_safe = mv.max(1e-8);
+        let mut gcr = vec![0.0f32; n];
+        let mut gc = vec![0.0f32; n];
+        for i in 0..n {
+            gcr[i] = 8.0 * (ab_thr - f1_n[c][i] / mv_safe);
+            gc[i] = g_q[i] * sigmoid(gcr[i]);
+        }
+        let (pr2, sc2) = bip_prop_forward(&graph, &wm, &sp_m, &rs_arr, &zs, &f1_n[c], false);
+        let mut sm2 = 0.0f32;
+        for i in 0..n {
+            sm2 += pr2[i] * gc[i];
+        }
+        let den2 = sm2 + 1e-4;
+        let mut f2_c = vec![0.0f32; n];
+        let mut fc_c = vec![0.0f32; n];
+        let inv2 = 1.0 / den2;
+        for i in 0..n {
+            let v2 = pr2[i] * gc[i] * inv2;
+            f2_c[i] = v2;
+            fc_c[i] = f1_n[c][i] + v2;
+        }
+        gc_raw_all.push(gcr);
+        gc_all.push(gc);
+        f2_raw.push(pr2);
+        f2_caches.push(sc2);
+        f2_n.push(f2_c);
+        f2_sum[c] = sm2;
+        f2_den[c] = den2;
+        fcum_n.push(fc_c);
     }
 
-    let mut b2_h = vec![0.0f32; n];
-    for src in 0..n {
-        let ab = b1_n[src];
-        if ab <= 1e-12 {
-            continue;
-        }
-        for &(dst, w) in &graph.ws_cols[src] {
-            b2_h[dst] += m_not0[dst] * ab * w;
-        }
-    }
-    let sum_b2_h: f32 = b2_h.iter().sum();
-    let mut b2_n = vec![0.0f32; n];
-    if sum_b2_h > 1e-8 {
-        let inv = 1.0 / sum_b2_h;
-        for i in 0..n {
-            b2_n[i] = b2_h[i] * inv;
-        }
-    }
-
-    let mut r2 = vec![0.0f32; k_lin * n];
-    let mut e2 = vec![0.0f32; k_lin * n];
+    // Convergences multi-lignees (paire de canaux distincts, sans penalite anti-hub!)
     let mut s1_2 = vec![0.0f32; n];
+    let mut s1_3 = vec![0.0f32; n];
+    let mut s1_cum = vec![0.0f32; n];
+    let mut conv_2 = vec![0.0f32; n];
     let mut conv_3 = vec![0.0f32; n];
+    let mut conv_cum = vec![0.0f32; n];
+    let mut max_conv = 0.0f32;
     for i in 0..n {
-        let bi = b2_n[i];
-        let den = (bi + 1e-4).sqrt();
-        let mut s1 = 0.0f32;
-        let mut s2 = 0.0f32;
+        let mut p1 = 0.0f32;
+        let mut p2 = 0.0f32;
+        let mut q1 = 0.0f32;
+        let mut q2 = 0.0f32;
+        let mut u1 = 0.0f32;
+        let mut u2 = 0.0f32;
         for c in 0..k_lin {
-            let idx = c * n + i;
-            let r = (f2_n[idx] - conv_beta * alpha[c] * bi) / den;
-            let e = smooth_relu(r);
-            r2[idx] = r;
-            e2[idx] = e;
-            s1 += e;
-            s2 += e * e;
+            let v1 = alpha[c] * f1_n[c][i];
+            let v2 = alpha[c] * f2_n[c][i];
+            let vc = alpha[c] * fcum_n[c][i];
+            p1 += v1;
+            p2 += v1 * v1;
+            q1 += v2;
+            q2 += v2 * v2;
+            u1 += vc;
+            u2 += vc * vc;
         }
-        s1_2[i] = s1;
-        conv_3[i] = (4.0 * (s1 * s1 - s2).max(0.0)).tanh();
+        s1_2[i] = p1;
+        s1_3[i] = q1;
+        s1_cum[i] = u1;
+        let c2 = (conv_gain * (p1 * p1 - p2).max(0.0).sqrt()).tanh();
+        let c3 = (conv_gain * (q1 * q1 - q2).max(0.0).sqrt()).tanh();
+        let cc = (conv_gain * (u1 * u1 - u2).max(0.0).sqrt()).tanh();
+        conv_2[i] = c2;
+        conv_3[i] = c3;
+        conv_cum[i] = cc;
+        if c2 > max_conv {
+            max_conv = c2;
+        }
+        if c3 > max_conv {
+            max_conv = c3;
+        }
+        if cc > max_conv {
+            max_conv = cc;
+        }
     }
 
     let mut raw_pmi_1 = vec![0.0f32; n];
@@ -1709,47 +2170,94 @@ pub fn run_diffusion(
     let mut raw_pmi_m = vec![0.0f32; n];
     let mut pmi_m = vec![0.0f32; n];
     let mut raw_act_m = vec![0.0f32; n];
-    let mut max_conv = 0.0f32;
     for i in 0..n {
         let rp1 = (a1[i] - beta * b1[i]) / (b1[i] + 1e-4).sqrt();
         raw_pmi_1[i] = rp1;
         pmi_1[i] = rp1.tanh();
-
         let rpm = (am[i] - beta * bm[i]) / (bm[i] + 1e-4).sqrt();
         raw_pmi_m[i] = rpm;
         pmi_m[i] = rpm.tanh();
-
         raw_act_m[i] = (am[i] * nf).tanh();
-        if conv_2[i] > max_conv {
-            max_conv = conv_2[i];
-        }
-        if conv_3[i] > max_conv {
-            max_conv = conv_3[i];
-        }
     }
 
-    let mut direct = vec![0.0f32; n];
-    for src in 0..n {
-        let qs = q_seed[src];
-        if qs <= 1e-8 {
+    // Resonance directe et couverture directe de motifs rares de la requete (q_cov)
+    let mut direct_raw = vec![0.0f32; n];
+    let mut q_cov_raw = vec![0.0f32; n];
+    let mut q_tot_m = vec![0.0f32; m_len];
+    for (mi, m) in graph.motifs.iter().enumerate() {
+        let w = wm[mi];
+        let mut s_tf = 0.0f32;
+        let mut s_b = 0.0f32;
+        let mut s_h = 0.0f32;
+        for p in &m.posts {
+            let qs = q_seed[p.unit];
+            if qs > 1e-8 {
+                s_tf += qs * p.tf;
+                if m.is_head {
+                    s_b += qs * p.btf;
+                    s_h += qs * p.htf;
+                }
+            }
+        }
+        q_tot_m[mi] = s_tf;
+        if s_tf <= 1e-8 {
             continue;
         }
-        for &(dst, sym_n, head_n) in &graph.cols[src] {
-            direct[dst] += qs * (sym_n + hw * head_n);
+        for p in &m.posts {
+            let qs = q_seed[p.unit];
+            let q_excl = (s_tf - qs * p.tf).max(0.0);
+            q_cov_raw[p.unit] += w * q_excl * p.tf;
+            if m.is_head {
+                let r1 = r1_arr[mi];
+                let spv = sp_m[mi];
+                let d_tf = p.tf;
+                let d_b = p.btf;
+                let d_h = p.htf;
+                let term = d_tf * (s_tf - qs * d_tf)
+                    + r1 * d_h * (s_b - qs * d_b)
+                    + spv * d_b * (s_h - qs * d_h)
+                    + (spv - 1.0) * d_h * (s_h - qs * d_h);
+                if term > 0.0 {
+                    direct_raw[p.unit] += w * term;
+                }
+            } else {
+                let term = p.tf * (s_tf - qs * p.tf);
+                if term > 0.0 {
+                    direct_raw[p.unit] += w * term;
+                }
+            }
         }
     }
+    for i in 0..n {
+        q_cov_raw[i] *= m_not0[i];
+    }
+
     let mut max_dir_idx = 0usize;
     let mut max_dir_val = 0.0f32;
-    for (i, &v) in direct.iter().enumerate() {
-        if v > max_dir_val {
-            max_dir_val = v;
+    let mut max_qcov_idx = 0usize;
+    let mut max_qcov_val = 0.0f32;
+    for i in 0..n {
+        if direct_raw[i] > max_dir_val {
+            max_dir_val = direct_raw[i];
             max_dir_idx = i;
         }
+        if q_cov_raw[i] > max_qcov_val {
+            max_qcov_val = q_cov_raw[i];
+            max_qcov_idx = i;
+        }
     }
-    if max_dir_val > 1e-8 {
+    let mut direct = vec![0.0f32; n];
+    if max_dir_val > 1e-12 {
         let inv = 1.0 / max_dir_val;
-        for v in &mut direct {
-            *v *= inv;
+        for i in 0..n {
+            direct[i] = direct_raw[i] * inv;
+        }
+    }
+    let mut q_cov = vec![0.0f32; n];
+    if max_qcov_val > 1e-12 {
+        let inv = 1.0 / max_qcov_val;
+        for i in 0..n {
+            q_cov[i] = q_cov_raw[i] * inv;
         }
     }
 
@@ -1767,8 +2275,19 @@ pub fn run_diffusion(
 
     DiffusionCache {
         graph,
+        wm,
+        sp_m,
+        r1_arr,
+        rs_arr,
+        z1,
+        zs,
         q_hist,
         bg_hist,
+        q_raw_hist,
+        b_raw_hist,
+        step_caches_q,
+        step_caches_b,
+        a1_r,
         a1,
         b1,
         sum_q1,
@@ -1778,39 +2297,46 @@ pub fn run_diffusion(
         sum_qm,
         sum_bm,
         m_not0,
+        mx_a1_idx,
+        mx_a1,
+        g_raw,
         g_q,
         ch_nodes,
         alpha,
-        f1,
+        f1_raw,
+        f1_caches,
         f1_n,
         f1_sum,
         f1_den,
-        b1_h,
-        b1_n,
-        sum_b1_h,
-        f2,
+        gc_raw_all,
+        gc_all,
+        mx1_idx_all,
+        mx1_all,
+        f2_raw,
+        f2_caches,
         f2_n,
         f2_sum,
         f2_den,
-        b2_h,
-        b2_n,
-        sum_b2_h,
-        r1,
-        e1,
-        s1_1,
-        r2,
-        e2,
+        fcum_n,
         s1_2,
+        s1_3,
+        s1_cum,
         raw_pmi_1,
         pmi_1,
         raw_pmi_m,
         pmi_m,
         conv_2,
         conv_3,
+        conv_cum,
         raw_act_m,
         direct,
         max_dir_idx,
         max_dir_val,
+        q_cov_raw,
+        q_cov,
+        max_qcov_idx,
+        max_qcov_val,
+        q_tot_m,
         a1_sharpness,
         max_conv,
         q_seed: q_seed.to_vec(),
@@ -1821,7 +2347,7 @@ pub fn build_query_features(
     units: &[UnitSpan],
     struct_raws: &[[f32; STRUCT_DIM]],
     struct_encs: &[StructEncCache],
-    bnd_probs: &[f32],
+    bnd_probs: &[[f32; 3]],
     span_motifs: &[SpanMotifs],
 ) -> Vec<[f32; QRY_DIM]> {
     let n = units.len();
@@ -1873,10 +2399,11 @@ pub fn build_query_features(
         };
         let mut bnd_sum = 0.0f32;
         for pos in u.start..u.end {
-            bnd_sum += bnd_probs[pos];
+            bnd_sum += bnd_probs[pos][0];
         }
         let mean_bnd = bnd_sum / ul.max(1.0);
         let h_split_u = struct_raws[i][19];
+        let h_max_split_u = struct_raws[i][23];
         let defect_u = 0.5 * (struct_raws[i][9] + struct_raws[i][10]);
         out.push([
             no_fs,
@@ -1888,6 +2415,7 @@ pub fn build_query_features(
             head_uniq,
             mean_bnd,
             h_split_u,
+            h_max_split_u,
             defect_u,
         ]);
     }
@@ -1980,33 +2508,37 @@ pub fn assemble_candidate_features(
             psi_pmi_m,
             psi_conv_2,
             psi_conv_3,
+            psi_conv_cum,
             psi_raw_m,
             psi_dir,
+            psi_q_cov,
             self_q,
             head_coh,
         ) = if n_units >= 2 {
             if let Some(ui) = cand.unit_idx {
                 let ps = cosine_sim(&struct_encs[ui].cause, z_eff_query);
-                let (p1, pm, c2, c3, rm, dr) = if let Some(dc) = diff_opt {
+                let (p1, pm, c2, c3, cc, rm, dr, qc) = if let Some(dc) = diff_opt {
                     (
                         dc.pmi_1[ui],
                         dc.pmi_m[ui],
                         dc.conv_2[ui],
                         dc.conv_3[ui],
+                        dc.conv_cum[ui],
                         dc.raw_act_m[ui],
                         dc.direct[ui],
+                        dc.q_cov[ui],
                     )
                 } else {
-                    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                    (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
                 };
                 let sq = q_probs[ui];
                 let hc = if units[ui].has_field_sep { 1.0 } else { 0.0 };
-                (ps, p1, pm, c2, c3, rm, dr, sq, hc)
+                (ps, p1, pm, c2, c3, cc, rm, dr, qc, sq, hc)
             } else {
-                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
             }
         } else {
-            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
         };
         let h_cand = mean_h_vector(h_states, cand.start, cand.end);
         let div = h_divergence(&h_cand, &h_global);
@@ -2018,21 +2550,26 @@ pub fn assemble_candidate_features(
             m.i_irr,        // 4
             m.exact_prim,   // 5
             m.is_whole,     // 6
-            phase0_gen,     // 7
-            max_c_ext_n,    // 8
-            multi_span_ctx, // 9
-            psi_struct,     // 10
-            psi_pmi_1,      // 11
-            psi_pmi_m,      // 12
-            psi_conv_2,     // 13
-            psi_conv_3,     // 14
-            psi_raw_m,      // 15
-            psi_dir,        // 16
-            a1_sharp,       // 17
-            self_q,         // 18
-            head_coh,       // 19
-            max_conv_ctx,   // 20
-            div,            // 21
+            m.col_ext,      // 7  (surjectivite externe de H)
+            m.seam,         // 8  (continuite diagonale sans couture)
+            m.lag_m,        // 9  (invariance E[i, i+L])
+            phase0_gen,     // 10
+            max_c_ext_n,    // 11
+            multi_span_ctx, // 12
+            psi_struct,     // 13
+            psi_pmi_1,      // 14
+            psi_pmi_m,      // 15
+            psi_conv_2,     // 16
+            psi_conv_3,     // 17
+            psi_conv_cum,   // 18 (convergence mixte 1+2 sauts)
+            psi_raw_m,      // 19
+            psi_dir,        // 20
+            psi_q_cov,      // 21 (couverture directe de motifs rares requete)
+            a1_sharp,       // 22
+            self_q,         // 23
+            head_coh,       // 24
+            max_conv_ctx,   // 25
+            div,            // 26
         ]);
     }
     (feats, max_c_ext_n, multi_span_ctx, max_conv_ctx)
@@ -2087,10 +2624,8 @@ pub fn abduce(model: &PhisharpModel, input: &[u8]) -> AbductionResult {
         }
         molds.push(me);
     }
-    let mw = &model.mold_p_w;
-    let full_mold_w = sigmoid(mw[0] + mw[1] + mw[2] + mw[3]);
-    let delims: EmergentDelimiters =
-        discover_delimiters(&p, &bnd.probs, max_gen_c_ext_n, full_mold_w);
+
+    let delims = discover_delimiters_neural(model, &p, &bnd.probs, max_gen_c_ext_n);
     let delim_bytes = (
         delims.record_sep.map(|c| p.vocab_bytes[c]),
         delims.field_sep.map(|c| p.vocab_bytes[c]),
@@ -2098,6 +2633,7 @@ pub fn abduce(model: &PhisharpModel, input: &[u8]) -> AbductionResult {
     );
     let units = split_units(&p, &delims);
     let n_units = units.len();
+
     let (struct_encs, diff_opt, q_probs, z_eff_query, query_span) = if n_units >= 2 {
         let span_motifs = extract_span_motifs(&p, &delims, &units);
         let mut s_raws = Vec::with_capacity(n_units);
@@ -2124,7 +2660,7 @@ pub fn abduce(model: &PhisharpModel, input: &[u8]) -> AbductionResult {
                 z_eff_q[d] += w * s_encs[i].eff[d];
             }
         }
-        let graph = build_diffusion_graph(&span_motifs);
+        let graph = build_bipartite_graph(&span_motifs);
         let dc = run_diffusion(model, graph, &q_probs);
         let mut existing: HashSet<(usize, usize)> =
             cands.iter().map(|c| (c.start, c.end)).collect();
@@ -2152,6 +2688,7 @@ pub fn abduce(model: &PhisharpModel, input: &[u8]) -> AbductionResult {
     } else {
         (Vec::new(), None, Vec::new(), vec![0.0f32; D_S], None)
     };
+
     let (feats, mode_gen, mode_rel, mode_conv) = assemble_candidate_features(
         t,
         n_units,
