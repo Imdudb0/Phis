@@ -1,16 +1,13 @@
 [package]
 name = "phisharp"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
 
-[[bin]]
+[lib]
 name = "phisharp"
-path = "src/main.rs"
-
-[dependencies]
+path = "src/lib.rs"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = true
 codegen-units = 1
