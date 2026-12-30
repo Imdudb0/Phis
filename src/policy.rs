@@ -1,10 +1,3 @@
-//! Procédure APPRISE (poids de procédure, §1.1) : MLP tanh + softmax, REINFORCE.
-//! Entrées 100 % value-blind : dérivées de O(E) par ops gelées (position+égalité).
-//! Les poids ne stockent aucun pattern : ils scorrent des hypothèses et décident
-//! l'émission. Le menu de candidats est l'instanciation du langage inné ancrée par
-//! le primitif d'égalité (P11) ; la sélection/composition/émission sont apprises.
-//! Aucun proposeur codé en dur à l'inférence : argmax sur scores appris.
-
 use crate::moule::{Law, SegKind, Segment};
 use crate::obs::Obs;
 use crate::rng::Rng;
@@ -254,7 +247,7 @@ pub fn split_features(obs: &Obs, s: usize) -> Vec<f64> {
         if r > best { best = r; }
     }
     let boundary = if s > 0 && obs.class[s] == obs.class[s - 1] { 1.0 } else { 0.0 };
-    let axis2 = 2 * s - 1;
+    let axis2 = (2 * s).saturating_sub(1);   // B2 : s=0 ne panique plus en debug
     let mut mhit = 0usize;
     let mut mtot = 0usize;
     for t in s..n.min(2 * s) {
@@ -309,10 +302,7 @@ pub fn item_features(obs: &Obs, split: usize, seg: &Segment, built: &[Segment]) 
     let n = obs.len();
     let nf = n.max(1) as f64;
     let mut kind = [0.0f64; 4];
-    let mut match_rate = 0.0;
-    let mut direct = 0.0;
-    let mut resolved = 0.0;
-    let mut param = 0.0;
+    let mut match_rate = 0.0; let mut direct = 0.0; let mut resolved = 0.0; let mut param = 0.0;
     if let SegKind::Law(law) = seg.kind {
         match law {
             Law::Period { p } => { kind[0] = 1.0; param = p as f64 / nf; }
@@ -320,32 +310,34 @@ pub fn item_features(obs: &Obs, split: usize, seg: &Segment, built: &[Segment]) 
             Law::Copy { src } => { kind[2] = 1.0; param = src as f64 / nf; }
         }
         let len = seg.end - seg.start;
-        let mut hit = 0usize;
-        let mut dir = 0usize;
-        let mut res = 0usize;
+        // E6 : la chaîne de résolution inclut le segment candidat (aligné sur judge::verify)
+        let mut chain: Vec<Segment> = built.to_vec();
+        chain.push(*seg);
+        let mut memo: Vec<u8> = vec![0; n];          // 0=inconnu, 1=résolu, 2=non
+        let mut hit = 0usize; let mut dir = 0usize; let mut res = 0usize;
         for t in seg.start..seg.end {
             if let Some(w) = law.witness(seg.start, t, n) {
                 if obs.class[w] == obs.class[t] { hit += 1; }
                 if w < split { dir += 1; }
-                if resolves(obs, split, built, w) { res += 1; }
+                let r = match memo.get(w).copied() {
+                    Some(1) => true,
+                    Some(2) => false,
+                    _ => { let r = resolves(obs, split, &chain, w); if w < n { memo[w] = if r { 1 } else { 2 }; } r }
+                };
+                if r { res += 1; }
             }
         }
         match_rate = hit as f64 / len as f64;
         direct = dir as f64 / len as f64;
         resolved = res as f64 / len as f64;
-    } else {
-        kind[3] = 1.0;
-    }
+    } else { kind[3] = 1.0; }
     vec![
         kind[0], kind[1], kind[2], kind[3],
         (seg.end - seg.start) as f64 / ((n - split).max(1)) as f64,
-        match_rate,
-        direct,
-        param,
+        match_rate, direct, param,
         seg.start as f64 / nf,
         if seg.end == n { 1.0 } else { 0.0 },
-        resolved,
-        1.0,
+        resolved, 1.0,
     ]
 }
 
