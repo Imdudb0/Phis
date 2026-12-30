@@ -1,43 +1,55 @@
-use crate::moule::{rank, Conclusion, Law, Moule, SegKind, Segment};
+use crate::moule::{rank_bind, Conclusion, Join, Law, Moule, SegKind, Segment};
 use crate::obs::Obs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reject {
-    Split, CSet, Partition, Scope, Capacity,
-    Provenance, NoCross, Bisim, DoC(usize), Coverage,
+    Split, CSet, Partition, Scope, Capacity, JoinSet, JoinWitness,
+    Provenance, NoCross, Bisim, DoC(usize), DoTransit(usize), Coverage,
     VoidRefuted, Uncertified, VerifyBudget,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cert { Certified, Refuted, BudgetOut }
 #[derive(Debug, PartialEq)]
-pub struct AcceptInfo { pub terminal: Vec<usize>, pub law_covered: Vec<bool> }
+pub struct AcceptInfo { pub terminal: Vec<usize>, pub law_covered: Vec<bool>, pub transit: Vec<bool> }
 
 fn tick(b: &mut u64) -> bool { if *b == 0 { false } else { *b -= 1; true } }
 fn seg_at(con: &Conclusion, p: usize) -> Option<Segment> {
     con.moule.segs.iter().copied().find(|s| s.start <= p && p < s.end)
 }
-fn chain_from(obs: &Obs, con: &Conclusion, in_c: &[bool], w: usize) -> Result<usize, Reject> {
+/// Transit par joins dans P_R, terminaison obligatoire en C.
+fn chain_from(obs: &Obs, con: &Conclusion, in_c: &[bool], w: usize, transit: &mut [bool]) -> Result<usize, Reject> {
     let n = obs.len(); let mut cur = w;
     for _ in 0..=n {
-        if cur < con.split { return if in_c[cur] { Ok(cur) } else { Err(Reject::Provenance) }; }
-        let seg = seg_at(con, cur).ok_or(Reject::Provenance)?;
-        match seg.kind {
-            SegKind::Law(l) => { cur = l.witness(seg.start, cur, n).ok_or(Reject::Provenance)?; }
-            SegKind::Void => return Err(Reject::Provenance),
+        if cur < con.split {
+            if in_c[cur] { return Ok(cur); }
+            let mut moved = false;
+            for j in &con.moule.joins {
+                if j.src <= cur && cur < j.src + j.len {
+                    transit[cur] = true;
+                    cur = j.dst + (cur - j.src);
+                    moved = true; break;
+                }
+            }
+            if !moved { return Err(Reject::Provenance); }
+        } else {
+            let seg = seg_at(con, cur).ok_or(Reject::Provenance)?;
+            match seg.kind {
+                SegKind::Law(l) => { cur = l.witness(seg.start, cur, n).ok_or(Reject::Provenance)?; }
+                SegKind::Void => return Err(Reject::Provenance),
+            }
         }
     }
     Err(Reject::Provenance)
 }
-fn resolve(obs: &Obs, con: &Conclusion, in_c: &[bool], law: Law, s: usize, t: usize) -> Result<usize, Reject> {
-    let w = law.witness(s, t, obs.len()).ok_or(Reject::Provenance)?;
-    chain_from(obs, con, in_c, w)
+pub fn verify(obs: &Obs, con: &Conclusion, cap_bind: usize, vb: &mut u64, cb: &mut u64) -> Result<AcceptInfo, Reject> {
+    verify_core(obs, con, cap_bind, vb, cb, true)
 }
-pub fn verify(obs: &Obs, con: &Conclusion, cap: usize, vb: &mut u64, cb: &mut u64) -> Result<AcceptInfo, Reject> {
+fn verify_core(obs: &Obs, con: &Conclusion, cap_bind: usize, vb: &mut u64, cb: &mut u64, necessity: bool) -> Result<AcceptInfo, Reject> {
     let n = obs.len();
     if con.split == 0 || con.split >= n { return Err(Reject::Split); }
     if con.c.is_empty() { return Err(Reject::CSet); }
     for w in con.c.windows(2) { if w[0] >= w[1] { return Err(Reject::CSet); } }
-    if *con.c.last().unwrap() >= con.split { return Err(Reject::CSet); }
+    if *con.c.last().unwrap() >= con.split { return Err(Reject::CSet); }   // C ⊆ P_R, épars admis
     let mut cur = con.split;
     for s in &con.moule.segs {
         if s.start != cur || s.end <= s.start || s.end > n { return Err(Reject::Partition); }
@@ -45,17 +57,24 @@ pub fn verify(obs: &Obs, con: &Conclusion, cap: usize, vb: &mut u64, cb: &mut u6
         cur = s.end;
     }
     if cur != n || con.moule.segs.is_empty() { return Err(Reject::Partition); }
-    if rank(con) > cap { return Err(Reject::Capacity); }
+    if rank_bind(con) > cap_bind { return Err(Reject::Capacity); }          // E2 : contrainte réelle
+    for j in &con.moule.joins {                                            // joins témoignées, portée ≥ 2
+        if j.len < 2 { return Err(Reject::Scope); }
+        if j.src == j.dst || j.src + j.len > con.split || j.dst + j.len > con.split { return Err(Reject::JoinSet); }
+        for i in 0..j.len { if obs.class[j.src + i] != obs.class[j.dst + i] { return Err(Reject::JoinWitness); } }
+    }
     let mut in_c = vec![false; con.split];
     for &p in &con.c { in_c[p] = true; }
     let mut terminal = vec![usize::MAX; n];
     let mut law_covered = vec![false; n];
+    let mut transit = vec![false; con.split];
     let mut cross = false;
     for s in &con.moule.segs {
         if let SegKind::Law(law) = s.kind {
             for t in s.start..s.end {
-                if !tick(vb) { return Err(Reject::VerifyBudget); }   // E4 : vb finance la vérification
-                terminal[t] = resolve(obs, con, &in_c, law, s.start, t)?;
+                if !tick(vb) { return Err(Reject::VerifyBudget); }
+                let w = law.witness(s.start, t, n).ok_or(Reject::Provenance)?;
+                terminal[t] = chain_from(obs, con, &in_c, w, &mut transit)?;
                 law_covered[t] = true; cross = true;
             }
         }
@@ -65,17 +84,51 @@ pub fn verify(obs: &Obs, con: &Conclusion, cap: usize, vb: &mut u64, cb: &mut u6
     let mut used = vec![false; con.split];
     for t in 0..n { if law_covered[t] { used[terminal[t]] = true; } }
     for &p in &con.c { if !used[p] { return Err(Reject::DoC(p)); } }
-    for p in 0..con.split { if !in_c[p] { return Err(Reject::Coverage); } }
+    // do-transit : nécessité par retrait. Échec pour raison de budget ⇒ nécessité NON établie.
+    let mut necessary: Vec<Join> = Vec::new();
+    for (idx, j) in con.moule.joins.iter().enumerate() {
+        if !necessity { necessary.push(*j); continue; }
+        if !tick(vb) { return Err(Reject::VerifyBudget); }
+        let sub = Conclusion {
+            split: con.split, c: con.c.clone(),
+            moule: Moule { segs: con.moule.segs.clone(),
+                           joins: con.moule.joins.iter().enumerate().filter(|&(i,_)| i != idx).map(|(_,&x)| x).collect() },
+        };
+        match verify_core(obs, &sub, cap_bind, vb, cb, false) {
+            Ok(_) => return Err(Reject::DoTransit(idx)),
+            Err(Reject::Uncertified) => return Err(Reject::Uncertified),
+            Err(Reject::VerifyBudget) => return Err(Reject::VerifyBudget),
+            Err(_) => necessary.push(*j),
+        }
+    }
+    let mut implicated = in_c.clone();
+    for j in &necessary {
+        for i in 0..j.len { implicated[j.src + i] = true; implicated[j.dst + i] = true; }
+    }
+    for p in 0..con.split { if !implicated[p] { return Err(Reject::Coverage); } }   // P4 : pas de référent mort
     for s in &con.moule.segs {
         if let SegKind::Void = s.kind {
-            match certify_span(obs, con, &in_c, s.start, s.end, cb) {   // E4 : cb finance la certification
+            match certify_span(obs, con, &in_c, s.start, s.end, cb) {
                 Cert::Certified => {}
                 Cert::Refuted => return Err(Reject::VoidRefuted),
                 Cert::BudgetOut => return Err(Reject::Uncertified),
             }
         }
     }
-    Ok(AcceptInfo { terminal, law_covered })
+    Ok(AcceptInfo { terminal, law_covered, transit })
+}
+/// Rapport d'intervention (diagnostic, hors acceptation) : re-pointer un témoin de transit casse-t-il ?
+pub fn do_transit_report(obs: &Obs, con: &Conclusion, cap_bind: usize, vb: u64, cb: u64) -> Vec<(usize, bool)> {
+    let info = match verify(obs, con, cap_bind, &mut { vb }, &mut { cb }) { Ok(i) => i, Err(_) => return Vec::new() };
+    let mut out = Vec::new();
+    for p in 0..con.split {
+        if !info.transit[p] { continue; }
+        let mut pert = obs.clone();
+        if let Some(q) = obs.foreign_pos(p) { pert.class[p] = obs.class[q]; } else { continue; }
+        let mut b1 = vb; let mut b2 = cb;
+        out.push((p, verify(&pert, con, cap_bind, &mut b1, &mut b2).is_err()));
+    }
+    out
 }
 pub fn do_c_report(con: &Conclusion, info: &AcceptInfo) -> Vec<bool> {
     con.c.iter().map(|&p| {
@@ -102,9 +155,10 @@ fn laws_for(n: usize, s: usize, e: usize) -> Vec<Law> {
     v
 }
 fn span_rule_ok(obs: &Obs, con: &Conclusion, in_c: &[bool], a: usize, b: usize, law: Law) -> bool {
+    let mut tr = vec![false; con.split];
     for t in a..b {
         let w = match law.witness(a, t, obs.len()) { Some(w) => w, None => return false };
-        let term = match chain_from(obs, con, in_c, w) { Ok(x) => x, Err(_) => return false };
+        let term = match chain_from(obs, con, in_c, w, &mut tr) { Ok(x) => x, Err(_) => return false };
         if obs.class[term] != obs.class[t] { return false; }
     }
     true
@@ -125,8 +179,7 @@ fn search_cover(obs: &Obs, cap: usize, budget: &mut u64, s: usize, n: usize, par
     if s == n {
         if parts.is_empty() { return Cert::Certified; }
         let split = parts[0].start;
-        let con = Conclusion { split, c: (0..split).collect(), moule: Moule { segs: parts.clone() } };
-        // E4 : la feuille partage le budget de recherche ; comptabilisation conservative (min des restants).
+        let con = Conclusion { split, c: (0..split).collect(), moule: Moule { segs: parts.clone(), joins: Vec::new() } };
         let mut vb = *budget;
         let r = verify(obs, &con, cap, &mut vb, budget);
         *budget = (*budget).min(vb);
@@ -142,19 +195,19 @@ fn search_cover(obs: &Obs, cap: usize, budget: &mut u64, s: usize, n: usize, par
             for law in laws_for(n, s, m) {
                 if !tick(budget) { return Cert::BudgetOut; }
                 parts.push(Segment { start: s, end: m, kind: SegKind::Law(law) });
-                let r = search_cover(obs, cap, budget, m, n, parts);
-                parts.pop();
+                let r = search_cover(obs, cap, budget, m, n, parts); parts.pop();
                 match r { Cert::Refuted => return Cert::Refuted, Cert::BudgetOut => worst = Cert::BudgetOut, Cert::Certified => {} }
             }
         }
         if !tick(budget) { return Cert::BudgetOut; }
         parts.push(Segment { start: s, end: m, kind: SegKind::Void });
-        let r = search_cover(obs, cap, budget, m, n, parts);
-        parts.pop();
+        let r = search_cover(obs, cap, budget, m, n, parts); parts.pop();
         match r { Cert::Refuted => return Cert::Refuted, Cert::BudgetOut => worst = Cert::BudgetOut, Cert::Certified => {} }
     }
     worst
 }
+/// SCOPE DÉCLARÉ : recherche SANS joins ⇒ « vide certifié » = absence d'explication
+/// sans jointure dans le budget. Voir §5 (lacune de portée, à amender).
 pub fn certify_global(obs: &Obs, cap: usize, budget: &mut u64) -> Cert {
     let n = obs.len();
     if n < 2 || !obs.has_repeat() { return Cert::Certified; }
