@@ -217,7 +217,7 @@ impl Perception {
             let base = i * IN_DIM;
             let start_b = if i == 0 { 1.0 } else { 0.0 };
             let end_b = if i + 1 == len { 1.0 } else { 0.0 };
-            let count_c = class_counts[c];
+            let count_c: f32 = class_counts[c];
             let eq_deg = ((count_c.saturating_sub(1)) as f32) / denom_peers;
             let class_share = (count_c as f32) / len_f;
 
