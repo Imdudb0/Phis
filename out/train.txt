@@ -41,16 +41,16 @@
    [1m[94m= [0m[1mnote[0m: `Perception` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 3 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp train --out out/sharp.phis --steps 1500 --seed 42 --lr 0.004`
 [train  150/1500] lr=0.00391 | gen=1.211(66%) irr=0.383(97%) ana=0.905(75%) hop=2.125(41%) [h0:89 h1:83 h2:0 h3:0]
 [train  300/1500] lr=0.00366 | gen=0.722(81%) irr=0.114(93%) ana=0.131(99%) hop=1.907(45%) [h0:97 h1:91 h2:2 h3:0]
 [train  450/1500] lr=0.00327 | gen=0.588(89%) irr=0.117(94%) ana=0.046(100%) hop=1.715(49%) [h0:94 h1:91 h2:29 h3:5]
-[train  600/1500] lr=0.00278 | gen=0.545(85%) irr=0.092(96%) ana=0.020(100%) hop=1.314(60%) [h0:94 h1:97 h2:41 h3:7]
-[train  750/1500] lr=0.00224 | gen=0.399(93%) irr=0.128(97%) ana=0.015(100%) hop=1.206(59%) [h0:97 h1:100 h2:43 h3:9]
-[train  900/1500] lr=0.00170 | gen=0.348(93%) irr=0.076(95%) ana=0.010(100%) hop=1.354(57%) [h0:100 h1:97 h2:44 h3:15]
-[train 1050/1500] lr=0.00121 | gen=0.336(89%) irr=0.043(98%) ana=0.008(100%) hop=1.215(62%) [h0:97 h1:100 h2:41 h3:20]
-[train 1200/1500] lr=0.00082 | gen=0.415(91%) irr=0.105(95%) ana=0.007(100%) hop=1.263(58%) [h0:100 h1:100 h2:39 h3:15]
-[train 1350/1500] lr=0.00057 | gen=0.402(89%) irr=0.039(99%) ana=0.009(100%) hop=1.306(54%) [h0:100 h1:100 h2:36 h3:13]
-[train 1500/1500] lr=0.00048 | gen=0.508(88%) irr=0.054(97%) ana=0.005(100%) hop=1.308(56%) [h0:94 h1:100 h2:32 h3:18]
+[train  600/1500] lr=0.00278 | gen=0.544(85%) irr=0.091(96%) ana=0.020(100%) hop=1.314(60%) [h0:94 h1:97 h2:41 h3:7]
+[train  750/1500] lr=0.00224 | gen=0.403(93%) irr=0.128(97%) ana=0.015(100%) hop=1.207(59%) [h0:97 h1:100 h2:43 h3:9]
+[train  900/1500] lr=0.00170 | gen=0.361(91%) irr=0.080(95%) ana=0.011(100%) hop=1.355(57%) [h0:100 h1:97 h2:44 h3:15]
+[train 1050/1500] lr=0.00121 | gen=0.340(88%) irr=0.043(98%) ana=0.008(100%) hop=1.219(61%) [h0:97 h1:100 h2:44 h3:15]
+[train 1200/1500] lr=0.00082 | gen=0.417(91%) irr=0.106(95%) ana=0.007(100%) hop=1.266(59%) [h0:100 h1:100 h2:42 h3:15]
+[train 1350/1500] lr=0.00057 | gen=0.403(89%) irr=0.040(99%) ana=0.009(100%) hop=1.311(55%) [h0:100 h1:100 h2:36 h3:15]
+[train 1500/1500] lr=0.00048 | gen=0.500(88%) irr=0.056(97%) ana=0.005(100%) hop=1.313(55%) [h0:94 h1:100 h2:32 h3:15]
 [phisharp] modele procedural sauvegarde: out/sharp.phis (13209 parametres)
