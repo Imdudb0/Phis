@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use crate::model::{IN_DIM, fnv1a64};
 
-/// Generateur pseudo-aleatoire deterministe (SplitMix64), zero dependance.
 #[derive(Clone, Debug)]
 pub struct Rng {
     state: u64,
@@ -12,7 +11,6 @@ impl Rng {
     pub fn new(seed: u64) -> Self {
         Self { state: seed }
     }
-
     pub fn next_u64(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.state;
@@ -20,32 +18,22 @@ impl Rng {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-
-    /// Uniforme dans [0, 1).
     pub fn next_f32(&mut self) -> f32 {
         let v = (self.next_u64() >> 40) as u32;
         (v as f32) * (1.0 / ((1u32 << 24) as f32))
     }
-
-    pub fn next_f32_range(&mut self, lo: f32, hi: f32) -> f32 {
-        lo + (hi - lo) * self.next_f32()
-    }
-
-    /// Approximation Box-Muller stable pour l'initialisation des poids.
     pub fn next_normal(&mut self) -> f32 {
         let u1 = self.next_f32().max(1e-7);
         let u2 = self.next_f32();
         let r = (-2.0 * u1.ln()).sqrt();
         r * (std::f32::consts::TAU * u2).cos()
     }
-
     pub fn usize_range(&mut self, bound: usize) -> usize {
         if bound <= 1 {
             return 0;
         }
         (self.next_u64() as usize) % bound
     }
-
     pub fn shuffle<T>(&mut self, slice: &mut [T]) {
         if slice.len() <= 1 {
             return;
@@ -57,24 +45,15 @@ impl Rng {
     }
 }
 
-/// Representation strictement fondee sur les deux seuls primitifs :
-/// 1. Egalite : E = U U^T (encodee par classes c[i] en ordre de premiere apparition).
-/// 2. Position : S_{i,j} = 1[j = i + 1] et son quotient Q^+ = U^T S U, Q^- = U^T S^T U.
-///
-/// Aucune valeur numerique d'octet n'est utilisee pour calculer `features` ni le quotient.
 #[derive(Clone, Debug)]
 pub struct Perception {
     pub len: usize,
     pub vocab_size: usize,
     pub classes: Vec<usize>,
-    /// Reserve exclusivement a la projection finale en octets de la perception.
     pub vocab_bytes: Vec<u8>,
     pub class_counts: Vec<usize>,
     pub class_positions: Vec<Vec<usize>>,
-    /// Matrice de transition quotient V x V : U^T S U.
     pub q_fwd: Vec<u32>,
-    /// Matrice de transition inverse V x V : U^T S^T U.
-    pub q_bwd: Vec<u32>,
     pub out_tot: Vec<u32>,
     pub in_tot: Vec<u32>,
     pub deg_out: Vec<usize>,
@@ -83,7 +62,6 @@ pub struct Perception {
     pub ent_bwd: Vec<f32>,
     pub pur_fwd: Vec<f32>,
     pub pur_bwd: Vec<f32>,
-    /// Tenseur T x IN_DIM strictement invariant par bijection sur 0..=255.
     pub features: Vec<f32>,
 }
 
@@ -99,7 +77,6 @@ impl Perception {
                 class_counts: Vec::new(),
                 class_positions: Vec::new(),
                 q_fwd: Vec::new(),
-                q_bwd: Vec::new(),
                 out_tot: Vec::new(),
                 in_tot: Vec::new(),
                 deg_out: Vec::new(),
@@ -111,14 +88,11 @@ impl Perception {
                 features: Vec::new(),
             };
         }
-
-        // Factorisation exacte de la relation d'egalite E = U U^T par premiere apparition.
         let mut map = [usize::MAX; 256];
         let mut vocab_bytes = Vec::with_capacity(64);
         let mut classes = Vec::with_capacity(len);
         let mut class_counts = Vec::new();
         let mut class_positions: Vec<Vec<usize>> = Vec::new();
-
         for (i, &b) in bytes.iter().enumerate() {
             let slot = b as usize;
             let c = if map[slot] == usize::MAX {
@@ -135,14 +109,11 @@ impl Perception {
             class_counts[c] += 1;
             class_positions[c].push(i);
         }
-
         let v = vocab_bytes.len();
         let mut q_fwd = vec![0u32; v * v];
         let mut q_bwd = vec![0u32; v * v];
         let mut out_tot = vec![0u32; v];
         let mut in_tot = vec![0u32; v];
-
-        // Construction du graphe quotient Q^+ = U^T S U et Q^- = U^T S^T U.
         for i in 0..len.saturating_sub(1) {
             let a = classes[i];
             let b = classes[i + 1];
@@ -151,16 +122,13 @@ impl Perception {
             out_tot[a] += 1;
             in_tot[b] += 1;
         }
-
         let mut deg_out = vec![0usize; v];
         let mut deg_in = vec![0usize; v];
         let mut ent_fwd = vec![0.0f32; v];
         let mut ent_bwd = vec![0.0f32; v];
         let mut pur_fwd = vec![0.0f32; v];
         let mut pur_bwd = vec![0.0f32; v];
-
         let max_log = if v > 1 { (v as f32).ln() } else { 1.0 };
-
         for c in 0..v {
             let ot = out_tot[c];
             if ot > 0 {
@@ -180,10 +148,13 @@ impl Perception {
                     }
                 }
                 deg_out[c] = deg;
-                ent_fwd[c] = if v > 1 { (ent / max_log).clamp(0.0, 1.0) } else { 0.0 };
+                ent_fwd[c] = if v > 1 {
+                    (ent / max_log).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 pur_fwd[c] = mx;
             }
-
             let it = in_tot[c];
             if it > 0 {
                 let it_f = it as f32;
@@ -202,16 +173,17 @@ impl Perception {
                     }
                 }
                 deg_in[c] = deg;
-                ent_bwd[c] = if v > 1 { (ent / max_log).clamp(0.0, 1.0) } else { 0.0 };
+                ent_bwd[c] = if v > 1 {
+                    (ent / max_log).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
                 pur_bwd[c] = mx;
             }
         }
-
-        // Extraction exacte en O(T) des 16 traits primitifs par position.
         let mut features = vec![0.0f32; len * IN_DIM];
         let denom_peers = (len.saturating_sub(1)).max(1) as f32;
         let len_f = len as f32;
-
         for i in 0..len {
             let c = classes[i];
             let base = i * IN_DIM;
@@ -220,28 +192,29 @@ impl Perception {
             let count_c: usize = class_counts[c];
             let eq_deg = ((count_c.saturating_sub(1)) as f32) / denom_peers;
             let class_share = (count_c as f32) / len_f;
-
-            let self_fwd = if i + 1 < len && classes[i + 1] == c { 1.0 } else { 0.0 };
-            let self_bwd = if i > 0 && classes[i - 1] == c { 1.0 } else { 0.0 };
-
+            let self_fwd = if i + 1 < len && classes[i + 1] == c {
+                1.0
+            } else {
+                0.0
+            };
+            let self_bwd = if i > 0 && classes[i - 1] == c {
+                1.0
+            } else {
+                0.0
+            };
             let (agree_fwd, trans_fwd) = if i + 1 < len {
                 let nxt = classes[i + 1];
                 let ot = out_tot[c];
                 let af = if ot > 1 {
                     ((q_fwd[c * v + nxt].saturating_sub(1)) as f32) / ((ot - 1) as f32)
-                } else if count_c > 1 {
-                    // Seule occurrence interieure alors que d'autres occurrences sont en fin.
-                    0.0
                 } else {
                     0.0
                 };
                 let tf = (q_fwd[c * v + nxt] as f32) / (ot.max(1) as f32);
                 (af, tf)
             } else {
-                // La fin de perception ne cree pas de defaut interne artificiel.
                 (if count_c > 1 { 1.0 } else { 0.0 }, 0.0)
             };
-
             let (agree_bwd, trans_bwd) = if i > 0 {
                 let prv = classes[i - 1];
                 let it = in_tot[c];
@@ -255,10 +228,8 @@ impl Perception {
             } else {
                 (if count_c > 1 { 1.0 } else { 0.0 }, 0.0)
             };
-
             let defect_fwd = eq_deg * (1.0 - agree_fwd);
             let defect_bwd = eq_deg * (1.0 - agree_bwd);
-
             features[base] = start_b;
             features[base + 1] = end_b;
             features[base + 2] = eq_deg;
@@ -276,7 +247,6 @@ impl Perception {
             features[base + 14] = ent_bwd[c];
             features[base + 15] = class_share;
         }
-
         Self {
             len,
             vocab_size: v,
@@ -285,7 +255,6 @@ impl Perception {
             class_counts,
             class_positions,
             q_fwd,
-            q_bwd,
             out_tot,
             in_tot,
             deg_out,
@@ -309,16 +278,6 @@ impl Perception {
     }
 
     #[inline]
-    pub fn p_bwd(&self, a: usize, b: usize) -> f32 {
-        let it = self.in_tot[a];
-        if it == 0 {
-            0.0
-        } else {
-            (self.q_bwd[a * self.vocab_size + b] as f32) / (it as f32)
-        }
-    }
-
-    #[inline]
     pub fn self_rate(&self, c: usize) -> f32 {
         let ot = self.out_tot[c];
         if ot == 0 {
@@ -329,7 +288,6 @@ impl Perception {
     }
 }
 
-/// Roles structurants decouverts uniquement depuis (E, S) et le neurone de frontiere W_bnd.
 #[derive(Clone, Debug)]
 pub struct EmergentDelimiters {
     pub record_sep: Option<usize>,
@@ -338,17 +296,14 @@ pub struct EmergentDelimiters {
     pub edge_trim: Vec<bool>,
 }
 
-/// Unite relationnelle emergente (definition, clause ou requete).
 #[derive(Clone, Copy, Debug)]
 pub struct UnitSpan {
     pub start: usize,
     pub end: usize,
-    /// Position de debut du corps (apres `field_sep` si present), sinon `start`.
     pub body_start: usize,
     pub has_field_sep: bool,
 }
 
-/// Motifs emergents (mots entiers + n-grammes de classes d'equivalence) d'une unite.
 #[derive(Clone, Debug)]
 pub struct SpanMotifs {
     pub weights: HashMap<u64, f32>,
@@ -426,15 +381,82 @@ fn mean_vec(vals: &[f32]) -> f32 {
     }
 }
 
-/// Decouvre de facon totalement agnostique aux octets :
-/// - `word_sep` : hub intra-unite de degre et d'entropie bilaterale dominants ;
-/// - `record_sep` : frontiere reguliere a forte entropie directionnelle et fort score neuronal `bnd` ;
-/// - `field_sep` : separateur tete/corps unique et stable dans la premiere moitie des unites ;
-/// - `edge_trim` : classes peripheriques adjacentes presque toujours a une frontiere.
+fn probe_units(len: usize, clusters: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(clusters.len() + 1);
+    let mut cur = 0usize;
+    for &(cs, ce) in clusters {
+        if cs > cur {
+            out.push((cur, cs));
+        }
+        cur = ce;
+    }
+    if cur < len {
+        out.push((cur, len));
+    }
+    out
+}
+
+/// Calcule le taux de répétition de segments (>= 3 octets) et le CV des longueurs
+/// lorsqu'on segmente la perception sur la classe candidate `sep`.
+fn token_closure_stats(p: &Perception, sep: usize) -> (f32, f32) {
+    let mut counts: HashMap<u64, (usize, usize)> = HashMap::new(); // hash -> (first_start, count)
+    let mut collisions: HashMap<(u64, usize), usize> = HashMap::new();
+    let mut lens = Vec::new();
+    let mut tot_nt = 0usize;
+    let mut rep_nt = 0usize;
+    let mut cur = 0usize;
+    while cur < p.len {
+        while cur < p.len && p.classes[cur] == sep {
+            cur += 1;
+        }
+        if cur >= p.len {
+            break;
+        }
+        let s = cur;
+        while cur < p.len && p.classes[cur] != sep {
+            cur += 1;
+        }
+        let e = cur;
+        let l = e - s;
+        lens.push(l);
+        if l >= 3 {
+            tot_nt += 1;
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for &c in &p.classes[s..e] {
+                h ^= c as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            let entry = counts.entry(h).or_insert((s, 0));
+            if entry.1 == 0 {
+                entry.1 = 1;
+            } else if p.classes[entry.0..entry.0 + l] == p.classes[s..e] {
+                entry.1 += 1;
+            } else {
+                let c2 = collisions.entry((h, l)).or_insert(1);
+                *c2 += 1;
+            }
+        }
+    }
+    for &(_, cnt) in counts.values() {
+        if cnt >= 2 {
+            rep_nt += cnt;
+        }
+    }
+    for &cnt in collisions.values() {
+        if cnt >= 2 {
+            rep_nt += cnt;
+        }
+    }
+    let rep_ratio = (rep_nt as f32) / (tot_nt.max(1) as f32);
+    let cv = cv_of_lengths(&lens);
+    (rep_ratio, cv)
+}
+
 pub fn discover_delimiters(
     p: &Perception,
     bnd_scores: &[f32],
-    max_global_c_ext: f32,
+    max_global_c_ext_n: f32,
+    full_mold_w: f32,
 ) -> EmergentDelimiters {
     let v = p.vocab_size;
     let empty = EmergentDelimiters {
@@ -446,9 +468,8 @@ pub fn discover_delimiters(
     if p.len < 8 || v < 4 {
         return empty;
     }
-
-    // Une perception purement periodique/generative homogene ne doit pas etre fragmentee.
-    if max_global_c_ext > 0.62 {
+    // Seuil relatif au poids plein du moule génératif (invariance d'échelle apprise)
+    if max_global_c_ext_n > 0.65 * full_mold_w.max(0.5) {
         return empty;
     }
 
@@ -461,14 +482,13 @@ pub fn discover_delimiters(
         }
     }
     let global_bnd = mean_vec(bnd_scores);
-
     let max_deg = (0..v)
         .map(|c| p.deg_in[c] + p.deg_out[c])
         .max()
         .unwrap_or(1)
         .max(1) as f32;
 
-    // 1. Separateur de mots emergent (hub intra-unite dominant).
+    // 1. Découverte de word_sep (entropie, fermeture lexicale, saut de surprise aux frontières)
     let mut word_sep: Option<usize> = None;
     let mut best_ws_score = 0.0f32;
     let min_ws_count = (p.len / 24).max(3);
@@ -478,11 +498,11 @@ pub fn discover_delimiters(
             continue;
         }
         let ent_avg = 0.5 * (p.ent_fwd[c] + p.ent_bwd[c]);
-        if p.ent_fwd[c] < 0.42 || p.ent_bwd[c] < 0.42 {
+        if p.ent_fwd[c] < 0.40 || p.ent_bwd[c] < 0.40 {
             continue;
         }
         let deg_ratio = ((p.deg_in[c] + p.deg_out[c]) as f32) / max_deg;
-        if deg_ratio < 0.55 {
+        if deg_ratio < 0.50 {
             continue;
         }
         let self_r = p.self_rate(c);
@@ -491,20 +511,49 @@ pub fn discover_delimiters(
         }
         let pur_avg = 0.5 * (p.pur_fwd[c] + p.pur_bwd[c]);
         let deg_geom = ((p.deg_in[c] * p.deg_out[c]) as f32).sqrt();
-        let score = (cnt as f32) * deg_geom * ent_avg * (1.0 - self_r) * (1.0 - 0.6 * pur_avg);
+        let base = (cnt as f32) * deg_geom * ent_avg * (1.0 - self_r) * (1.0 - 0.6 * pur_avg);
+
+        let (rep_ratio, cv) = token_closure_stats(p, c);
+        let mut sum_in = 0.0f32;
+        let mut n_in = 0usize;
+        let mut sum_bd = 0.0f32;
+        let mut n_bd = 0usize;
+        for i in 0..p.len.saturating_sub(1) {
+            let a = p.classes[i];
+            let b = p.classes[i + 1];
+            // Ignore ponctuation/transitions strictement déterministes
+            if p.deg_out[a] <= 1 || p.deg_in[b] <= 1 {
+                continue;
+            }
+            let pab = (p.q_fwd[a * v + b] as f32) / (p.out_tot[a].max(1) as f32);
+            let surp = -pab.max(1e-9).ln();
+            if a == c || b == c {
+                sum_bd += surp;
+                n_bd += 1;
+            } else {
+                sum_in += surp;
+                n_in += 1;
+            }
+        }
+        let bd_ratio = if n_bd > 0 && n_in > 0 {
+            let mb = sum_bd / (n_bd as f32);
+            let mi = (sum_in / (n_in as f32)).max(0.1);
+            (mb / mi).clamp(0.2, 2.5)
+        } else {
+            1.0
+        };
+        let cv_pen = if cv > 5.0 { 1.0 } else { 1.0 + 0.4 * cv };
+        let score = base * (0.35 + rep_ratio) * (0.5 + 0.5 * bd_ratio) / cv_pen;
         if score > best_ws_score {
             best_ws_score = score;
             word_sep = Some(c);
         }
     }
 
-    // 2. Separateur d'enregistrements emergent (record_sep).
+    // 2. Découverte de record_sep
     let mut record_sep: Option<usize> = None;
     let mut best_rs_score = 0.0f32;
-
-    // Pre-calcul des classes candidates pouvant agir comme separateur de champ (pour synergie de trame).
     let max_clusters = (p.len / 6).max(2);
-
     for c in 0..v {
         if Some(c) == word_sep {
             continue;
@@ -514,7 +563,6 @@ pub fn discover_delimiters(
         if nc < 2 || nc > max_clusters {
             continue;
         }
-
         let lens = chunk_lengths_for_class(p.len, &clusters);
         if lens.len() < 3 {
             continue;
@@ -527,20 +575,14 @@ pub fn discover_delimiters(
         if cv > 1.15 {
             continue;
         }
-
         let ent_max = p.ent_fwd[c].max(p.ent_bwd[c]);
         let ent_min = p.ent_fwd[c].min(p.ent_bwd[c]);
         if ent_max < 0.25 {
             continue;
         }
-
-        // Verification de non-interieur : un vrai separateur d'enregistrements
-        // soit touche word_sep, soit suit un terminateur deterministe, soit a une forte activation bnd,
-        // soit montre une forte diversite contextuelle par occurrence.
         let cnt = p.class_counts[c] as f32;
         let div_ratio = ((p.deg_in[c] + p.deg_out[c]) as f32) / (2.0 * cnt).max(1.0);
         let mut adj_ws = 0usize;
-        let mut det_prev = false;
         if let Some(ws) = word_sep {
             for &pos in &p.class_positions[c] {
                 let left_ws = pos > 0 && p.classes[pos - 1] == ws;
@@ -551,7 +593,7 @@ pub fn discover_delimiters(
             }
         }
         let adj_ws_ratio = (adj_ws as f32) / cnt.max(1.0);
-
+        let mut det_prev = false;
         for prev in 0..v {
             if prev != c && p.out_tot[prev] >= 2 && p.p_fwd(prev, c) > 0.65 {
                 det_prev = true;
@@ -559,8 +601,6 @@ pub fn discover_delimiters(
             }
         }
 
-        // Synergie de trame : existe-t-il une autre classe `f` apparaissant exactement 1 fois
-        // dans la premiere moitie d'au moins 50% des unites decoupees par `c` ?
         let mut frame_bonus = 0.0f32;
         let units_probe = probe_units(p.len, &clusters);
         if units_probe.len() >= 3 {
@@ -610,49 +650,56 @@ pub fn discover_delimiters(
             frame_bonus = best_frame;
         }
 
-        // Bonus si `c` succede de facon quasi-deterministe a un terminateur distinct
-        // (ex: terminateur -> separateur d'enregistrement), plutot que l'inverse.
-        let outer_bonus = if det_prev { 0.45 } else { 0.0 };
         let bnd_lift = (mean_bnd[c] - global_bnd).max(0.0);
-        let ws_bonus = if word_sep.is_some() { 0.55 * adj_ws_ratio } else { 0.0 };
-
-        // Exiger au moins un indice structurel fort (frontiere neurale, trame, adjacence ws,
-        // ou diversite contextuelle elevee en l'absence d'espaces).
-        let is_plausible = frame_bonus > 0.35
-            || adj_ws_ratio > 0.55
-            || det_prev
-            || bnd_lift > 0.08
-            || (word_sep.is_none() && div_ratio >= 0.72 && ent_min >= 0.20);
+        let is_plausible = if word_sep.is_some() {
+            (frame_bonus >= 0.45 && nc >= 2)
+                || (nc >= 3
+                    && (adj_ws_ratio >= 0.72
+                        || det_prev
+                        || bnd_lift > 0.12
+                        || (div_ratio >= 0.75 && med_len >= 8)))
+        } else {
+            frame_bonus > 0.35
+                || det_prev
+                || bnd_lift > 0.08
+                || (div_ratio >= 0.72 && ent_min >= 0.20)
+        };
         if !is_plausible {
             continue;
         }
 
-        // Penaliser le cas ou `c` est presque toujours suivi de facon unique d'un autre candidat
-        // separateur (`c -> x` avec `x` a plus forte entropie sortante).
         let mut inner_penalty = 1.0f32;
         if p.ent_fwd[c] < 0.15 {
             for nxt in 0..v {
-                if nxt != c && Some(nxt) != word_sep && p.p_fwd(c, nxt) > 0.75 && p.ent_fwd[nxt] > 0.35 {
+                if nxt != c
+                    && Some(nxt) != word_sep
+                    && p.p_fwd(c, nxt) > 0.75
+                    && p.ent_fwd[nxt] > 0.35
+                {
                     inner_penalty = 0.55;
                     break;
                 }
             }
         }
-
+        let outer_bonus = if det_prev { 0.45 } else { 0.0 };
+        let ws_bonus = if word_sep.is_some() {
+            0.55 * adj_ws_ratio
+        } else {
+            0.0
+        };
         let balance = 1.0 / (1.0 + cv);
         let ent_score = ent_max + 0.45 * ent_min;
         let score = inner_penalty
             * balance
             * (0.55 * ent_score + 0.35 * div_ratio + 0.85 * frame_bonus + ws_bonus + outer_bonus)
             * (0.75 + 0.75 * mean_bnd[c]);
-
         if score > best_rs_score {
             best_rs_score = score;
             record_sep = Some(c);
         }
     }
 
-    // 3. Separateur de champ emergent (tete/corps) a l'interieur des unites.
+    // 3. Découverte de field_sep (ex. ":" entre en-tête et définition)
     let mut field_sep: Option<usize> = None;
     if let Some(rs) = record_sep {
         let clusters = non_adjacent_clusters(&p.class_positions[rs]);
@@ -698,8 +745,6 @@ pub fn discover_delimiters(
                 if rm > 0.45 || rv > 0.20 {
                     continue;
                 }
-
-                // Verifier qu'il ne s'agit pas d'un symbole ordinaire enfoui au milieu des mots.
                 if let Some(ws) = word_sep {
                     let mut interior = 0usize;
                     for &pos in &p.class_positions[f] {
@@ -714,7 +759,6 @@ pub fn discover_delimiters(
                         continue;
                     }
                 }
-
                 let score = frac * (1.0 - rv) * (1.0 - 0.5 * rm);
                 if score > best_fs_score {
                     best_fs_score = score;
@@ -724,7 +768,7 @@ pub fn discover_delimiters(
         }
     }
 
-    // 4. Classes peripheriques (ponctuation emergente) adjacentes aux frontieres de mots.
+    // 4. Découverte de la ponctuation de bord émergente
     let mut edge_trim = vec![false; v];
     if let Some(ws) = word_sep {
         for c in 0..v {
@@ -737,7 +781,8 @@ pub fn discover_delimiters(
             }
             let mut at_edge = 0usize;
             for &pos in &p.class_positions[c] {
-                let left_b = pos == 0 || p.classes[pos - 1] == ws || Some(p.classes[pos - 1]) == record_sep;
+                let left_b =
+                    pos == 0 || p.classes[pos - 1] == ws || Some(p.classes[pos - 1]) == record_sep;
                 let right_b = pos + 1 == p.len
                     || p.classes[pos + 1] == ws
                     || Some(p.classes[pos + 1]) == record_sep;
@@ -760,23 +805,6 @@ pub fn discover_delimiters(
     }
 }
 
-fn probe_units(len: usize, clusters: &[(usize, usize)]) -> Vec<(usize, usize)> {
-    let mut out = Vec::with_capacity(clusters.len() + 1);
-    let mut cur = 0usize;
-    for &(cs, ce) in clusters {
-        if cs > cur {
-            out.push((cur, cs));
-        }
-        cur = ce;
-    }
-    if cur < len {
-        out.push((cur, len));
-    }
-    out
-}
-
-/// Decoupe la perception en unites coherentes selon les delimiteurs emergents.
-/// Si aucun separateur d'enregistrements n'emerge, renvoie l'unique tranche `[0..len)`.
 pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan> {
     if p.len == 0 {
         return Vec::new();
@@ -789,11 +817,9 @@ pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan>
             has_field_sep: false,
         }];
     };
-
     let mut units = Vec::new();
     let mut i = 0usize;
     while i < p.len {
-        // Sauter les runs du separateur d'enregistrements.
         while i < p.len && p.classes[i] == rs {
             i += 1;
         }
@@ -804,11 +830,8 @@ pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan>
         while i < p.len && p.classes[i] != rs {
             i += 1;
         }
-        let raw_end = i;
-
-        // Nettoyer les separateurs de mots eventuellement accoles en bord de tranche.
         let mut s = raw_start;
-        let mut e = raw_end;
+        let mut e = i;
         if let Some(ws) = delims.word_sep {
             while s < e && p.classes[s] == ws {
                 s += 1;
@@ -820,8 +843,6 @@ pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan>
         if s >= e {
             continue;
         }
-
-        // Localiser le separateur de champ emergent (tete/corps) s'il est present.
         let mut body_start = s;
         let mut has_field_sep = false;
         if let Some(fs) = delims.field_sep {
@@ -848,7 +869,6 @@ pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan>
                 }
             }
         }
-
         units.push(UnitSpan {
             start: s,
             end: e,
@@ -856,7 +876,6 @@ pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan>
             has_field_sep,
         });
     }
-
     if units.is_empty() {
         vec![UnitSpan {
             start: 0,
@@ -869,7 +888,93 @@ pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan>
     }
 }
 
-/// Encode un 4-gramme ou 5-gramme de classes d'equivalence (0..255) sans collision.
+/// Extrait les unités émergentes (tokens si word_sep détecté, sinon octets) et leurs classes
+/// d'équivalence locales par égalité exacte (sans collision de hash).
+pub fn unit_token_spans(
+    p: &Perception,
+    delims: &EmergentDelimiters,
+    u: &UnitSpan,
+) -> (Vec<(usize, usize)>, Vec<usize>) {
+    if let Some(ws) = delims.word_sep {
+        let fs = delims.field_sep;
+        let mut raw_spans = Vec::new();
+        let mut cur = u.body_start;
+        while cur < u.end {
+            while cur < u.end && (p.classes[cur] == ws || Some(p.classes[cur]) == fs) {
+                cur += 1;
+            }
+            if cur >= u.end {
+                break;
+            }
+            let ts = cur;
+            while cur < u.end && p.classes[cur] != ws && Some(p.classes[cur]) != fs {
+                cur += 1;
+            }
+            let mut s = ts;
+            let mut e = cur;
+            while s < e && delims.edge_trim[p.classes[s]] {
+                s += 1;
+            }
+            while e > s && delims.edge_trim[p.classes[e - 1]] {
+                e -= 1;
+            }
+            if s < e {
+                raw_spans.push((s, e));
+            }
+        }
+        if raw_spans.len() >= 2 {
+            let mut buckets: HashMap<u64, Vec<(usize, usize, usize)>> = HashMap::new();
+            let mut next_id = 0usize;
+            let mut loc = Vec::with_capacity(raw_spans.len());
+            for &(s, e) in &raw_spans {
+                let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+                for &c in &p.classes[s..e] {
+                    h ^= c as u64;
+                    h = h.wrapping_mul(0x0000_0100_0000_01b3);
+                }
+                let list = buckets.entry(h).or_default();
+                let mut found = None;
+                for &(rs, re, id) in list.iter() {
+                    if p.classes[rs..re] == p.classes[s..e] {
+                        found = Some(id);
+                        break;
+                    }
+                }
+                let id = match found {
+                    Some(id) => id,
+                    None => {
+                        let id = next_id;
+                        next_id += 1;
+                        list.push((s, e, id));
+                        id
+                    }
+                };
+                loc.push(id);
+            }
+            return (raw_spans, loc);
+        }
+    }
+    let ul = u.end.saturating_sub(u.body_start);
+    let mut spans = Vec::with_capacity(ul);
+    let mut loc = Vec::with_capacity(ul);
+    let mut map = [usize::MAX; 256];
+    let mut next_id = 0usize;
+    for pos in u.body_start..u.end {
+        let c = p.classes[pos];
+        let lc = if map[c] == usize::MAX {
+            let id = next_id;
+            map[c] = id;
+            next_id += 1;
+            id
+        } else {
+            map[c]
+        };
+        spans.push((pos, pos + 1));
+        loc.push(lc);
+    }
+    (spans, loc)
+}
+
 #[inline]
 fn pack_ngram(tag: u64, classes: &[usize]) -> u64 {
     let mut h = tag << 56;
@@ -879,8 +984,6 @@ fn pack_ngram(tag: u64, classes: &[usize]) -> u64 {
     h
 }
 
-/// Encode un mot emergent (sequence de classes d'equivalence) par FNV-1a 64 bits.
-/// Invariant a toute bijection sur les octets bruts.
 #[inline]
 fn hash_word_classes(classes: &[usize]) -> u64 {
     let mut buf = [0u8; 64];
@@ -899,8 +1002,6 @@ fn hash_word_classes(classes: &[usize]) -> u64 {
     }
 }
 
-/// Extrait les motifs emergents (mots entiers + 4/5-grammes de classes d'equivalence)
-/// pour chaque unite relationnelle, sans aucune table linguistique ni caractere code en dur.
 pub fn extract_span_motifs(
     p: &Perception,
     delims: &EmergentDelimiters,
@@ -908,27 +1009,22 @@ pub fn extract_span_motifs(
 ) -> Vec<SpanMotifs> {
     let mut out = Vec::with_capacity(units.len());
     let has_ws = delims.word_sep.is_some();
-
     for u in units {
         let mut weights: HashMap<u64, f32> = HashMap::new();
         let mut head_weights: HashMap<u64, f32> = HashMap::new();
-
         let add_motif = |map: &mut HashMap<u64, f32>, key: u64, w: f32| {
             let entry = map.entry(key).or_insert(0.0);
             *entry += w;
         };
-
         let mut push_token = |slice: &[usize], in_head: bool| {
             if slice.is_empty() {
                 return;
             }
-            // Mot entier emergent (poids 1.0).
             let wk = hash_word_classes(slice);
             add_motif(&mut weights, wk, 1.0);
             if in_head {
                 add_motif(&mut head_weights, wk, 1.0);
             }
-            // Sous-motifs morphologiques emergents (4-grammes et 5-grammes de classes).
             if slice.len() >= 4 {
                 let n4 = slice.len() - 3;
                 let w4 = 0.35 / (n4 as f32).sqrt();
@@ -952,31 +1048,24 @@ pub fn extract_span_motifs(
                 }
             }
         };
-
         let head_end = if u.has_field_sep {
             u.body_start
         } else {
             u.start
         };
-
         if has_ws {
             let ws = delims.word_sep.unwrap_or(usize::MAX);
             let fs = delims.field_sep;
             let mut cur = u.start;
             while cur < u.end {
-                while cur < u.end
-                    && (p.classes[cur] == ws || Some(p.classes[cur]) == fs)
-                {
+                while cur < u.end && (p.classes[cur] == ws || Some(p.classes[cur]) == fs) {
                     cur += 1;
                 }
                 if cur >= u.end {
                     break;
                 }
                 let t_start = cur;
-                while cur < u.end
-                    && p.classes[cur] != ws
-                    && Some(p.classes[cur]) != fs
-                {
+                while cur < u.end && p.classes[cur] != ws && Some(p.classes[cur]) != fs {
                     cur += 1;
                 }
                 let mut s = t_start;
@@ -993,8 +1082,6 @@ pub fn extract_span_motifs(
                 }
             }
         } else {
-            // Flux sans separateur de mots (ex: langue continue ou flux binaire) :
-            // motifs directs de bisimulation d'ordre 2, 3 et 4 sur les classes d'equivalence.
             let seg = &p.classes[u.start..u.end];
             let head_len = head_end.saturating_sub(u.start);
             for order in [2usize, 3, 4] {
@@ -1020,12 +1107,10 @@ pub fn extract_span_motifs(
                 }
             }
         }
-
         out.push(SpanMotifs {
             weights,
             head_weights,
         });
     }
-
     out
 }
