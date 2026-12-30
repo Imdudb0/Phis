@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::primitives::Rng;
 
 pub const MAGIC: &[u8; 8] = b"PHSHARP1";
-pub const FORMAT_VERSION: u32 = 2;
+pub const FORMAT_VERSION: u32 = 3;
 
 pub const IN_DIM: usize = 16;
 pub const D_H: usize = 24;
@@ -21,6 +21,7 @@ pub const N_ITER: usize = 4;
 pub const N_BM: usize = 3;
 pub const N_MOLD: usize = 3;
 pub const N_DIFF: usize = 4;
+pub const K_LIN: usize = 6; // canaux indépendants de lignées 1-saut pour la convergence
 pub const T_DENSE_MAX: usize = 384;
 pub const GRU_CAT_DIM: usize = 6 * D_H;
 
@@ -138,7 +139,6 @@ pub struct PhisharpModel {
     pub w_eff: Vec<f32>,
     pub b_eff: Vec<f32>,
 
-    // N_DIFF - 1 vitesses de diffusion pour les sauts 1->2, 2->3, 3->4
     pub diff_eta: Vec<f32>,
     pub diff_head_w: Vec<f32>,
     pub diff_bg_beta: Vec<f32>,
@@ -215,7 +215,6 @@ impl PhisharpModel {
             *v = 1.0;
         }
 
-        // Initialisation favorisant la continuité diagonale (bisimulation locale)
         m.bm_w.copy_from_slice(&[0.8, 0.3, 0.4, 0.4, 1.8, 1.8, -0.6, -2.0]);
         init_xavier(&mut m.w_q, D_H, D_ATT, &mut rng);
         init_xavier(&mut m.w_k, D_H, D_ATT, &mut rng);
@@ -237,8 +236,8 @@ impl PhisharpModel {
         m.diff_eta.copy_from_slice(&[2.0, 1.8, 1.4]);
         m.diff_head_w[0] = 2.0;
         m.diff_bg_beta[0] = 0.2;
-        m.diff_conv_beta[0] = 0.2;
-        m.diff_damp[0] = 0.05; // softplus(0.05) ~= 0.72
+        m.diff_conv_beta[0] = 0.45; // softplus(0.45) ~= 0.94
+        m.diff_damp[0] = 0.30;      // softplus(0.30) ~= 0.85
 
         init_xavier(&mut m.w_qry, QRY_DIM, 1, &mut rng);
         m.b_qry[0] = 0.0;
