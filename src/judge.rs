@@ -16,6 +16,7 @@ pub enum Reject {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cert { Certified, Refuted, BudgetOut }
 
+#[derive(Debug, PartialEq)]
 pub struct AcceptInfo {
     /// terminal[t] = position de C terminant la chaîne de t (usize::MAX si non couvert).
     pub terminal: Vec<usize>,
