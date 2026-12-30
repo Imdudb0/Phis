@@ -1,4 +1,3 @@
-```rust
 mod engine;
 mod model;
 mod primitives;
@@ -182,4 +181,3 @@ fn main() {
         process::exit(1);
     }
 }
-```
