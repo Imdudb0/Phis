@@ -1,8 +1,3 @@
-//! Scaffolding GELÉ (§9) : comparaison, zones, do(C), provenance, couverture,
-//! certification. Aucun poids appris ici — équivalent opérationnel d'ops
-//! neuronales à poids fixes (masques, attention dure). Gradient nul par construction.
-//! Le vide est certifié par CE module, jamais par le proposeur (§9.4).
-
 use crate::moule::{Conclusion, Law, Moule, SegKind, Segment, rank};
 use crate::obs::Obs;
 
@@ -191,7 +186,11 @@ fn search_cover(obs: &Obs, cap: usize, budget: &mut u64, s: usize, n: usize, par
         if parts.is_empty() { return Cert::Certified; }
         let split = parts[0].start;
         let con = Conclusion { split, c: (0..split).collect(), moule: Moule { segs: parts.clone() } };
-        return match verify(obs, &con, cap, budget) { Ok(_) => Cert::Refuted, Err(_) => Cert::Certified };
+        return match verify(obs, &con, cap, budget) {
+            Ok(_) => Cert::Refuted,
+            Err(Reject::Uncertified) => Cert::BudgetOut, // E2 : jamais de faux Certified
+            Err(_) => Cert::Certified,
+        };
     }
     let mut worst = Cert::Certified;
     for m in (s + 1)..=n {
@@ -265,7 +264,7 @@ mod tests {
         let bs: Vec<u8> = (0..128).map(|i| if i % 2 == 0 { b'a' } else { b'b' }).collect();
         let o = obs_of(&bs);
         let c = period_con(62, 2, 128);
-        assert_eq!(verify(&o, &c, 128, &mut 1_000_000), Err(Reject::DoC(0)));
+        assert_eq!(verify(&o, &c, 128, &mut 1_000_000), Err(Reject::DoC(2))); // E1
     }
 
     #[test]
