@@ -1,6 +1,14 @@
-avocat: fruit vert noyau arbre comestible
-banque: institution argent pret depot finance
-justice: loi tribunal jugement droit proces
-soleil: etoile lumiere chaleur ciel jour
-ambiguite: un mot admet plusieurs sens distincts selon le contexte fruit argent
-un texte evoque un avocat devant une banque
+ambiguite: propriete d un mot ou enonce admettant plusieurs sens distincts selon le contexte
+sens: signification ou interpretation associee a un mot dans un enonce
+interpretation: choix d un sens possible parmi plusieurs selon le contexte
+plusieurs: quantite multiple superieure a un
+contexte: ensemble des elements d un enonce qui precisent le sens
+mot: suite de caracteres portant un ou plusieurs sens
+avocat: mot admettant un double sens entre fruit comestible et juriste de justice
+banque: mot admettant un double sens entre institution finance et bord de riviere
+fruit: produit vegetal comestible d un arbre
+juriste: personne qui exerce le droit et la justice
+justice: institution qui juge selon le droit
+finance: domaine argent pret depot banque
+riviere: cours d eau entre deux bords
+il voit un avocat pres de la banque
