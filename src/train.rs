@@ -582,6 +582,8 @@ fn diffusion_backward(
     }
     let nf = n as f32;
     let k_lin = dc.ch_nodes.len();
+    let hw = softplus(model.diff_head_w[0]);
+    let hs_gate = sigmoid(model.diff_hop_head_w[0]);
     let beta = softplus(model.diff_bg_beta[0]);
     let conv_beta = softplus(model.diff_conv_beta[0]);
     let damp = softplus(model.diff_damp[0]);
@@ -594,6 +596,7 @@ fn diffusion_backward(
     let mut d_conv_beta = 0.0f32;
     let mut d_damp = 0.0f32;
     let mut d_hw = 0.0f32;
+    let mut d_hs = 0.0f32;
 
     for i in 0..n {
         let dp1 = d_pmi_1[i] * (1.0 - dc.pmi_1[i] * dc.pmi_1[i]);
@@ -612,9 +615,15 @@ fn diffusion_backward(
         d_bm[i] += dpm * (-beta / denm - 0.5 * dc.raw_pmi_m[i] / (dc.bm[i] + 1e-4));
     }
 
-    let mut d_w_cols: Vec<Vec<f32>> = dc
+    let mut d_w1_cols: Vec<Vec<f32>> = dc
         .graph
-        .w_cols
+        .w1_cols
+        .iter()
+        .map(|v| vec![0.0f32; v.len()])
+        .collect();
+    let mut d_ws_cols: Vec<Vec<f32>> = dc
+        .graph
+        .ws_cols
         .iter()
         .map(|v| vec![0.0f32; v.len()])
         .collect();
@@ -624,10 +633,10 @@ fn diffusion_backward(
         let mut d_gq = vec![0.0f32; n];
         let mut d_f2_n = vec![0.0f32; k_lin * n];
         let mut d_b2_n = vec![0.0f32; n];
-        let mut d_f1 = vec![0.0f32; k_lin * n];
-        let mut d_b1_h = vec![0.0f32; n];
+        let mut d_f1_n = vec![0.0f32; k_lin * n];
+        let mut d_b1_n = vec![0.0f32; n];
 
-        // 1. Convergence 3-saut -> d_f2_n, d_b2_n, d_alpha, d_conv_beta
+        // 1. Convergence 3-saut -> d_f2_n, d_b2_n
         for i in 0..n {
             let d_lin = d_conv_3[i] * (1.0 - dc.conv_3[i] * dc.conv_3[i]) * 4.0;
             if d_lin.abs() <= 1e-12 {
@@ -682,42 +691,42 @@ fn diffusion_backward(
             }
         }
 
-        // 3. Propagation F1 -> F2 et B1_h -> B2_h
+        // 3. Propagation F1_n -> F2 et B1_n -> B2_h (ws_cols)
         for c in 0..k_lin {
             let base = c * n;
             for src in 0..n {
-                let fs = dc.f1[base + src];
+                let fs = dc.f1_n[base + src];
                 if fs <= 1e-12 {
                     continue;
                 }
-                for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+                for (ei, &(dst, w)) in dc.graph.ws_cols[src].iter().enumerate() {
                     let df = d_f2[base + dst];
                     d_gq[dst] += df * fs * w;
                     let d_u2 = df * dc.g_q[dst];
-                    d_w_cols[src][ei] += d_u2 * fs;
-                    d_f1[base + src] += d_u2 * w;
+                    d_ws_cols[src][ei] += d_u2 * fs;
+                    d_f1_n[base + src] += d_u2 * w;
                 }
             }
         }
         for src in 0..n {
-            let ab = dc.b1_h[src];
+            let ab = dc.b1_n[src];
             if ab <= 1e-12 {
                 continue;
             }
-            for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+            for (ei, &(dst, w)) in dc.graph.ws_cols[src].iter().enumerate() {
                 let d_u2b = d_b2_h[dst] * dc.m_not0[dst];
-                d_w_cols[src][ei] += d_u2b * ab;
-                d_b1_h[src] += d_u2b * w;
+                d_ws_cols[src][ei] += d_u2b * ab;
+                d_b1_n[src] += d_u2b * w;
             }
         }
 
-        // 4. Convergence 2-saut -> d_f1, d_b1_h, d_alpha, d_conv_beta
+        // 4. Convergence 2-saut -> d_f1_n, d_b1_n
         for i in 0..n {
             let d_lin = d_conv_2[i] * (1.0 - dc.conv_2[i] * dc.conv_2[i]) * 4.0;
             if d_lin.abs() <= 1e-12 {
                 continue;
             }
-            let bi = dc.b1_h[i];
+            let bi = dc.b1_n[i];
             let den = (bi + 1e-4).sqrt();
             let s1 = dc.s1_1[i];
             for c in 0..k_lin {
@@ -727,24 +736,56 @@ fn diffusion_backward(
                 let r = dc.r1[idx];
                 let d_sr = 0.5 * (1.0 + r / (r * r + 1e-4).sqrt());
                 let d_r = d_ec * d_sr;
-                d_f1[idx] += d_r / den;
+                d_f1_n[idx] += d_r / den;
                 d_conv_beta -= d_r * dc.alpha[c] * bi / den;
                 d_alpha[c] -= d_r * conv_beta * bi / den;
-                d_b1_h[i] += d_r * (-conv_beta * dc.alpha[c] / den - 0.5 * r / (bi + 1e-4));
+                d_b1_n[i] += d_r * (-conv_beta * dc.alpha[c] / den - 0.5 * r / (bi + 1e-4));
             }
         }
 
-        // 5. Propagation ch_nodes -> F1 et b1 -> B1_h
+        // 5. Normalisation F1 -> F1_n et B1_h -> B1_n
+        let mut d_f1 = vec![0.0f32; k_lin * n];
+        for c in 0..k_lin {
+            let base = c * n;
+            let den_c = dc.f1_den[c];
+            if den_c <= 1e-8 {
+                continue;
+            }
+            let ac = dc.alpha[c];
+            let mut dot_c = 0.0f32;
+            for i in 0..n {
+                dot_c += d_f1_n[base + i] * dc.f1_n[base + i];
+            }
+            let inv_den = 1.0 / den_c;
+            for i in 0..n {
+                d_f1[base + i] += (d_f1_n[base + i] * ac - dot_c) * inv_den;
+            }
+            d_alpha[c] += dot_c * (dc.f1_sum[c] / (ac.max(1e-8) * den_c));
+        }
+
+        let mut d_b1_h = vec![0.0f32; n];
+        if dc.sum_b1_h > 1e-8 {
+            let mut dot_b1 = 0.0f32;
+            for i in 0..n {
+                dot_b1 += d_b1_n[i] * dc.b1_n[i];
+            }
+            let inv = 1.0 / dc.sum_b1_h;
+            for i in 0..n {
+                d_b1_h[i] += (d_b1_n[i] - dot_b1) * inv;
+            }
+        }
+
+        // 6. Propagation ch_nodes -> F1 et b1 -> B1_h (ws_cols)
         for c in 0..k_lin {
             let src = dc.ch_nodes[c];
             let ac = dc.alpha[c];
             let base = c * n;
-            for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+            for (ei, &(dst, w)) in dc.graph.ws_cols[src].iter().enumerate() {
                 let df = d_f1[base + dst];
                 d_gq[dst] += df * ac * w;
                 let d_u1 = df * dc.g_q[dst];
                 d_alpha[c] += d_u1 * w;
-                d_w_cols[src][ei] += d_u1 * ac;
+                d_ws_cols[src][ei] += d_u1 * ac;
             }
         }
         for src in 0..n {
@@ -752,14 +793,14 @@ fn diffusion_backward(
             if ab <= 1e-12 {
                 continue;
             }
-            for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+            for (ei, &(dst, w)) in dc.graph.ws_cols[src].iter().enumerate() {
                 let d_u1b = d_b1_h[dst] * dc.m_not0[dst];
-                d_w_cols[src][ei] += d_u1b * ab;
+                d_ws_cols[src][ei] += d_u1b * ab;
                 d_b1[src] += d_u1b * w;
             }
         }
 
-        // 6. d_alpha et d_gq -> d_a1, d_damp
+        // 7. d_alpha et d_gq -> d_a1, d_damp
         for c in 0..k_lin {
             d_a1[dc.ch_nodes[c]] += d_alpha[c];
         }
@@ -772,7 +813,6 @@ fn diffusion_backward(
         }
     }
 
-    // Normalisation a1/b1 et am/bm -> q_hist/bg_hist
     let mut d_qh = vec![vec![0.0f32; n]; N_DIFF + 1];
     let mut d_bh = vec![vec![0.0f32; n]; N_DIFF + 1];
     if dc.sum_q1 > 1e-8 {
@@ -823,6 +863,7 @@ fn diffusion_backward(
         }
     }
 
+    // Sauts N_DIFF -> 2 via ws_cols
     for step in (1..N_DIFF).rev() {
         let eta = sigmoid(model.diff_eta[step - 1]);
         let one_m = 1.0 - eta;
@@ -844,11 +885,11 @@ fn diffusion_backward(
         for src in 0..n {
             let aq = prev_q[src];
             let ab = prev_bg[src];
-            for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+            for (ei, &(dst, w)) in dc.graph.ws_cols[src].iter().enumerate() {
                 let mq = dq_cur[dst];
                 let mb = db_cur[dst];
                 d_eta += mq * w * aq + mb * w * ab;
-                d_w_cols[src][ei] += eta * (mq * aq + mb * ab);
+                d_ws_cols[src][ei] += eta * (mq * aq + mb * ab);
                 dq_prev[src] += eta * w * mq;
                 db_prev[src] += eta * w * mb;
             }
@@ -856,27 +897,39 @@ fn diffusion_backward(
         grad.diff_eta[step - 1] += d_eta * eta * (1.0 - eta);
     }
 
+    // Saut 1 via w1_cols
     for src in 0..n {
         let aq = dc.q_hist[0][src];
         let ab = dc.bg_hist[0][src];
-        for (ei, &(dst, _w)) in dc.graph.w_cols[src].iter().enumerate() {
-            d_w_cols[src][ei] += d_qh[1][dst] * aq + d_bh[1][dst] * ab;
+        for (ei, &(dst, _w)) in dc.graph.w1_cols[src].iter().enumerate() {
+            d_w1_cols[src][ei] += d_qh[1][dst] * aq + d_bh[1][dst] * ab;
         }
     }
 
     for src in 0..n {
-        let cs = dc.graph.col_sums[src];
-        if cs <= 1e-8 {
-            continue;
+        let cs1 = dc.graph.col_sums_1[src];
+        if cs1 > 1e-8 {
+            let mut dot1 = 0.0f32;
+            for (ei, &(_, w)) in dc.graph.w1_cols[src].iter().enumerate() {
+                dot1 += d_w1_cols[src][ei] * w;
+            }
+            let inv_cs = 1.0 / cs1;
+            for (ei, &(_, _sym_n, head_n)) in dc.graph.cols[src].iter().enumerate() {
+                let d_raw = (d_w1_cols[src][ei] - dot1) * inv_cs;
+                d_hw += d_raw * head_n;
+            }
         }
-        let mut dot_dw_w = 0.0f32;
-        for (ei, &(_, w)) in dc.graph.w_cols[src].iter().enumerate() {
-            dot_dw_w += d_w_cols[src][ei] * w;
-        }
-        let inv_cs = 1.0 / cs;
-        for (ei, &(_, _sym_n, head_n)) in dc.graph.cols[src].iter().enumerate() {
-            let d_raw = (d_w_cols[src][ei] - dot_dw_w) * inv_cs;
-            d_hw += d_raw * head_n;
+        let css = dc.graph.col_sums_s[src];
+        if css > 1e-8 {
+            let mut dots = 0.0f32;
+            for (ei, &(_, w)) in dc.graph.ws_cols[src].iter().enumerate() {
+                dots += d_ws_cols[src][ei] * w;
+            }
+            let inv_cs = 1.0 / css;
+            for (ei, &(_, _sym_n, head_n)) in dc.graph.cols[src].iter().enumerate() {
+                let d_raw = (d_ws_cols[src][ei] - dots) * inv_cs;
+                d_hs += d_raw * head_n;
+            }
         }
     }
 
@@ -900,7 +953,12 @@ fn diffusion_backward(
         }
     }
 
+    // hs = hw * hs_gate
+    d_hw += d_hs * hs_gate;
+    let d_hs_gate = d_hs * hw;
+
     grad.diff_head_w[0] += d_hw * d_softplus(model.diff_head_w[0]);
+    grad.diff_hop_head_w[0] += d_hs_gate * hs_gate * (1.0 - hs_gate);
     grad.diff_bg_beta[0] += d_beta * d_softplus(model.diff_bg_beta[0]);
     grad.diff_conv_beta[0] += d_conv_beta * d_softplus(model.diff_conv_beta[0]);
     grad.diff_damp[0] += d_damp * d_softplus(model.diff_damp[0]);
@@ -1617,9 +1675,6 @@ fn step_task_structural_analogy(
     (loss_ce, ok)
 }
 
-/// Dictionnaire fermé multi-sauts :
-/// 0: explicite 1-hop, 1: paraphrase 1-hop, 2: convergence 2-hop, 3: chaîne+convergence 3-hop
-/// avec distracteurs de même lignée et mots-outils partagés.
 fn step_task_multihop_dict(
     model: &PhisharpModel,
     grad: &mut PhisharpModel,
@@ -1644,7 +1699,7 @@ fn step_task_multihop_dict(
     };
 
     let mut used_words = HashSet::new();
-    let n_defs = 9 + rng.usize_range(6); // 9..=14
+    let n_defs = 9 + rng.usize_range(6);
     let heads: Vec<Vec<u8>> = (0..n_defs).map(|_| make_word(rng, &mut used_words)).collect();
     let stops: Vec<Vec<u8>> = (0..3).map(|_| make_word(rng, &mut used_words)).collect();
     let bridge_terms: Vec<Vec<u8>> = (0..6).map(|_| make_word(rng, &mut used_words)).collect();
@@ -1652,13 +1707,13 @@ fn step_task_multihop_dict(
 
     let r_mode = rng.next_f32();
     let mode = if r_mode < 0.22 {
-        0 // explicite 1-hop
+        0
     } else if r_mode < 0.44 {
-        1 // paraphrase 1-hop
+        1
     } else if r_mode < 0.72 {
-        2 // convergence 2-hop
+        2
     } else {
-        3 // chaîne + convergence 3-hop
+        3
     };
     let use_fs = rng.next_f32() < 0.82;
 
@@ -1696,7 +1751,6 @@ fn step_task_multihop_dict(
             def_bodies[h2].push(bridge_terms[1].clone());
             def_bodies[target_def].push(bridge_terms[0].clone());
             def_bodies[target_def].push(bridge_terms[1].clone());
-            // Pièges de même lignée (1 seul pont partagé)
             def_bodies[5].push(bridge_terms[0].clone());
             def_bodies[6].push(bridge_terms[1].clone());
             if rng.next_f32() < 0.45 {
@@ -1713,7 +1767,6 @@ fn step_task_multihop_dict(
             }
         }
         _ => {
-            // Chaîne + convergence 3-sauts avec pièges frères intra-lignée (defs 5 et 6)
             def_bodies[h1].push(bridge_terms[0].clone());
             def_bodies[m1].push(bridge_terms[0].clone());
             def_bodies[m1].push(bridge_terms[1].clone());
@@ -1958,12 +2011,12 @@ fn step_task_multihop_dict(
             2 => dc.conv_2[ui],
             _ => dc.conv_3[ui],
         };
-        aux_logits.push(4.0 * s);
+        aux_logits.push(6.0 * s);
         aux_map.push(ui);
     }
     let aux_probs = softmax(&aux_logits);
     for (k, &ui) in aux_map.iter().enumerate() {
-        let g = (aux_probs[k] - if ui == target_unit_idx { 1.0 } else { 0.0 }) * 0.5 * 4.0;
+        let g = (aux_probs[k] - if ui == target_unit_idx { 1.0 } else { 0.0 }) * 0.45 * 6.0;
         match mode {
             0 | 1 => d_pmi_1[ui] += g,
             2 => d_conv_2[ui] += g,
