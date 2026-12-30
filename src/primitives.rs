@@ -1,6 +1,5 @@
 use std::collections::HashMap;
-
-use crate::model::{IN_DIM, fnv1a64};
+use crate::model::{FLD_DIM, IN_DIM, ROLE_DIM, fnv1a64};
 
 #[derive(Clone, Debug)]
 pub struct Rng {
@@ -310,7 +309,7 @@ pub struct SpanMotifs {
     pub head_weights: HashMap<u64, f32>,
 }
 
-fn non_adjacent_clusters(positions: &[usize]) -> Vec<(usize, usize)> {
+pub fn non_adjacent_clusters(positions: &[usize]) -> Vec<(usize, usize)> {
     let mut clusters = Vec::new();
     if positions.is_empty() {
         return clusters;
@@ -373,14 +372,6 @@ fn median_usize(vals: &[usize]) -> usize {
     tmp[tmp.len() / 2]
 }
 
-fn mean_vec(vals: &[f32]) -> f32 {
-    if vals.is_empty() {
-        0.0
-    } else {
-        vals.iter().sum::<f32>() / (vals.len() as f32)
-    }
-}
-
 fn probe_units(len: usize, clusters: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let mut out = Vec::with_capacity(clusters.len() + 1);
     let mut cur = 0usize;
@@ -396,12 +387,9 @@ fn probe_units(len: usize, clusters: &[(usize, usize)]) -> Vec<(usize, usize)> {
     out
 }
 
-/// Calcule le taux de répétition de segments (>= 3 octets) et le CV des longueurs
-/// lorsqu'on segmente la perception sur la classe candidate `sep`.
-fn token_closure_stats(p: &Perception, sep: usize) -> (f32, f32) {
-    let mut counts: HashMap<u64, (usize, usize)> = HashMap::new(); // hash -> (first_start, count)
+fn token_closure_stats(p: &Perception, sep: usize) -> f32 {
+    let mut counts: HashMap<u64, (usize, usize)> = HashMap::new();
     let mut collisions: HashMap<(u64, usize), usize> = HashMap::new();
-    let mut lens = Vec::new();
     let mut tot_nt = 0usize;
     let mut rep_nt = 0usize;
     let mut cur = 0usize;
@@ -418,7 +406,6 @@ fn token_closure_stats(p: &Perception, sep: usize) -> (f32, f32) {
         }
         let e = cur;
         let l = e - s;
-        lens.push(l);
         if l >= 3 {
             tot_nt += 1;
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -429,11 +416,10 @@ fn token_closure_stats(p: &Perception, sep: usize) -> (f32, f32) {
             let entry = counts.entry(h).or_insert((s, 0));
             if entry.1 == 0 {
                 entry.1 = 1;
-            } else if p.classes[entry.0..entry.0 + l] == p.classes[s..e] {
+            } else if entry.0 + l <= p.len && p.classes[entry.0..entry.0 + l] == p.classes[s..e] {
                 entry.1 += 1;
             } else {
-                let c2 = collisions.entry((h, l)).or_insert(1);
-                *c2 += 1;
+                *collisions.entry((h, l)).or_insert(1) += 1;
             }
         }
     }
@@ -447,362 +433,344 @@ fn token_closure_stats(p: &Perception, sep: usize) -> (f32, f32) {
             rep_nt += cnt;
         }
     }
-    let rep_ratio = (rep_nt as f32) / (tot_nt.max(1) as f32);
-    let cv = cv_of_lengths(&lens);
-    (rep_ratio, cv)
+    (rep_nt as f32) / (tot_nt.max(1) as f32)
 }
 
-pub fn discover_delimiters(
-    p: &Perception,
-    bnd_scores: &[f32],
-    max_global_c_ext_n: f32,
-    full_mold_w: f32,
-) -> EmergentDelimiters {
+fn best_frame_score(p: &Perception, sep: usize, units_probe: &[(usize, usize)]) -> f32 {
+    if units_probe.len() < 3 {
+        return 0.0;
+    }
     let v = p.vocab_size;
-    let empty = EmergentDelimiters {
-        record_sep: None,
-        field_sep: None,
-        word_sep: None,
-        edge_trim: vec![false; v],
-    };
-    if p.len < 8 || v < 4 {
-        return empty;
-    }
-    // Seuil relatif au poids plein du moule génératif (invariance d'échelle apprise)
-    if max_global_c_ext_n > 0.65 * full_mold_w.max(0.5) {
-        return empty;
-    }
-
-    let mut mean_bnd = vec![0.0f32; v];
-    for c in 0..v {
-        let pos = &p.class_positions[c];
-        if !pos.is_empty() {
-            let s: f32 = pos.iter().map(|&i| bnd_scores[i]).sum();
-            mean_bnd[c] = s / (pos.len() as f32);
+    let mut best = 0.0f32;
+    let nu = units_probe.len() as f32;
+    for f in 0..v {
+        if f == sep {
+            continue;
+        }
+        let fc_tot = p.class_counts[f];
+        if fc_tot < 2 || fc_tot > units_probe.len() * 2 {
+            continue;
+        }
+        let mut exact_one = 0usize;
+        let mut rel_sum = 0.0f32;
+        let mut rel_sq = 0.0f32;
+        for &(us, ue) in units_probe {
+            let ul = ue.saturating_sub(us);
+            if ul < 3 {
+                continue;
+            }
+            let mut fc = 0usize;
+            let mut fpos = 0usize;
+            for i in us..ue {
+                if p.classes[i] == f {
+                    fc += 1;
+                    fpos = i - us;
+                }
+            }
+            if fc == 1 {
+                exact_one += 1;
+                let r = (fpos as f32) / (ul as f32);
+                rel_sum += r;
+                rel_sq += r * r;
+            }
+        }
+        let frac = (exact_one as f32) / nu;
+        if exact_one >= 2 && frac >= 0.45 {
+            let rm = rel_sum / (exact_one as f32);
+            let rv = (rel_sq / (exact_one as f32) - rm * rm).max(0.0).sqrt();
+            if rm <= 0.48 {
+                let s = frac * (1.0 - rv * 2.0).clamp(0.0, 1.0);
+                if s > best {
+                    best = s;
+                }
+            }
         }
     }
-    let global_bnd = mean_vec(bnd_scores);
+    best
+}
+
+/// Invariants distributionnels purs (position + egalite + bnd_probs GRU) pour RoleHead.
+/// Zero identite d'octet / zero ASCII.
+pub fn extract_class_role_features(
+    p: &Perception,
+    bnd_probs: &[[f32; 3]],
+    max_gen_c_ext_n: f32,
+) -> Vec<[f32; ROLE_DIM]> {
+    let v = p.vocab_size;
+    let n = p.len;
+    if v == 0 || n == 0 {
+        return Vec::new();
+    }
+    let nf = n as f32;
+    let log_n = (1.0 + nf).ln().max(1e-6);
+    let max_cnt = p.class_counts.iter().copied().max().unwrap_or(1).max(1) as f32;
     let max_deg = (0..v)
         .map(|c| p.deg_in[c] + p.deg_out[c])
         .max()
         .unwrap_or(1)
         .max(1) as f32;
+    let max_clusters = (n / 6).max(2);
+    let min_ws_cnt = (n / 28).max(3);
 
-    // 1. Découverte de word_sep (entropie, fermeture lexicale, saut de surprise aux frontières)
-    let mut word_sep: Option<usize> = None;
-    let mut best_ws_score = 0.0f32;
-    let min_ws_count = (p.len / 24).max(3);
-    for c in 0..v {
-        let cnt = p.class_counts[c];
-        if cnt < min_ws_count || p.deg_in[c] < 3 || p.deg_out[c] < 3 {
+    // Pre-calcul de la surprise de transition globale pour eviter O(V * T)
+    let mut tot_surp = 0.0f32;
+    let mut tot_pairs = 0usize;
+    let mut class_bd_sum = vec![0.0f32; v];
+    let mut class_bd_cnt = vec![0usize; v];
+    for i in 0..n.saturating_sub(1) {
+        let a = p.classes[i];
+        let b = p.classes[i + 1];
+        if p.deg_out[a] <= 1 || p.deg_in[b] <= 1 {
             continue;
         }
-        let ent_avg = 0.5 * (p.ent_fwd[c] + p.ent_bwd[c]);
-        if p.ent_fwd[c] < 0.40 || p.ent_bwd[c] < 0.40 {
-            continue;
-        }
-        let deg_ratio = ((p.deg_in[c] + p.deg_out[c]) as f32) / max_deg;
-        if deg_ratio < 0.50 {
-            continue;
-        }
-        let self_r = p.self_rate(c);
-        if self_r > 0.35 {
-            continue;
-        }
-        let pur_avg = 0.5 * (p.pur_fwd[c] + p.pur_bwd[c]);
-        let deg_geom = ((p.deg_in[c] * p.deg_out[c]) as f32).sqrt();
-        let base = (cnt as f32) * deg_geom * ent_avg * (1.0 - self_r) * (1.0 - 0.6 * pur_avg);
-
-        let (rep_ratio, cv) = token_closure_stats(p, c);
-        let mut sum_in = 0.0f32;
-        let mut n_in = 0usize;
-        let mut sum_bd = 0.0f32;
-        let mut n_bd = 0usize;
-        for i in 0..p.len.saturating_sub(1) {
-            let a = p.classes[i];
-            let b = p.classes[i + 1];
-            // Ignore ponctuation/transitions strictement déterministes
-            if p.deg_out[a] <= 1 || p.deg_in[b] <= 1 {
-                continue;
-            }
-            let pab = (p.q_fwd[a * v + b] as f32) / (p.out_tot[a].max(1) as f32);
-            let surp = -pab.max(1e-9).ln();
-            if a == c || b == c {
-                sum_bd += surp;
-                n_bd += 1;
-            } else {
-                sum_in += surp;
-                n_in += 1;
-            }
-        }
-        let bd_ratio = if n_bd > 0 && n_in > 0 {
-            let mb = sum_bd / (n_bd as f32);
-            let mi = (sum_in / (n_in as f32)).max(0.1);
-            (mb / mi).clamp(0.2, 2.5)
-        } else {
-            1.0
-        };
-        let cv_pen = if cv > 5.0 { 1.0 } else { 1.0 + 0.4 * cv };
-        let score = base * (0.35 + rep_ratio) * (0.5 + 0.5 * bd_ratio) / cv_pen;
-        if score > best_ws_score {
-            best_ws_score = score;
-            word_sep = Some(c);
+        let pab = (p.q_fwd[a * v + b] as f32) / (p.out_tot[a].max(1) as f32);
+        let surp = -pab.max(1e-9).ln();
+        tot_surp += surp;
+        tot_pairs += 1;
+        class_bd_sum[a] += surp;
+        class_bd_cnt[a] += 1;
+        if b != a {
+            class_bd_sum[b] += surp;
+            class_bd_cnt[b] += 1;
         }
     }
 
-    // 2. Découverte de record_sep
-    let mut record_sep: Option<usize> = None;
-    let mut best_rs_score = 0.0f32;
-    let max_clusters = (p.len / 6).max(2);
+    let mut out = Vec::with_capacity(v);
     for c in 0..v {
-        if Some(c) == word_sep {
-            continue;
-        }
+        let cnt = p.class_counts[c];
+        let cnt_f = cnt as f32;
+        let share = cnt_f / nf;
+        let share_rel = cnt_f / max_cnt;
+        let log_cnt_norm = ((1.0 + cnt_f).ln() / log_n).clamp(0.0, 1.0);
+        let deg_geom_r = (2.0 * ((p.deg_in[c] * p.deg_out[c]) as f32).sqrt() / max_deg).clamp(0.0, 1.0);
+        let ef = p.ent_fwd[c];
+        let eb = p.ent_bwd[c];
+        let pf = p.pur_fwd[c];
+        let pb = p.pur_bwd[c];
+        let self_r = p.self_rate(c);
+        let div_ratio = (((p.deg_in[c] + p.deg_out[c]) as f32) / (2.0 * cnt_f).max(1.0)).clamp(0.0, 1.0);
+
         let clusters = non_adjacent_clusters(&p.class_positions[c]);
         let nc = clusters.len();
-        if nc < 2 || nc > max_clusters {
-            continue;
-        }
-        let lens = chunk_lengths_for_class(p.len, &clusters);
-        if lens.len() < 3 {
-            continue;
-        }
-        let med_len = median_usize(&lens);
-        if med_len < 4 {
-            continue;
-        }
-        let cv = cv_of_lengths(&lens);
-        if cv > 1.15 {
-            continue;
-        }
-        let ent_max = p.ent_fwd[c].max(p.ent_bwd[c]);
-        let ent_min = p.ent_fwd[c].min(p.ent_bwd[c]);
-        if ent_max < 0.25 {
-            continue;
-        }
-        let cnt = p.class_counts[c] as f32;
-        let div_ratio = ((p.deg_in[c] + p.deg_out[c]) as f32) / (2.0 * cnt).max(1.0);
-        let mut adj_ws = 0usize;
-        if let Some(ws) = word_sep {
-            for &pos in &p.class_positions[c] {
-                let left_ws = pos > 0 && p.classes[pos - 1] == ws;
-                let right_ws = pos + 1 < p.len && p.classes[pos + 1] == ws;
-                if left_ws || right_ws {
-                    adj_ws += 1;
-                }
-            }
-        }
-        let adj_ws_ratio = (adj_ws as f32) / cnt.max(1.0);
-        let mut det_prev = false;
-        for prev in 0..v {
-            if prev != c && p.out_tot[prev] >= 2 && p.p_fwd(prev, c) > 0.65 {
-                det_prev = true;
-                break;
-            }
-        }
-
-        let mut frame_bonus = 0.0f32;
-        let units_probe = probe_units(p.len, &clusters);
-        if units_probe.len() >= 3 {
-            let mut best_frame = 0.0f32;
-            for f in 0..v {
-                if f == c || Some(f) == word_sep {
-                    continue;
-                }
-                if p.class_counts[f] < 2 || p.class_counts[f] > units_probe.len() * 2 {
-                    continue;
-                }
-                let mut exact_one = 0usize;
-                let mut rel_sum = 0.0f32;
-                let mut rel_sq = 0.0f32;
-                for &(us, ue) in &units_probe {
-                    let ul = ue.saturating_sub(us);
-                    if ul < 3 {
-                        continue;
-                    }
-                    let mut fc = 0usize;
-                    let mut fpos = 0usize;
-                    for i in us..ue {
-                        if p.classes[i] == f {
-                            fc += 1;
-                            fpos = i - us;
-                        }
-                    }
-                    if fc == 1 {
-                        exact_one += 1;
-                        let r = (fpos as f32) / (ul as f32);
-                        rel_sum += r;
-                        rel_sq += r * r;
-                    }
-                }
-                let frac = (exact_one as f32) / (units_probe.len() as f32);
-                if frac >= 0.50 && exact_one >= 2 {
-                    let rm = rel_sum / (exact_one as f32);
-                    let rv = (rel_sq / (exact_one as f32) - rm * rm).max(0.0).sqrt();
-                    if rm <= 0.48 && rv <= 0.22 {
-                        let fs = frac * (1.0 - rv);
-                        if fs > best_frame {
-                            best_frame = fs;
-                        }
-                    }
-                }
-            }
-            frame_bonus = best_frame;
-        }
-
-        let bnd_lift = (mean_bnd[c] - global_bnd).max(0.0);
-        let is_plausible = if word_sep.is_some() {
-            (frame_bonus >= 0.45 && nc >= 2)
-                || (nc >= 3
-                    && (adj_ws_ratio >= 0.72
-                        || det_prev
-                        || bnd_lift > 0.12
-                        || (div_ratio >= 0.75 && med_len >= 8)))
+        let lens = chunk_lengths_for_class(n, &clusters);
+        let (chunk_balance, med_len_norm, frame_best) = if nc >= 2 && lens.len() >= 3 {
+            let ml = median_usize(&lens);
+            let cv = cv_of_lengths(&lens);
+            let cb = if ml >= 4 { 1.0 / (1.0 + cv) } else { 0.0 };
+            let mln = ((ml as f32) / 16.0).min(1.0);
+            let fb = if nc <= max_clusters && ml >= 4 && cv <= 1.3 && ef.max(eb) >= 0.20 {
+                let up = probe_units(n, &clusters);
+                best_frame_score(p, c, &up)
+            } else {
+                0.0
+            };
+            (cb, mln, fb)
         } else {
-            frame_bonus > 0.35
-                || det_prev
-                || bnd_lift > 0.08
-                || (div_ratio >= 0.72 && ent_min >= 0.20)
+            (0.0, 0.0, 0.0)
         };
-        if !is_plausible {
-            continue;
-        }
 
-        let mut inner_penalty = 1.0f32;
-        if p.ent_fwd[c] < 0.15 {
-            for nxt in 0..v {
-                if nxt != c
-                    && Some(nxt) != word_sep
-                    && p.p_fwd(c, nxt) > 0.75
-                    && p.ent_fwd[nxt] > 0.35
-                {
-                    inner_penalty = 0.55;
-                    break;
-                }
-            }
-        }
-        let outer_bonus = if det_prev { 0.45 } else { 0.0 };
-        let ws_bonus = if word_sep.is_some() {
-            0.55 * adj_ws_ratio
+        let closure_rep = if cnt >= min_ws_cnt && p.deg_in[c] >= 2 && p.deg_out[c] >= 2 && self_r <= 0.45 {
+            token_closure_stats(p, c)
         } else {
             0.0
         };
-        let balance = 1.0 / (1.0 + cv);
-        let ent_score = ent_max + 0.45 * ent_min;
-        let score = inner_penalty
-            * balance
-            * (0.55 * ent_score + 0.35 * div_ratio + 0.85 * frame_bonus + ws_bonus + outer_bonus)
-            * (0.75 + 0.75 * mean_bnd[c]);
-        if score > best_rs_score {
-            best_rs_score = score;
-            record_sep = Some(c);
-        }
-    }
 
-    // 3. Découverte de field_sep (ex. ":" entre en-tête et définition)
-    let mut field_sep: Option<usize> = None;
-    if let Some(rs) = record_sep {
-        let clusters = non_adjacent_clusters(&p.class_positions[rs]);
-        let units_probe = probe_units(p.len, &clusters);
-        if units_probe.len() >= 3 {
-            let mut best_fs_score = 0.0f32;
-            for f in 0..v {
-                if f == rs || Some(f) == word_sep {
-                    continue;
-                }
-                if p.class_counts[f] < 2 || p.class_counts[f] > units_probe.len() * 2 {
-                    continue;
-                }
-                let mut exact_one = 0usize;
-                let mut rel_sum = 0.0f32;
-                let mut rel_sq = 0.0f32;
-                for &(us, ue) in &units_probe {
-                    let ul = ue.saturating_sub(us);
-                    if ul < 3 {
-                        continue;
-                    }
-                    let mut fc = 0usize;
-                    let mut fpos = 0usize;
-                    for i in us..ue {
-                        if p.classes[i] == f {
-                            fc += 1;
-                            fpos = i - us;
-                        }
-                    }
-                    if fc == 1 {
-                        exact_one += 1;
-                        let r = (fpos as f32) / (ul as f32);
-                        rel_sum += r;
-                        rel_sq += r * r;
-                    }
-                }
-                let frac = (exact_one as f32) / (units_probe.len() as f32);
-                if frac < 0.50 || exact_one < 2 {
-                    continue;
-                }
-                let rm = rel_sum / (exact_one as f32);
-                let rv = (rel_sq / (exact_one as f32) - rm * rm).max(0.0).sqrt();
-                if rm > 0.45 || rv > 0.20 {
-                    continue;
-                }
-                if let Some(ws) = word_sep {
-                    let mut interior = 0usize;
-                    for &pos in &p.class_positions[f] {
-                        let left_in = pos > 0 && p.classes[pos - 1] != ws && p.classes[pos - 1] != rs;
-                        let right_in =
-                            pos + 1 < p.len && p.classes[pos + 1] != ws && p.classes[pos + 1] != rs;
-                        if left_in && right_in {
-                            interior += 1;
-                        }
-                    }
-                    if (interior as f32) / (p.class_counts[f] as f32) > 0.45 {
-                        continue;
-                    }
-                }
-                let score = frac * (1.0 - rv) * (1.0 - 0.5 * rm);
-                if score > best_fs_score {
-                    best_fs_score = score;
-                    field_sep = Some(f);
+        let bd_cnt = class_bd_cnt[c];
+        let bd_lift = if bd_cnt > 0 && tot_pairs > bd_cnt {
+            let mb = class_bd_sum[c] / (bd_cnt as f32);
+            let mi = ((tot_surp - class_bd_sum[c]) / ((tot_pairs - bd_cnt) as f32)).max(0.1);
+            let ratio = (mb / mi).clamp(0.2, 2.5);
+            ((ratio - 1.0) / 1.5).clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+
+        let mut det_prev = 0.0f32;
+        for prev in 0..v {
+            if prev != c && p.out_tot[prev] >= 2 {
+                let pf_v = p.p_fwd(prev, c);
+                if pf_v > det_prev {
+                    det_prev = pf_v;
                 }
             }
         }
-    }
 
-    // 4. Découverte de la ponctuation de bord émergente
-    let mut edge_trim = vec![false; v];
-    if let Some(ws) = word_sep {
-        for c in 0..v {
-            if c == ws || Some(c) == record_sep || Some(c) == field_sep {
+        let mut b_rec = 0.0f32;
+        let mut b_wrd = 0.0f32;
+        for &pos in &p.class_positions[c] {
+            b_rec += bnd_probs[pos][0];
+            b_wrd += bnd_probs[pos][2];
+        }
+        let inv_cnt = 1.0 / cnt_f.max(1.0);
+        let mean_bnd_rec = b_rec * inv_cnt;
+        let mean_bnd_wrd = b_wrd * inv_cnt;
+
+        out.push([
+            share,
+            share_rel,
+            log_cnt_norm,
+            deg_geom_r,
+            ef,
+            eb,
+            pf,
+            pb,
+            self_r,
+            div_ratio,
+            chunk_balance,
+            med_len_norm,
+            closure_rep,
+            bd_lift,
+            frame_best,
+            det_prev,
+            mean_bnd_rec,
+            mean_bnd_wrd,
+            max_gen_c_ext_n,
+        ]);
+    }
+    out
+}
+
+/// Invariants distributionnels pour FieldHead conditionne sur record_sep/word_sep emergents.
+pub fn extract_field_features(
+    p: &Perception,
+    record_sep: Option<usize>,
+    word_sep: Option<usize>,
+    bnd_probs: &[[f32; 3]],
+    max_gen_c_ext_n: f32,
+) -> Vec<[f32; FLD_DIM]> {
+    let v = p.vocab_size;
+    let n = p.len;
+    if v == 0 || n == 0 {
+        return Vec::new();
+    }
+    let Some(rs) = record_sep else {
+        return vec![[0.0; FLD_DIM]; v];
+    };
+    let clusters = non_adjacent_clusters(&p.class_positions[rs]);
+    let units_probe = probe_units(n, &clusters);
+    if units_probe.len() < 3 {
+        return vec![[0.0; FLD_DIM]; v];
+    }
+    let nu = units_probe.len() as f32;
+    let nf = n as f32;
+    let mut out = Vec::with_capacity(v);
+    for c in 0..v {
+        if c == rs || Some(c) == word_sep {
+            out.push([0.0; FLD_DIM]);
+            continue;
+        }
+        let cnt = p.class_counts[c];
+        let cnt_f = cnt as f32;
+        let mut exact_one = 0usize;
+        let mut rel_sum = 0.0f32;
+        let mut rel_sq = 0.0f32;
+        for &(us, ue) in &units_probe {
+            let ul = ue.saturating_sub(us);
+            if ul < 3 {
                 continue;
             }
-            let cnt = p.class_counts[c];
-            if cnt < 2 {
-                continue;
+            let mut fc = 0usize;
+            let mut fpos = 0usize;
+            for i in us..ue {
+                if p.classes[i] == c {
+                    fc += 1;
+                    fpos = i - us;
+                }
             }
-            let mut at_edge = 0usize;
+            if fc == 1 {
+                exact_one += 1;
+                let r = (fpos as f32) / (ul as f32);
+                rel_sum += r;
+                rel_sq += r * r;
+            }
+        }
+        let exact_one_frac = (exact_one as f32) / nu;
+        let (mean_rel_pos, rel_pos_tight) = if exact_one >= 2 {
+            let rm = rel_sum / (exact_one as f32);
+            let rv = (rel_sq / (exact_one as f32) - rm * rm).max(0.0).sqrt();
+            (rm, (1.0 - rv * 2.0).clamp(0.0, 1.0))
+        } else {
+            (1.0, 0.0)
+        };
+        let adj_edge = if let Some(ws) = word_sep {
+            let mut adj = 0usize;
             for &pos in &p.class_positions[c] {
-                let left_b =
-                    pos == 0 || p.classes[pos - 1] == ws || Some(p.classes[pos - 1]) == record_sep;
-                let right_b = pos + 1 == p.len
-                    || p.classes[pos + 1] == ws
-                    || Some(p.classes[pos + 1]) == record_sep;
+                let left_b = pos == 0 || p.classes[pos - 1] == ws || p.classes[pos - 1] == rs;
+                let right_b =
+                    pos + 1 == n || p.classes[pos + 1] == ws || p.classes[pos + 1] == rs;
                 if left_b || right_b {
-                    at_edge += 1;
+                    adj += 1;
                 }
             }
-            let ratio = (at_edge as f32) / (cnt as f32);
-            if ratio >= 0.85 && (p.deg_in[c] >= 2 || p.deg_out[c] >= 2) {
-                edge_trim[c] = true;
+            (adj as f32) / cnt_f.max(1.0)
+        } else {
+            0.5
+        };
+        let mut bf_sum = 0.0f32;
+        for &pos in &p.class_positions[c] {
+            bf_sum += bnd_probs[pos][1];
+        }
+        let mean_bnd_fld = bf_sum / cnt_f.max(1.0);
+        let share = cnt_f / nf;
+        let cnt_over_u = (cnt_f / nu).min(2.0) * 0.5;
+
+        out.push([
+            exact_one_frac,
+            mean_rel_pos,
+            rel_pos_tight,
+            adj_edge,
+            mean_bnd_fld,
+            share,
+            cnt_over_u,
+            max_gen_c_ext_n,
+        ]);
+    }
+    out
+}
+
+/// Detection pure (position + egalite) de ponctuation collee aux frontieres de mots.
+pub fn decode_edge_trim(
+    p: &Perception,
+    record_sep: Option<usize>,
+    field_sep: Option<usize>,
+    word_sep: Option<usize>,
+) -> Vec<bool> {
+    let v = p.vocab_size;
+    let mut edge_trim = vec![false; v];
+    let Some(ws) = word_sep else {
+        return edge_trim;
+    };
+    let nf = p.len.max(1) as f32;
+    for c in 0..v {
+        if c == ws || Some(c) == record_sep || Some(c) == field_sep {
+            continue;
+        }
+        let cnt = p.class_counts[c];
+        if cnt < 2 || (cnt as f32) / nf > 0.12 {
+            continue;
+        }
+        if p.self_rate(c) > 0.25 {
+            continue;
+        }
+        let mut at_edge = 0usize;
+        for &pos in &p.class_positions[c] {
+            let left_b =
+                pos == 0 || p.classes[pos - 1] == ws || Some(p.classes[pos - 1]) == record_sep;
+            let right_b = pos + 1 == p.len
+                || p.classes[pos + 1] == ws
+                || Some(p.classes[pos + 1]) == record_sep;
+            if left_b || right_b {
+                at_edge += 1;
             }
         }
+        let ratio = (at_edge as f32) / (cnt as f32);
+        let one_sided = (p.deg_in[c] >= 2 && p.deg_out[c] <= 2)
+            || (p.deg_out[c] >= 2 && p.deg_in[c] <= 2);
+        if ratio >= 0.90 && one_sided {
+            edge_trim[c] = true;
+        }
     }
-
-    EmergentDelimiters {
-        record_sep,
-        field_sep,
-        word_sep,
-        edge_trim,
-    }
+    edge_trim
 }
 
 pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan> {
@@ -888,8 +856,6 @@ pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan>
     }
 }
 
-/// Extrait les unités émergentes (tokens si word_sep détecté, sinon octets) et leurs classes
-/// d'équivalence locales par égalité exacte (sans collision de hash).
 pub fn unit_token_spans(
     p: &Perception,
     delims: &EmergentDelimiters,
@@ -1013,8 +979,7 @@ pub fn extract_span_motifs(
         let mut weights: HashMap<u64, f32> = HashMap::new();
         let mut head_weights: HashMap<u64, f32> = HashMap::new();
         let add_motif = |map: &mut HashMap<u64, f32>, key: u64, w: f32| {
-            let entry = map.entry(key).or_insert(0.0);
-            *entry += w;
+            *map.entry(key).or_insert(0.0) += w;
         };
         let mut push_token = |slice: &[usize], in_head: bool| {
             if slice.is_empty() {
