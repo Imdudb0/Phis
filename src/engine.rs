@@ -2140,3 +2140,4 @@ pub fn abduce(model: &PhisharpModel, input: &[u8]) -> AbductionResult {
         delims: delim_bytes,
         query_span,
     }
+}
