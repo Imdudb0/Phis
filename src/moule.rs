@@ -1,8 +1,3 @@
-//! Langage de Moules (inné, gelé) : règles relationnelles engendrées par
-//! position + égalité. Portée ≥ 2 (§6.2). Jamais de table par position.
-//! Les liaisons sont recalculées par projection sur la trace (§6.3).
-
-/// Loi universelle sur portée engendrée. `w(t)` = témoin direct de t.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Law {
     /// Période : w(t) = t - p. Chaîne décroissante → base → C.
@@ -20,15 +15,13 @@ pub enum SegKind {
     Void,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment { pub start: usize, pub end: usize, pub kind: SegKind }
 
-/// Moule composite : partition de P_E (règles + segments certifiés-vide).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Moule { pub segs: Vec<Segment> }
 
-/// Conclusion unique (C, M). split = |P_R| ; C ⊆ P_R pointé, trié strict.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Conclusion { pub split: usize, pub c: Vec<usize>, pub moule: Moule }
 
 impl Law {
