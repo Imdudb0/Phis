@@ -899,7 +899,8 @@ fn step_task_irreducible(
         sample_distinct_bytes(rng, t)
     } else {
         // Sequence non periodique avec repetitions asymetriques (ex: aaab, aabbc).
-        let alpha = sample_distinct_bytes(rng, (2 + rng.usize_range(3)).min(t));
+        let ur = rng.usize_range(3);
+        let alpha = sample_distinct_bytes(rng, (2 + ur).min(t));
         let mut seq = Vec::with_capacity(t);
         for _ in 0..t {
             seq.push(alpha[rng.usize_range(alpha.len())]);
