@@ -27,7 +27,8 @@ pub fn make(fam: Family, n: usize, rng: &mut Rng) -> Vec<u8> {
     match fam {
         Family::Period => {
             let p = 1 + rng.below(4.min(n / 2));
-            let al = alphabet(rng, 2 + rng.below(3));
+            let bl = rng.below(3);
+            let al = alphabet(rng, 2 + bl);
             let pat: Vec<u8> = (0..p).map(|_| al[rng.below(al.len())]).collect();
             (0..n).map(|i| pat[i % p]).collect()
         }
