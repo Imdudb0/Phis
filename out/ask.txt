@@ -69,4 +69,4 @@
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 6 warnings
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff`
-aabb
+ababcdcd
