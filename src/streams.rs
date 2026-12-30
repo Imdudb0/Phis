@@ -87,10 +87,9 @@ pub fn make(fam: Family, n: usize, rng: &mut Rng) -> Vec<u8> {
     }
 }
 
-/// Curriculum : identifiable d'abord, ambigu/bruit ensuite (§10.4, §10.9).
 pub fn curriculum(ep: usize, n: usize, rng: &mut Rng) -> (Family, Vec<u8>) {
     let fam = if ep % 4 == 0 {
-        ALL[ep % ALL.len()]
+        ALL[(ep / 4) % ALL.len()]          // B1 : avant `ep % ALL.len()` ⇒ seulement {0,4}
     } else {
         [Family::Period, Family::Palindrome, Family::Copy, Family::Mixed][rng.below(4)]
     };
