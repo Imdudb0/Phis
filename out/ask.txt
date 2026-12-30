@@ -9,6 +9,20 @@
    [1m[94m= [0m[1mnote[0m: `DenseWmCache` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
+[1m[33mwarning[0m[1m: fields `f2` and `b2_h` are never read[0m
+   [1m[94m--> [0msrc/engine.rs:118:9
+    [1m[94m|[0m
+[1m[94m100[0m [1m[94m|[0m pub struct DiffusionCache {
+    [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m118[0m [1m[94m|[0m     pub f2: Vec<f32>,
+    [1m[94m|[0m         [1m[33m^^[0m
+[1m[94m...[0m
+[1m[94m123[0m [1m[94m|[0m     pub b2_h: Vec<f32>,
+    [1m[94m|[0m         [1m[33m^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `DiffusionCache` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
 [1m[33mwarning[0m[1m: field `in_tot` is never read[0m
   [1m[94m--> [0msrc/primitives.rs:58:9
    [1m[94m|[0m
@@ -20,8 +34,8 @@
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `Perception` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 2 warnings
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 3 warnings
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff --inspect`
-[phisharp] T=296 span=[173..252] (79B) conf=0.8686 units=6 cands=9 max_c_ext_n=0.151 multi=0.833 conv=0.923 delims=(rec:0x0A,fld:0x3A,wrd:0x20) query_span=Some((253, 296))
-ambiguite: un mot admet plusieurs sens distincts selon le contexte fruit argent
+[phisharp] T=825 span=[613..664] (51B) conf=0.2024 units=14 cands=17 max_c_ext_n=0.188 multi=0.929 conv=0.233 delims=(rec:0x0A,fld:0x3A,wrd:0x20) query_span=Some((790, 825))
+juriste: personne qui exerce le droit et la justice
