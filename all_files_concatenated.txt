@@ -1,173 +1,1701 @@
 ========================================
-File: ./src/abduce.rs
+File: ./src/engine.rs
 ========================================
-use crate::memory::Memory;
-use crate::net::{IN, Net};
-pub struct Abduction {
-    pub cause: Vec<u8>,
-    pub mold: Vec<usize>,
+use std::collections::{HashMap, HashSet};
+use crate::model::{
+    BND_DIM, D_ATT, D_H, D_S, D_SC, FEAT_DIM, GRU_CAT_DIM, IN_DIM, LnCache, N_BM, N_DIFF, N_ITER,
+    N_MOLD, PhisharpModel, QRY_DIM, STRUCT_DIM, T_DENSE_MAX, layer_norm_forward, sigmoid,
+    softplus,
+};
+use crate::primitives::{
+    EmergentDelimiters, Perception, SpanMotifs, UnitSpan, discover_delimiters, extract_span_motifs,
+    split_units,
+};
+#[derive(Clone, Debug)]
+pub struct AbductionResult {
+    pub start: usize,
+    pub end: usize,
+    pub confidence: f32,
+    pub n_units: usize,
+    pub n_candidates: usize,
+    pub mode_gen: f32,
+    pub mode_rel: f32,
+    pub query_span: Option<(usize, usize)>,
 }
-impl Abduction {
-    pub fn project(&self) -> Vec<u8> {
-        self.mold.iter().map(|&k| self.cause[k]).collect()
+#[derive(Clone)]
+pub struct GruStepCache {
+    pub cat_u: Vec<f32>, 
+    pub u: Vec<f32>,     
+    pub r: Vec<f32>,     
+    pub htilde: Vec<f32>,
+    pub ln: Vec<LnCache>,
+}
+#[derive(Clone)]
+pub struct GruCache {
+    pub states: Vec<Vec<f32>>,
+    pub steps: Vec<GruStepCache>,
+}
+impl GruCache {
+    pub fn final_states(&self) -> &[f32] {
+        &self.states[N_ITER]
     }
 }
-pub fn features(m: &Memory<'_>, t: usize, d: usize, previous: usize) -> [f32; IN] {
-    let (n, run) = (m.len(), m.run(d));
-    let flag = |b: bool| if b { 1.0 } else { 0.0 };
-    [
-        run as f32 / (run + 1) as f32,
-        flag(run >= 2),                        
-        flag(t + run == n),                    
-        flag(previous == d),                   
-        flag(run >= d.max(2)),                 
-        run as f32 / (n - t) as f32,
-        flag(t > d && m.eq(t - 1, t - 1 - d)), 
-    ]
+#[derive(Clone)]
+pub struct DenseWmCache {
+    pub t: usize,
+    pub e_mat: Vec<f32>,       
+    pub b_hist: Vec<Vec<f32>>, 
+    pub q_proj: Vec<f32>,      
+    pub k_proj: Vec<f32>,      
+    pub r_mat: Vec<f32>,       
+    pub m_mat: Vec<f32>,       
 }
-pub fn abduce(x: &[u8], net: &Net) -> Abduction {
-    let mut memory = Memory::new(x);
-    let mut out = Abduction { cause: Vec::new(), mold: Vec::with_capacity(x.len()) };
-    let mut previous = 0;
-    for t in 0..x.len() {
-        memory.step(t);
-        let mut best: Option<(f32, usize)> = None;
-        for d in 1..=t {
-            if memory.run(d) == 0 {
-                continue;
-            }
-            let p = net.score(&features(&memory, t, d, previous));
-            if p > 0.5 && best.is_none_or(|(q, _)| p > q) {
-                best = Some((p, d));
-            }
+#[derive(Clone)]
+pub struct BoundaryCache {
+    pub feats: Vec<f32>, 
+    pub probs: Vec<f32>, 
+}
+#[derive(Clone)]
+pub struct MoldEval {
+    pub c_ext: f32,
+    pub c_tot: f32,
+    pub f_rel: f32,
+    pub f_state: f32,
+    pub i_irr: f32,
+    pub is_whole: f32,
+    pub p_hist: Vec<Vec<f32>>,
+    pub row_max_idx: Vec<usize>,
+    pub row_max_val: Vec<f32>,
+    pub h_start: usize,
+    pub h_end: usize,
+    pub dense_tracked: bool,
+}
+#[derive(Clone)]
+pub struct StructEncCache {
+    pub raw: Vec<f32>,   
+    pub z: Vec<f32>,     
+    pub cause: Vec<f32>, 
+    pub eff: Vec<f32>,   
+}
+#[derive(Clone)]
+pub struct DiffusionGraph {
+    pub n_units: usize,
+    pub cols: Vec<Vec<(usize, f32, f32)>>,
+    pub col_sums: Vec<f32>,
+    pub w_cols: Vec<Vec<(usize, f32)>>,
+}
+#[derive(Clone)]
+pub struct DiffusionCache {
+    pub graph: DiffusionGraph,
+    pub q_hist: Vec<Vec<f32>>,  
+    pub bg_hist: Vec<Vec<f32>>, 
+    pub act_q: Vec<f32>,        
+    pub act_bg: Vec<f32>,       
+    pub raw_pmi: Vec<f32>,      
+    pub pmi: Vec<f32>,          
+    pub raw_act: Vec<f32>,      
+    pub direct: Vec<f32>,       
+    pub q_seed: Vec<f32>,       
+}
+#[derive(Clone, Copy, Debug)]
+pub struct CandidateSpan {
+    pub start: usize,
+    pub end: usize,
+    pub unit_idx: Option<usize>,
+}
+#[derive(Clone)]
+pub struct ScorerCache {
+    pub hidden: Vec<f32>, 
+    pub logit: f32,
+}
+#[inline]
+pub fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let mut s = 0.0f32;
+    for i in 0..a.len() {
+        s += a[i] * b[i];
+    }
+    s
+}
+#[inline]
+pub fn cosine_sim(a: &[f32], b: &[f32]) -> f32 {
+    let mut num = 0.0f32;
+    let mut na = 0.0f32;
+    let mut nb = 0.0f32;
+    for i in 0..a.len() {
+        num += a[i] * b[i];
+        na += a[i] * a[i];
+        nb += b[i] * b[i];
+    }
+    let den = (na.max(0.0) * nb.max(0.0)).sqrt();
+    if den <= 1e-8 { 0.0 } else { (num / den).clamp(-1.0, 1.0) }
+}
+pub fn softmax(logits: &[f32]) -> Vec<f32> {
+    if logits.is_empty() {
+        return Vec::new();
+    }
+    let mut mx = logits[0];
+    for &v in &logits[1..] {
+        if v > mx {
+            mx = v;
         }
-        if let Some((_, d)) = best {
-            let k = out.mold[t - d];
-            out.mold.push(k);
-            previous = d;
-        } else {
-            out.mold.push(out.cause.len());
-            out.cause.push(x[t]);
-            previous = 0;
-        }
+    }
+    let mut out = vec![0.0f32; logits.len()];
+    let mut sum = 0.0f32;
+    for (i, &v) in logits.iter().enumerate() {
+        let e = (v - mx).clamp(-40.0, 40.0).exp();
+        out[i] = e;
+        sum += e;
+    }
+    let inv = 1.0 / sum.max(1e-12);
+    for v in &mut out {
+        *v *= inv;
     }
     out
 }
-
-
-
-========================================
-File: ./src/bin/ask.rs
-========================================
-use phisharp::{abduce::abduce, net::Net, option};
-use std::{io::Write, path::Path, process::ExitCode};
-fn run() -> Result<(), String> {
-    const USAGE: &str = "usage: ask --model <modele.phis> --file <perception.eff>";
-    let model = option("--model").ok_or(USAGE)?;
-    let file = option("--file").ok_or(USAGE)?;
-    let net = Net::load(Path::new(&model)).map_err(|e| format!("{model}: {e}"))?;
-    let effect = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
-    let conclusion = abduce(&effect, &net);
-    if conclusion.project() != effect {
-        return Err("la conclusion ne rend pas compte de l'effet".into());
-    }
-    if std::env::var_os("PHISHARP_TRACE").is_some() {
-        eprintln!("mold: {:?}", conclusion.mold);
-    }
-    let mut out = std::io::stdout();
-    out.write_all(&conclusion.cause)
-        .and_then(|()| out.flush())
-        .map_err(|e| e.to_string())
-}
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("{e}");
-            ExitCode::FAILURE
+pub fn gru_forward(model: &PhisharpModel, p: &Perception) -> GruCache {
+    let t = p.len;
+    let v = p.vocab_size;
+    let mut h0 = vec![0.0f32; t * D_H];
+    for i in 0..t {
+        let x = &p.features[i * IN_DIM..(i + 1) * IN_DIM];
+        let h_out = &mut h0[i * D_H..(i + 1) * D_H];
+        for o in 0..D_H {
+            let w_row = &model.w_in[o * IN_DIM..(o + 1) * IN_DIM];
+            h_out[o] = (dot(w_row, x) + model.b_in[o]).tanh();
         }
     }
-}
-
-
-
-========================================
-File: ./src/bin/learn.rs
-========================================
-use phisharp::abduce::{abduce, features};
-use phisharp::memory::Memory;
-use phisharp::net::{Net, Rng};
-use phisharp::option;
-use std::{path::Path, process::ExitCode};
-fn episode(rng: &mut Rng) -> (Vec<u8>, Vec<usize>) {
-    let alphabet = 8 + rng.below(40);
-    let len = 6 + rng.below(58);
-    let mut x: Vec<u8> = Vec::with_capacity(len);
-    let mut source = Vec::with_capacity(len);
-    while x.len() < len {
-        let t = x.len();
-        if t > 0 && len - t >= 2 && rng.below(6) == 0 {
-            let d = 1 + rng.below(t);
-            let wanted = if rng.below(2) == 0 { len } else { 2 + rng.below(8) };
-            for _ in 0..wanted.min(len - t) {
-                let byte = x[x.len() - d];
-                x.push(byte);
-                source.push(d);
+    let mut states = Vec::with_capacity(N_ITER + 1);
+    states.push(h0);
+    let mut steps = Vec::with_capacity(N_ITER);
+    let mut eq_mean = vec![0.0f32; v * D_H];
+    let mut cat_h = vec![0.0f32; GRU_CAT_DIM];
+    let mut z = vec![0.0f32; D_H];
+    for l in 0..N_ITER {
+        let h_prev = &states[l];
+        eq_mean.fill(0.0);
+        for i in 0..t {
+            let c = p.classes[i];
+            let src = &h_prev[i * D_H..(i + 1) * D_H];
+            let dst = &mut eq_mean[c * D_H..(c + 1) * D_H];
+            for d in 0..D_H {
+                dst[d] += src[d];
             }
-        } else {
-            x.push(rng.below(alphabet) as u8);
-            source.push(0);
+        }
+        for c in 0..v {
+            let cnt = p.class_counts[c].max(1) as f32;
+            let dst = &mut eq_mean[c * D_H..(c + 1) * D_H];
+            let inv = 1.0 / cnt;
+            for d in 0..D_H {
+                dst[d] *= inv;
+            }
+        }
+        let mut h_next = vec![0.0f32; t * D_H];
+        let mut cat_u_all = vec![0.0f32; t * GRU_CAT_DIM];
+        let mut u_all = vec![0.0f32; t * D_H];
+        let mut r_all = vec![0.0f32; t * D_H];
+        let mut htilde_all = vec![0.0f32; t * D_H];
+        let mut ln_all = Vec::with_capacity(t);
+        for i in 0..t {
+            let c = p.classes[i];
+            let h_cur = &h_prev[i * D_H..(i + 1) * D_H];
+            let h_eq = &eq_mean[c * D_H..(c + 1) * D_H];
+            let cu = &mut cat_u_all[i * GRU_CAT_DIM..(i + 1) * GRU_CAT_DIM];
+            for d in 0..D_H {
+                let hf = if i + 1 < t { h_prev[(i + 1) * D_H + d] } else { 0.0 };
+                let hb = if i > 0 { h_prev[(i - 1) * D_H + d] } else { 0.0 };
+                let hc = h_cur[d];
+                let he = h_eq[d];
+                cu[d] = hc;
+                cu[D_H + d] = hf;
+                cu[2 * D_H + d] = hb;
+                cu[3 * D_H + d] = he;
+                cu[4 * D_H + d] = hc - he; 
+                cu[5 * D_H + d] = hc * he; 
+            }
+            let u_row = &mut u_all[i * D_H..(i + 1) * D_H];
+            let r_row = &mut r_all[i * D_H..(i + 1) * D_H];
+            for o in 0..D_H {
+                let wu = &model.w_u[o * GRU_CAT_DIM..(o + 1) * GRU_CAT_DIM];
+                let wr = &model.w_r[o * GRU_CAT_DIM..(o + 1) * GRU_CAT_DIM];
+                u_row[o] = sigmoid(dot(wu, cu) + model.b_u[o]);
+                r_row[o] = sigmoid(dot(wr, cu) + model.b_r[o]);
+            }
+            for d in 0..D_H {
+                cat_h[d] = r_row[d] * h_cur[d];
+            }
+            cat_h[D_H..GRU_CAT_DIM].copy_from_slice(&cu[D_H..GRU_CAT_DIM]);
+            let ht_row = &mut htilde_all[i * D_H..(i + 1) * D_H];
+            for o in 0..D_H {
+                let wh = &model.w_h[o * GRU_CAT_DIM..(o + 1) * GRU_CAT_DIM];
+                let ht = (dot(wh, &cat_h) + model.b_h[o]).tanh();
+                ht_row[o] = ht;
+                z[o] = (1.0 - u_row[o]) * h_cur[o] + u_row[o] * ht;
+            }
+            let lc = layer_norm_forward(
+                &z,
+                &model.ln_gamma,
+                &model.ln_beta,
+                &mut h_next[i * D_H..(i + 1) * D_H],
+            );
+            ln_all.push(lc);
+        }
+        states.push(h_next);
+        steps.push(GruStepCache {
+            cat_u: cat_u_all,
+            u: u_all,
+            r: r_all,
+            htilde: htilde_all,
+            ln: ln_all,
+        });
+    }
+    GruCache { states, steps }
+}
+pub fn dense_wm_forward(model: &PhisharpModel, p: &Perception, h: &[f32]) -> DenseWmCache {
+    let t = p.len;
+    let mut e_mat = vec![0.0f32; t * t];
+    for i in 0..t {
+        let ci = p.classes[i];
+        let row = &mut e_mat[i * t..(i + 1) * t];
+        for j in 0..t {
+            if ci == p.classes[j] {
+                row[j] = 1.0;
+            }
         }
     }
-    (x, source)
+    let mut b_hist = Vec::with_capacity(N_BM + 1);
+    b_hist.push(e_mat.clone());
+    let w = &model.bm_w;
+    for k in 0..N_BM {
+        let prev = &b_hist[k];
+        let mut next = vec![0.0f32; t * t];
+        for i in 0..t {
+            for j in 0..t {
+                let idx = i * t + j;
+                let e = e_mat[idx];
+                let b = prev[idx];
+                let bf = if i + 1 < t && j + 1 < t {
+                    prev[(i + 1) * t + (j + 1)]
+                } else {
+                    0.0
+                };
+                let bb = if i > 0 && j > 0 {
+                    prev[(i - 1) * t + (j - 1)]
+                } else {
+                    0.0
+                };
+                let pre = w[0] * e
+                    + w[1] * b
+                    + w[2] * bf
+                    + w[3] * bb
+                    + w[4] * (e * bf)
+                    + w[5] * (e * bb)
+                    + w[6] * (b * (1.0 - bf))
+                    + w[7];
+                next[idx] = sigmoid(pre);
+            }
+        }
+        b_hist.push(next);
+    }
+    let mut q_proj = vec![0.0f32; t * D_ATT];
+    let mut k_proj = vec![0.0f32; t * D_ATT];
+    for i in 0..t {
+        let hi = &h[i * D_H..(i + 1) * D_H];
+        let qi = &mut q_proj[i * D_ATT..(i + 1) * D_ATT];
+        let ki = &mut k_proj[i * D_ATT..(i + 1) * D_ATT];
+        for a in 0..D_ATT {
+            qi[a] = dot(&model.w_q[a * D_H..(a + 1) * D_H], hi);
+            ki[a] = dot(&model.w_k[a * D_H..(a + 1) * D_H], hi);
+        }
+    }
+    let inv_sqrt = 1.0 / (D_ATT as f32).sqrt();
+    let gamma = model.att_scale[0];
+    let delta = model.att_scale[1];
+    let lam = sigmoid(model.lambda_b[0]);
+    let b_final = &b_hist[N_BM];
+    let mut r_mat = vec![0.0f32; t * t];
+    let mut m_mat = vec![0.0f32; t * t];
+    for i in 0..t {
+        let qi = &q_proj[i * D_ATT..(i + 1) * D_ATT];
+        for j in 0..t {
+            let kj = &k_proj[j * D_ATT..(j + 1) * D_ATT];
+            let s = dot(qi, kj) * inv_sqrt;
+            let r = sigmoid(gamma * s + delta);
+            let idx = i * t + j;
+            r_mat[idx] = r;
+            m_mat[idx] = lam * b_final[idx] + (1.0 - lam) * r;
+        }
+    }
+    DenseWmCache {
+        t,
+        e_mat,
+        b_hist,
+        q_proj,
+        k_proj,
+        r_mat,
+        m_mat,
+    }
 }
-fn main() -> ExitCode {
-    const EPISODES: usize = 40_000;
-    let Some(out) = option("--out") else {
-        eprintln!("usage: learn --out <modele.phis>");
-        return ExitCode::FAILURE;
-    };
-    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
-    let mut net = Net::random(&mut rng);
-    for e in 0..EPISODES {
-        let rate = 0.005 + 0.05 * (1.0 - e as f32 / EPISODES as f32);
-        let (x, source) = episode(&mut rng);
-        let mut memory = Memory::new(&x);
-        let mut previous = 0;
-        for (t, &s) in source.iter().enumerate() {
-            memory.step(t);
-            for d in 1..=t {
-                let run = memory.run(d);
-                if run == 0 || (s != 0 && d != s && run >= memory.run(s)) {
+pub fn boundary_forward(model: &PhisharpModel, p: &Perception, h: &[f32]) -> BoundaryCache {
+    let t = p.len;
+    let mut feats = vec![0.0f32; t * BND_DIM];
+    let mut probs = vec![0.0f32; t];
+    for i in 0..t {
+        let f = &mut feats[i * BND_DIM..(i + 1) * BND_DIM];
+        let hi = &h[i * D_H..(i + 1) * D_H];
+        f[..D_H].copy_from_slice(hi);
+        for d in 0..D_H {
+            let dl = if i > 0 { (hi[d] - h[(i - 1) * D_H + d]).abs() } else { 0.0 };
+            let dr = if i + 1 < t { (h[(i + 1) * D_H + d] - hi[d]).abs() } else { 0.0 };
+            f[D_H + d] = match (i > 0, i + 1 < t) {
+                (true, true) => 0.5 * (dl + dr),
+                (true, false) => dl,
+                (false, true) => dr,
+                (false, false) => 0.0,
+            };
+        }
+        let pf = &p.features[i * IN_DIM..(i + 1) * IN_DIM];
+        f[2 * D_H] = pf[2];                       
+        f[2 * D_H + 1] = pf[13];                  
+        f[2 * D_H + 2] = pf[14];                  
+        f[2 * D_H + 3] = 0.5 * (pf[7] + pf[8]);   
+        f[2 * D_H + 4] = 0.5 * (pf[3] + pf[4]);   
+        probs[i] = sigmoid(dot(&model.w_bnd, f) + model.b_bnd[0]);
+    }
+    BoundaryCache { feats, probs }
+}
+pub fn compute_internal_irreducibility(p: &Perception, s: usize, e: usize) -> f32 {
+    let l = e.saturating_sub(s);
+    if l <= 1 {
+        return 1.0;
+    }
+    let max_d = l.min(256);
+    let mut best_red = 0.0f32;
+    let lf = l as f32;
+    if l <= 192 {
+        for d in 1..max_d {
+            let mut m = 0usize;
+            for r in 0..l {
+                let r1 = (r + 1) % l;
+                let rd = (r + d) % l;
+                let rd1 = (r + d + 1) % l;
+                if p.classes[s + r] == p.classes[s + rd]
+                    && p.classes[s + r1] == p.classes[s + rd1]
+                {
+                    m += 1;
+                }
+            }
+            let red = (m as f32) / lf;
+            if red > best_red {
+                best_red = red;
+                if best_red >= 0.9999 {
+                    return 0.0;
+                }
+            }
+        }
+    } else {
+        let c0 = p.classes[s];
+        let mut tested = 0usize;
+        for d in 1..l {
+            if p.classes[s + d] != c0 {
+                continue;
+            }
+            tested += 1;
+            let mut m = 0usize;
+            for r in 0..l {
+                let r1 = (r + 1) % l;
+                let rd = (r + d) % l;
+                let rd1 = (r + d + 1) % l;
+                if p.classes[s + r] == p.classes[s + rd]
+                    && p.classes[s + r1] == p.classes[s + rd1]
+                {
+                    m += 1;
+                }
+            }
+            let red = (m as f32) / lf;
+            if red > best_red {
+                best_red = red;
+                if best_red >= 0.9999 {
+                    return 0.0;
+                }
+            }
+            if tested >= 64 {
+                break;
+            }
+        }
+    }
+    (1.0 - best_red).clamp(0.0, 1.0)
+}
+pub fn evaluate_generative_mold(
+    model: &PhisharpModel,
+    p: &Perception,
+    h_states: &[f32],
+    h_start: usize,
+    h_end: usize,
+    track_for_grad: bool,
+) -> MoldEval {
+    let t = p.len;
+    let l = h_end.saturating_sub(h_start);
+    let i_irr = compute_internal_irreducibility(p, h_start, h_end);
+    if t == 0 || l == 0 {
+        return MoldEval {
+            c_ext: 0.0,
+            c_tot: 0.0,
+            f_rel: 0.0,
+            f_state: 0.0,
+            i_irr: 0.0,
+            is_whole: 0.0,
+            p_hist: Vec::new(),
+            row_max_idx: Vec::new(),
+            row_max_val: Vec::new(),
+            h_start,
+            h_end,
+            dense_tracked: false,
+        };
+    }
+    if h_start == 0 && h_end == t {
+        return MoldEval {
+            c_ext: 0.0,
+            c_tot: 1.0,
+            f_rel: 1.0,
+            f_state: 1.0,
+            i_irr,
+            is_whole: 1.0,
+            p_hist: Vec::new(),
+            row_max_idx: Vec::new(),
+            row_max_val: Vec::new(),
+            h_start,
+            h_end,
+            dense_tracked: false,
+        };
+    }
+    if t.saturating_mul(l) <= 65_536 {
+        let mut p_cur = vec![0.0f32; t * l];
+        for i in 0..t {
+            let ci = p.classes[i];
+            let row = &mut p_cur[i * l..(i + 1) * l];
+            for r in 0..l {
+                if ci == p.classes[h_start + r] {
+                    row[r] = 1.0;
+                }
+            }
+        }
+        let mut p_hist = if track_for_grad {
+            let mut v = Vec::with_capacity(N_MOLD + 1);
+            v.push(p_cur.clone());
+            v
+        } else {
+            Vec::new()
+        };
+        let mw = &model.mold_p_w;
+        let mut p_next = vec![0.0f32; t * l];
+        for _step in 0..N_MOLD {
+            p_next.fill(0.0);
+            for i in 0..t {
+                let ci = p.classes[i];
+                for r in 0..l {
+                    if ci != p.classes[h_start + r] {
+                        continue;
+                    }
+                    let sv = p_cur[i * l + r];
+                    let fv = if i + 1 < t {
+                        p_cur[(i + 1) * l + ((r + 1) % l)]
+                    } else {
+                        1.0
+                    };
+                    let bv = if i > 0 {
+                        p_cur[(i - 1) * l + ((r + l - 1) % l)]
+                    } else {
+                        1.0
+                    };
+                    p_next[i * l + r] = sigmoid(mw[0] * sv + mw[1] * fv + mw[2] * bv + mw[3]);
+                }
+            }
+            std::mem::swap(&mut p_cur, &mut p_next);
+            if track_for_grad {
+                p_hist.push(p_cur.clone());
+            }
+        }
+        let mut row_max_idx = vec![0usize; t];
+        let mut row_max_val = vec![0.0f32; t];
+        let mut row_sum = vec![0.0f32; t];
+        let mut c_ext_sum = 0.0f32;
+        let mut c_tot_sum = 0.0f32;
+        for i in 0..t {
+            let row = &p_cur[i * l..(i + 1) * l];
+            let mut mx = 0.0f32;
+            let mut mi = 0usize;
+            let mut sm = 0.0f32;
+            for (r, &val) in row.iter().enumerate() {
+                sm += val;
+                if val > mx {
+                    mx = val;
+                    mi = r;
+                }
+            }
+            row_max_idx[i] = mi;
+            row_max_val[i] = mx;
+            row_sum[i] = sm;
+            c_tot_sum += mx;
+            if i < h_start || i >= h_end {
+                c_ext_sum += mx;
+            }
+        }
+        let tf = t as f32;
+        let c_ext = (c_ext_sum / tf).clamp(0.0, 1.0);
+        let c_tot = (c_tot_sum / tf).clamp(0.0, 1.0);
+        let mut local_map = [usize::MAX; 256];
+        let mut loc_classes = vec![0usize; l];
+        let mut vh = 0usize;
+        for r in 0..l {
+            let c = p.classes[h_start + r];
+            let lc = if local_map[c] == usize::MAX {
+                let id = vh;
+                local_map[c] = id;
+                vh += 1;
+                id
+            } else {
+                local_map[c]
+            };
+            loc_classes[r] = lc;
+        }
+        let mut z_proj = vec![0.0f32; t * vh];
+        for i in 0..t {
+            let sm = row_sum[i];
+            if sm <= 1e-6 {
+                continue;
+            }
+            let scale = row_max_val[i] / sm;
+            let p_row = &p_cur[i * l..(i + 1) * l];
+            let z_row = &mut z_proj[i * vh..(i + 1) * vh];
+            for r in 0..l {
+                z_row[loc_classes[r]] += p_row[r] * scale;
+            }
+        }
+        let f_rel = if t <= 160 {
+            let mut err = 0.0f32;
+            for i in 0..t {
+                let ci = p.classes[i];
+                let zi = &z_proj[i * vh..(i + 1) * vh];
+                for j in 0..t {
+                    let e_true = if ci == p.classes[j] { 1.0 } else { 0.0 };
+                    let e_hat = dot(zi, &z_proj[j * vh..(j + 1) * vh]);
+                    err += (e_hat - e_true).abs();
+                }
+            }
+            (1.0 - err / ((t * t) as f32)).clamp(0.0, 1.0)
+        } else {
+            let n_samp = 1024usize;
+            let mut err = 0.0f32;
+            for k in 0..n_samp {
+                let i = (k.wrapping_mul(131)) % t;
+                let j = (k.wrapping_mul(257).wrapping_add(17)) % t;
+                let e_true = if p.classes[i] == p.classes[j] { 1.0 } else { 0.0 };
+                let e_hat = dot(&z_proj[i * vh..(i + 1) * vh], &z_proj[j * vh..(j + 1) * vh]);
+                err += (e_hat - e_true).abs();
+            }
+            (1.0 - err / (n_samp as f32)).clamp(0.0, 1.0)
+        };
+        let mut h_hat = vec![0.0f32; D_H];
+        let mut state_sum = 0.0f32;
+        for i in 0..t {
+            let sm = row_sum[i];
+            if sm <= 1e-6 {
+                continue;
+            }
+            h_hat.fill(0.0);
+            let inv = 1.0 / sm;
+            let p_row = &p_cur[i * l..(i + 1) * l];
+            for r in 0..l {
+                let w = p_row[r] * inv;
+                if w <= 1e-6 {
                     continue;
                 }
-                let target = if d == s { 1.0 } else { 0.0 };
-                net.learn(&features(&memory, t, d, previous), target, rate);
+                let src = &h_states[(h_start + r) * D_H..(h_start + r + 1) * D_H];
+                for d in 0..D_H {
+                    h_hat[d] += w * src[d];
+                }
             }
-            previous = s;
+            let cs = cosine_sim(&h_hat, &h_states[i * D_H..(i + 1) * D_H]).max(0.0);
+            state_sum += row_max_val[i] * cs;
+        }
+        let f_state = (state_sum / tf).clamp(0.0, 1.0);
+        MoldEval {
+            c_ext,
+            c_tot,
+            f_rel,
+            f_state,
+            i_irr,
+            is_whole: 0.0,
+            p_hist,
+            row_max_idx,
+            row_max_val,
+            h_start,
+            h_end,
+            dense_tracked: track_for_grad,
+        }
+    } else {
+        let mw = &model.mold_p_w;
+        let full_w = sigmoid(mw[0] + mw[1] + mw[2] + mw[3]);
+        let half_w = sigmoid(mw[0] + mw[1] + mw[3]);
+        let mut explained = vec![0.0f32; t];
+        let mut phase = vec![usize::MAX; t];
+        for r in 0..l {
+            explained[h_start + r] = full_w;
+            phase[h_start + r] = r;
+        }
+        let anchor_c = p.classes[h_start];
+        let mut pos_i = 0usize;
+        for &start_cand in &p.class_positions[anchor_c] {
+            if start_cand < pos_i {
+                continue;
+            }
+            if start_cand >= h_start && start_cand < h_end {
+                pos_i = h_end;
+                continue;
+            }
+            let mut k = 0usize;
+            while k < l && start_cand + k < t && p.classes[start_cand + k] == p.classes[h_start + k]
+            {
+                k += 1;
+            }
+            let complete = k == l || start_cand + k == t;
+            if complete || k * 2 >= l {
+                for r in 0..k {
+                    let idx = start_cand + r;
+                    let w = if (r > 0 && r + 1 < k) || complete {
+                        full_w
+                    } else {
+                        half_w
+                    };
+                    if w > explained[idx] {
+                        explained[idx] = w;
+                        phase[idx] = r;
+                    }
+                }
+                pos_i = start_cand + k;
+            }
+        }
+        let mut c_ext_sum = 0.0f32;
+        let mut c_tot_sum = 0.0f32;
+        let mut state_sum = 0.0f32;
+        for i in 0..t {
+            let ex = explained[i];
+            c_tot_sum += ex;
+            if i < h_start || i >= h_end {
+                c_ext_sum += ex;
+            }
+            if phase[i] != usize::MAX {
+                let hr = &h_states[(h_start + phase[i]) * D_H..(h_start + phase[i] + 1) * D_H];
+                let hi = &h_states[i * D_H..(i + 1) * D_H];
+                state_sum += ex * cosine_sim(hr, hi).max(0.0);
+            }
+        }
+        let n_samp = 1024usize;
+        let mut err = 0.0f32;
+        for k in 0..n_samp {
+            let i = (k.wrapping_mul(131)) % t;
+            let j = (k.wrapping_mul(257).wrapping_add(17)) % t;
+            let e_true = if p.classes[i] == p.classes[j] { 1.0 } else { 0.0 };
+            let e_hat = if phase[i] != usize::MAX && phase[j] != usize::MAX {
+                if p.classes[h_start + phase[i]] == p.classes[h_start + phase[j]] {
+                    explained[i] * explained[j]
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            err += (e_hat - e_true).abs();
+        }
+        let tf = t as f32;
+        MoldEval {
+            c_ext: (c_ext_sum / tf).clamp(0.0, 1.0),
+            c_tot: (c_tot_sum / tf).clamp(0.0, 1.0),
+            f_rel: (1.0 - err / (n_samp as f32)).clamp(0.0, 1.0),
+            f_state: (state_sum / tf).clamp(0.0, 1.0),
+            i_irr,
+            is_whole: 0.0,
+            p_hist: Vec::new(),
+            row_max_idx: Vec::new(),
+            row_max_val: Vec::new(),
+            h_start,
+            h_end,
+            dense_tracked: false,
         }
     }
-    if let Err(e) = net.save(Path::new(&out)) {
-        eprintln!("{out}: {e}");
-        return ExitCode::FAILURE;
-    }
-    let check = abduce(b"abababab", &net).cause;
-    eprintln!("contrôle : abababab -> {}", String::from_utf8_lossy(&check));
-    ExitCode::SUCCESS
 }
-
-
-
-========================================
-File: ./src/lib.rs
-========================================
-pub mod abduce;
-pub mod memory;
-pub mod net;
-pub fn option(name: &str) -> Option<String> {
-    let mut args = std::env::args().skip(1);
-    args.find(|a| a == name)?;
-    args.next()
+pub fn compute_lag_resonance(
+    p: &Perception,
+    wm: Option<&DenseWmCache>,
+) -> Vec<(usize, f32)> {
+    let t = p.len;
+    if t <= 1 {
+        return Vec::new();
+    }
+    let half = t / 2;
+    let mut scores = Vec::new();
+    if let Some(w) = wm {
+        for d in 1..=half {
+            let n = t - d;
+            let mut sum = 0.0f32;
+            for i in 0..n {
+                sum += w.m_mat[i * t + (i + d)];
+            }
+            scores.push((d, sum / (n as f32)));
+        }
+    } else {
+        let dense_cap = half.min(256);
+        let mut seen = HashSet::new();
+        for d in 1..=dense_cap {
+            let n = t - d;
+            let mut eq = 0usize;
+            for i in 0..n {
+                if p.classes[i] == p.classes[i + d] {
+                    eq += 1;
+                }
+            }
+            scores.push((d, (eq as f32) / (n as f32)));
+            seen.insert(d);
+        }
+        let c0 = p.classes[0];
+        for &pos in &p.class_positions[c0] {
+            if pos > dense_cap && pos <= half && seen.insert(pos) {
+                let n = t - pos;
+                let mut eq = 0usize;
+                let step = (n / 512).max(1);
+                let mut cnt = 0usize;
+                let mut i = 0usize;
+                while i < n {
+                    if p.classes[i] == p.classes[i + pos] {
+                        eq += 1;
+                    }
+                    cnt += 1;
+                    i += step;
+                }
+                scores.push((pos, (eq as f32) / (cnt.max(1) as f32)));
+            }
+        }
+    }
+    scores
+}
+pub fn propose_generative_candidates(
+    p: &Perception,
+    wm: Option<&DenseWmCache>,
+    max_lags: usize,
+) -> (Vec<CandidateSpan>, f32) {
+    let t = p.len;
+    if t <= 1 {
+        return (
+            vec![CandidateSpan {
+                start: 0,
+                end: t,
+                unit_idx: None,
+            }],
+            0.0,
+        );
+    }
+    let lag_scores = compute_lag_resonance(p, wm);
+    let mut best_lag_score = 0.0f32;
+    for &(_, s) in &lag_scores {
+        if s > best_lag_score {
+            best_lag_score = s;
+        }
+    }
+    let mut selected_lags = Vec::new();
+    let mut ranked = lag_scores.clone();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut chosen = HashSet::new();
+    for i in 0..lag_scores.len() {
+        let (d, s) = lag_scores[i];
+        if s < 0.25 {
+            continue;
+        }
+        let left_ok = i == 0 || s >= lag_scores[i - 1].1;
+        let right_ok = i + 1 == lag_scores.len() || s >= lag_scores[i + 1].1;
+        if left_ok && right_ok && chosen.insert(d) {
+            selected_lags.push(d);
+        }
+        if selected_lags.len() >= max_lags / 2 {
+            break;
+        }
+    }
+    for (d, s) in ranked {
+        if s < 0.22 && !selected_lags.is_empty() {
+            break;
+        }
+        if chosen.insert(d) {
+            selected_lags.push(d);
+        }
+        if selected_lags.len() >= max_lags {
+            break;
+        }
+    }
+    let mut seen_spans = HashSet::new();
+    let mut cands = Vec::new();
+    for d in selected_lags {
+        if d < t && seen_spans.insert((0, d)) {
+            cands.push(CandidateSpan {
+                start: 0,
+                end: d,
+                unit_idx: None,
+            });
+        }
+        if 2 * d <= t {
+            let mut best_a = 0usize;
+            let mut best_m = 0usize;
+            let limit = (t - 2 * d).min(64);
+            for a in 0..=limit {
+                let mut m = 0usize;
+                for r in 0..d {
+                    if p.classes[a + r] == p.classes[a + d + r] {
+                        m += 1;
+                    }
+                }
+                if m > best_m {
+                    best_m = m;
+                    best_a = a;
+                    if best_m == d {
+                        break;
+                    }
+                }
+            }
+            if best_m > 0 && seen_spans.insert((best_a, best_a + d)) {
+                cands.push(CandidateSpan {
+                    start: best_a,
+                    end: best_a + d,
+                    unit_idx: None,
+                });
+            }
+        }
+    }
+    if seen_spans.insert((0, t)) {
+        cands.push(CandidateSpan {
+            start: 0,
+            end: t,
+            unit_idx: None,
+        });
+    }
+    (cands, best_lag_score)
+}
+pub fn extract_structural_features(
+    p: &Perception,
+    h_states: &[f32],
+    s: usize,
+    e: usize,
+) -> [f32; STRUCT_DIM] {
+    let mut out = [0.0f32; STRUCT_DIM];
+    let ul = e.saturating_sub(s);
+    if ul == 0 {
+        return out;
+    }
+    let ul_f = ul as f32;
+    let mut loc_map = [usize::MAX; 256];
+    let mut loc = Vec::with_capacity(ul);
+    let mut counts = Vec::new();
+    for i in s..e {
+        let c = p.classes[i];
+        let lc = if loc_map[c] == usize::MAX {
+            let id = counts.len();
+            loc_map[c] = id;
+            counts.push(0usize);
+            id
+        } else {
+            loc_map[c]
+        };
+        loc.push(lc);
+        counts[lc] += 1;
+    }
+    let lv = counts.len();
+    let mut self_rep = 0usize;
+    let mut in_run = 0usize;
+    for i in 0..ul.saturating_sub(1) {
+        if loc[i] == loc[i + 1] {
+            self_rep += 1;
+            in_run += 1;
+        } else if i > 0 && loc[i] == loc[i - 1] {
+            in_run += 1;
+        }
+    }
+    let denom_adj = ul.saturating_sub(1).max(1) as f32;
+    out[0] = (self_rep as f32) / denom_adj;
+    out[15] = if ul > 1 { (in_run as f32) / denom_adj } else { 0.0 };
+    let mut off_eq = 0.0f32;
+    let mut sum_p2 = 0.0f32;
+    let mut pair_twice = 0usize;
+    for &cnt in &counts {
+        let cf = cnt as f32;
+        off_eq += cf * (cf - 1.0);
+        let pr = cf / ul_f;
+        sum_p2 += pr * pr;
+        if cnt == 2 {
+            pair_twice += 1;
+        }
+    }
+    out[1] = if ul > 1 {
+        off_eq / (ul_f * (ul_f - 1.0))
+    } else {
+        0.0
+    };
+    out[2] = (lv as f32) / ul_f;
+    out[3] = (1.0 - sum_p2).clamp(0.0, 1.0);
+    let mut max_p = 0.0f32;
+    let d_cap = (ul / 2).min(16);
+    for d in 1..=d_cap {
+        let n = ul - d;
+        if n == 0 {
+            continue;
+        }
+        let mut m = 0usize;
+        for r in 0..n {
+            if loc[r] == loc[r + d] {
+                m += 1;
+            }
+        }
+        let c = (m as f32) / (n as f32);
+        if c > max_p {
+            max_p = c;
+        }
+    }
+    out[4] = max_p;
+    let mut fwd_map: Vec<HashMap<usize, usize>> = vec![HashMap::new(); lv];
+    let mut bwd_map: Vec<HashMap<usize, usize>> = vec![HashMap::new(); lv];
+    let mut out_tot = vec![0usize; lv];
+    let mut in_tot = vec![0usize; lv];
+    for i in 0..ul.saturating_sub(1) {
+        let a = loc[i];
+        let b = loc[i + 1];
+        *fwd_map[a].entry(b).or_insert(0) += 1;
+        *bwd_map[b].entry(a).or_insert(0) += 1;
+        out_tot[a] += 1;
+        in_tot[b] += 1;
+    }
+    let mut rep_classes_fwd = 0usize;
+    let mut rep_branch_fwd = 0usize;
+    let mut rep_classes_bwd = 0usize;
+    let mut rep_branch_bwd = 0usize;
+    let mut ent_fwd_sum = 0.0f32;
+    let mut ent_bwd_sum = 0.0f32;
+    let log_lv = if lv > 1 { (lv as f32).ln() } else { 1.0 };
+    for v in 0..lv {
+        let ot = out_tot[v];
+        if ot >= 2 {
+            rep_classes_fwd += 1;
+            if fwd_map[v].len() >= 2 {
+                rep_branch_fwd += 1;
+            }
+        }
+        if ot > 0 {
+            let mut ent = 0.0f32;
+            let otf = ot as f32;
+            for &cnt in fwd_map[v].values() {
+                let pr = (cnt as f32) / otf;
+                ent -= pr * pr.max(1e-12).ln();
+            }
+            ent_fwd_sum += otf * (if lv > 1 { ent / log_lv } else { 0.0 });
+        }
+        let it = in_tot[v];
+        if it >= 2 {
+            rep_classes_bwd += 1;
+            if bwd_map[v].len() >= 2 {
+                rep_branch_bwd += 1;
+            }
+        }
+        if it > 0 {
+            let mut ent = 0.0f32;
+            let itf = it as f32;
+            for &cnt in bwd_map[v].values() {
+                let pr = (cnt as f32) / itf;
+                ent -= pr * pr.max(1e-12).ln();
+            }
+            ent_bwd_sum += itf * (if lv > 1 { ent / log_lv } else { 0.0 });
+        }
+    }
+    out[5] = if rep_classes_fwd > 0 {
+        (rep_branch_fwd as f32) / (rep_classes_fwd as f32)
+    } else {
+        0.0
+    };
+    out[6] = if rep_classes_bwd > 0 {
+        (rep_branch_bwd as f32) / (rep_classes_bwd as f32)
+    } else {
+        0.0
+    };
+    out[7] = (ent_fwd_sum / denom_adj).clamp(0.0, 1.0);
+    out[8] = (ent_bwd_sum / denom_adj).clamp(0.0, 1.0);
+    let mut def_fwd_sum = 0.0f32;
+    let mut def_bwd_sum = 0.0f32;
+    for i in 0..ul {
+        let v = loc[i];
+        if i + 1 < ul && out_tot[v] > 1 {
+            let nxt = loc[i + 1];
+            let agree = (*fwd_map[v].get(&nxt).unwrap_or(&1) - 1) as f32;
+            def_fwd_sum += 1.0 - agree / ((out_tot[v] - 1) as f32);
+        }
+        if i > 0 && in_tot[v] > 1 {
+            let prv = loc[i - 1];
+            let agree = (*bwd_map[v].get(&prv).unwrap_or(&1) - 1) as f32;
+            def_bwd_sum += 1.0 - agree / ((in_tot[v] - 1) as f32);
+        }
+    }
+    out[9] = (def_fwd_sum / denom_adj).clamp(0.0, 1.0);
+    out[10] = (def_bwd_sum / denom_adj).clamp(0.0, 1.0);
+    if ul <= 48 && ul > 1 {
+        let mut sym_ok = 0usize;
+        let mut total = 0usize;
+        for i in 0..ul {
+            let ri = ul - 1 - i;
+            for j in (i + 1)..ul {
+                let rj = ul - 1 - j;
+                let e1 = loc[i] == loc[j];
+                let e2 = loc[ri] == loc[rj];
+                if e1 == e2 {
+                    sym_ok += 1;
+                }
+                total += 1;
+            }
+        }
+        out[11] = (sym_ok as f32) / (total.max(1) as f32);
+    } else if ul > 1 {
+        let mut pal = 0usize;
+        let half = ul / 2;
+        for r in 0..half {
+            if loc[r] == loc[ul - 1 - r] {
+                pal += 1;
+            }
+        }
+        out[11] = (pal as f32) / (half.max(1) as f32);
+    }
+    if ul >= 2 {
+        let mut bg_cnt: HashMap<u32, usize> = HashMap::new();
+        let mut bg_next: HashMap<u32, HashSet<usize>> = HashMap::new();
+        for i in 0..(ul - 1) {
+            let key = ((loc[i] as u32) << 16) | (loc[i + 1] as u32);
+            *bg_cnt.entry(key).or_insert(0) += 1;
+            if i + 2 < ul {
+                bg_next.entry(key).or_default().insert(loc[i + 2]);
+            }
+        }
+        let mut rep_bg_pos = 0usize;
+        let mut rep_bg_keys = 0usize;
+        let mut fork_bg_keys = 0usize;
+        for (&k, &cnt) in &bg_cnt {
+            if cnt >= 2 {
+                rep_bg_pos += cnt;
+                rep_bg_keys += 1;
+                if let Some(nxts) = bg_next.get(&k)
+                    && nxts.len() >= 2
+                {
+                    fork_bg_keys += 1;
+                }
+            }
+        }
+        out[12] = (rep_bg_pos as f32) / ((ul - 1) as f32);
+        out[13] = if rep_bg_keys > 0 {
+            (fork_bg_keys as f32) / (rep_bg_keys as f32)
+        } else {
+            0.0
+        };
+    }
+    if pair_twice > 0 && lv > 0 {
+        let mut first_pos = vec![usize::MAX; lv];
+        let mut non_triv = 0usize;
+        for i in 0..ul {
+            let v = loc[i];
+            if counts[v] == 2 {
+                if first_pos[v] == usize::MAX {
+                    first_pos[v] = i;
+                } else if i - first_pos[v] >= 2 {
+                    non_triv += 1;
+                }
+            }
+        }
+        out[14] = (non_triv as f32) / (lv as f32);
+    }
+    out[16] = out[9] - out[10];
+    let mut h_mean = [0.0f32; D_H];
+    for i in s..e {
+        let hi = &h_states[i * D_H..(i + 1) * D_H];
+        for d in 0..D_H {
+            h_mean[d] += hi[d];
+        }
+    }
+    let inv_ul = 1.0 / ul_f;
+    for d in 0..D_H {
+        h_mean[d] *= inv_ul;
+    }
+    let inv_norm = 1.0 / (2.0 * (D_H as f32).sqrt());
+    let mut disp_sum = 0.0f32;
+    for i in s..e {
+        let hi = &h_states[i * D_H..(i + 1) * D_H];
+        let mut sq = 0.0f32;
+        for d in 0..D_H {
+            let diff = hi[d] - h_mean[d];
+            sq += diff * diff;
+        }
+        disp_sum += (sq + 1e-8).sqrt() * inv_norm;
+    }
+    out[17] = (disp_sum * inv_ul).clamp(0.0, 2.0);
+    let mut jump_sum = 0.0f32;
+    if ul > 1 {
+        for i in s..(e - 1) {
+            let h0 = &h_states[i * D_H..(i + 1) * D_H];
+            let h1 = &h_states[(i + 1) * D_H..(i + 2) * D_H];
+            let mut sq = 0.0f32;
+            for d in 0..D_H {
+                let diff = h1[d] - h0[d];
+                sq += diff * diff;
+            }
+            jump_sum += (sq + 1e-8).sqrt() * inv_norm;
+        }
+        out[18] = (jump_sum / ((ul - 1) as f32)).clamp(0.0, 2.0);
+    }
+    let mut loc_eq_mean = vec![0.0f32; lv * D_H];
+    for i in 0..ul {
+        let v = loc[i];
+        let hi = &h_states[(s + i) * D_H..(s + i + 1) * D_H];
+        let dst = &mut loc_eq_mean[v * D_H..(v + 1) * D_H];
+        for d in 0..D_H {
+            dst[d] += hi[d];
+        }
+    }
+    for v in 0..lv {
+        let inv = 1.0 / (counts[v].max(1) as f32);
+        let dst = &mut loc_eq_mean[v * D_H..(v + 1) * D_H];
+        for d in 0..D_H {
+            dst[d] *= inv;
+        }
+    }
+    let mut split_sum = 0.0f32;
+    for i in 0..ul {
+        let v = loc[i];
+        let hi = &h_states[(s + i) * D_H..(s + i + 1) * D_H];
+        let em = &loc_eq_mean[v * D_H..(v + 1) * D_H];
+        let mut sq = 0.0f32;
+        for d in 0..D_H {
+            let diff = hi[d] - em[d];
+            sq += diff * diff;
+        }
+        split_sum += (sq + 1e-8).sqrt() * inv_norm;
+    }
+    out[19] = (split_sum * inv_ul).clamp(0.0, 2.0);
+    out
+}
+pub fn encode_structural_mold(model: &PhisharpModel, raw: &[f32; STRUCT_DIM]) -> StructEncCache {
+    let mut z = vec![0.0f32; D_S];
+    for i in 0..D_S {
+        z[i] = (dot(&model.w_s[i * STRUCT_DIM..(i + 1) * STRUCT_DIM], raw) + model.b_s[i]).tanh();
+    }
+    let mut cause = vec![0.0f32; D_S];
+    let mut eff = vec![0.0f32; D_S];
+    for i in 0..D_S {
+        cause[i] = (dot(&model.w_cause[i * D_S..(i + 1) * D_S], &z) + model.b_cause[i]).tanh();
+        eff[i] = (dot(&model.w_eff[i * D_S..(i + 1) * D_S], &z) + model.b_eff[i]).tanh();
+    }
+    StructEncCache {
+        raw: raw.to_vec(),
+        z,
+        cause,
+        eff,
+    }
+}
+pub fn build_diffusion_graph(span_motifs: &[SpanMotifs]) -> DiffusionGraph {
+    let n = span_motifs.len();
+    if n <= 1 {
+        return DiffusionGraph {
+            n_units: n,
+            cols: vec![Vec::new(); n],
+            col_sums: vec![0.0; n],
+            w_cols: vec![Vec::new(); n],
+        };
+    }
+    let mut inv_idx: HashMap<u64, Vec<(usize, f32, f32)>> = HashMap::new();
+    for (u, sm) in span_motifs.iter().enumerate() {
+        for (&mk, &tf) in &sm.weights {
+            let htf = *sm.head_weights.get(&mk).unwrap_or(&0.0);
+            inv_idx.entry(mk).or_default().push((u, tf, htf));
+        }
+    }
+    let nf = n as f32;
+    let mut unit_norm = vec![0.0f32; n];
+    let mut sym_maps: Vec<HashMap<usize, f32>> = vec![HashMap::new(); n];
+    let mut head_maps: Vec<HashMap<usize, f32>> = vec![HashMap::new(); n];
+    for postings in inv_idx.values() {
+        let df = postings.len();
+        if df == 0 || df >= n {
+            continue;
+        }
+        if n >= 8 && df * 4 > n * 3 {
+            continue;
+        }
+        let idf = ((nf + 1.0) / ((df as f32) + 1.0)).ln().max(0.0);
+        if idf <= 1e-6 {
+            continue;
+        }
+        let idf2 = idf * idf;
+        for &(u, tf, _) in postings {
+            unit_norm[u] += tf * tf * idf2;
+        }
+        if df == 1 || df > 96 {
+            if df > 96 {
+                continue;
+            }
+        }
+        for i in 0..df {
+            let (src, tf_s, _) = postings[i];
+            for j in 0..df {
+                if i == j {
+                    continue;
+                }
+                let (dst, tf_d, htf_d) = postings[j];
+                let ws = tf_s * tf_d * idf2;
+                *sym_maps[src].entry(dst).or_insert(0.0) += ws;
+                if htf_d > 0.0 {
+                    let wh = tf_s * htf_d * idf2;
+                    *head_maps[src].entry(dst).or_insert(0.0) += wh;
+                }
+            }
+        }
+    }
+    let mut cols = vec![Vec::new(); n];
+    for src in 0..n {
+        let ns = unit_norm[src].max(1e-8).sqrt();
+        for (&dst, &ws) in &sym_maps[src] {
+            let nd = unit_norm[dst].max(1e-8).sqrt();
+            let denom = (ns * nd).max(1e-8);
+            let sym_n = ws / denom;
+            let head_n = (*head_maps[src].get(&dst).unwrap_or(&0.0)) / denom;
+            cols[src].push((dst, sym_n, head_n));
+        }
+    }
+    DiffusionGraph {
+        n_units: n,
+        cols,
+        col_sums: vec![0.0; n],
+        w_cols: vec![Vec::new(); n],
+    }
+}
+pub fn run_diffusion(
+    model: &PhisharpModel,
+    mut graph: DiffusionGraph,
+    q_seed: &[f32],
+) -> DiffusionCache {
+    let n = graph.n_units;
+    let hw = softplus(model.diff_head_w[0]);
+    let beta = softplus(model.diff_bg_beta[0]);
+    let mut col_sums = vec![0.0f32; n];
+    let mut w_cols = vec![Vec::new(); n];
+    for src in 0..n {
+        let mut s = 0.0f32;
+        for &(_, sym_n, head_n) in &graph.cols[src] {
+            s += sym_n + hw * head_n;
+        }
+        col_sums[src] = s;
+        if s > 1e-8 {
+            let inv = 1.0 / s;
+            let mut wc = Vec::with_capacity(graph.cols[src].len());
+            for &(dst, sym_n, head_n) in &graph.cols[src] {
+                wc.push((dst, (sym_n + hw * head_n) * inv));
+            }
+            w_cols[src] = wc;
+        }
+    }
+    graph.col_sums = col_sums;
+    graph.w_cols = w_cols;
+    let bg_seed = vec![1.0 / (n.max(1) as f32); n];
+    let mut q_hist = Vec::with_capacity(N_DIFF + 1);
+    let mut bg_hist = Vec::with_capacity(N_DIFF + 1);
+    q_hist.push(q_seed.to_vec());
+    bg_hist.push(bg_seed.clone());
+    for step in 0..N_DIFF {
+        let eta = sigmoid(model.diff_eta[step]);
+        let one_m = 1.0 - eta;
+        let prev_q = &q_hist[step];
+        let prev_bg = &bg_hist[step];
+        let mut next_q = vec![0.0f32; n];
+        let mut next_bg = vec![0.0f32; n];
+        for i in 0..n {
+            next_q[i] = one_m * q_seed[i];
+            next_bg[i] = one_m * bg_seed[i];
+        }
+        for src in 0..n {
+            let aq = prev_q[src];
+            let ab = prev_bg[src];
+            if aq <= 1e-12 && ab <= 1e-12 {
+                continue;
+            }
+            for &(dst, w) in &graph.w_cols[src] {
+                next_q[dst] += eta * w * aq;
+                next_bg[dst] += eta * w * ab;
+            }
+        }
+        q_hist.push(next_q);
+        bg_hist.push(next_bg);
+    }
+    let inv_steps = 1.0 / (N_DIFF as f32);
+    let mut act_q = vec![0.0f32; n];
+    let mut act_bg = vec![0.0f32; n];
+    for step in 1..=N_DIFF {
+        for i in 0..n {
+            act_q[i] += q_hist[step][i] * inv_steps;
+            act_bg[i] += bg_hist[step][i] * inv_steps;
+        }
+    }
+    let mut raw_pmi = vec![0.0f32; n];
+    let mut pmi = vec![0.0f32; n];
+    let mut raw_act = vec![0.0f32; n];
+    let nf = n as f32;
+    for i in 0..n {
+        let rp = (act_q[i] - beta * act_bg[i]) / (act_bg[i] + 1e-4).sqrt();
+        raw_pmi[i] = rp;
+        pmi[i] = rp.tanh();
+        raw_act[i] = (act_q[i] * nf).tanh();
+    }
+    let mut direct = vec![0.0f32; n];
+    for src in 0..n {
+        let qs = q_seed[src];
+        if qs <= 1e-8 {
+            continue;
+        }
+        for &(dst, sym_n, head_n) in &graph.cols[src] {
+            direct[dst] += qs * (sym_n + hw * head_n);
+        }
+    }
+    let max_dir = direct
+        .iter()
+        .copied()
+        .fold(0.0f32, |a, b| a.max(b));
+    if max_dir > 1e-8 {
+        let inv = 1.0 / max_dir;
+        for v in &mut direct {
+            *v *= inv;
+        }
+    }
+    DiffusionCache {
+        graph,
+        q_hist,
+        bg_hist,
+        act_q,
+        act_bg,
+        raw_pmi,
+        pmi,
+        raw_act,
+        direct,
+        q_seed: q_seed.to_vec(),
+    }
+}
+pub fn build_query_features(
+    units: &[UnitSpan],
+    struct_raws: &[[f32; STRUCT_DIM]],
+    struct_encs: &[StructEncCache],
+    bnd_probs: &[f32],
+    span_motifs: &[SpanMotifs],
+) -> Vec<[f32; QRY_DIM]> {
+    let n = units.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let nf = n as f32;
+    let frac_fs = (units.iter().filter(|u| u.has_field_sep).count() as f32) / nf;
+    let mut lens: Vec<usize> = units.iter().map(|u| u.end.saturating_sub(u.start)).collect();
+    lens.sort_unstable();
+    let med_len = lens[lens.len() / 2] as f32;
+    let mut head_df: HashMap<u64, usize> = HashMap::new();
+    for sm in span_motifs {
+        for &mk in sm.head_weights.keys() {
+            *head_df.entry(mk).or_insert(0) += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(n);
+    let denom_pos = (n.saturating_sub(1)).max(1) as f32;
+    for i in 0..n {
+        let u = &units[i];
+        let ul = u.end.saturating_sub(u.start) as f32;
+        let no_fs = if u.has_field_sep { 0.0 } else { frac_fs };
+        let mut cos_sum = 0.0f32;
+        if n > 1 {
+            for j in 0..n {
+                if i != j {
+                    cos_sum += cosine_sim(&struct_encs[i].z, &struct_encs[j].z);
+                }
+            }
+            cos_sum /= (n - 1) as f32;
+        }
+        let frame_outlier = (1.0 - cos_sum).clamp(0.0, 2.0) * 0.5;
+        let len_z_outlier = ((ul - med_len).abs() / (med_len + 1.0)).min(1.0);
+        let pos_is_last = if i + 1 == n { 1.0 } else { 0.0 };
+        let pos_is_first = if i == 0 { 1.0 } else { 0.0 };
+        let pos_norm = (i as f32) / denom_pos;
+        let head_uniq = if u.has_field_sep && !span_motifs[i].head_weights.is_empty() {
+            let mut uniq = 0usize;
+            let tot = span_motifs[i].head_weights.len();
+            for &mk in span_motifs[i].head_weights.keys() {
+                if *head_df.get(&mk).unwrap_or(&0) == 1 {
+                    uniq += 1;
+                }
+            }
+            (uniq as f32) / (tot as f32)
+        } else {
+            0.0
+        };
+        let mut bnd_sum = 0.0f32;
+        for pos in u.start..u.end {
+            bnd_sum += bnd_probs[pos];
+        }
+        let mean_bnd = bnd_sum / ul.max(1.0);
+        let h_split_u = struct_raws[i][19];
+        let defect_u = 0.5 * (struct_raws[i][9] + struct_raws[i][10]);
+        out.push([
+            no_fs,
+            frame_outlier,
+            len_z_outlier,
+            pos_is_last,
+            pos_is_first,
+            pos_norm,
+            head_uniq,
+            mean_bnd,
+            h_split_u,
+            defect_u,
+        ]);
+    }
+    out
+}
+pub fn query_focus_forward(model: &PhisharpModel, qfeats: &[[f32; QRY_DIM]]) -> (Vec<f32>, Vec<f32>) {
+    let mut logits = Vec::with_capacity(qfeats.len());
+    for qf in qfeats {
+        logits.push(dot(&model.w_qry, qf) + model.b_qry[0]);
+    }
+    let probs = softmax(&logits);
+    (logits, probs)
+}
+pub fn scorer_forward(model: &PhisharpModel, feat: &[f32; FEAT_DIM]) -> ScorerCache {
+    let mut hidden = vec![0.0f32; D_SC];
+    for j in 0..D_SC {
+        hidden[j] = (dot(&model.w_sc1[j * FEAT_DIM..(j + 1) * FEAT_DIM], feat) + model.b_sc1[j]).tanh();
+    }
+    let logit = dot(&model.w_sc2, &hidden) + model.b_sc2[0];
+    ScorerCache { hidden, logit }
+}
+pub fn mean_h_vector(h_states: &[f32], s: usize, e: usize) -> [f32; D_H] {
+    let mut m = [0.0f32; D_H];
+    let n = e.saturating_sub(s);
+    if n == 0 {
+        return m;
+    }
+    for i in s..e {
+        let hi = &h_states[i * D_H..(i + 1) * D_H];
+        for d in 0..D_H {
+            m[d] += hi[d];
+        }
+    }
+    let inv = 1.0 / (n as f32);
+    for d in 0..D_H {
+        m[d] *= inv;
+    }
+    m
+}
+pub fn h_divergence(a: &[f32; D_H], b: &[f32; D_H]) -> f32 {
+    let mut sq = 0.0f32;
+    for d in 0..D_H {
+        let diff = a[d] - b[d];
+        sq += diff * diff;
+    }
+    ((sq + 1e-8).sqrt() / (D_H as f32).sqrt()).tanh()
+}
+pub fn assemble_candidate_features(
+    t: usize,
+    n_units: usize,
+    cands: &[CandidateSpan],
+    molds: &[MoldEval],
+    units: &[UnitSpan],
+    h_states: &[f32],
+    struct_encs: &[StructEncCache],
+    z_eff_query: &[f32],
+    diff_opt: Option<&DiffusionCache>,
+    q_probs: &[f32],
+) -> (Vec<[f32; FEAT_DIM]>, f32, f32) {
+    let mut max_c_ext = 0.0f32;
+    for m in molds {
+        if m.is_whole < 0.5 && m.c_ext > max_c_ext {
+            max_c_ext = m.c_ext;
+        }
+    }
+    let multi_span_ctx = 1.0 - 1.0 / (1.0 + (n_units.saturating_sub(1) as f32));
+    let h_global = mean_h_vector(h_states, 0, t);
+    let tf = t.max(1) as f32;
+    let mut feats = Vec::with_capacity(cands.len());
+    for (ci, cand) in cands.iter().enumerate() {
+        let m = &molds[ci];
+        let phase_align = 1.0 - (cand.start as f32) / tf;
+        let (psi_struct, psi_pmi, psi_raw, psi_dir, self_q, head_coh) =
+            if n_units >= 2
+                && let Some(ui) = cand.unit_idx
+            {
+                let ps = cosine_sim(&struct_encs[ui].cause, z_eff_query);
+                let (pmi, raw, dir) = if let Some(dc) = diff_opt {
+                    (dc.pmi[ui], dc.raw_act[ui], dc.direct[ui])
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                let sq = q_probs[ui];
+                let hc = if units[ui].has_field_sep { 1.0 } else { 0.0 };
+                (ps, pmi, raw, dir, sq, hc)
+            } else {
+                (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+            };
+        let h_cand = mean_h_vector(h_states, cand.start, cand.end);
+        let div = h_divergence(&h_cand, &h_global);
+        feats.push([
+            m.c_ext,
+            m.c_tot,
+            m.f_rel,
+            m.f_state,
+            m.i_irr,
+            m.is_whole,
+            phase_align,
+            max_c_ext,
+            multi_span_ctx,
+            psi_struct,
+            psi_pmi,
+            psi_raw,
+            psi_dir,
+            self_q,
+            head_coh,
+            div,
+        ]);
+    }
+    (feats, max_c_ext, multi_span_ctx)
+}
+pub fn abduce(model: &PhisharpModel, input: &[u8]) -> AbductionResult {
+    let t = input.len();
+    if t == 0 {
+        return AbductionResult {
+            start: 0,
+            end: 0,
+            confidence: 1.0,
+            n_units: 0,
+            n_candidates: 0,
+            mode_gen: 0.0,
+            mode_rel: 0.0,
+            query_span: None,
+        };
+    }
+    if t == 1 {
+        return AbductionResult {
+            start: 0,
+            end: 1,
+            confidence: 1.0,
+            n_units: 1,
+            n_candidates: 1,
+            mode_gen: 0.0,
+            mode_rel: 0.0,
+            query_span: None,
+        };
+    }
+    let p = Perception::build(input);
+    let gru = gru_forward(model, &p);
+    let h = gru.final_states();
+    let wm_opt = if t <= T_DENSE_MAX {
+        Some(dense_wm_forward(model, &p, h))
+    } else {
+        None
+    };
+    let bnd = boundary_forward(model, &p, h);
+    let (mut cands, _best_lag) = propose_generative_candidates(&p, wm_opt.as_ref(), 16);
+    let mut molds = Vec::with_capacity(cands.len());
+    let mut max_gen_c_ext = 0.0f32;
+    for &c in &cands {
+        let me = evaluate_generative_mold(model, &p, h, c.start, c.end, false);
+        if me.is_whole < 0.5 && me.c_ext > max_gen_c_ext {
+            max_gen_c_ext = me.c_ext;
+        }
+        molds.push(me);
+    }
+    let delims: EmergentDelimiters = discover_delimiters(&p, &bnd.probs, max_gen_c_ext);
+    let units = split_units(&p, &delims);
+    let n_units = units.len();
+    let (struct_encs, diff_opt, q_probs, z_eff_query, query_span) = if n_units >= 2 {
+        let span_motifs = extract_span_motifs(&p, &delims, &units);
+        let mut s_raws = Vec::with_capacity(n_units);
+        let mut s_encs = Vec::with_capacity(n_units);
+        for u in &units {
+            let sr = extract_structural_features(&p, h, u.body_start, u.end);
+            s_encs.push(encode_structural_mold(model, &sr));
+            s_raws.push(sr);
+        }
+        let qfeats = build_query_features(&units, &s_raws, &s_encs, &bnd.probs, &span_motifs);
+        let (_qlogits, q_probs) = query_focus_forward(model, &qfeats);
+        let mut best_q = 0usize;
+        for i in 1..n_units {
+            if q_probs[i] > q_probs[best_q] {
+                best_q = i;
+            }
+        }
+        let qspan = Some((units[best_q].start, units[best_q].end));
+        let mut z_eff_q = vec![0.0f32; D_S];
+        for i in 0..n_units {
+            let w = q_probs[i];
+            for d in 0..D_S {
+                z_eff_q[d] += w * s_encs[i].eff[d];
+            }
+        }
+        let graph = build_diffusion_graph(&span_motifs);
+        let dc = run_diffusion(model, graph, &q_probs);
+        let mut existing: HashSet<(usize, usize)> = cands.iter().map(|c| (c.start, c.end)).collect();
+        for (ui, u) in units.iter().enumerate() {
+            if existing.contains(&(u.start, u.end)) {
+                if let Some(pos) = cands.iter().position(|c| c.start == u.start && c.end == u.end) {
+                    cands[pos].unit_idx = Some(ui);
+                }
+            } else {
+                existing.insert((u.start, u.end));
+                let cand = CandidateSpan {
+                    start: u.start,
+                    end: u.end,
+                    unit_idx: Some(ui),
+                };
+                let me = evaluate_generative_mold(model, &p, h, cand.start, cand.end, false);
+                cands.push(cand);
+                molds.push(me);
+            }
+        }
+        (s_encs, Some(dc), q_probs, z_eff_q, qspan)
+    } else {
+        (Vec::new(), None, Vec::new(), vec![0.0f32; D_S], None)
+    };
+    let (feats, mode_gen, mode_rel) = assemble_candidate_features(
+        t,
+        n_units,
+        &cands,
+        &molds,
+        &units,
+        h,
+        &struct_encs,
+        &z_eff_query,
+        diff_opt.as_ref(),
+        &q_probs,
+    );
+    let mut logits = Vec::with_capacity(cands.len());
+    for f in &feats {
+        logits.push(scorer_forward(model, f).logit);
+    }
+    let probs = softmax(&logits);
+    let mut best_idx = 0usize;
+    for i in 1..probs.len() {
+        if probs[i] > probs[best_idx] {
+            best_idx = i;
+        }
+    }
+    let winner = cands[best_idx];
+    AbductionResult {
+        start: winner.start,
+        end: winner.end,
+        confidence: probs[best_idx],
+        n_units,
+        n_candidates: cands.len(),
+        mode_gen,
+        mode_rel,
+        query_span,
+    }
 }
 
 
@@ -175,134 +1703,3061 @@ pub fn option(name: &str) -> Option<String> {
 ========================================
 File: ./src/main.rs
 ========================================
-fn main() {}
-
-
-
-========================================
-File: ./src/memory.rs
-========================================
-pub struct Memory<'a> {
-    x: &'a [u8],
-    runs: Vec<usize>,
+mod engine;
+mod model;
+mod primitives;
+mod train;
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+use std::process;
+use engine::abduce;
+use model::PhisharpModel;
+use train::{TrainConfig, train_model};
+fn print_usage() {
+    let _ = writeln!(
+        io::stderr(),
+        "Usage:\n  \
+         phisharp ask --model <out/sharp.phis> --file <perceived.eff> [--inspect]\n  \
+         phisharp train --out <out/sharp.phis> [--steps <N>] [--seed <S>] [--lr <F>]"
+    );
 }
-impl<'a> Memory<'a> {
-    pub fn new(x: &'a [u8]) -> Self {
-        Self { x, runs: vec![0; x.len()] }
-    }
-    pub fn len(&self) -> usize {
-        self.x.len()
-    }
-    pub fn eq(&self, i: usize, j: usize) -> bool {
-        self.x[i] == self.x[j]
-    }
-    pub fn step(&mut self, t: usize) {
-        for d in 1..=t {
-            if self.runs[d] > 0 {
-                self.runs[d] -= 1;
+fn require_arg(args: &[String], idx: usize, flag: &str) -> Result<String, String> {
+    args.get(idx + 1)
+        .cloned()
+        .ok_or_else(|| format!("argument manquant pour {flag}"))
+}
+fn run_ask(args: &[String]) -> Result<(), String> {
+    let mut model_path: Option<String> = None;
+    let mut file_path: Option<String> = None;
+    let mut inspect = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--model" => {
+                model_path = Some(require_arg(args, i, "--model")?);
+                i += 2;
             }
-            if self.runs[d] == 0 {
-                let mut k = t;
-                while k < self.x.len() && self.eq(k, k - d) {
-                    k += 1;
-                }
-                self.runs[d] = k - t;
+            "--file" => {
+                file_path = Some(require_arg(args, i, "--file")?);
+                i += 2;
             }
+            "--inspect" => {
+                inspect = true;
+                i += 1;
+            }
+            other => return Err(format!("option inconnue pour ask: {other}")),
         }
     }
-    pub fn run(&self, d: usize) -> usize {
-        self.runs[d]
+    let model_path = model_path.ok_or_else(|| "--model est requis".to_string())?;
+    let file_path = file_path.ok_or_else(|| "--file est requis".to_string())?;
+    let model = PhisharpModel::load(Path::new(&model_path))?;
+    let perception_bytes = fs::read(&file_path)
+        .map_err(|e| format!("impossible de lire '{file_path}': {e}"))?;
+    let result = abduce(&model, &perception_bytes);
+    let out_slice = &perception_bytes[result.start..result.end];
+    if cfg!(debug_assertions) {
+        let mut present = [false; 256];
+        for &b in &perception_bytes {
+            present[b as usize] = true;
+        }
+        for &b in out_slice {
+            debug_assert!(present[b as usize], "octet hors perception detecte");
+        }
+    }
+    if inspect {
+        let _ = writeln!(
+            io::stderr(),
+            "[phisharp] T={} span=[{}..{}] ({}B) conf={:.4} units={} cands={} max_c_ext={:.3} multi={:.3} query_span={:?}",
+            perception_bytes.len(),
+            result.start,
+            result.end,
+            out_slice.len(),
+            result.confidence,
+            result.n_units,
+            result.n_candidates,
+            result.mode_gen,
+            result.mode_rel,
+            result.query_span
+        );
+    }
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(out_slice)
+        .map_err(|e| format!("ecriture stdout impossible: {e}"))?;
+    stdout
+        .flush()
+        .map_err(|e| format!("flush stdout impossible: {e}"))?;
+    Ok(())
+}
+fn run_train(args: &[String]) -> Result<(), String> {
+    let mut out_path: Option<String> = None;
+    let mut steps: usize = 600;
+    let mut seed: u64 = 0x50_48_49_53_48_41_52_50;
+    let mut lr: f32 = 0.004;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                out_path = Some(require_arg(args, i, "--out")?);
+                i += 2;
+            }
+            "--steps" => {
+                let s = require_arg(args, i, "--steps")?;
+                steps = s
+                    .parse::<usize>()
+                    .map_err(|e| format!("--steps invalide '{s}': {e}"))?;
+                i += 2;
+            }
+            "--seed" => {
+                let s = require_arg(args, i, "--seed")?;
+                seed = s
+                    .parse::<u64>()
+                    .map_err(|e| format!("--seed invalide '{s}': {e}"))?;
+                i += 2;
+            }
+            "--lr" => {
+                let s = require_arg(args, i, "--lr")?;
+                lr = s
+                    .parse::<f32>()
+                    .map_err(|e| format!("--lr invalide '{s}': {e}"))?;
+                i += 2;
+            }
+            other => return Err(format!("option inconnue pour train: {other}")),
+        }
+    }
+    let out_path = out_path.ok_or_else(|| "--out est requis".to_string())?;
+    if steps == 0 {
+        return Err("--steps doit etre >= 1".to_string());
+    }
+    if !(lr.is_finite() && lr > 0.0) {
+        return Err("--lr doit etre > 0 et fini".to_string());
+    }
+    let cfg = TrainConfig { steps, seed, lr };
+    let model = train_model(&cfg);
+    model.save(Path::new(&out_path))?;
+    let _ = writeln!(
+        io::stderr(),
+        "[phisharp] modele procedural sauvegarde: {out_path} ({} parametres)",
+        model.param_count()
+    );
+    Ok(())
+}
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        print_usage();
+        process::exit(1);
+    }
+    let res = match args[0].as_str() {
+        "ask" => run_ask(&args[1..]),
+        "train" => run_train(&args[1..]),
+        "-h" | "--help" | "help" => {
+            print_usage();
+            Ok(())
+        }
+        other => Err(format!("commande inconnue: {other}")),
+    };
+    if let Err(err) = res {
+        let _ = writeln!(io::stderr(), "[phisharp] erreur: {err}");
+        print_usage();
+        process::exit(1);
     }
 }
 
 
 
 ========================================
-File: ./src/net.rs
+File: ./src/model.rs
 ========================================
-use std::{fs, io, path::Path};
-pub const IN: usize = 7;
-const HID: usize = 8;
-const MAGIC: &[u8; 4] = b"PHIS";
-pub struct Rng(pub u64);
+use std::fs::{self, File};
+use std::io::{Read, Write};
+use std::path::Path;
+use crate::primitives::Rng;
+pub const MAGIC: &[u8; 8] = b"PHSHARP1";
+pub const FORMAT_VERSION: u32 = 1;
+pub const IN_DIM: usize = 16;
+pub const D_H: usize = 24;
+pub const D_ATT: usize = 12;
+pub const D_S: usize = 16;
+pub const D_SC: usize = 24;
+pub const STRUCT_DIM: usize = 20;
+pub const BND_DIM: usize = 2 * D_H + 5;
+pub const QRY_DIM: usize = 10;
+pub const FEAT_DIM: usize = 16;
+pub const N_ITER: usize = 4;
+pub const N_BM: usize = 3;
+pub const N_MOLD: usize = 3;
+pub const N_DIFF: usize = 4;
+pub const T_DENSE_MAX: usize = 384;
+pub const GRU_CAT_DIM: usize = 6 * D_H;
+#[inline]
+pub fn sigmoid(x: f32) -> f32 {
+    let xc = x.clamp(-40.0, 40.0);
+    1.0 / (1.0 + (-xc).exp())
+}
+#[inline]
+pub fn softplus(x: f32) -> f32 {
+    if x > 20.0 {
+        x
+    } else if x < -20.0 {
+        x.exp()
+    } else {
+        (1.0 + x.exp()).ln()
+    }
+}
+#[inline]
+pub fn d_softplus(x: f32) -> f32 {
+    sigmoid(x)
+}
+#[inline]
+pub fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+#[derive(Clone)]
+pub struct LnCache {
+    pub x_hat: Vec<f32>,
+    pub inv_std: f32,
+}
+pub fn layer_norm_forward(x: &[f32], gamma: &[f32], beta: &[f32], out: &mut [f32]) -> LnCache {
+    let d = x.len();
+    let df = d as f32;
+    let mean = x.iter().sum::<f32>() / df;
+    let mut var = 0.0f32;
+    for i in 0..d {
+        let diff = x[i] - mean;
+        var += diff * diff;
+    }
+    var /= df;
+    let inv_std = 1.0 / (var + 1e-5).sqrt();
+    let mut x_hat = vec![0.0f32; d];
+    for i in 0..d {
+        let xh = (x[i] - mean) * inv_std;
+        x_hat[i] = xh;
+        out[i] = gamma[i] * xh + beta[i];
+    }
+    LnCache { x_hat, inv_std }
+}
+pub fn layer_norm_backward(
+    d_out: &[f32],
+    cache: &LnCache,
+    gamma: &[f32],
+    d_x: &mut [f32],
+    d_gamma: &mut [f32],
+    d_beta: &mut [f32],
+) {
+    let d = d_out.len();
+    let df = d as f32;
+    let mut sum_dxh = 0.0f32;
+    let mut sum_dxh_xh = 0.0f32;
+    for i in 0..d {
+        d_gamma[i] += d_out[i] * cache.x_hat[i];
+        d_beta[i] += d_out[i];
+        let dxh = d_out[i] * gamma[i];
+        sum_dxh += dxh;
+        sum_dxh_xh += dxh * cache.x_hat[i];
+    }
+    let scale = cache.inv_std / df;
+    for i in 0..d {
+        let dxh = d_out[i] * gamma[i];
+        d_x[i] += scale * (df * dxh - sum_dxh - cache.x_hat[i] * sum_dxh_xh);
+    }
+}
+#[derive(Clone, Debug)]
+pub struct PhisharpModel {
+    pub w_in: Vec<f32>, 
+    pub b_in: Vec<f32>, 
+    pub w_u: Vec<f32>,      
+    pub b_u: Vec<f32>,      
+    pub w_r: Vec<f32>,      
+    pub b_r: Vec<f32>,      
+    pub w_h: Vec<f32>,      
+    pub b_h: Vec<f32>,      
+    pub ln_gamma: Vec<f32>, 
+    pub ln_beta: Vec<f32>,  
+    pub bm_w: Vec<f32>,     
+    pub w_q: Vec<f32>,      
+    pub w_k: Vec<f32>,      
+    pub att_scale: Vec<f32>,
+    pub lambda_b: Vec<f32>, 
+    pub mold_p_w: Vec<f32>, 
+    pub w_bnd: Vec<f32>, 
+    pub b_bnd: Vec<f32>, 
+    pub w_s: Vec<f32>,      
+    pub b_s: Vec<f32>,      
+    pub w_cause: Vec<f32>,  
+    pub b_cause: Vec<f32>,  
+    pub w_eff: Vec<f32>,    
+    pub b_eff: Vec<f32>,    
+    pub diff_eta: Vec<f32>,    
+    pub diff_head_w: Vec<f32>, 
+    pub diff_bg_beta: Vec<f32>,
+    pub w_qry: Vec<f32>, 
+    pub b_qry: Vec<f32>, 
+    pub w_sc1: Vec<f32>, 
+    pub b_sc1: Vec<f32>, 
+    pub w_sc2: Vec<f32>, 
+    pub b_sc2: Vec<f32>, 
+}
+impl PhisharpModel {
+    pub fn zeros() -> Self {
+        Self {
+            w_in: vec![0.0; D_H * IN_DIM],
+            b_in: vec![0.0; D_H],
+            w_u: vec![0.0; D_H * GRU_CAT_DIM],
+            b_u: vec![0.0; D_H],
+            w_r: vec![0.0; D_H * GRU_CAT_DIM],
+            b_r: vec![0.0; D_H],
+            w_h: vec![0.0; D_H * GRU_CAT_DIM],
+            b_h: vec![0.0; D_H],
+            ln_gamma: vec![0.0; D_H],
+            ln_beta: vec![0.0; D_H],
+            bm_w: vec![0.0; 8],
+            w_q: vec![0.0; D_ATT * D_H],
+            w_k: vec![0.0; D_ATT * D_H],
+            att_scale: vec![0.0; 2],
+            lambda_b: vec![0.0; 1],
+            mold_p_w: vec![0.0; 4],
+            w_bnd: vec![0.0; BND_DIM],
+            b_bnd: vec![0.0; 1],
+            w_s: vec![0.0; D_S * STRUCT_DIM],
+            b_s: vec![0.0; D_S],
+            w_cause: vec![0.0; D_S * D_S],
+            b_cause: vec![0.0; D_S],
+            w_eff: vec![0.0; D_S * D_S],
+            b_eff: vec![0.0; D_S],
+            diff_eta: vec![0.0; N_DIFF],
+            diff_head_w: vec![0.0; 1],
+            diff_bg_beta: vec![0.0; 1],
+            w_qry: vec![0.0; QRY_DIM],
+            b_qry: vec![0.0; 1],
+            w_sc1: vec![0.0; D_SC * FEAT_DIM],
+            b_sc1: vec![0.0; D_SC],
+            w_sc2: vec![0.0; D_SC],
+            b_sc2: vec![0.0; 1],
+        }
+    }
+    pub fn init_random(seed: u64) -> Self {
+        let mut rng = Rng::new(seed);
+        let mut m = Self::zeros();
+        let init_xavier = |dst: &mut [f32], fan_in: usize, fan_out: usize, rng: &mut Rng| {
+            let scale = (2.0 / ((fan_in + fan_out) as f32)).sqrt();
+            for v in dst.iter_mut() {
+                *v = rng.next_normal() * scale;
+            }
+        };
+        init_xavier(&mut m.w_in, IN_DIM, D_H, &mut rng);
+        init_xavier(&mut m.w_u, GRU_CAT_DIM, D_H, &mut rng);
+        init_xavier(&mut m.w_r, GRU_CAT_DIM, D_H, &mut rng);
+        init_xavier(&mut m.w_h, GRU_CAT_DIM, D_H, &mut rng);
+        for v in &mut m.b_u {
+            *v = -0.35;
+        }
+        for v in &mut m.ln_gamma {
+            *v = 1.0;
+        }
+        m.bm_w.copy_from_slice(&[1.2, 0.4, 0.25, 0.25, 1.4, 1.4, -0.8, -1.6]);
+        init_xavier(&mut m.w_q, D_H, D_ATT, &mut rng);
+        init_xavier(&mut m.w_k, D_H, D_ATT, &mut rng);
+        m.att_scale.copy_from_slice(&[1.0, 0.0]);
+        m.lambda_b[0] = 0.8;
+        m.mold_p_w.copy_from_slice(&[0.6, 1.8, 1.8, -2.0]);
+        init_xavier(&mut m.w_bnd, BND_DIM, 1, &mut rng);
+        m.b_bnd[0] = -0.5;
+        init_xavier(&mut m.w_s, STRUCT_DIM, D_S, &mut rng);
+        init_xavier(&mut m.w_cause, D_S, D_S, &mut rng);
+        init_xavier(&mut m.w_eff, D_S, D_S, &mut rng);
+        for i in 0..D_S {
+            m.w_cause[i * D_S + i] += 0.6;
+            m.w_eff[i * D_S + i] += 0.6;
+        }
+        m.diff_eta.copy_from_slice(&[1.2, 1.0, 0.8, 0.5]);
+        m.diff_head_w[0] = 1.2;
+        m.diff_bg_beta[0] = 0.4;
+        init_xavier(&mut m.w_qry, QRY_DIM, 1, &mut rng);
+        m.b_qry[0] = 0.0;
+        init_xavier(&mut m.w_sc1, FEAT_DIM, D_SC, &mut rng);
+        init_xavier(&mut m.w_sc2, D_SC, 1, &mut rng);
+        m
+    }
+    pub fn zero_out(&mut self) {
+        self.visit_mut(|s| s.fill(0.0));
+    }
+    pub fn param_count(&self) -> usize {
+        let mut n = 0usize;
+        self.visit(|s| n += s.len());
+        n
+    }
+    pub fn visit(&self, mut f: impl FnMut(&[f32])) {
+        f(&self.w_in);
+        f(&self.b_in);
+        f(&self.w_u);
+        f(&self.b_u);
+        f(&self.w_r);
+        f(&self.b_r);
+        f(&self.w_h);
+        f(&self.b_h);
+        f(&self.ln_gamma);
+        f(&self.ln_beta);
+        f(&self.bm_w);
+        f(&self.w_q);
+        f(&self.w_k);
+        f(&self.att_scale);
+        f(&self.lambda_b);
+        f(&self.mold_p_w);
+        f(&self.w_bnd);
+        f(&self.b_bnd);
+        f(&self.w_s);
+        f(&self.b_s);
+        f(&self.w_cause);
+        f(&self.b_cause);
+        f(&self.w_eff);
+        f(&self.b_eff);
+        f(&self.diff_eta);
+        f(&self.diff_head_w);
+        f(&self.diff_bg_beta);
+        f(&self.w_qry);
+        f(&self.b_qry);
+        f(&self.w_sc1);
+        f(&self.b_sc1);
+        f(&self.w_sc2);
+        f(&self.b_sc2);
+    }
+    pub fn visit_mut(&mut self, mut f: impl FnMut(&mut [f32])) {
+        f(&mut self.w_in);
+        f(&mut self.b_in);
+        f(&mut self.w_u);
+        f(&mut self.b_u);
+        f(&mut self.w_r);
+        f(&mut self.b_r);
+        f(&mut self.w_h);
+        f(&mut self.b_h);
+        f(&mut self.ln_gamma);
+        f(&mut self.ln_beta);
+        f(&mut self.bm_w);
+        f(&mut self.w_q);
+        f(&mut self.w_k);
+        f(&mut self.att_scale);
+        f(&mut self.lambda_b);
+        f(&mut self.mold_p_w);
+        f(&mut self.w_bnd);
+        f(&mut self.b_bnd);
+        f(&mut self.w_s);
+        f(&mut self.b_s);
+        f(&mut self.w_cause);
+        f(&mut self.b_cause);
+        f(&mut self.w_eff);
+        f(&mut self.b_eff);
+        f(&mut self.diff_eta);
+        f(&mut self.diff_head_w);
+        f(&mut self.diff_bg_beta);
+        f(&mut self.w_qry);
+        f(&mut self.b_qry);
+        f(&mut self.w_sc1);
+        f(&mut self.b_sc1);
+        f(&mut self.w_sc2);
+        f(&mut self.b_sc2);
+    }
+    pub fn to_flat(&self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(self.param_count());
+        self.visit(|s| out.extend_from_slice(s));
+        out
+    }
+    pub fn from_flat(&mut self, data: &[f32]) -> Result<(), String> {
+        let expected = self.param_count();
+        if data.len() != expected {
+            return Err(format!(
+                "nombre de parametres invalide: recu {}, attendu {}",
+                data.len(),
+                expected
+            ));
+        }
+        let mut offset = 0usize;
+        self.visit_mut(|s| {
+            let n = s.len();
+            s.copy_from_slice(&data[offset..offset + n]);
+            offset += n;
+        });
+        Ok(())
+    }
+    fn header_dims() -> [u32; 12] {
+        [
+            IN_DIM as u32,
+            D_H as u32,
+            D_ATT as u32,
+            D_S as u32,
+            D_SC as u32,
+            STRUCT_DIM as u32,
+            BND_DIM as u32,
+            QRY_DIM as u32,
+            FEAT_DIM as u32,
+            N_ITER as u32,
+            N_BM as u32,
+            N_DIFF as u32,
+        ]
+    }
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("creation du dossier '{}' impossible: {e}", parent.display()))?;
+        }
+        let flat = self.to_flat();
+        let mut buf = Vec::with_capacity(8 + 4 + 12 * 4 + 4 + flat.len() * 4 + 8);
+        buf.extend_from_slice(MAGIC);
+        buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        for d in Self::header_dims() {
+            buf.extend_from_slice(&d.to_le_bytes());
+        }
+        buf.extend_from_slice(&(flat.len() as u32).to_le_bytes());
+        for &w in &flat {
+            if !w.is_finite() {
+                return Err("poids non fini detecte lors de la sauvegarde".to_string());
+            }
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+        let checksum = fnv1a64(&buf);
+        buf.extend_from_slice(&checksum.to_le_bytes());
+        let mut file = File::create(path)
+            .map_err(|e| format!("impossible de creer '{}': {e}", path.display()))?;
+        file.write_all(&buf)
+            .map_err(|e| format!("ecriture dans '{}' impossible: {e}", path.display()))?;
+        file.flush()
+            .map_err(|e| format!("flush de '{}' impossible: {e}", path.display()))?;
+        Ok(())
+    }
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let mut file = File::open(path)
+            .map_err(|e| format!("impossible d'ouvrir '{}': {e} (lancez d'abord 'phisharp train --out {}')", path.display(), path.display()))?;
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)
+            .map_err(|e| format!("lecture de '{}' impossible: {e}", path.display()))?;
+        let min_size = 8 + 4 + 12 * 4 + 4 + 8;
+        if buf.len() < min_size {
+            return Err("fichier modele tronque".to_string());
+        }
+        let payload = &buf[..buf.len() - 8];
+        let stored_sum = u64::from_le_bytes(
+            buf[buf.len() - 8..]
+                .try_into()
+                .map_err(|_| "checksum illisible".to_string())?,
+        );
+        let computed_sum = fnv1a64(payload);
+        if stored_sum != computed_sum {
+            return Err("checksum .phis invalide (fichier corrompu)".to_string());
+        }
+        if &payload[0..8] != MAGIC {
+            return Err("magic header invalide (attendu PHSHARP1)".to_string());
+        }
+        let mut cur = 8usize;
+        let read_u32 = |c: &mut usize| -> Result<u32, String> {
+            let end = *c + 4;
+            if end > payload.len() {
+                return Err("en-tete .phis tronque".to_string());
+            }
+            let val = u32::from_le_bytes(
+                payload[*c..end]
+                    .try_into()
+                    .map_err(|_| "lecture u32 impossible".to_string())?,
+            );
+            *c = end;
+            Ok(val)
+        };
+        let ver = read_u32(&mut cur)?;
+        if ver != FORMAT_VERSION {
+            return Err(format!("version .phis incompatible: {ver} (attendu {FORMAT_VERSION})"));
+        }
+        let expected_dims = Self::header_dims();
+        for (i, &ed) in expected_dims.iter().enumerate() {
+            let got = read_u32(&mut cur)?;
+            if got != ed {
+                return Err(format!(
+                    "dimension modele incompatible a l'index {i}: recu {got}, attendu {ed}"
+                ));
+            }
+        }
+        let count = read_u32(&mut cur)? as usize;
+        let rem = payload.len() - cur;
+        if rem != count * 4 {
+            return Err("taille des poids incoherente dans le fichier .phis".to_string());
+        }
+        let mut flat = Vec::with_capacity(count);
+        for _ in 0..count {
+            let bits = u32::from_le_bytes(
+                payload[cur..cur + 4]
+                    .try_into()
+                    .map_err(|_| "lecture f32 impossible".to_string())?,
+            );
+            cur += 4;
+            let val = f32::from_bits(bits);
+            if !val.is_finite() {
+                return Err("poids non fini dans le fichier .phis".to_string());
+            }
+            flat.push(val);
+        }
+        let mut model = Self::zeros();
+        model.from_flat(&flat)?;
+        Ok(model)
+    }
+}
+
+
+
+========================================
+File: ./src/primitives.rs
+========================================
+use std::collections::HashMap;
+use crate::model::{IN_DIM, fnv1a64};
+#[derive(Clone, Debug)]
+pub struct Rng {
+    state: u64,
+}
 impl Rng {
-    pub fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
+    pub fn new(seed: u64) -> Self {
+        Self { state: seed }
     }
-    pub fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
+    pub fn next_u64(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
     }
-    fn weight(&mut self) -> f32 {
-        (self.next() >> 40) as f32 / (1u32 << 24) as f32 - 0.5
+    pub fn next_f32(&mut self) -> f32 {
+        let v = (self.next_u64() >> 40) as u32;
+        (v as f32) * (1.0 / ((1u32 << 24) as f32))
+    }
+    pub fn next_f32_range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.next_f32()
+    }
+    pub fn next_normal(&mut self) -> f32 {
+        let u1 = self.next_f32().max(1e-7);
+        let u2 = self.next_f32();
+        let r = (-2.0 * u1.ln()).sqrt();
+        r * (std::f32::consts::TAU * u2).cos()
+    }
+    pub fn usize_range(&mut self, bound: usize) -> usize {
+        if bound <= 1 {
+            return 0;
+        }
+        (self.next_u64() as usize) % bound
+    }
+    pub fn shuffle<T>(&mut self, slice: &mut [T]) {
+        if slice.len() <= 1 {
+            return;
+        }
+        for i in (1..slice.len()).rev() {
+            let j = self.usize_range(i + 1);
+            slice.swap(i, j);
+        }
     }
 }
-pub struct Net {
-    w1: [[f32; IN + 1]; HID],
-    w2: [f32; HID + 1],
+#[derive(Clone, Debug)]
+pub struct Perception {
+    pub len: usize,
+    pub vocab_size: usize,
+    pub classes: Vec<usize>,
+    pub vocab_bytes: Vec<u8>,
+    pub class_counts: Vec<usize>,
+    pub class_positions: Vec<Vec<usize>>,
+    pub q_fwd: Vec<u32>,
+    pub q_bwd: Vec<u32>,
+    pub out_tot: Vec<u32>,
+    pub in_tot: Vec<u32>,
+    pub deg_out: Vec<usize>,
+    pub deg_in: Vec<usize>,
+    pub ent_fwd: Vec<f32>,
+    pub ent_bwd: Vec<f32>,
+    pub pur_fwd: Vec<f32>,
+    pub pur_bwd: Vec<f32>,
+    pub features: Vec<f32>,
 }
-impl Net {
-    pub fn random(rng: &mut Rng) -> Self {
-        let mut w1 = [[0.0; IN + 1]; HID];
-        let mut w2 = [0.0; HID + 1];
-        for w in w1.iter_mut().flatten().chain(w2.iter_mut()) {
-            *w = rng.weight();
+impl Perception {
+    pub fn build(bytes: &[u8]) -> Self {
+        let len = bytes.len();
+        if len == 0 {
+            return Self {
+                len: 0,
+                vocab_size: 0,
+                classes: Vec::new(),
+                vocab_bytes: Vec::new(),
+                class_counts: Vec::new(),
+                class_positions: Vec::new(),
+                q_fwd: Vec::new(),
+                q_bwd: Vec::new(),
+                out_tot: Vec::new(),
+                in_tot: Vec::new(),
+                deg_out: Vec::new(),
+                deg_in: Vec::new(),
+                ent_fwd: Vec::new(),
+                ent_bwd: Vec::new(),
+                pur_fwd: Vec::new(),
+                pur_bwd: Vec::new(),
+                features: Vec::new(),
+            };
         }
-        Self { w1, w2 }
-    }
-    fn forward(&self, x: &[f32; IN]) -> ([f32; HID], f32) {
-        let mut h = [0.0; HID];
-        for (out, w) in h.iter_mut().zip(&self.w1) {
-            let z = x.iter().zip(w).map(|(a, b)| a * b).sum::<f32>() + w[IN];
-            *out = z.tanh();
+        let mut map = [usize::MAX; 256];
+        let mut vocab_bytes = Vec::with_capacity(64);
+        let mut classes = Vec::with_capacity(len);
+        let mut class_counts = Vec::new();
+        let mut class_positions: Vec<Vec<usize>> = Vec::new();
+        for (i, &b) in bytes.iter().enumerate() {
+            let slot = b as usize;
+            let c = if map[slot] == usize::MAX {
+                let id = vocab_bytes.len();
+                map[slot] = id;
+                vocab_bytes.push(b);
+                class_counts.push(0);
+                class_positions.push(Vec::new());
+                id
+            } else {
+                map[slot]
+            };
+            classes.push(c);
+            class_counts[c] += 1;
+            class_positions[c].push(i);
         }
-        let z = h.iter().zip(&self.w2).map(|(a, b)| a * b).sum::<f32>() + self.w2[HID];
-        (h, 1.0 / (1.0 + (-z).exp()))
-    }
-    pub fn score(&self, x: &[f32; IN]) -> f32 {
-        self.forward(x).1
-    }
-    pub fn learn(&mut self, x: &[f32; IN], target: f32, rate: f32) {
-        let (h, y) = self.forward(x);
-        let err = target - y;
-        for j in 0..HID {
-            let back = err * self.w2[j] * (1.0 - h[j] * h[j]);
-            for i in 0..IN {
-                self.w1[j][i] += rate * back * x[i];
+        let v = vocab_bytes.len();
+        let mut q_fwd = vec![0u32; v * v];
+        let mut q_bwd = vec![0u32; v * v];
+        let mut out_tot = vec![0u32; v];
+        let mut in_tot = vec![0u32; v];
+        for i in 0..len.saturating_sub(1) {
+            let a = classes[i];
+            let b = classes[i + 1];
+            q_fwd[a * v + b] += 1;
+            q_bwd[b * v + a] += 1;
+            out_tot[a] += 1;
+            in_tot[b] += 1;
+        }
+        let mut deg_out = vec![0usize; v];
+        let mut deg_in = vec![0usize; v];
+        let mut ent_fwd = vec![0.0f32; v];
+        let mut ent_bwd = vec![0.0f32; v];
+        let mut pur_fwd = vec![0.0f32; v];
+        let mut pur_bwd = vec![0.0f32; v];
+        let max_log = if v > 1 { (v as f32).ln() } else { 1.0 };
+        for c in 0..v {
+            let ot = out_tot[c];
+            if ot > 0 {
+                let ot_f = ot as f32;
+                let mut ent = 0.0f32;
+                let mut mx = 0.0f32;
+                let mut deg = 0usize;
+                for w in 0..v {
+                    let cnt = q_fwd[c * v + w];
+                    if cnt > 0 {
+                        deg += 1;
+                        let p = (cnt as f32) / ot_f;
+                        ent -= p * p.max(1e-12).ln();
+                        if p > mx {
+                            mx = p;
+                        }
+                    }
+                }
+                deg_out[c] = deg;
+                ent_fwd[c] = if v > 1 { (ent / max_log).clamp(0.0, 1.0) } else { 0.0 };
+                pur_fwd[c] = mx;
             }
-            self.w1[j][IN] += rate * back;
-            self.w2[j] += rate * err * h[j];
+            let it = in_tot[c];
+            if it > 0 {
+                let it_f = it as f32;
+                let mut ent = 0.0f32;
+                let mut mx = 0.0f32;
+                let mut deg = 0usize;
+                for w in 0..v {
+                    let cnt = q_bwd[c * v + w];
+                    if cnt > 0 {
+                        deg += 1;
+                        let p = (cnt as f32) / it_f;
+                        ent -= p * p.max(1e-12).ln();
+                        if p > mx {
+                            mx = p;
+                        }
+                    }
+                }
+                deg_in[c] = deg;
+                ent_bwd[c] = if v > 1 { (ent / max_log).clamp(0.0, 1.0) } else { 0.0 };
+                pur_bwd[c] = mx;
+            }
         }
-        self.w2[HID] += rate * err;
+        let mut features = vec![0.0f32; len * IN_DIM];
+        let denom_peers = (len.saturating_sub(1)).max(1) as f32;
+        let len_f = len as f32;
+        for i in 0..len {
+            let c = classes[i];
+            let base = i * IN_DIM;
+            let start_b = if i == 0 { 1.0 } else { 0.0 };
+            let end_b = if i + 1 == len { 1.0 } else { 0.0 };
+            let count_c: usize = class_counts[c];
+            let eq_deg = ((count_c.saturating_sub(1)) as f32) / denom_peers;
+            let class_share = (count_c as f32) / len_f;
+            let self_fwd = if i + 1 < len && classes[i + 1] == c { 1.0 } else { 0.0 };
+            let self_bwd = if i > 0 && classes[i - 1] == c { 1.0 } else { 0.0 };
+            let (agree_fwd, trans_fwd) = if i + 1 < len {
+                let nxt = classes[i + 1];
+                let ot = out_tot[c];
+                let af = if ot > 1 {
+                    ((q_fwd[c * v + nxt].saturating_sub(1)) as f32) / ((ot - 1) as f32)
+                } else if count_c > 1 {
+                    0.0
+                } else {
+                    0.0
+                };
+                let tf = (q_fwd[c * v + nxt] as f32) / (ot.max(1) as f32);
+                (af, tf)
+            } else {
+                (if count_c > 1 { 1.0 } else { 0.0 }, 0.0)
+            };
+            let (agree_bwd, trans_bwd) = if i > 0 {
+                let prv = classes[i - 1];
+                let it = in_tot[c];
+                let ab = if it > 1 {
+                    ((q_bwd[c * v + prv].saturating_sub(1)) as f32) / ((it - 1) as f32)
+                } else {
+                    0.0
+                };
+                let tb = (q_bwd[c * v + prv] as f32) / (it.max(1) as f32);
+                (ab, tb)
+            } else {
+                (if count_c > 1 { 1.0 } else { 0.0 }, 0.0)
+            };
+            let defect_fwd = eq_deg * (1.0 - agree_fwd);
+            let defect_bwd = eq_deg * (1.0 - agree_bwd);
+            features[base] = start_b;
+            features[base + 1] = end_b;
+            features[base + 2] = eq_deg;
+            features[base + 3] = self_fwd;
+            features[base + 4] = self_bwd;
+            features[base + 5] = agree_fwd;
+            features[base + 6] = agree_bwd;
+            features[base + 7] = defect_fwd;
+            features[base + 8] = defect_bwd;
+            features[base + 9] = pur_fwd[c];
+            features[base + 10] = pur_bwd[c];
+            features[base + 11] = trans_fwd;
+            features[base + 12] = trans_bwd;
+            features[base + 13] = ent_fwd[c];
+            features[base + 14] = ent_bwd[c];
+            features[base + 15] = class_share;
+        }
+        Self {
+            len,
+            vocab_size: v,
+            classes,
+            vocab_bytes,
+            class_counts,
+            class_positions,
+            q_fwd,
+            q_bwd,
+            out_tot,
+            in_tot,
+            deg_out,
+            deg_in,
+            ent_fwd,
+            ent_bwd,
+            pur_fwd,
+            pur_bwd,
+            features,
+        }
     }
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        let mut bytes = MAGIC.to_vec();
-        for w in self.w1.iter().flatten().chain(self.w2.iter()) {
-            bytes.extend_from_slice(&w.to_le_bytes());
+    #[inline]
+    pub fn p_fwd(&self, a: usize, b: usize) -> f32 {
+        let ot = self.out_tot[a];
+        if ot == 0 {
+            0.0
+        } else {
+            (self.q_fwd[a * self.vocab_size + b] as f32) / (ot as f32)
         }
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        fs::write(path, bytes)
     }
-    pub fn load(path: &Path) -> io::Result<Self> {
-        let bytes = fs::read(path)?;
-        let size = 4 + 4 * (HID * (IN + 1) + HID + 1);
-        if bytes.len() != size || !bytes.starts_with(MAGIC) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "modèle .phis invalide"));
+    #[inline]
+    pub fn p_bwd(&self, a: usize, b: usize) -> f32 {
+        let it = self.in_tot[a];
+        if it == 0 {
+            0.0
+        } else {
+            (self.q_bwd[a * self.vocab_size + b] as f32) / (it as f32)
         }
-        let mut values = bytes[4..]
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
-        let mut w1 = [[0.0; IN + 1]; HID];
-        let mut w2 = [0.0; HID + 1];
-        for w in w1.iter_mut().flatten().chain(w2.iter_mut()) {
-            *w = values.next().unwrap_or(0.0);
-        }
-        Ok(Self { w1, w2 })
     }
+    #[inline]
+    pub fn self_rate(&self, c: usize) -> f32 {
+        let ot = self.out_tot[c];
+        if ot == 0 {
+            0.0
+        } else {
+            (self.q_fwd[c * self.vocab_size + c] as f32) / (ot as f32)
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct EmergentDelimiters {
+    pub record_sep: Option<usize>,
+    pub field_sep: Option<usize>,
+    pub word_sep: Option<usize>,
+    pub edge_trim: Vec<bool>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct UnitSpan {
+    pub start: usize,
+    pub end: usize,
+    pub body_start: usize,
+    pub has_field_sep: bool,
+}
+#[derive(Clone, Debug)]
+pub struct SpanMotifs {
+    pub weights: HashMap<u64, f32>,
+    pub head_weights: HashMap<u64, f32>,
+}
+fn non_adjacent_clusters(positions: &[usize]) -> Vec<(usize, usize)> {
+    let mut clusters = Vec::new();
+    if positions.is_empty() {
+        return clusters;
+    }
+    let mut cs = positions[0];
+    let mut ce = positions[0] + 1;
+    for &pos in &positions[1..] {
+        if pos == ce {
+            ce = pos + 1;
+        } else {
+            clusters.push((cs, ce));
+            cs = pos;
+            ce = pos + 1;
+        }
+    }
+    clusters.push((cs, ce));
+    clusters
+}
+fn chunk_lengths_for_class(len: usize, clusters: &[(usize, usize)]) -> Vec<usize> {
+    let mut lens = Vec::with_capacity(clusters.len() + 1);
+    let mut cur = 0usize;
+    for &(cs, ce) in clusters {
+        if cs > cur {
+            lens.push(cs - cur);
+        }
+        cur = ce;
+    }
+    if cur < len {
+        lens.push(len - cur);
+    }
+    lens
+}
+fn cv_of_lengths(lens: &[usize]) -> f32 {
+    if lens.len() <= 1 {
+        return 10.0;
+    }
+    let mean = (lens.iter().sum::<usize>() as f32) / (lens.len() as f32);
+    if mean <= 1e-6 {
+        return 10.0;
+    }
+    let var = lens
+        .iter()
+        .map(|&l| {
+            let d = (l as f32) - mean;
+            d * d
+        })
+        .sum::<f32>()
+        / (lens.len() as f32);
+    var.max(0.0).sqrt() / mean
+}
+fn median_usize(vals: &[usize]) -> usize {
+    if vals.is_empty() {
+        return 0;
+    }
+    let mut tmp = vals.to_vec();
+    tmp.sort_unstable();
+    tmp[tmp.len() / 2]
+}
+fn mean_vec(vals: &[f32]) -> f32 {
+    if vals.is_empty() {
+        0.0
+    } else {
+        vals.iter().sum::<f32>() / (vals.len() as f32)
+    }
+}
+pub fn discover_delimiters(
+    p: &Perception,
+    bnd_scores: &[f32],
+    max_global_c_ext: f32,
+) -> EmergentDelimiters {
+    let v = p.vocab_size;
+    let empty = EmergentDelimiters {
+        record_sep: None,
+        field_sep: None,
+        word_sep: None,
+        edge_trim: vec![false; v],
+    };
+    if p.len < 8 || v < 4 {
+        return empty;
+    }
+    if max_global_c_ext > 0.62 {
+        return empty;
+    }
+    let mut mean_bnd = vec![0.0f32; v];
+    for c in 0..v {
+        let pos = &p.class_positions[c];
+        if !pos.is_empty() {
+            let s: f32 = pos.iter().map(|&i| bnd_scores[i]).sum();
+            mean_bnd[c] = s / (pos.len() as f32);
+        }
+    }
+    let global_bnd = mean_vec(bnd_scores);
+    let max_deg = (0..v)
+        .map(|c| p.deg_in[c] + p.deg_out[c])
+        .max()
+        .unwrap_or(1)
+        .max(1) as f32;
+    let mut word_sep: Option<usize> = None;
+    let mut best_ws_score = 0.0f32;
+    let min_ws_count = (p.len / 24).max(3);
+    for c in 0..v {
+        let cnt = p.class_counts[c];
+        if cnt < min_ws_count || p.deg_in[c] < 3 || p.deg_out[c] < 3 {
+            continue;
+        }
+        let ent_avg = 0.5 * (p.ent_fwd[c] + p.ent_bwd[c]);
+        if p.ent_fwd[c] < 0.42 || p.ent_bwd[c] < 0.42 {
+            continue;
+        }
+        let deg_ratio = ((p.deg_in[c] + p.deg_out[c]) as f32) / max_deg;
+        if deg_ratio < 0.55 {
+            continue;
+        }
+        let self_r = p.self_rate(c);
+        if self_r > 0.35 {
+            continue;
+        }
+        let pur_avg = 0.5 * (p.pur_fwd[c] + p.pur_bwd[c]);
+        let deg_geom = ((p.deg_in[c] * p.deg_out[c]) as f32).sqrt();
+        let score = (cnt as f32) * deg_geom * ent_avg * (1.0 - self_r) * (1.0 - 0.6 * pur_avg);
+        if score > best_ws_score {
+            best_ws_score = score;
+            word_sep = Some(c);
+        }
+    }
+    let mut record_sep: Option<usize> = None;
+    let mut best_rs_score = 0.0f32;
+    let max_clusters = (p.len / 6).max(2);
+    for c in 0..v {
+        if Some(c) == word_sep {
+            continue;
+        }
+        let clusters = non_adjacent_clusters(&p.class_positions[c]);
+        let nc = clusters.len();
+        if nc < 2 || nc > max_clusters {
+            continue;
+        }
+        let lens = chunk_lengths_for_class(p.len, &clusters);
+        if lens.len() < 3 {
+            continue;
+        }
+        let med_len = median_usize(&lens);
+        if med_len < 4 {
+            continue;
+        }
+        let cv = cv_of_lengths(&lens);
+        if cv > 1.15 {
+            continue;
+        }
+        let ent_max = p.ent_fwd[c].max(p.ent_bwd[c]);
+        let ent_min = p.ent_fwd[c].min(p.ent_bwd[c]);
+        if ent_max < 0.25 {
+            continue;
+        }
+        let cnt = p.class_counts[c] as f32;
+        let div_ratio = ((p.deg_in[c] + p.deg_out[c]) as f32) / (2.0 * cnt).max(1.0);
+        let mut adj_ws = 0usize;
+        let mut det_prev = false;
+        if let Some(ws) = word_sep {
+            for &pos in &p.class_positions[c] {
+                let left_ws = pos > 0 && p.classes[pos - 1] == ws;
+                let right_ws = pos + 1 < p.len && p.classes[pos + 1] == ws;
+                if left_ws || right_ws {
+                    adj_ws += 1;
+                }
+            }
+        }
+        let adj_ws_ratio = (adj_ws as f32) / cnt.max(1.0);
+        for prev in 0..v {
+            if prev != c && p.out_tot[prev] >= 2 && p.p_fwd(prev, c) > 0.65 {
+                det_prev = true;
+                break;
+            }
+        }
+        let mut frame_bonus = 0.0f32;
+        let units_probe = probe_units(p.len, &clusters);
+        if units_probe.len() >= 3 {
+            let mut best_frame = 0.0f32;
+            for f in 0..v {
+                if f == c || Some(f) == word_sep {
+                    continue;
+                }
+                if p.class_counts[f] < 2 || p.class_counts[f] > units_probe.len() * 2 {
+                    continue;
+                }
+                let mut exact_one = 0usize;
+                let mut rel_sum = 0.0f32;
+                let mut rel_sq = 0.0f32;
+                for &(us, ue) in &units_probe {
+                    let ul = ue.saturating_sub(us);
+                    if ul < 3 {
+                        continue;
+                    }
+                    let mut fc = 0usize;
+                    let mut fpos = 0usize;
+                    for i in us..ue {
+                        if p.classes[i] == f {
+                            fc += 1;
+                            fpos = i - us;
+                        }
+                    }
+                    if fc == 1 {
+                        exact_one += 1;
+                        let r = (fpos as f32) / (ul as f32);
+                        rel_sum += r;
+                        rel_sq += r * r;
+                    }
+                }
+                let frac = (exact_one as f32) / (units_probe.len() as f32);
+                if frac >= 0.50 && exact_one >= 2 {
+                    let rm = rel_sum / (exact_one as f32);
+                    let rv = (rel_sq / (exact_one as f32) - rm * rm).max(0.0).sqrt();
+                    if rm <= 0.48 && rv <= 0.22 {
+                        let fs = frac * (1.0 - rv);
+                        if fs > best_frame {
+                            best_frame = fs;
+                        }
+                    }
+                }
+            }
+            frame_bonus = best_frame;
+        }
+        let outer_bonus = if det_prev { 0.45 } else { 0.0 };
+        let bnd_lift = (mean_bnd[c] - global_bnd).max(0.0);
+        let ws_bonus = if word_sep.is_some() { 0.55 * adj_ws_ratio } else { 0.0 };
+        let is_plausible = frame_bonus > 0.35
+            || adj_ws_ratio > 0.55
+            || det_prev
+            || bnd_lift > 0.08
+            || (word_sep.is_none() && div_ratio >= 0.72 && ent_min >= 0.20);
+        if !is_plausible {
+            continue;
+        }
+        let mut inner_penalty = 1.0f32;
+        if p.ent_fwd[c] < 0.15 {
+            for nxt in 0..v {
+                if nxt != c && Some(nxt) != word_sep && p.p_fwd(c, nxt) > 0.75 && p.ent_fwd[nxt] > 0.35 {
+                    inner_penalty = 0.55;
+                    break;
+                }
+            }
+        }
+        let balance = 1.0 / (1.0 + cv);
+        let ent_score = ent_max + 0.45 * ent_min;
+        let score = inner_penalty
+            * balance
+            * (0.55 * ent_score + 0.35 * div_ratio + 0.85 * frame_bonus + ws_bonus + outer_bonus)
+            * (0.75 + 0.75 * mean_bnd[c]);
+        if score > best_rs_score {
+            best_rs_score = score;
+            record_sep = Some(c);
+        }
+    }
+    let mut field_sep: Option<usize> = None;
+    if let Some(rs) = record_sep {
+        let clusters = non_adjacent_clusters(&p.class_positions[rs]);
+        let units_probe = probe_units(p.len, &clusters);
+        if units_probe.len() >= 3 {
+            let mut best_fs_score = 0.0f32;
+            for f in 0..v {
+                if f == rs || Some(f) == word_sep {
+                    continue;
+                }
+                if p.class_counts[f] < 2 || p.class_counts[f] > units_probe.len() * 2 {
+                    continue;
+                }
+                let mut exact_one = 0usize;
+                let mut rel_sum = 0.0f32;
+                let mut rel_sq = 0.0f32;
+                for &(us, ue) in &units_probe {
+                    let ul = ue.saturating_sub(us);
+                    if ul < 3 {
+                        continue;
+                    }
+                    let mut fc = 0usize;
+                    let mut fpos = 0usize;
+                    for i in us..ue {
+                        if p.classes[i] == f {
+                            fc += 1;
+                            fpos = i - us;
+                        }
+                    }
+                    if fc == 1 {
+                        exact_one += 1;
+                        let r = (fpos as f32) / (ul as f32);
+                        rel_sum += r;
+                        rel_sq += r * r;
+                    }
+                }
+                let frac = (exact_one as f32) / (units_probe.len() as f32);
+                if frac < 0.50 || exact_one < 2 {
+                    continue;
+                }
+                let rm = rel_sum / (exact_one as f32);
+                let rv = (rel_sq / (exact_one as f32) - rm * rm).max(0.0).sqrt();
+                if rm > 0.45 || rv > 0.20 {
+                    continue;
+                }
+                if let Some(ws) = word_sep {
+                    let mut interior = 0usize;
+                    for &pos in &p.class_positions[f] {
+                        let left_in = pos > 0 && p.classes[pos - 1] != ws && p.classes[pos - 1] != rs;
+                        let right_in =
+                            pos + 1 < p.len && p.classes[pos + 1] != ws && p.classes[pos + 1] != rs;
+                        if left_in && right_in {
+                            interior += 1;
+                        }
+                    }
+                    if (interior as f32) / (p.class_counts[f] as f32) > 0.45 {
+                        continue;
+                    }
+                }
+                let score = frac * (1.0 - rv) * (1.0 - 0.5 * rm);
+                if score > best_fs_score {
+                    best_fs_score = score;
+                    field_sep = Some(f);
+                }
+            }
+        }
+    }
+    let mut edge_trim = vec![false; v];
+    if let Some(ws) = word_sep {
+        for c in 0..v {
+            if c == ws || Some(c) == record_sep || Some(c) == field_sep {
+                continue;
+            }
+            let cnt = p.class_counts[c];
+            if cnt < 2 {
+                continue;
+            }
+            let mut at_edge = 0usize;
+            for &pos in &p.class_positions[c] {
+                let left_b = pos == 0 || p.classes[pos - 1] == ws || Some(p.classes[pos - 1]) == record_sep;
+                let right_b = pos + 1 == p.len
+                    || p.classes[pos + 1] == ws
+                    || Some(p.classes[pos + 1]) == record_sep;
+                if left_b || right_b {
+                    at_edge += 1;
+                }
+            }
+            let ratio = (at_edge as f32) / (cnt as f32);
+            if ratio >= 0.85 && (p.deg_in[c] >= 2 || p.deg_out[c] >= 2) {
+                edge_trim[c] = true;
+            }
+        }
+    }
+    EmergentDelimiters {
+        record_sep,
+        field_sep,
+        word_sep,
+        edge_trim,
+    }
+}
+fn probe_units(len: usize, clusters: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut out = Vec::with_capacity(clusters.len() + 1);
+    let mut cur = 0usize;
+    for &(cs, ce) in clusters {
+        if cs > cur {
+            out.push((cur, cs));
+        }
+        cur = ce;
+    }
+    if cur < len {
+        out.push((cur, len));
+    }
+    out
+}
+pub fn split_units(p: &Perception, delims: &EmergentDelimiters) -> Vec<UnitSpan> {
+    if p.len == 0 {
+        return Vec::new();
+    }
+    let Some(rs) = delims.record_sep else {
+        return vec![UnitSpan {
+            start: 0,
+            end: p.len,
+            body_start: 0,
+            has_field_sep: false,
+        }];
+    };
+    let mut units = Vec::new();
+    let mut i = 0usize;
+    while i < p.len {
+        while i < p.len && p.classes[i] == rs {
+            i += 1;
+        }
+        if i >= p.len {
+            break;
+        }
+        let raw_start = i;
+        while i < p.len && p.classes[i] != rs {
+            i += 1;
+        }
+        let raw_end = i;
+        let mut s = raw_start;
+        let mut e = raw_end;
+        if let Some(ws) = delims.word_sep {
+            while s < e && p.classes[s] == ws {
+                s += 1;
+            }
+            while e > s && p.classes[e - 1] == ws {
+                e -= 1;
+            }
+        }
+        if s >= e {
+            continue;
+        }
+        let mut body_start = s;
+        let mut has_field_sep = false;
+        if let Some(fs) = delims.field_sep {
+            let mut count_fs = 0usize;
+            let mut first_fs = 0usize;
+            for k in s..e {
+                if p.classes[k] == fs {
+                    if count_fs == 0 {
+                        first_fs = k;
+                    }
+                    count_fs += 1;
+                }
+            }
+            if count_fs == 1 && first_fs > s && first_fs + 1 < e {
+                let mut bs = first_fs + 1;
+                if let Some(ws) = delims.word_sep {
+                    while bs < e && p.classes[bs] == ws {
+                        bs += 1;
+                    }
+                }
+                if bs < e {
+                    body_start = bs;
+                    has_field_sep = true;
+                }
+            }
+        }
+        units.push(UnitSpan {
+            start: s,
+            end: e,
+            body_start,
+            has_field_sep,
+        });
+    }
+    if units.is_empty() {
+        vec![UnitSpan {
+            start: 0,
+            end: p.len,
+            body_start: 0,
+            has_field_sep: false,
+        }]
+    } else {
+        units
+    }
+}
+#[inline]
+fn pack_ngram(tag: u64, classes: &[usize]) -> u64 {
+    let mut h = tag << 56;
+    for (k, &c) in classes.iter().enumerate() {
+        h |= ((c as u64) & 0xFF) << (k * 8);
+    }
+    h
+}
+#[inline]
+fn hash_word_classes(classes: &[usize]) -> u64 {
+    let mut buf = [0u8; 64];
+    if classes.len() <= buf.len() {
+        for (i, &c) in classes.iter().enumerate() {
+            buf[i] = c as u8;
+        }
+        0x0100_0000_0000_0000 ^ (fnv1a64(&buf[..classes.len()]) & 0x00FF_FFFF_FFFF_FFFF)
+    } else {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for &c in classes {
+            h ^= c as u64;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        0x0100_0000_0000_0000 ^ (h & 0x00FF_FFFF_FFFF_FFFF)
+    }
+}
+pub fn extract_span_motifs(
+    p: &Perception,
+    delims: &EmergentDelimiters,
+    units: &[UnitSpan],
+) -> Vec<SpanMotifs> {
+    let mut out = Vec::with_capacity(units.len());
+    let has_ws = delims.word_sep.is_some();
+    for u in units {
+        let mut weights: HashMap<u64, f32> = HashMap::new();
+        let mut head_weights: HashMap<u64, f32> = HashMap::new();
+        let add_motif = |map: &mut HashMap<u64, f32>, key: u64, w: f32| {
+            let entry = map.entry(key).or_insert(0.0);
+            *entry += w;
+        };
+        let mut push_token = |slice: &[usize], in_head: bool| {
+            if slice.is_empty() {
+                return;
+            }
+            let wk = hash_word_classes(slice);
+            add_motif(&mut weights, wk, 1.0);
+            if in_head {
+                add_motif(&mut head_weights, wk, 1.0);
+            }
+            if slice.len() >= 4 {
+                let n4 = slice.len() - 3;
+                let w4 = 0.35 / (n4 as f32).sqrt();
+                for k in 0..n4 {
+                    let g4 = pack_ngram(0x04, &slice[k..k + 4]);
+                    add_motif(&mut weights, g4, w4);
+                    if in_head {
+                        add_motif(&mut head_weights, g4, w4);
+                    }
+                }
+            }
+            if slice.len() >= 5 {
+                let n5 = slice.len() - 4;
+                let w5 = 0.40 / (n5 as f32).sqrt();
+                for k in 0..n5 {
+                    let g5 = pack_ngram(0x05, &slice[k..k + 5]);
+                    add_motif(&mut weights, g5, w5);
+                    if in_head {
+                        add_motif(&mut head_weights, g5, w5);
+                    }
+                }
+            }
+        };
+        let head_end = if u.has_field_sep {
+            u.body_start
+        } else {
+            u.start
+        };
+        if has_ws {
+            let ws = delims.word_sep.unwrap_or(usize::MAX);
+            let fs = delims.field_sep;
+            let mut cur = u.start;
+            while cur < u.end {
+                while cur < u.end
+                    && (p.classes[cur] == ws || Some(p.classes[cur]) == fs)
+                {
+                    cur += 1;
+                }
+                if cur >= u.end {
+                    break;
+                }
+                let t_start = cur;
+                while cur < u.end
+                    && p.classes[cur] != ws
+                    && Some(p.classes[cur]) != fs
+                {
+                    cur += 1;
+                }
+                let mut s = t_start;
+                let mut e = cur;
+                while s < e && delims.edge_trim[p.classes[s]] {
+                    s += 1;
+                }
+                while e > s && delims.edge_trim[p.classes[e - 1]] {
+                    e -= 1;
+                }
+                if s < e {
+                    let in_head = u.has_field_sep && s < head_end;
+                    push_token(&p.classes[s..e], in_head);
+                }
+            }
+        } else {
+            let seg = &p.classes[u.start..u.end];
+            let head_len = head_end.saturating_sub(u.start);
+            for order in [2usize, 3, 4] {
+                if seg.len() >= order {
+                    let w = if order == 4 {
+                        0.7
+                    } else if order == 3 {
+                        0.5
+                    } else {
+                        0.25
+                    };
+                    let tag = order as u64;
+                    for k in 0..=(seg.len() - order) {
+                        if Some(seg[k]) == delims.field_sep {
+                            continue;
+                        }
+                        let mk = pack_ngram(tag, &seg[k..k + order]);
+                        add_motif(&mut weights, mk, w);
+                        if u.has_field_sep && k < head_len {
+                            add_motif(&mut head_weights, mk, w);
+                        }
+                    }
+                }
+            }
+        }
+        out.push(SpanMotifs {
+            weights,
+            head_weights,
+        });
+    }
+    out
+}
+
+
+
+========================================
+File: ./src/train.rs
+========================================
+use std::collections::HashSet;
+use std::io::{self, Write};
+use crate::engine::{
+    CandidateSpan, DiffusionCache, GruCache, MoldEval, StructEncCache, assemble_candidate_features,
+    boundary_forward, build_diffusion_graph, build_query_features, compute_internal_irreducibility,
+    cosine_sim, dense_wm_forward, dot, encode_structural_mold, evaluate_generative_mold,
+    extract_structural_features, gru_forward, query_focus_forward, run_diffusion, scorer_forward,
+    softmax,
+};
+use crate::model::{
+    BND_DIM, D_ATT, D_H, D_S, D_SC, FEAT_DIM, GRU_CAT_DIM, IN_DIM, N_BM, N_DIFF, N_ITER, N_MOLD,
+    PhisharpModel, QRY_DIM, STRUCT_DIM, d_softplus, layer_norm_backward, sigmoid, softplus,
+};
+use crate::primitives::{EmergentDelimiters, Perception, Rng, UnitSpan, extract_span_motifs};
+#[derive(Clone, Debug)]
+pub struct TrainConfig {
+    pub steps: usize,
+    pub seed: u64,
+    pub lr: f32,
+}
+fn scorer_backward(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    feat: &[f32; FEAT_DIM],
+    hidden: &[f32],
+    d_logit: f32,
+    d_feat: &mut [f32; FEAT_DIM],
+) {
+    grad.b_sc2[0] += d_logit;
+    for j in 0..D_SC {
+        let h = hidden[j];
+        grad.w_sc2[j] += d_logit * h;
+        let dh = d_logit * model.w_sc2[j];
+        let pre = dh * (1.0 - h * h);
+        grad.b_sc1[j] += pre;
+        let row = &mut grad.w_sc1[j * FEAT_DIM..(j + 1) * FEAT_DIM];
+        let w_row = &model.w_sc1[j * FEAT_DIM..(j + 1) * FEAT_DIM];
+        for k in 0..FEAT_DIM {
+            row[k] += pre * feat[k];
+            d_feat[k] += pre * w_row[k];
+        }
+    }
+}
+fn gru_backward(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    p: &Perception,
+    cache: &GruCache,
+    d_h_final: &[f32],
+) {
+    let t = p.len;
+    let v = p.vocab_size;
+    let mut d_h_cur_step = d_h_final.to_vec();
+    let mut d_h_prev = vec![0.0f32; t * D_H];
+    let mut d_eq_class = vec![0.0f32; v * D_H];
+    let mut d_cat_u = vec![0.0f32; GRU_CAT_DIM];
+    let mut d_cat_h = vec![0.0f32; GRU_CAT_DIM];
+    let mut d_z = vec![0.0f32; D_H];
+    let mut d_u = vec![0.0f32; D_H];
+    let mut d_r = vec![0.0f32; D_H];
+    let mut d_ht = vec![0.0f32; D_H];
+    for l in (0..N_ITER).rev() {
+        let st = &cache.steps[l];
+        let h_prev = &cache.states[l];
+        d_h_prev.fill(0.0);
+        d_eq_class.fill(0.0);
+        for i in 0..t {
+            let c = p.classes[i];
+            let hc = &h_prev[i * D_H..(i + 1) * D_H];
+            let cu = &st.cat_u[i * GRU_CAT_DIM..(i + 1) * GRU_CAT_DIM];
+            let u = &st.u[i * D_H..(i + 1) * D_H];
+            let r = &st.r[i * D_H..(i + 1) * D_H];
+            let ht = &st.htilde[i * D_H..(i + 1) * D_H];
+            d_z.fill(0.0);
+            layer_norm_backward(
+                &d_h_cur_step[i * D_H..(i + 1) * D_H],
+                &st.ln[i],
+                &model.ln_gamma,
+                &mut d_z,
+                &mut grad.ln_gamma,
+                &mut grad.ln_beta,
+            );
+            for d in 0..D_H {
+                d_h_prev[i * D_H + d] += (1.0 - u[d]) * d_z[d];
+                d_u[d] = d_z[d] * (ht[d] - hc[d]) * u[d] * (1.0 - u[d]);
+                d_ht[d] = d_z[d] * u[d] * (1.0 - ht[d] * ht[d]);
+            }
+            d_cat_h.fill(0.0);
+            for o in 0..D_H {
+                let pre = d_ht[o];
+                grad.b_h[o] += pre;
+                let gw = &mut grad.w_h[o * GRU_CAT_DIM..(o + 1) * GRU_CAT_DIM];
+                let mw = &model.w_h[o * GRU_CAT_DIM..(o + 1) * GRU_CAT_DIM];
+                for k in 0..D_H {
+                    let ch_k = r[k] * hc[k];
+                    gw[k] += pre * ch_k;
+                    d_cat_h[k] += pre * mw[k];
+                }
+                for k in D_H..GRU_CAT_DIM {
+                    gw[k] += pre * cu[k];
+                    d_cat_h[k] += pre * mw[k];
+                }
+            }
+            for d in 0..D_H {
+                d_h_prev[i * D_H + d] += d_cat_h[d] * r[d];
+                d_r[d] = d_cat_h[d] * hc[d] * r[d] * (1.0 - r[d]);
+            }
+            d_cat_u.fill(0.0);
+            for o in 0..D_H {
+                let du = d_u[o];
+                let dr = d_r[o];
+                grad.b_u[o] += du;
+                grad.b_r[o] += dr;
+                let gwu = &mut grad.w_u[o * GRU_CAT_DIM..(o + 1) * GRU_CAT_DIM];
+                let gwr = &mut grad.w_r[o * GRU_CAT_DIM..(o + 1) * GRU_CAT_DIM];
+                let mwu = &model.w_u[o * GRU_CAT_DIM..(o + 1) * GRU_CAT_DIM];
+                let mwr = &model.w_r[o * GRU_CAT_DIM..(o + 1) * GRU_CAT_DIM];
+                for k in 0..GRU_CAT_DIM {
+                    let ck = cu[k];
+                    gwu[k] += du * ck;
+                    gwr[k] += dr * ck;
+                    d_cat_u[k] += du * mwu[k] + dr * mwr[k];
+                }
+            }
+            for d in 0..D_H {
+                let he = cu[3 * D_H + d];
+                let d_cur = d_cat_u[d];
+                let d_fwd = d_cat_u[D_H + d] + d_cat_h[D_H + d];
+                let d_bwd = d_cat_u[2 * D_H + d] + d_cat_h[2 * D_H + d];
+                let d_eq_c = d_cat_u[3 * D_H + d] + d_cat_h[3 * D_H + d];
+                let d_diff = d_cat_u[4 * D_H + d] + d_cat_h[4 * D_H + d];
+                let d_had = d_cat_u[5 * D_H + d] + d_cat_h[5 * D_H + d];
+                d_h_prev[i * D_H + d] += d_cur + d_diff + d_had * he;
+                if i + 1 < t {
+                    d_h_prev[(i + 1) * D_H + d] += d_fwd;
+                }
+                if i > 0 {
+                    d_h_prev[(i - 1) * D_H + d] += d_bwd;
+                }
+                d_eq_class[c * D_H + d] += d_eq_c - d_diff + d_had * hc[d];
+            }
+        }
+        for i in 0..t {
+            let c = p.classes[i];
+            let inv = 1.0 / (p.class_counts[c].max(1) as f32);
+            for d in 0..D_H {
+                d_h_prev[i * D_H + d] += d_eq_class[c * D_H + d] * inv;
+            }
+        }
+        std::mem::swap(&mut d_h_cur_step, &mut d_h_prev);
+    }
+    let h0 = &cache.states[0];
+    for i in 0..t {
+        let x = &p.features[i * IN_DIM..(i + 1) * IN_DIM];
+        for o in 0..D_H {
+            let y = h0[i * D_H + o];
+            let pre = d_h_cur_step[i * D_H + o] * (1.0 - y * y);
+            grad.b_in[o] += pre;
+            let row = &mut grad.w_in[o * IN_DIM..(o + 1) * IN_DIM];
+            for k in 0..IN_DIM {
+                row[k] += pre * x[k];
+            }
+        }
+    }
+}
+fn mold_p_backward(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    p: &Perception,
+    me: &MoldEval,
+    d_c_ext: f32,
+    d_c_tot: f32,
+) {
+    if !me.dense_tracked || me.p_hist.len() != N_MOLD + 1 {
+        return;
+    }
+    let t = p.len;
+    let l = me.h_end.saturating_sub(me.h_start);
+    if t == 0 || l == 0 {
+        return;
+    }
+    let inv_t = 1.0 / (t as f32);
+    let mut d_p = vec![0.0f32; t * l];
+    for i in 0..t {
+        let r = me.row_max_idx[i];
+        let mut g = d_c_tot * inv_t;
+        if i < me.h_start || i >= me.h_end {
+            g += d_c_ext * inv_t;
+        }
+        d_p[i * l + r] += g;
+    }
+    let mw = &model.mold_p_w;
+    let mut d_prev = vec![0.0f32; t * l];
+    for step in (0..N_MOLD).rev() {
+        let prev = &me.p_hist[step];
+        let cur = &me.p_hist[step + 1];
+        d_prev.fill(0.0);
+        for i in 0..t {
+            let ci = p.classes[i];
+            for r in 0..l {
+                if ci != p.classes[me.h_start + r] {
+                    continue;
+                }
+                let idx = i * l + r;
+                let y = cur[idx];
+                let pre = d_p[idx] * y * (1.0 - y);
+                if pre.abs() <= 1e-12 {
+                    continue;
+                }
+                let sv = prev[idx];
+                let fv = if i + 1 < t {
+                    prev[(i + 1) * l + ((r + 1) % l)]
+                } else {
+                    1.0
+                };
+                let bv = if i > 0 {
+                    prev[(i - 1) * l + ((r + l - 1) % l)]
+                } else {
+                    1.0
+                };
+                grad.mold_p_w[0] += pre * sv;
+                grad.mold_p_w[1] += pre * fv;
+                grad.mold_p_w[2] += pre * bv;
+                grad.mold_p_w[3] += pre;
+                d_prev[idx] += pre * mw[0];
+                if i + 1 < t {
+                    d_prev[(i + 1) * l + ((r + 1) % l)] += pre * mw[1];
+                }
+                if i > 0 {
+                    d_prev[(i - 1) * l + ((r + l - 1) % l)] += pre * mw[2];
+                }
+            }
+        }
+        std::mem::swap(&mut d_p, &mut d_prev);
+    }
+}
+fn struct_enc_backward(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    sc: &StructEncCache,
+    d_cause: &[f32],
+    d_eff: &[f32],
+) -> [f32; STRUCT_DIM] {
+    let mut d_z = [0.0f32; D_S];
+    for i in 0..D_S {
+        let yc = sc.cause[i];
+        let pc = d_cause[i] * (1.0 - yc * yc);
+        grad.b_cause[i] += pc;
+        let gwc = &mut grad.w_cause[i * D_S..(i + 1) * D_S];
+        let mwc = &model.w_cause[i * D_S..(i + 1) * D_S];
+        for j in 0..D_S {
+            gwc[j] += pc * sc.z[j];
+            d_z[j] += pc * mwc[j];
+        }
+        let ye = sc.eff[i];
+        let pe = d_eff[i] * (1.0 - ye * ye);
+        grad.b_eff[i] += pe;
+        let gwe = &mut grad.w_eff[i * D_S..(i + 1) * D_S];
+        let mwe = &model.w_eff[i * D_S..(i + 1) * D_S];
+        for j in 0..D_S {
+            gwe[j] += pe * sc.z[j];
+            d_z[j] += pe * mwe[j];
+        }
+    }
+    let mut d_raw = [0.0f32; STRUCT_DIM];
+    for i in 0..D_S {
+        let yz = sc.z[i];
+        let pz = d_z[i] * (1.0 - yz * yz);
+        grad.b_s[i] += pz;
+        let gws = &mut grad.w_s[i * STRUCT_DIM..(i + 1) * STRUCT_DIM];
+        let mws = &model.w_s[i * STRUCT_DIM..(i + 1) * STRUCT_DIM];
+        for j in 0..STRUCT_DIM {
+            gws[j] += pz * sc.raw[j];
+            d_raw[j] += pz * mws[j];
+        }
+    }
+    d_raw
+}
+fn cosine_backward(a: &[f32], b: &[f32], d_cos: f32, d_a: &mut [f32], d_b: &mut [f32]) {
+    let mut num = 0.0f32;
+    let mut na2 = 0.0f32;
+    let mut nb2 = 0.0f32;
+    for i in 0..a.len() {
+        num += a[i] * b[i];
+        na2 += a[i] * a[i];
+        nb2 += b[i] * b[i];
+    }
+    let na = (na2 + 1e-8).sqrt();
+    let nb = (nb2 + 1e-8).sqrt();
+    let inv_nanb = 1.0 / (na * nb);
+    let c = num * inv_nanb;
+    let inv_na2 = 1.0 / (na2 + 1e-8);
+    let inv_nb2 = 1.0 / (nb2 + 1e-8);
+    for i in 0..a.len() {
+        d_a[i] += d_cos * (b[i] * inv_nanb - c * a[i] * inv_na2);
+        d_b[i] += d_cos * (a[i] * inv_nanb - c * b[i] * inv_nb2);
+    }
+}
+fn structural_h_backward(
+    p: &Perception,
+    h_states: &[f32],
+    s: usize,
+    e: usize,
+    d_raw: &[f32; STRUCT_DIM],
+    d_h: &mut [f32],
+) {
+    let ul = e.saturating_sub(s);
+    if ul == 0 {
+        return;
+    }
+    let ul_f = ul as f32;
+    let inv_ul = 1.0 / ul_f;
+    let inv_norm = 1.0 / (2.0 * (D_H as f32).sqrt());
+    if d_raw[17].abs() > 1e-9 {
+        let mut h_mean = [0.0f32; D_H];
+        for i in s..e {
+            for d in 0..D_H {
+                h_mean[d] += h_states[i * D_H + d];
+            }
+        }
+        for d in 0..D_H {
+            h_mean[d] *= inv_ul;
+        }
+        let mut d_mean = [0.0f32; D_H];
+        for i in s..e {
+            let mut sq = 0.0f32;
+            for d in 0..D_H {
+                let diff = h_states[i * D_H + d] - h_mean[d];
+                sq += diff * diff;
+            }
+            let dist = (sq + 1e-8).sqrt();
+            let scale = d_raw[17] * inv_ul * inv_norm / dist;
+            for d in 0..D_H {
+                let g = scale * (h_states[i * D_H + d] - h_mean[d]);
+                d_h[i * D_H + d] += g;
+                d_mean[d] -= g;
+            }
+        }
+        for i in s..e {
+            for d in 0..D_H {
+                d_h[i * D_H + d] += d_mean[d] * inv_ul;
+            }
+        }
+    }
+    if d_raw[18].abs() > 1e-9 && ul > 1 {
+        let inv_adj = 1.0 / ((ul - 1) as f32);
+        for i in s..(e - 1) {
+            let mut sq = 0.0f32;
+            for d in 0..D_H {
+                let diff = h_states[(i + 1) * D_H + d] - h_states[i * D_H + d];
+                sq += diff * diff;
+            }
+            let dist = (sq + 1e-8).sqrt();
+            let scale = d_raw[18] * inv_adj * inv_norm / dist;
+            for d in 0..D_H {
+                let g = scale * (h_states[(i + 1) * D_H + d] - h_states[i * D_H + d]);
+                d_h[(i + 1) * D_H + d] += g;
+                d_h[i * D_H + d] -= g;
+            }
+        }
+    }
+    if d_raw[19].abs() > 1e-9 {
+        let mut loc_map = [usize::MAX; 256];
+        let mut loc = vec![0usize; ul];
+        let mut counts = Vec::new();
+        for i in 0..ul {
+            let c = p.classes[s + i];
+            let lc = if loc_map[c] == usize::MAX {
+                let id = counts.len();
+                loc_map[c] = id;
+                counts.push(0usize);
+                id
+            } else {
+                loc_map[c]
+            };
+            loc[i] = lc;
+            counts[lc] += 1;
+        }
+        let lv = counts.len();
+        let mut eq_mean = vec![0.0f32; lv * D_H];
+        for i in 0..ul {
+            let v = loc[i];
+            for d in 0..D_H {
+                eq_mean[v * D_H + d] += h_states[(s + i) * D_H + d];
+            }
+        }
+        for v in 0..lv {
+            let inv = 1.0 / (counts[v].max(1) as f32);
+            for d in 0..D_H {
+                eq_mean[v * D_H + d] *= inv;
+            }
+        }
+        let mut d_eq = vec![0.0f32; lv * D_H];
+        for i in 0..ul {
+            let v = loc[i];
+            let mut sq = 0.0f32;
+            for d in 0..D_H {
+                let diff = h_states[(s + i) * D_H + d] - eq_mean[v * D_H + d];
+                sq += diff * diff;
+            }
+            let dist = (sq + 1e-8).sqrt();
+            let scale = d_raw[19] * inv_ul * inv_norm / dist;
+            for d in 0..D_H {
+                let g = scale * (h_states[(s + i) * D_H + d] - eq_mean[v * D_H + d]);
+                d_h[(s + i) * D_H + d] += g;
+                d_eq[v * D_H + d] -= g;
+            }
+        }
+        for i in 0..ul {
+            let v = loc[i];
+            let inv = 1.0 / (counts[v].max(1) as f32);
+            for d in 0..D_H {
+                d_h[(s + i) * D_H + d] += d_eq[v * D_H + d] * inv;
+            }
+        }
+    }
+}
+fn boundary_backward(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    feats: &[f32],
+    probs: &[f32],
+    targets: &[f32],
+    h_states: &[f32],
+    weight: f32,
+    d_h: &mut [f32],
+) {
+    let t = probs.len();
+    if t == 0 {
+        return;
+    }
+    let scale = weight / (t as f32);
+    for i in 0..t {
+        let g = (probs[i] - targets[i]) * scale;
+        grad.b_bnd[0] += g;
+        let f = &feats[i * BND_DIM..(i + 1) * BND_DIM];
+        for k in 0..BND_DIM {
+            grad.w_bnd[k] += g * f[k];
+        }
+        for d in 0..D_H {
+            d_h[i * D_H + d] += g * model.w_bnd[d];
+            let dj = g * model.w_bnd[D_H + d];
+            let hi = h_states[i * D_H + d];
+            match (i > 0, i + 1 < t) {
+                (true, true) => {
+                    let sl = if hi >= h_states[(i - 1) * D_H + d] { 0.5 } else { -0.5 };
+                    let sr = if h_states[(i + 1) * D_H + d] >= hi { 0.5 } else { -0.5 };
+                    d_h[i * D_H + d] += dj * (sl - sr);
+                    d_h[(i - 1) * D_H + d] -= dj * sl;
+                    d_h[(i + 1) * D_H + d] += dj * sr;
+                }
+                (true, false) => {
+                    let sl = if hi >= h_states[(i - 1) * D_H + d] { 1.0 } else { -1.0 };
+                    d_h[i * D_H + d] += dj * sl;
+                    d_h[(i - 1) * D_H + d] -= dj * sl;
+                }
+                (false, true) => {
+                    let sr = if h_states[(i + 1) * D_H + d] >= hi { 1.0 } else { -1.0 };
+                    d_h[(i + 1) * D_H + d] += dj * sr;
+                    d_h[i * D_H + d] -= dj * sr;
+                }
+                (false, false) => {}
+            }
+        }
+    }
+}
+fn diffusion_backward(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    dc: &DiffusionCache,
+    d_pmi: &[f32],
+    d_raw_act: &[f32],
+) {
+    let n = dc.graph.n_units;
+    if n <= 1 {
+        return;
+    }
+    let beta = softplus(model.diff_bg_beta[0]);
+    let nf = n as f32;
+    let mut d_act_q = vec![0.0f32; n];
+    let mut d_act_bg = vec![0.0f32; n];
+    let mut d_beta = 0.0f32;
+    for i in 0..n {
+        let dr = d_raw_act[i] * (1.0 - dc.raw_act[i] * dc.raw_act[i]);
+        d_act_q[i] += dr * nf;
+        let dp = d_pmi[i] * (1.0 - dc.pmi[i] * dc.pmi[i]);
+        let denom = (dc.act_bg[i] + 1e-4).sqrt();
+        let inv_d = 1.0 / denom;
+        d_act_q[i] += dp * inv_d;
+        d_beta -= dp * dc.act_bg[i] * inv_d;
+        d_act_bg[i] += dp * (-beta * inv_d - 0.5 * dc.raw_pmi[i] / (dc.act_bg[i] + 1e-4));
+    }
+    grad.diff_bg_beta[0] += d_beta * d_softplus(model.diff_bg_beta[0]);
+    let inv_steps = 1.0 / (N_DIFF as f32);
+    let mut d_q = vec![0.0f32; n];
+    let mut d_bg = vec![0.0f32; n];
+    let mut d_q_prev = vec![0.0f32; n];
+    let mut d_bg_prev = vec![0.0f32; n];
+    let mut d_w_cols: Vec<Vec<f32>> = dc
+        .graph
+        .w_cols
+        .iter()
+        .map(|v| vec![0.0f32; v.len()])
+        .collect();
+    let bg_seed = 1.0 / nf;
+    for step in (0..N_DIFF).rev() {
+        for i in 0..n {
+            d_q[i] += d_act_q[i] * inv_steps;
+            d_bg[i] += d_act_bg[i] * inv_steps;
+        }
+        let eta = sigmoid(model.diff_eta[step]);
+        let prev_q = &dc.q_hist[step];
+        let prev_bg = &dc.bg_hist[step];
+        d_q_prev.fill(0.0);
+        d_bg_prev.fill(0.0);
+        let mut d_eta = 0.0f32;
+        for i in 0..n {
+            d_eta -= d_q[i] * dc.q_seed[i];
+            d_eta -= d_bg[i] * bg_seed;
+        }
+        for src in 0..n {
+            let aq = prev_q[src];
+            let ab = prev_bg[src];
+            for (ei, &(dst, w)) in dc.graph.w_cols[src].iter().enumerate() {
+                let mq = d_q[dst];
+                let mb = d_bg[dst];
+                d_eta += mq * w * aq + mb * w * ab;
+                d_w_cols[src][ei] += eta * (mq * aq + mb * ab);
+                d_q_prev[src] += eta * w * mq;
+                d_bg_prev[src] += eta * w * mb;
+            }
+        }
+        grad.diff_eta[step] += d_eta * eta * (1.0 - eta);
+        std::mem::swap(&mut d_q, &mut d_q_prev);
+        std::mem::swap(&mut d_bg, &mut d_bg_prev);
+    }
+    let mut d_hw = 0.0f32;
+    for src in 0..n {
+        let cs = dc.graph.col_sums[src];
+        if cs <= 1e-8 {
+            continue;
+        }
+        let mut dot_dw_w = 0.0f32;
+        for (ei, &(_, w)) in dc.graph.w_cols[src].iter().enumerate() {
+            dot_dw_w += d_w_cols[src][ei] * w;
+        }
+        let inv_cs = 1.0 / cs;
+        for (ei, &(_, _sym_n, head_n)) in dc.graph.cols[src].iter().enumerate() {
+            let d_raw = (d_w_cols[src][ei] - dot_dw_w) * inv_cs;
+            d_hw += d_raw * head_n;
+        }
+    }
+    grad.diff_head_w[0] += d_hw * d_softplus(model.diff_head_w[0]);
+}
+fn sample_distinct_bytes(rng: &mut Rng, k: usize) -> Vec<u8> {
+    let mut pool: Vec<u8> = (0u8..=255).collect();
+    rng.shuffle(&mut pool);
+    pool.truncate(k.min(256));
+    pool
+}
+fn step_task_generative(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    rng: &mut Rng,
+) -> (f32, bool) {
+    let mut bytes = Vec::new();
+    let motif_len;
+    let target_start = 0usize;
+    loop {
+        let ml = if rng.next_f32() < 0.15 {
+            1 + rng.usize_range(2) 
+        } else if rng.next_f32() < 0.25 {
+            8 + rng.usize_range(9) 
+        } else {
+            2 + rng.usize_range(6) 
+        };
+        let alpha_k = if ml == 1 {
+            1
+        } else {
+            (2 + rng.usize_range(ml)).min(ml)
+        };
+        let alpha = sample_distinct_bytes(rng, alpha_k);
+        let mut motif = Vec::with_capacity(ml);
+        let kind = rng.usize_range(4);
+        if ml == 4 && kind == 0 {
+            motif.push(alpha[0]);
+            motif.push(alpha[0]);
+            motif.push(alpha[1 % alpha.len()]);
+            motif.push(alpha[1 % alpha.len()]);
+        } else if ml == 3 && kind == 1 {
+            motif.push(alpha[0]);
+            motif.push(alpha[0]);
+            motif.push(alpha[1 % alpha.len()]);
+        } else if ml == 6 && kind == 2 && alpha.len() >= 2 {
+            for _ in 0..5 {
+                motif.push(alpha[0]);
+            }
+            motif.push(alpha[1]);
+        } else {
+            for r in 0..ml {
+                if r < alpha.len() && rng.next_f32() < 0.65 {
+                    motif.push(alpha[r]);
+                } else {
+                    motif.push(alpha[rng.usize_range(alpha.len())]);
+                }
+            }
+        }
+        let p_tmp = Perception::build(&motif);
+        if compute_internal_irreducibility(&p_tmp, 0, ml) < 0.90 {
+            continue;
+        }
+        motif_len = ml;
+        let reps = if ml <= 4 {
+            2 + rng.usize_range(4)
+        } else {
+            2 + rng.usize_range(3)
+        };
+        for _ in 0..reps {
+            bytes.extend_from_slice(&motif);
+        }
+        if ml >= 2 && rng.next_f32() < 0.35 {
+            let cut = 1 + rng.usize_range(ml - 1);
+            bytes.extend_from_slice(&motif[..cut]);
+        }
+        if bytes.len() >= 6 && rng.next_f32() < 0.22 {
+            let used: HashSet<u8> = bytes.iter().copied().collect();
+            for cand in 0u8..=255 {
+                let b = cand.wrapping_add(rng.next_u64() as u8);
+                if !used.contains(&b) {
+                    bytes.push(b);
+                    break;
+                }
+            }
+        }
+        break;
+    }
+    let t = bytes.len();
+    let p = Perception::build(&bytes);
+    let gru = gru_forward(model, &p);
+    let h = gru.final_states();
+    let bnd = boundary_forward(model, &p, h);
+    let mut seen = HashSet::new();
+    let mut cands = Vec::new();
+    let mut add = |s: usize, e: usize| {
+        if s < e && e <= t && seen.insert((s, e)) {
+            cands.push(CandidateSpan {
+                start: s,
+                end: e,
+                unit_idx: None,
+            });
+        }
+    };
+    let target_end = target_start + motif_len;
+    add(target_start, target_end); 
+    if 2 * motif_len <= t {
+        add(0, 2 * motif_len);
+    }
+    if 3 * motif_len <= t {
+        add(0, 3 * motif_len);
+    }
+    if motif_len >= 2 && motif_len + 1 < t {
+        add(1, 1 + motif_len); 
+    }
+    if motif_len >= 2 {
+        add(0, 1); 
+        if motif_len >= 3 {
+            add(0, motif_len - 1);
+            add(0, motif_len + 1);
+        }
+    }
+    add(0, t); 
+    let mut molds = Vec::with_capacity(cands.len());
+    for &c in &cands {
+        molds.push(evaluate_generative_mold(model, &p, h, c.start, c.end, true));
+    }
+    let (feats, _, _) = assemble_candidate_features(
+        t,
+        1,
+        &cands,
+        &molds,
+        &[],
+        h,
+        &[],
+        &[],
+        None,
+        &[],
+    );
+    let mut caches = Vec::with_capacity(cands.len());
+    let mut logits = Vec::with_capacity(cands.len());
+    for f in &feats {
+        let sc = scorer_forward(model, f);
+        logits.push(sc.logit);
+        caches.push(sc);
+    }
+    let probs = softmax(&logits);
+    let loss_ce = -probs[0].max(1e-12).ln();
+    let ok = probs[0] == probs.iter().copied().fold(0.0f32, |a, b| a.max(b));
+    for i in 0..cands.len() {
+        let target_p = if i == 0 { 1.0 } else { 0.0 };
+        let d_logit = probs[i] - target_p;
+        let mut d_feat = [0.0f32; FEAT_DIM];
+        scorer_backward(model, grad, &feats[i], &caches[i].hidden, d_logit, &mut d_feat);
+        mold_p_backward(model, grad, &p, &molds[i], d_feat[0], d_feat[1]);
+    }
+    let mut d_h = vec![0.0f32; t * D_H];
+    if t <= 64 {
+        let wm = dense_wm_forward(model, &p, h);
+        let n_pairs = (t * t) as f32;
+        let inv_np = 0.25 / n_pairs;
+        let lam = sigmoid(model.lambda_b[0]);
+        let mut d_b = vec![0.0f32; t * t];
+        let mut d_q_proj = vec![0.0f32; t * D_ATT];
+        let mut d_k_proj = vec![0.0f32; t * D_ATT];
+        let inv_sqrt = 1.0 / (D_ATT as f32).sqrt();
+        let gamma = model.att_scale[0];
+        let mut d_lam = 0.0f32;
+        for i in 0..t {
+            for j in 0..t {
+                let idx = i * t + j;
+                let y = wm.e_mat[idx];
+                let d_m = (wm.m_mat[idx] - y) * inv_np;
+                d_lam += d_m * (wm.b_hist[N_BM][idx] - wm.r_mat[idx]);
+                d_b[idx] += d_m * lam;
+                let d_r = d_m * (1.0 - lam) * wm.r_mat[idx] * (1.0 - wm.r_mat[idx]);
+                let s = dot(&wm.q_proj[i * D_ATT..(i + 1) * D_ATT], &wm.k_proj[j * D_ATT..(j + 1) * D_ATT]) * inv_sqrt;
+                grad.att_scale[0] += d_r * s;
+                grad.att_scale[1] += d_r;
+                let ds = d_r * gamma * inv_sqrt;
+                for a in 0..D_ATT {
+                    d_q_proj[i * D_ATT + a] += ds * wm.k_proj[j * D_ATT + a];
+                    d_k_proj[j * D_ATT + a] += ds * wm.q_proj[i * D_ATT + a];
+                }
+            }
+        }
+        grad.lambda_b[0] += d_lam * lam * (1.0 - lam);
+        for i in 0..t {
+            for a in 0..D_ATT {
+                let dq = d_q_proj[i * D_ATT + a];
+                let dk = d_k_proj[i * D_ATT + a];
+                for d in 0..D_H {
+                    let hi = h[i * D_H + d];
+                    grad.w_q[a * D_H + d] += dq * hi;
+                    grad.w_k[a * D_H + d] += dk * hi;
+                    d_h[i * D_H + d] += dq * model.w_q[a * D_H + d] + dk * model.w_k[a * D_H + d];
+                }
+            }
+        }
+        let w = &model.bm_w;
+        let mut d_b_prev = vec![0.0f32; t * t];
+        for k in (0..N_BM).rev() {
+            let prev = &wm.b_hist[k];
+            let cur = &wm.b_hist[k + 1];
+            d_b_prev.fill(0.0);
+            for i in 0..t {
+                for j in 0..t {
+                    let idx = i * t + j;
+                    let pre = d_b[idx] * cur[idx] * (1.0 - cur[idx]);
+                    if pre.abs() <= 1e-12 {
+                        continue;
+                    }
+                    let e = wm.e_mat[idx];
+                    let b = prev[idx];
+                    let bf = if i + 1 < t && j + 1 < t {
+                        prev[(i + 1) * t + (j + 1)]
+                    } else {
+                        0.0
+                    };
+                    let bb = if i > 0 && j > 0 {
+                        prev[(i - 1) * t + (j - 1)]
+                    } else {
+                        0.0
+                    };
+                    grad.bm_w[0] += pre * e;
+                    grad.bm_w[1] += pre * b;
+                    grad.bm_w[2] += pre * bf;
+                    grad.bm_w[3] += pre * bb;
+                    grad.bm_w[4] += pre * (e * bf);
+                    grad.bm_w[5] += pre * (e * bb);
+                    grad.bm_w[6] += pre * (b * (1.0 - bf));
+                    grad.bm_w[7] += pre;
+                    d_b_prev[idx] += pre * (w[1] + w[6] * (1.0 - bf));
+                    if i + 1 < t && j + 1 < t {
+                        d_b_prev[(i + 1) * t + (j + 1)] += pre * (w[2] + w[4] * e - w[6] * b);
+                    }
+                    if i > 0 && j > 0 {
+                        d_b_prev[(i - 1) * t + (j - 1)] += pre * (w[3] + w[5] * e);
+                    }
+                }
+            }
+            std::mem::swap(&mut d_b, &mut d_b_prev);
+        }
+    }
+    let bnd_targets = vec![0.0f32; t];
+    boundary_backward(
+        model,
+        grad,
+        &bnd.feats,
+        &bnd.probs,
+        &bnd_targets,
+        h,
+        0.15,
+        &mut d_h,
+    );
+    gru_backward(model, grad, &p, &gru, &d_h);
+    (loss_ce, ok)
+}
+fn step_task_irreducible(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    rng: &mut Rng,
+) -> (f32, bool) {
+    let t = 3 + rng.usize_range(12);
+    let bytes = if rng.next_f32() < 0.65 {
+        sample_distinct_bytes(rng, t)
+    } else {
+        let ur = rng.usize_range(3);
+        let alpha = sample_distinct_bytes(rng, (2 + ur).min(t));
+        let mut seq = Vec::with_capacity(t);
+        for _ in 0..t {
+            seq.push(alpha[rng.usize_range(alpha.len())]);
+        }
+        let p_tmp = Perception::build(&seq);
+        if compute_internal_irreducibility(&p_tmp, 0, t) < 0.60 {
+            sample_distinct_bytes(rng, t)
+        } else {
+            seq
+        }
+    };
+    let p = Perception::build(&bytes);
+    let gru = gru_forward(model, &p);
+    let h = gru.final_states();
+    let bnd = boundary_forward(model, &p, h);
+    let mut seen = HashSet::new();
+    let mut cands = Vec::new();
+    let mut add = |s: usize, e: usize| {
+        if s < e && e <= t && seen.insert((s, e)) {
+            cands.push(CandidateSpan {
+                start: s,
+                end: e,
+                unit_idx: None,
+            });
+        }
+    };
+    add(0, t); 
+    add(0, 1);
+    if t >= 4 {
+        add(0, 2);
+        add(0, t / 2);
+        add(1, t);
+    }
+    let mut molds = Vec::with_capacity(cands.len());
+    for &c in &cands {
+        molds.push(evaluate_generative_mold(model, &p, h, c.start, c.end, true));
+    }
+    let (feats, _, _) = assemble_candidate_features(
+        t,
+        1,
+        &cands,
+        &molds,
+        &[],
+        h,
+        &[],
+        &[],
+        None,
+        &[],
+    );
+    let mut caches = Vec::with_capacity(cands.len());
+    let mut logits = Vec::with_capacity(cands.len());
+    for f in &feats {
+        let sc = scorer_forward(model, f);
+        logits.push(sc.logit);
+        caches.push(sc);
+    }
+    let probs = softmax(&logits);
+    let loss_ce = -probs[0].max(1e-12).ln();
+    let ok = probs[0] == probs.iter().copied().fold(0.0f32, |a, b| a.max(b));
+    for i in 0..cands.len() {
+        let d_logit = probs[i] - if i == 0 { 1.0 } else { 0.0 };
+        let mut d_feat = [0.0f32; FEAT_DIM];
+        scorer_backward(model, grad, &feats[i], &caches[i].hidden, d_logit, &mut d_feat);
+        mold_p_backward(model, grad, &p, &molds[i], d_feat[0], d_feat[1]);
+    }
+    let mut d_h = vec![0.0f32; t * D_H];
+    let bnd_targets = vec![0.0f32; t];
+    boundary_backward(
+        model,
+        grad,
+        &bnd.feats,
+        &bnd.probs,
+        &bnd_targets,
+        h,
+        0.10,
+        &mut d_h,
+    );
+    gru_backward(model, grad, &p, &gru, &d_h);
+    (loss_ce, ok)
+}
+fn synthesize_prototype(kind: usize, alpha: &[u8], rng: &mut Rng) -> Vec<u8> {
+    let mut out = Vec::new();
+    match kind {
+        0 => {
+            let p = alpha[0];
+            let q = alpha[1];
+            let r = alpha[2];
+            let s = alpha[3];
+            let t = alpha[4];
+            if rng.next_f32() < 0.5 {
+                out.extend_from_slice(&[p, q, s, p, r, t]);
+            } else {
+                out.extend_from_slice(&[p, q, p, r, s, p, t]);
+            }
+        }
+        1 => {
+            let n = 6 + rng.usize_range(3);
+            for i in 0..n.min(alpha.len()) {
+                out.push(alpha[i]);
+            }
+        }
+        2 => {
+            if rng.next_f32() < 0.5 {
+                for _ in 0..4 {
+                    out.push(alpha[0]);
+                    out.push(alpha[1]);
+                }
+            } else {
+                for _ in 0..3 {
+                    out.push(alpha[0]);
+                    out.push(alpha[1]);
+                    out.push(alpha[2]);
+                }
+            }
+        }
+        3 => {
+            let k = 3 + rng.usize_range(2);
+            for i in 0..k {
+                out.push(alpha[i]);
+            }
+            if rng.next_f32() < 0.5 {
+                out.push(alpha[k]);
+            }
+            for i in (0..k).rev() {
+                out.push(alpha[i]);
+            }
+        }
+        4 => {
+            let r1 = 3 + rng.usize_range(2);
+            let r2 = 2 + rng.usize_range(2);
+            for _ in 0..r1 {
+                out.push(alpha[0]);
+            }
+            for _ in 0..r2 {
+                out.push(alpha[1]);
+            }
+        }
+        _ => {
+            out.extend_from_slice(&[alpha[0], alpha[1], alpha[2], alpha[3], alpha[2], alpha[1], alpha[0]]);
+        }
+    }
+    out
+}
+fn step_task_structural_analogy(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    rng: &mut Rng,
+) -> (f32, bool) {
+    let n_defs = 4;
+    let mut protos: Vec<usize> = (0..6).collect();
+    rng.shuffle(&mut protos);
+    protos.truncate(n_defs);
+    let target_def_pos = rng.usize_range(n_defs);
+    let target_proto = protos[target_def_pos];
+    let total_bytes = 3 + (n_defs + 1) * 14;
+    let pool = sample_distinct_bytes(rng, total_bytes.min(256));
+    let rs = pool[0];
+    let fs = pool[1];
+    let mut cursor = 2usize;
+    let mut next_alpha = |k: usize| -> Vec<u8> {
+        let mut a = Vec::with_capacity(k);
+        for _ in 0..k {
+            a.push(pool[cursor % pool.len()]);
+            cursor += 1;
+        }
+        a
+    };
+    let q_slot = match rng.usize_range(4) {
+        0 => 0,
+        1 => rng.usize_range(n_defs + 1),
+        _ => n_defs,
+    };
+    let mut bytes = Vec::new();
+    let mut units = Vec::new();
+    let mut bnd_targets = Vec::new();
+    let mut target_unit_idx = 0usize;
+    let mut query_unit_idx = 0usize;
+    let mut def_idx = 0usize;
+    for slot in 0..=n_defs {
+        if slot > 0 {
+            bytes.push(rs);
+            bnd_targets.push(1.0);
+        }
+        if slot == q_slot {
+            let qa = next_alpha(10);
+            let qbody = synthesize_prototype(target_proto, &qa, rng);
+            let s = bytes.len();
+            bytes.extend_from_slice(&qbody);
+            bnd_targets.resize(bytes.len(), 0.0);
+            let e = bytes.len();
+            query_unit_idx = units.len();
+            units.push(UnitSpan {
+                start: s,
+                end: e,
+                body_start: s,
+                has_field_sep: false,
+            });
+        } else {
+            let ha = next_alpha(3);
+            let ba = next_alpha(10);
+            let body = synthesize_prototype(protos[def_idx], &ba, rng);
+            let s = bytes.len();
+            bytes.extend_from_slice(&ha);
+            bytes.push(fs);
+            let bs = bytes.len();
+            bytes.extend_from_slice(&body);
+            bnd_targets.resize(bytes.len(), 0.0);
+            let e = bytes.len();
+            if def_idx == target_def_pos {
+                target_unit_idx = units.len();
+            }
+            units.push(UnitSpan {
+                start: s,
+                end: e,
+                body_start: bs,
+                has_field_sep: true,
+            });
+            def_idx += 1;
+        }
+    }
+    let t = bytes.len();
+    let n_u = units.len();
+    let p = Perception::build(&bytes);
+    let gru = gru_forward(model, &p);
+    let h = gru.final_states();
+    let bnd = boundary_forward(model, &p, h);
+    let delims = EmergentDelimiters {
+        record_sep: Some(p.classes[bytes.iter().position(|&b| b == rs).unwrap_or(0)]),
+        field_sep: Some(p.classes[bytes.iter().position(|&b| b == fs).unwrap_or(0)]),
+        word_sep: None,
+        edge_trim: vec![false; p.vocab_size],
+    };
+    let span_motifs = extract_span_motifs(&p, &delims, &units);
+    let mut s_raws = Vec::with_capacity(n_u);
+    let mut s_encs = Vec::with_capacity(n_u);
+    for u in &units {
+        let sr = extract_structural_features(&p, h, u.body_start, u.end);
+        s_encs.push(encode_structural_mold(model, &sr));
+        s_raws.push(sr);
+    }
+    let qfeats = build_query_features(&units, &s_raws, &s_encs, &bnd.probs, &span_motifs);
+    let (_ql, q_probs) = query_focus_forward(model, &qfeats);
+    let mut z_eff_q = vec![0.0f32; D_S];
+    for i in 0..n_u {
+        let w = q_probs[i];
+        for d in 0..D_S {
+            z_eff_q[d] += w * s_encs[i].eff[d];
+        }
+    }
+    let graph = build_diffusion_graph(&span_motifs);
+    let dc = run_diffusion(model, graph, &q_probs);
+    let mut cands = Vec::with_capacity(n_u + 1);
+    let mut molds = Vec::with_capacity(n_u + 1);
+    for (ui, u) in units.iter().enumerate() {
+        cands.push(CandidateSpan {
+            start: u.start,
+            end: u.end,
+            unit_idx: Some(ui),
+        });
+        molds.push(evaluate_generative_mold(model, &p, h, u.start, u.end, false));
+    }
+    cands.push(CandidateSpan {
+        start: 0,
+        end: t,
+        unit_idx: None,
+    });
+    molds.push(evaluate_generative_mold(model, &p, h, 0, t, false));
+    let (feats, _, _) = assemble_candidate_features(
+        t,
+        n_u,
+        &cands,
+        &molds,
+        &units,
+        h,
+        &s_encs,
+        &z_eff_q,
+        Some(&dc),
+        &q_probs,
+    );
+    let mut caches = Vec::with_capacity(cands.len());
+    let mut logits = Vec::with_capacity(cands.len());
+    for f in &feats {
+        let sc = scorer_forward(model, f);
+        logits.push(sc.logit);
+        caches.push(sc);
+    }
+    let probs = softmax(&logits);
+    let loss_ce = -probs[target_unit_idx].max(1e-12).ln();
+    let ok = probs[target_unit_idx] == probs.iter().copied().fold(0.0f32, |a, b| a.max(b));
+    let mut d_cause_all = vec![vec![0.0f32; D_S]; n_u];
+    let mut d_eff_all = vec![vec![0.0f32; D_S]; n_u];
+    let mut d_z_eff_q = vec![0.0f32; D_S];
+    for i in 0..cands.len() {
+        let d_logit = probs[i] - if i == target_unit_idx { 1.0 } else { 0.0 };
+        let mut d_feat = [0.0f32; FEAT_DIM];
+        scorer_backward(model, grad, &feats[i], &caches[i].hidden, d_logit, &mut d_feat);
+        if let Some(ui) = cands[i].unit_idx {
+            cosine_backward(
+                &s_encs[ui].cause,
+                &z_eff_q,
+                d_feat[9],
+                &mut d_cause_all[ui],
+                &mut d_z_eff_q,
+            );
+        }
+    }
+    let mut s_logits = Vec::with_capacity(n_u);
+    let mut s_map = Vec::with_capacity(n_u);
+    for ui in 0..n_u {
+        if ui == query_unit_idx {
+            continue;
+        }
+        s_logits.push(4.0 * cosine_sim(&s_encs[ui].cause, &s_encs[query_unit_idx].eff));
+        s_map.push(ui);
+    }
+    let s_probs = softmax(&s_logits);
+    for (k, &ui) in s_map.iter().enumerate() {
+        let g = (s_probs[k] - if ui == target_unit_idx { 1.0 } else { 0.0 }) * 0.8 * 4.0;
+        cosine_backward(
+            &s_encs[ui].cause,
+            &s_encs[query_unit_idx].eff,
+            g,
+            &mut d_cause_all[ui],
+            &mut d_eff_all[query_unit_idx],
+        );
+    }
+    for i in 0..n_u {
+        for d in 0..D_S {
+            d_eff_all[i][d] += d_z_eff_q[d] * q_probs[i];
+        }
+    }
+    let mut d_h = vec![0.0f32; t * D_H];
+    for i in 0..n_u {
+        let d_raw = struct_enc_backward(model, grad, &s_encs[i], &d_cause_all[i], &d_eff_all[i]);
+        structural_h_backward(&p, h, units[i].body_start, units[i].end, &d_raw, &mut d_h);
+    }
+    for i in 0..n_u {
+        let g = (q_probs[i] - if i == query_unit_idx { 1.0 } else { 0.0 }) * 0.6;
+        grad.b_qry[0] += g;
+        for k in 0..QRY_DIM {
+            grad.w_qry[k] += g * qfeats[i][k];
+        }
+    }
+    boundary_backward(
+        model,
+        grad,
+        &bnd.feats,
+        &bnd.probs,
+        &bnd_targets,
+        h,
+        0.5,
+        &mut d_h,
+    );
+    gru_backward(model, grad, &p, &gru, &d_h);
+    (loss_ce, ok)
+}
+fn step_task_multihop_dict(
+    model: &PhisharpModel,
+    grad: &mut PhisharpModel,
+    rng: &mut Rng,
+) -> (f32, bool) {
+    let alpha = sample_distinct_bytes(rng, 22);
+    let rs = alpha[0];
+    let fs = alpha[1];
+    let ws = alpha[2];
+    let sym = &alpha[3..]; 
+    let make_word = |rng: &mut Rng, used: &mut HashSet<Vec<u8>>| -> Vec<u8> {
+        loop {
+            let l = 3 + rng.usize_range(4);
+            let mut w = Vec::with_capacity(l);
+            for _ in 0..l {
+                w.push(sym[rng.usize_range(sym.len())]);
+            }
+            if used.insert(w.clone()) {
+                return w;
+            }
+        }
+    };
+    let mut used_words = HashSet::new();
+    let n_defs = 8 + rng.usize_range(5);
+    let heads: Vec<Vec<u8>> = (0..n_defs).map(|_| make_word(rng, &mut used_words)).collect();
+    let stops: Vec<Vec<u8>> = (0..3).map(|_| make_word(rng, &mut used_words)).collect();
+    let bridge_terms: Vec<Vec<u8>> = (0..4).map(|_| make_word(rng, &mut used_words)).collect();
+    let noise_terms: Vec<Vec<u8>> = (0..14).map(|_| make_word(rng, &mut used_words)).collect();
+    let implicit = rng.next_f32() < 0.70;
+    let target_def = 0usize;
+    let bridge_a = 1usize;
+    let bridge_b = 2usize;
+    let bridge_c = 3usize;
+    let mut def_bodies: Vec<Vec<Vec<u8>>> = vec![Vec::new(); n_defs];
+    if implicit {
+        def_bodies[bridge_a].push(bridge_terms[0].clone());
+        def_bodies[bridge_a].push(bridge_terms[1].clone());
+        def_bodies[bridge_b].push(bridge_terms[1].clone());
+        def_bodies[bridge_b].push(bridge_terms[2].clone());
+        def_bodies[bridge_c].push(bridge_terms[2].clone());
+        def_bodies[bridge_c].push(bridge_terms[3].clone());
+        def_bodies[target_def].push(bridge_terms[0].clone());
+        def_bodies[target_def].push(bridge_terms[1].clone());
+        def_bodies[target_def].push(bridge_terms[2].clone());
+        def_bodies[target_def].push(bridge_terms[3].clone());
+    } else {
+        for _ in 0..3 {
+            def_bodies[target_def].push(noise_terms[rng.usize_range(noise_terms.len())].clone());
+        }
+    }
+    for d in 0..n_defs {
+        let n_sw = 1 + rng.usize_range(2);
+        for _ in 0..n_sw {
+            def_bodies[d].push(stops[rng.usize_range(stops.len())].clone());
+        }
+        let n_nt = 2 + rng.usize_range(3);
+        for _ in 0..n_nt {
+            def_bodies[d].push(noise_terms[rng.usize_range(noise_terms.len())].clone());
+        }
+        rng.shuffle(&mut def_bodies[d]);
+    }
+    let query_words: Vec<Vec<u8>> = if implicit {
+        vec![
+            heads[bridge_a].clone(),
+            heads[bridge_b].clone(),
+            heads[bridge_c].clone(),
+            stops[0].clone(),
+        ]
+    } else {
+        vec![heads[target_def].clone(), stops[0].clone()]
+    };
+    let mut def_order: Vec<usize> = (0..n_defs).collect();
+    rng.shuffle(&mut def_order);
+    let q_slot = match rng.usize_range(4) {
+        0 => 0,
+        1 => rng.usize_range(n_defs + 1),
+        _ => n_defs,
+    };
+    let mut bytes = Vec::new();
+    let mut units = Vec::new();
+    let mut bnd_targets = Vec::new();
+    let mut target_unit_idx = 0usize;
+    let mut query_unit_idx = 0usize;
+    let mut di = 0usize;
+    for slot in 0..=n_defs {
+        if slot > 0 {
+            bytes.push(rs);
+            bnd_targets.push(1.0);
+        }
+        if slot == q_slot {
+            let s = bytes.len();
+            for (k, w) in query_words.iter().enumerate() {
+                if k > 0 {
+                    bytes.push(ws);
+                }
+                bytes.extend_from_slice(w);
+            }
+            bnd_targets.resize(bytes.len(), 0.0);
+            let e = bytes.len();
+            query_unit_idx = units.len();
+            units.push(UnitSpan {
+                start: s,
+                end: e,
+                body_start: s,
+                has_field_sep: false,
+            });
+        } else {
+            let did = def_order[di];
+            di += 1;
+            let s = bytes.len();
+            bytes.extend_from_slice(&heads[did]);
+            bytes.push(ws);
+            bytes.push(fs);
+            bytes.push(ws);
+            let bs = bytes.len();
+            for (k, w) in def_bodies[did].iter().enumerate() {
+                if k > 0 {
+                    bytes.push(ws);
+                }
+                bytes.extend_from_slice(w);
+            }
+            bnd_targets.resize(bytes.len(), 0.0);
+            let e = bytes.len();
+            if did == target_def {
+                target_unit_idx = units.len();
+            }
+            units.push(UnitSpan {
+                start: s,
+                end: e,
+                body_start: bs,
+                has_field_sep: true,
+            });
+        }
+    }
+    let t = bytes.len();
+    let n_u = units.len();
+    let p = Perception::build(&bytes);
+    let gru = gru_forward(model, &p);
+    let h = gru.final_states();
+    let bnd = boundary_forward(model, &p, h);
+    let rs_c = p.classes[bytes.iter().position(|&b| b == rs).unwrap_or(0)];
+    let fs_c = p.classes[bytes.iter().position(|&b| b == fs).unwrap_or(0)];
+    let ws_c = p.classes[bytes.iter().position(|&b| b == ws).unwrap_or(0)];
+    let delims = EmergentDelimiters {
+        record_sep: Some(rs_c),
+        field_sep: Some(fs_c),
+        word_sep: Some(ws_c),
+        edge_trim: vec![false; p.vocab_size],
+    };
+    let span_motifs = extract_span_motifs(&p, &delims, &units);
+    let mut s_raws = Vec::with_capacity(n_u);
+    let mut s_encs = Vec::with_capacity(n_u);
+    for u in &units {
+        let sr = extract_structural_features(&p, h, u.body_start, u.end);
+        s_encs.push(encode_structural_mold(model, &sr));
+        s_raws.push(sr);
+    }
+    let qfeats = build_query_features(&units, &s_raws, &s_encs, &bnd.probs, &span_motifs);
+    let (_ql, q_probs) = query_focus_forward(model, &qfeats);
+    let mut z_eff_q = vec![0.0f32; D_S];
+    for i in 0..n_u {
+        for d in 0..D_S {
+            z_eff_q[d] += q_probs[i] * s_encs[i].eff[d];
+        }
+    }
+    let graph = build_diffusion_graph(&span_motifs);
+    let dc = run_diffusion(model, graph, &q_probs);
+    let mut cands = Vec::with_capacity(n_u + 1);
+    let mut molds = Vec::with_capacity(n_u + 1);
+    for (ui, u) in units.iter().enumerate() {
+        cands.push(CandidateSpan {
+            start: u.start,
+            end: u.end,
+            unit_idx: Some(ui),
+        });
+        molds.push(MoldEval {
+            c_ext: 0.0,
+            c_tot: 0.0,
+            f_rel: 0.0,
+            f_state: 0.0,
+            i_irr: 1.0,
+            is_whole: 0.0,
+            p_hist: Vec::new(),
+            row_max_idx: Vec::new(),
+            row_max_val: Vec::new(),
+            h_start: u.start,
+            h_end: u.end,
+            dense_tracked: false,
+        });
+    }
+    cands.push(CandidateSpan {
+        start: 0,
+        end: t,
+        unit_idx: None,
+    });
+    molds.push(MoldEval {
+        c_ext: 0.0,
+        c_tot: 1.0,
+        f_rel: 1.0,
+        f_state: 1.0,
+        i_irr: 1.0,
+        is_whole: 1.0,
+        p_hist: Vec::new(),
+        row_max_idx: Vec::new(),
+        row_max_val: Vec::new(),
+        h_start: 0,
+        h_end: t,
+        dense_tracked: false,
+    });
+    let (feats, _, _) = assemble_candidate_features(
+        t,
+        n_u,
+        &cands,
+        &molds,
+        &units,
+        h,
+        &s_encs,
+        &z_eff_q,
+        Some(&dc),
+        &q_probs,
+    );
+    let mut caches = Vec::with_capacity(cands.len());
+    let mut logits = Vec::with_capacity(cands.len());
+    for f in &feats {
+        let sc = scorer_forward(model, f);
+        logits.push(sc.logit);
+        caches.push(sc);
+    }
+    let probs = softmax(&logits);
+    let loss_ce = -probs[target_unit_idx].max(1e-12).ln();
+    let ok = probs[target_unit_idx] == probs.iter().copied().fold(0.0f32, |a, b| a.max(b));
+    let mut d_pmi = vec![0.0f32; n_u];
+    let mut d_raw_act = vec![0.0f32; n_u];
+    for i in 0..cands.len() {
+        let d_logit = probs[i] - if i == target_unit_idx { 1.0 } else { 0.0 };
+        let mut d_feat = [0.0f32; FEAT_DIM];
+        scorer_backward(model, grad, &feats[i], &caches[i].hidden, d_logit, &mut d_feat);
+        if let Some(ui) = cands[i].unit_idx {
+            d_pmi[ui] += d_feat[10];
+            d_raw_act[ui] += d_feat[11];
+        }
+    }
+    let mut diff_logits = Vec::with_capacity(n_u);
+    let mut diff_map = Vec::with_capacity(n_u);
+    for ui in 0..n_u {
+        if ui == query_unit_idx {
+            continue;
+        }
+        diff_logits.push(4.0 * dc.pmi[ui]);
+        diff_map.push(ui);
+    }
+    let diff_probs = softmax(&diff_logits);
+    for (k, &ui) in diff_map.iter().enumerate() {
+        d_pmi[ui] += (diff_probs[k] - if ui == target_unit_idx { 1.0 } else { 0.0 }) * 0.6 * 4.0;
+    }
+    diffusion_backward(model, grad, &dc, &d_pmi, &d_raw_act);
+    for i in 0..n_u {
+        let g = (q_probs[i] - if i == query_unit_idx { 1.0 } else { 0.0 }) * 0.6;
+        grad.b_qry[0] += g;
+        for k in 0..QRY_DIM {
+            grad.w_qry[k] += g * qfeats[i][k];
+        }
+    }
+    let mut d_h = vec![0.0f32; t * D_H];
+    boundary_backward(
+        model,
+        grad,
+        &bnd.feats,
+        &bnd.probs,
+        &bnd_targets,
+        h,
+        0.5,
+        &mut d_h,
+    );
+    gru_backward(model, grad, &p, &gru, &d_h);
+    (loss_ce, ok)
+}
+pub fn train_model(cfg: &TrainConfig) -> PhisharpModel {
+    let mut rng = Rng::new(cfg.seed);
+    let mut model = PhisharpModel::init_random(cfg.seed ^ 0xA5A5_5A5A_1234_5678);
+    let n_params = model.param_count();
+    let mut w_flat = model.to_flat();
+    let mut m_flat = vec![0.0f32; n_params];
+    let mut v_flat = vec![0.0f32; n_params];
+    let mut grad = PhisharpModel::zeros();
+    let b1 = 0.9f32;
+    let b2 = 0.999f32;
+    let eps = 1e-8f32;
+    let mut b1_pow = 1.0f32;
+    let mut b2_pow = 1.0f32;
+    let mut loss_acc = [0.0f32; 4];
+    let mut ok_acc = [0usize; 4];
+    let mut cnt_acc = [0usize; 4];
+    let log_every = (cfg.steps / 10).max(1);
+    for step in 1..=cfg.steps {
+        grad.zero_out();
+        for family in 0..4 {
+            let (loss, ok) = match family {
+                0 => step_task_generative(&model, &mut grad, &mut rng),
+                1 => step_task_irreducible(&model, &mut grad, &mut rng),
+                2 => step_task_structural_analogy(&model, &mut grad, &mut rng),
+                _ => step_task_multihop_dict(&model, &mut grad, &mut rng),
+            };
+            loss_acc[family] += loss;
+            if ok {
+                ok_acc[family] += 1;
+            }
+            cnt_acc[family] += 1;
+        }
+        let mut g_flat = grad.to_flat();
+        let mut norm_sq = 0.0f32;
+        for g in &mut g_flat {
+            if !g.is_finite() {
+                *g = 0.0;
+            } else {
+                *g *= 0.25;
+                norm_sq += *g * *g;
+            }
+        }
+        let norm = norm_sq.sqrt();
+        let max_norm = 5.0f32;
+        if norm > max_norm {
+            let scale = max_norm / norm;
+            for g in &mut g_flat {
+                *g *= scale;
+            }
+        }
+        let prog = (step as f32) / (cfg.steps as f32);
+        let lr_t = cfg.lr * (0.12 + 0.88 * 0.5 * (1.0 + (std::f32::consts::PI * prog).cos()));
+        b1_pow *= b1;
+        b2_pow *= b2;
+        let inv_b1 = 1.0 / (1.0 - b1_pow);
+        let inv_b2 = 1.0 / (1.0 - b2_pow);
+        for i in 0..n_params {
+            let g = g_flat[i];
+            m_flat[i] = b1 * m_flat[i] + (1.0 - b1) * g;
+            v_flat[i] = b2 * v_flat[i] + (1.0 - b2) * g * g;
+            let mh = m_flat[i] * inv_b1;
+            let vh = v_flat[i] * inv_b2;
+            w_flat[i] -= lr_t * mh / (vh.max(0.0).sqrt() + eps);
+        }
+        let _ = model.from_flat(&w_flat);
+        if step % log_every == 0 || step == cfg.steps {
+            let fmt_f = |f: usize| -> (f32, f32) {
+                let c = cnt_acc[f].max(1) as f32;
+                (loss_acc[f] / c, (ok_acc[f] as f32) / c)
+            };
+            let (l0, a0) = fmt_f(0);
+            let (l1, a1) = fmt_f(1);
+            let (l2, a2) = fmt_f(2);
+            let (l3, a3) = fmt_f(3);
+            let _ = writeln!(
+                io::stderr(),
+                "[train {step:>4}/{}] lr={:.5} | gen={:.3}({:.0}%) irr={:.3}({:.0}%) ana={:.3}({:.0}%) hop={:.3}({:.0}%)",
+                cfg.steps,
+                lr_t,
+                l0,
+                a0 * 100.0,
+                l1,
+                a1 * 100.0,
+                l2,
+                a2 * 100.0,
+                l3,
+                a3 * 100.0,
+            );
+            loss_acc = [0.0; 4];
+            ok_acc = [0; 4];
+            cnt_acc = [0; 4];
+        }
+    }
+    model
 }
 
 
