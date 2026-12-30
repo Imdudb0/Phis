@@ -29,6 +29,24 @@ fn main() {
             eprintln!("ep={} first={:.3} last={:.3} witness={} free={}",
                 r.episodes, r.mean_reward_first, r.mean_reward_last, r.witness_total, r.free_total);
         }
+        "bench" => {
+    let m = flag(&a, "--model").unwrap_or_else(|| "out/sharp.phis".into());
+    let pol = model::load(Path::new(&m)).expect("chargement .phis");
+    let n: usize = flag(&a, "--n").unwrap_or_else(|| "20".into()).parse().unwrap();
+    let mut cfg = AgentCfg::default();
+    if let Some(v) = flag(&a, "--chunk") { cfg.chunk = v.parse().unwrap(); }
+    if let Some(v) = flag(&a, "--bind") { cfg.bind_per_accum = v.parse().unwrap(); }
+    println!("famille        seed  survie  alive  void  em/acc  wr/fr");
+    for fam in phisharp::streams::ALL {
+        for seed in [11u64, 22] {
+            let s = phisharp::streams::make(fam, n, &mut phisharp::rng::Rng::new(seed));
+            let ep = phisharp::agent::run_episode(&pol, &s, &mut phisharp::rng::Rng::new(0), &cfg, true, false);
+            println!("{:?}\t{}  {:.3}  {}  {}  {}/{}  {}/{}", fam, seed,
+                ep.covered as f64 / ep.n.max(1) as f64, ep.alive, ep.void_certified,
+                ep.emissions, ep.accepted, ep.witness_revisions, ep.free_revisions);
+        }
+    }
+}
         _ => eprintln!("usage: ask --model out/sharp.phis --file perceived.eff | train [--out … --episodes … --seed …]"),
     }
 }
