@@ -1,4 +1,4 @@
-use crate::moule::{Law, SegKind, Segment};
+use crate::moule::{Law, SegKind, Segment, Join};
 use crate::obs::Obs;
 use crate::rng::Rng;
 use std::collections::HashMap;
@@ -7,6 +7,94 @@ pub const EMIT_F: usize = 12;
 pub const BUILD_F: usize = 12;
 pub const HIDDEN: usize = 16;
 pub const GRAD_CLIP: f64 = 5.0; // hyperparamètre d'optimisation, pas un terme MDL
+
+/// Énumérateur de jointures témoignées (value-blind), spans maximaux, budget de menu borné.
+pub fn join_candidates(obs: &Obs, split: usize) -> Vec<Join> {
+    let mut v = Vec::new();
+    if split < 4 { return v; }
+    for src in 0..split {
+        for dst in (src + 1)..split {
+            let mut l = 0usize;
+            while dst + l < split && obs.class[src + l] == obs.class[dst + l] { l += 1; }
+            if l >= 2 { v.push(Join { src, dst, len: l }); }
+            if v.len() >= 256 { return v; }   // troncature déterministe déclarée
+        }
+    }
+    v
+}
+fn covered_by(spans: &[Join], split: usize) -> Vec<bool> {
+    let mut c = vec![false; split];
+    for j in spans { for i in 0..j.len { if j.src+i < split { c[j.src+i] = true; } if j.dst+i < split { c[j.dst+i] = true; } } }
+    c
+}
+pub fn cmode_features(obs: &Obs, split: usize, mode: usize) -> Vec<f64> {
+    let nf = obs.len().max(1) as f64;
+    let mut pd = vec![false; obs.classes()]; let mut pdist = 0usize;
+    for t in 0..split { let c = obs.class[t] as usize; if !pd[c] { pd[c] = true; pdist += 1; } }
+    let mut sd = vec![false; obs.classes()]; let mut sdist = 0usize;
+    for t in split..obs.len() { let c = obs.class[t] as usize; if !sd[c] { sd[c] = true; sdist += 1; } }
+    let cands = join_candidates(obs, split);
+    let cov = covered_by(&cands, split);
+    let reach = cov.iter().filter(|&&b| b).count();
+    let maxlen = cands.iter().map(|j| j.len).max().unwrap_or(0);
+    let suf = (obs.len() - split).max(1);
+    vec![
+        split as f64 / nf, mode as f64,
+        pdist as f64 / split.max(1) as f64,
+        sdist as f64 / suf as f64,
+        (cands.len() as f64).min(256.0) / 256.0,
+        reach as f64 / split.max(1) as f64,
+        maxlen as f64 / nf,
+        if pdist <= sdist { 1.0 } else { 0.0 },
+        (split as f64 / nf - 0.5).abs(),
+        if cands.is_empty() { 1.0 } else { 0.0 },
+        suf as f64 / nf, 1.0,
+    ]
+}
+pub fn cpos_features(obs: &Obs, split: usize, p: usize, chosen: &[usize], include: usize) -> Vec<f64> {
+    let nf = obs.len().max(1) as f64;
+    let cp = obs.class[p];
+    let in_suf = (split..obs.len()).filter(|&t| obs.class[t] == cp).count();
+    let in_pre = (0..split).filter(|&t| obs.class[t] == cp).count();
+    vec![
+        p as f64 / nf, include as f64,
+        in_suf as f64 / nf, in_pre as f64 / split.max(1) as f64,
+        if in_suf > 0 { 1.0 } else { 0.0 },
+        chosen.len() as f64 / split.max(1) as f64,
+        (split as f64 - p as f64) / nf,
+        if obs.first[cp as usize] == p { 1.0 } else { 0.0 },
+        if p + 1 < split && obs.class[p+1] == cp { 1.0 } else { 0.0 },
+        if p > 0 && obs.class[p-1] == cp { 1.0 } else { 0.0 },
+        split as f64 / nf, 1.0,
+    ]
+}
+pub fn join_features(obs: &Obs, split: usize, cand: &Option<Join>, chosen: &[Join]) -> Vec<f64> {
+    let nf = obs.len().max(1) as f64;
+    let cov = covered_by(chosen, split);
+    match cand {
+        None => vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, chosen.len() as f64 / 8.0,
+                     cov.iter().filter(|&&b| b).count() as f64 / split.max(1) as f64,
+                     0.0, 0.0, split as f64 / nf, 1.0],
+        Some(j) => {
+            let mut gain = 0usize;
+            for i in 0..j.len {
+                if !cov[j.src+i] { gain += 1; }
+                if !cov[j.dst+i] { gain += 1; }
+            }
+            let mut ov = 0usize;
+            for o in chosen { if o.src == j.src || o.dst == j.dst { ov += 1; } }
+            vec![
+                0.0, j.src as f64 / nf, j.dst as f64 / nf, j.len as f64 / nf,
+                gain as f64 / split.max(1) as f64,
+                (j.dst - j.src) as f64 / nf,
+                chosen.len() as f64 / 8.0,
+                cov.iter().filter(|&&b| b).count() as f64 / split.max(1) as f64,
+                ov as f64, if j.len >= 4 { 1.0 } else { 0.0 },
+                split as f64 / nf, 1.0,
+            ]
+        }
+    }
+}
 
 pub fn softmax(logits: &[f64]) -> Vec<f64> {
     let mut m = f64::NEG_INFINITY;
