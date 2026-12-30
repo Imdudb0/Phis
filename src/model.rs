@@ -5,24 +5,23 @@ use std::path::Path;
 use crate::primitives::Rng;
 
 pub const MAGIC: &[u8; 8] = b"PHSHARP1";
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 pub const IN_DIM: usize = 16;
 pub const D_H: usize = 24;
 pub const D_ATT: usize = 12;
 pub const D_S: usize = 16;
-pub const D_SC: usize = 24;
+pub const D_SC: usize = 32;
 pub const STRUCT_DIM: usize = 20;
 pub const BND_DIM: usize = 2 * D_H + 5;
 pub const QRY_DIM: usize = 10;
-pub const FEAT_DIM: usize = 16;
+pub const FEAT_DIM: usize = 22;
 
 pub const N_ITER: usize = 4;
 pub const N_BM: usize = 3;
 pub const N_MOLD: usize = 3;
 pub const N_DIFF: usize = 4;
 pub const T_DENSE_MAX: usize = 384;
-
 pub const GRU_CAT_DIM: usize = 6 * D_H;
 
 #[inline]
@@ -57,7 +56,6 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     h
 }
 
-/// Cache intermediaire de LayerNorm necessaire a la retropropagation exacte.
 #[derive(Clone)]
 pub struct LnCache {
     pub x_hat: Vec<f32>,
@@ -69,8 +67,8 @@ pub fn layer_norm_forward(x: &[f32], gamma: &[f32], beta: &[f32], out: &mut [f32
     let df = d as f32;
     let mean = x.iter().sum::<f32>() / df;
     let mut var = 0.0f32;
-    for i in 0..d {
-        let diff = x[i] - mean;
+    for &xi in x {
+        let diff = xi - mean;
         var += diff * diff;
     }
     var /= df;
@@ -110,60 +108,50 @@ pub fn layer_norm_backward(
     }
 }
 
-/// Parametres 100% connexionistes de la procedure universelle d'abduction.
-/// La meme structure represente les poids `w`, les gradients `g`, et les moments Adam `m`, `v`.
 #[derive(Clone, Debug)]
 pub struct PhisharpModel {
-    // 1. Projection d'entree (primitives E, S -> etat latent D_H)
-    pub w_in: Vec<f32>, // D_H * IN_DIM
-    pub b_in: Vec<f32>, // D_H
+    pub w_in: Vec<f32>,
+    pub b_in: Vec<f32>,
+    pub w_u: Vec<f32>,
+    pub b_u: Vec<f32>,
+    pub w_r: Vec<f32>,
+    pub b_r: Vec<f32>,
+    pub w_h: Vec<f32>,
+    pub b_h: Vec<f32>,
+    pub ln_gamma: Vec<f32>,
+    pub ln_beta: Vec<f32>,
 
-    // 2. Cellule GRU de bisimulation temporelle (partagee sur N_ITER pas)
-    pub w_u: Vec<f32>,      // D_H * GRU_CAT_DIM
-    pub b_u: Vec<f32>,      // D_H
-    pub w_r: Vec<f32>,      // D_H * GRU_CAT_DIM
-    pub b_r: Vec<f32>,      // D_H
-    pub w_h: Vec<f32>,      // D_H * GRU_CAT_DIM
-    pub b_h: Vec<f32>,      // D_H
-    pub ln_gamma: Vec<f32>, // D_H
-    pub ln_beta: Vec<f32>,  // D_H
+    pub bm_w: Vec<f32>,
+    pub w_q: Vec<f32>,
+    pub w_k: Vec<f32>,
+    pub att_scale: Vec<f32>,
+    pub lambda_b: Vec<f32>,
+    pub mold_p_w: Vec<f32>,
 
-    // 3. Bisimulation matricielle explicite + resonance bilineaire
-    pub bm_w: Vec<f32>,     // 8: [E, B, B+, B-, E*B+, E*B-, B*(1-B+), bias]
-    pub w_q: Vec<f32>,      // D_ATT * D_H
-    pub w_k: Vec<f32>,      // D_ATT * D_H
-    pub att_scale: Vec<f32>,// 2: [gamma, delta]
-    pub lambda_b: Vec<f32>, // 1: logit de fusion B vs R
+    pub w_bnd: Vec<f32>,
+    pub b_bnd: Vec<f32>,
 
-    // 4. Operateur de projection temporelle Mold P_h^{(t)}
-    pub mold_p_w: Vec<f32>, // 4: [w_self, w_fwd, w_bwd, b_p]
+    pub w_s: Vec<f32>,
+    pub b_s: Vec<f32>,
+    pub w_cause: Vec<f32>,
+    pub b_cause: Vec<f32>,
+    pub w_eff: Vec<f32>,
+    pub b_eff: Vec<f32>,
 
-    // 5. Unite neuronale de frontiere / changement de trame
-    pub w_bnd: Vec<f32>, // BND_DIM
-    pub b_bnd: Vec<f32>, // 1
+    // N_DIFF - 1 vitesses de diffusion pour les sauts 1->2, 2->3, 3->4
+    pub diff_eta: Vec<f32>,
+    pub diff_head_w: Vec<f32>,
+    pub diff_bg_beta: Vec<f32>,
+    pub diff_conv_beta: Vec<f32>,
+    pub diff_damp: Vec<f32>,
 
-    // 6. Encodeur Mold structurel value-blind asymetrique (Cause -> Effet)
-    pub w_s: Vec<f32>,      // D_S * STRUCT_DIM
-    pub b_s: Vec<f32>,      // D_S
-    pub w_cause: Vec<f32>,  // D_S * D_S
-    pub b_cause: Vec<f32>,  // D_S
-    pub w_eff: Vec<f32>,    // D_S * D_S
-    pub b_eff: Vec<f32>,    // D_S
+    pub w_qry: Vec<f32>,
+    pub b_qry: Vec<f32>,
 
-    // 7. Portes de diffusion multi-sauts centree sur le fond
-    pub diff_eta: Vec<f32>,    // N_DIFF logits
-    pub diff_head_w: Vec<f32>, // 1 (via softplus)
-    pub diff_bg_beta: Vec<f32>,// 1 (via softplus)
-
-    // 8. Reseau de focus requete / effet residuel
-    pub w_qry: Vec<f32>, // QRY_DIM
-    pub b_qry: Vec<f32>, // 1
-
-    // 9. Evaluateur abductif unifie (MLP 2 couches, ZERO terme de longueur)
-    pub w_sc1: Vec<f32>, // D_SC * FEAT_DIM
-    pub b_sc1: Vec<f32>, // D_SC
-    pub w_sc2: Vec<f32>, // D_SC
-    pub b_sc2: Vec<f32>, // 1
+    pub w_sc1: Vec<f32>,
+    pub b_sc1: Vec<f32>,
+    pub w_sc2: Vec<f32>,
+    pub b_sc2: Vec<f32>,
 }
 
 impl PhisharpModel {
@@ -193,9 +181,11 @@ impl PhisharpModel {
             b_cause: vec![0.0; D_S],
             w_eff: vec![0.0; D_S * D_S],
             b_eff: vec![0.0; D_S],
-            diff_eta: vec![0.0; N_DIFF],
+            diff_eta: vec![0.0; N_DIFF - 1],
             diff_head_w: vec![0.0; 1],
             diff_bg_beta: vec![0.0; 1],
+            diff_conv_beta: vec![0.0; 1],
+            diff_damp: vec![0.0; 1],
             w_qry: vec![0.0; QRY_DIM],
             b_qry: vec![0.0; 1],
             w_sc1: vec![0.0; D_SC * FEAT_DIM],
@@ -208,19 +198,16 @@ impl PhisharpModel {
     pub fn init_random(seed: u64) -> Self {
         let mut rng = Rng::new(seed);
         let mut m = Self::zeros();
-
         let init_xavier = |dst: &mut [f32], fan_in: usize, fan_out: usize, rng: &mut Rng| {
             let scale = (2.0 / ((fan_in + fan_out) as f32)).sqrt();
             for v in dst.iter_mut() {
                 *v = rng.next_normal() * scale;
             }
         };
-
         init_xavier(&mut m.w_in, IN_DIM, D_H, &mut rng);
         init_xavier(&mut m.w_u, GRU_CAT_DIM, D_H, &mut rng);
         init_xavier(&mut m.w_r, GRU_CAT_DIM, D_H, &mut rng);
         init_xavier(&mut m.w_h, GRU_CAT_DIM, D_H, &mut rng);
-        // Legere inertie initiale sur la porte de mise a jour pour stabiliser la BPTT.
         for v in &mut m.b_u {
             *v = -0.35;
         }
@@ -228,14 +215,12 @@ impl PhisharpModel {
             *v = 1.0;
         }
 
-        // Initialisation neutre mais orientee bisimulation pour B^{(k)}.
-        m.bm_w.copy_from_slice(&[1.2, 0.4, 0.25, 0.25, 1.4, 1.4, -0.8, -1.6]);
+        // Initialisation favorisant la continuité diagonale (bisimulation locale)
+        m.bm_w.copy_from_slice(&[0.8, 0.3, 0.4, 0.4, 1.8, 1.8, -0.6, -2.0]);
         init_xavier(&mut m.w_q, D_H, D_ATT, &mut rng);
         init_xavier(&mut m.w_k, D_H, D_ATT, &mut rng);
         m.att_scale.copy_from_slice(&[1.0, 0.0]);
         m.lambda_b[0] = 0.8;
-
-        // Initialisation neutre de l'operateur Mold temporel.
         m.mold_p_w.copy_from_slice(&[0.6, 1.8, 1.8, -2.0]);
 
         init_xavier(&mut m.w_bnd, BND_DIM, 1, &mut rng);
@@ -244,22 +229,21 @@ impl PhisharpModel {
         init_xavier(&mut m.w_s, STRUCT_DIM, D_S, &mut rng);
         init_xavier(&mut m.w_cause, D_S, D_S, &mut rng);
         init_xavier(&mut m.w_eff, D_S, D_S, &mut rng);
-        // Proche de l'identite pour faciliter l'emergence de la symetrie puis de l'asymetrie.
         for i in 0..D_S {
             m.w_cause[i * D_S + i] += 0.6;
             m.w_eff[i * D_S + i] += 0.6;
         }
 
-        m.diff_eta.copy_from_slice(&[1.2, 1.0, 0.8, 0.5]);
-        m.diff_head_w[0] = 1.2;
-        m.diff_bg_beta[0] = 0.4;
+        m.diff_eta.copy_from_slice(&[2.0, 1.8, 1.4]);
+        m.diff_head_w[0] = 2.0;
+        m.diff_bg_beta[0] = 0.2;
+        m.diff_conv_beta[0] = 0.2;
+        m.diff_damp[0] = 0.05; // softplus(0.05) ~= 0.72
 
         init_xavier(&mut m.w_qry, QRY_DIM, 1, &mut rng);
         m.b_qry[0] = 0.0;
-
         init_xavier(&mut m.w_sc1, FEAT_DIM, D_SC, &mut rng);
         init_xavier(&mut m.w_sc2, D_SC, 1, &mut rng);
-
         m
     }
 
@@ -301,6 +285,8 @@ impl PhisharpModel {
         f(&self.diff_eta);
         f(&self.diff_head_w);
         f(&self.diff_bg_beta);
+        f(&self.diff_conv_beta);
+        f(&self.diff_damp);
         f(&self.w_qry);
         f(&self.b_qry);
         f(&self.w_sc1);
@@ -337,6 +323,8 @@ impl PhisharpModel {
         f(&mut self.diff_eta);
         f(&mut self.diff_head_w);
         f(&mut self.diff_bg_beta);
+        f(&mut self.diff_conv_beta);
+        f(&mut self.diff_damp);
         f(&mut self.w_qry);
         f(&mut self.b_qry);
         f(&mut self.w_sc1);
@@ -387,13 +375,13 @@ impl PhisharpModel {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("creation du dossier '{}' impossible: {e}", parent.display()))?;
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    format!("creation du dossier '{}' impossible: {e}", parent.display())
+                })?;
+            }
         }
-
         let flat = self.to_flat();
         let mut buf = Vec::with_capacity(8 + 4 + 12 * 4 + 4 + flat.len() * 4 + 8);
         buf.extend_from_slice(MAGIC);
@@ -410,7 +398,6 @@ impl PhisharpModel {
         }
         let checksum = fnv1a64(&buf);
         buf.extend_from_slice(&checksum.to_le_bytes());
-
         let mut file = File::create(path)
             .map_err(|e| format!("impossible de creer '{}': {e}", path.display()))?;
         file.write_all(&buf)
@@ -421,17 +408,20 @@ impl PhisharpModel {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let mut file = File::open(path)
-            .map_err(|e| format!("impossible d'ouvrir '{}': {e} (lancez d'abord 'phisharp train --out {}')", path.display(), path.display()))?;
+        let mut file = File::open(path).map_err(|e| {
+            format!(
+                "impossible d'ouvrir '{}': {e} (lancez d'abord 'phisharp train --out {}')",
+                path.display(),
+                path.display()
+            )
+        })?;
         let mut buf = Vec::new();
         file.read_to_end(&mut buf)
             .map_err(|e| format!("lecture de '{}' impossible: {e}", path.display()))?;
-
         let min_size = 8 + 4 + 12 * 4 + 4 + 8;
         if buf.len() < min_size {
             return Err("fichier modele tronque".to_string());
         }
-
         let payload = &buf[..buf.len() - 8];
         let stored_sum = u64::from_le_bytes(
             buf[buf.len() - 8..]
@@ -442,7 +432,6 @@ impl PhisharpModel {
         if stored_sum != computed_sum {
             return Err("checksum .phis invalide (fichier corrompu)".to_string());
         }
-
         if &payload[0..8] != MAGIC {
             return Err("magic header invalide (attendu PHSHARP1)".to_string());
         }
@@ -460,10 +449,11 @@ impl PhisharpModel {
             *c = end;
             Ok(val)
         };
-
         let ver = read_u32(&mut cur)?;
         if ver != FORMAT_VERSION {
-            return Err(format!("version .phis incompatible: {ver} (attendu {FORMAT_VERSION})"));
+            return Err(format!(
+                "version .phis incompatible: {ver} (attendu {FORMAT_VERSION}; re-entrainez le modele)"
+            ));
         }
         let expected_dims = Self::header_dims();
         for (i, &ed) in expected_dims.iter().enumerate() {
@@ -479,7 +469,6 @@ impl PhisharpModel {
         if rem != count * 4 {
             return Err("taille des poids incoherente dans le fichier .phis".to_string());
         }
-
         let mut flat = Vec::with_capacity(count);
         for _ in 0..count {
             let bits = u32::from_le_bytes(
@@ -494,7 +483,6 @@ impl PhisharpModel {
             }
             flat.push(val);
         }
-
         let mut model = Self::zeros();
         model.from_flat(&flat)?;
         Ok(model)
