@@ -1696,7 +1696,8 @@ fn step_task_irreducible(
         seq
     } else if r_kind < 0.85 {
         // Distribution asymetrique type Zipf sans aucun separateur
-        let alpha = sample_distinct_bytes(rng, 10 + rng.usize_range(8));
+        let ur = rng.usize_range(8);
+        let alpha = sample_distinct_bytes(rng, 10 + ur);
         let seq = sample_zipf_bytes(rng, &alpha, t + 12);
         bnd_targets = vec![[0.0; 3]; seq.len()];
         seq
