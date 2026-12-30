@@ -1,393 +1,159 @@
 ========================================
-File: ./src/agent.rs
+File: ./src/abduce.rs
 ========================================
-use crate::judge::{self, AcceptInfo, Cert, Reject};
-use crate::moule::{Conclusion, Law, Moule, SegKind, Segment};
-use crate::obs::Obs;
-use crate::policy::{argmax, emit_features, item_features, sample, softmax, split_features, Cache, Policy};
-use crate::rng::Rng;
-use crate::zone::Matrix;
-pub const REGRET_W: f64 = 0.25;
-#[derive(Clone, Copy)]
-pub struct AgentCfg {
-    pub ram_limit: usize,
-    pub verify_budget: u64,
-    pub cert_budget: u64,
-    pub chunk: usize,
+use crate::memory::Memory;
+use crate::net::{IN, Net};
+pub struct Abduction {
+    pub cause: Vec<u8>,
+    pub mold: Vec<usize>,
 }
-impl Default for AgentCfg {
-    fn default() -> Self {
-        AgentCfg { ram_limit: 1 << 20, verify_budget: 200_000, cert_budget: 200_000, chunk: 2 }
+impl Abduction {
+    pub fn project(&self) -> Vec<u8> {
+        self.mold.iter().map(|&k| self.cause[k]).collect()
     }
 }
-#[derive(Clone, Copy)]
-pub enum NetKind { Emit, Build }
-pub struct Decision { pub net: NetKind, pub g: Vec<f64> }
-pub struct EpisodeOut {
-    pub reward: f64,
-    pub covered: usize,
-    pub n: usize,
-    pub alive: bool,
-    pub emissions: usize,
-    pub accepted: usize,
-    pub witness_revisions: usize,
-    pub free_revisions: usize,
-    pub terminal_penalty: f64,
-    pub void_certified: bool,
-    pub final_con: Option<Conclusion>,
-    pub decisions: Vec<Decision>,
+pub fn features(m: &Memory<'_>, t: usize, d: usize, previous: usize) -> [f32; IN] {
+    let (n, run) = (m.len(), m.run(d));
+    let flag = |b: bool| if b { 1.0 } else { 0.0 };
+    [
+        run as f32 / (run + 1) as f32,
+        flag(run >= 2),                        
+        flag(t + run == n),                    
+        flag(previous == d),                   
+        flag(run >= d.max(2)),                 
+        run as f32 / (n - t) as f32,
+        flag(t > d && m.eq(t - 1, t - 1 - d)), 
+    ]
 }
-fn widened_for(con: &Conclusion, n: usize) -> Conclusion {
-    if con.split == 0 { return con.clone(); }
-    judge::widened(con, n)
-}
-fn choose(probs: &[f64], rng: &mut Rng, infer: bool) -> usize {
-    if infer { argmax(probs) } else { sample(probs, rng) }
-}
-fn build_conclusion(pol: &Policy, obs: &Obs, rng: &mut Rng, infer: bool, collect: bool, decisions: &mut Vec<Decision>) -> Conclusion {
-    let n = obs.len();
-    let mut feats: Vec<Vec<f64>> = Vec::with_capacity(n);
-    feats.push(split_features(obs, 0)); 
-    for s in 1..n { feats.push(split_features(obs, s)); }
-    let caches: Vec<Cache> = feats.iter().map(|x| pol.build.forward(x)).collect();
-    let scores: Vec<f64> = caches.iter().map(|c| c.score()).collect();
-    let probs = softmax(&scores);
-    let split = choose(&probs, rng, infer);
-    if collect {
-        let mut g = pol.build.zeros_grad();
-        pol.build.grad_menu(&caches, &probs, split, 1.0, &mut g);
-        decisions.push(Decision { net: NetKind::Build, g });
-    }
-    if split == 0 {
-        return Conclusion { split: 0, c: Vec::new(), moule: Moule { segs: Vec::new() } };
-    }
-    let mut segs: Vec<Segment> = Vec::new();
-    let mut cur = split;
-    while cur < n {
-        let items = segment_menu(obs, cur);
-        let f2: Vec<Vec<f64>> = items.iter().map(|s| item_features(obs, split, s, &segs)).collect();
-        let c2: Vec<Cache> = f2.iter().map(|x| pol.build.forward(x)).collect();
-        let s2: Vec<f64> = c2.iter().map(|c| c.score()).collect();
-        let p2 = softmax(&s2);
-        let idx = choose(&p2, rng, infer);
-        if collect {
-            let mut g = pol.build.zeros_grad();
-            pol.build.grad_menu(&c2, &p2, idx, 1.0, &mut g);
-            decisions.push(Decision { net: NetKind::Build, g });
+pub fn abduce(x: &[u8], net: &Net) -> Abduction {
+    let mut memory = Memory::new(x);
+    let mut out = Abduction { cause: Vec::new(), mold: Vec::with_capacity(x.len()) };
+    let mut previous = 0;
+    for t in 0..x.len() {
+        memory.step(t);
+        let mut best: Option<(f32, usize)> = None;
+        for d in 1..=t {
+            if memory.run(d) == 0 {
+                continue;
+            }
+            let p = net.score(&features(&memory, t, d, previous));
+            if p > 0.5 && best.is_none_or(|(q, _)| p > q) {
+                best = Some((p, d));
+            }
         }
-        let seg = items[idx];
-        cur = seg.end;
-        segs.push(seg);
+        if let Some((_, d)) = best {
+            let k = out.mold[t - d];
+            out.mold.push(k);
+            previous = d;
+        } else {
+            out.mold.push(out.cause.len());
+            out.cause.push(x[t]);
+            previous = 0;
+        }
     }
-    Conclusion { split, c: (0..split).collect(), moule: Moule { segs } }
+    out
 }
-pub fn pointed_output(stream: &[u8], con: &Conclusion) -> Vec<u8> {
-    con.c.iter().map(|&p| stream[p]).collect()
+
+
+
+========================================
+File: ./src/bin/ask.rs
+========================================
+use phisharp::{abduce::abduce, net::Net, option};
+use std::{io::Write, path::Path, process::ExitCode};
+fn run() -> Result<(), String> {
+    const USAGE: &str = "usage: ask --model <modele.phis> --file <perception.eff>";
+    let model = option("--model").ok_or(USAGE)?;
+    let file = option("--file").ok_or(USAGE)?;
+    let net = Net::load(Path::new(&model)).map_err(|e| format!("{model}: {e}"))?;
+    let effect = std::fs::read(&file).map_err(|e| format!("{file}: {e}"))?;
+    let conclusion = abduce(&effect, &net);
+    if conclusion.project() != effect {
+        return Err("la conclusion ne rend pas compte de l'effet".into());
+    }
+    if std::env::var_os("PHISHARP_TRACE").is_some() {
+        eprintln!("mold: {:?}", conclusion.mold);
+    }
+    let mut out = std::io::stdout();
+    out.write_all(&conclusion.cause)
+        .and_then(|()| out.flush())
+        .map_err(|e| e.to_string())
 }
-pub struct InferenceOut {
-    pub conclusion: Option<Conclusion>,
-    pub output: Vec<u8>,
-    pub alive: bool,
-    pub void_certified: bool,
-    pub covered: usize,
-    pub n: usize,
-    pub emissions: usize,
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
 }
-pub fn infer(pol: &Policy, stream: &[u8], cfg: &AgentCfg) -> InferenceOut {
-    let mut rng = Rng::new(0); 
-    let ep = run_episode(pol, stream, &mut rng, cfg, true, false);
-    let output = match &ep.final_con {
-        Some(c) if ep.alive => pointed_output(stream, c),
-        _ => Vec::new(),
+
+
+
+========================================
+File: ./src/bin/learn.rs
+========================================
+use phisharp::abduce::{abduce, features};
+use phisharp::memory::Memory;
+use phisharp::net::{Net, Rng};
+use phisharp::option;
+use std::{path::Path, process::ExitCode};
+fn episode(rng: &mut Rng) -> (Vec<u8>, Vec<usize>) {
+    let alphabet = 8 + rng.below(40);
+    let len = 6 + rng.below(58);
+    let mut x: Vec<u8> = Vec::with_capacity(len);
+    let mut source = Vec::with_capacity(len);
+    while x.len() < len {
+        let t = x.len();
+        if t > 0 && len - t >= 2 && rng.below(6) == 0 {
+            let d = 1 + rng.below(t);
+            let wanted = if rng.below(2) == 0 { len } else { 2 + rng.below(8) };
+            for _ in 0..wanted.min(len - t) {
+                let byte = x[x.len() - d];
+                x.push(byte);
+                source.push(d);
+            }
+        } else {
+            x.push(rng.below(alphabet) as u8);
+            source.push(0);
+        }
+    }
+    (x, source)
+}
+fn main() -> ExitCode {
+    const EPISODES: usize = 40_000;
+    let Some(out) = option("--out") else {
+        eprintln!("usage: learn --out <modele.phis>");
+        return ExitCode::FAILURE;
     };
-    InferenceOut {
-        conclusion: ep.final_con, output, alive: ep.alive,
-        void_certified: ep.void_certified, covered: ep.covered, n: ep.n, emissions: ep.emissions,
-    }
-}
-pub fn judge_conclusion(obs: &Obs, con: &Conclusion, cap: usize, vb: &mut u64, cb: &mut u64) -> Result<AcceptInfo, Reject> {
-    if con.split == 0 && con.c.is_empty() && con.moule.segs.is_empty() {
-        return match judge::certify_global(obs, cap, cb) {
-            Cert::Certified => Ok(AcceptInfo { terminal: vec![usize::MAX; obs.len()], law_covered: vec![false; obs.len()] }),
-            Cert::Refuted => Err(Reject::VoidRefuted),
-            Cert::BudgetOut => Err(Reject::Uncertified),
-        };
-    }
-    judge::verify(obs, con, cap, vb, cb)          
-}
-pub fn witness_test(trace: &Obs, m: usize, new: &Conclusion, vb: u64, cb: u64) -> bool {
-    if m == 0 || new.split == 0 || new.split >= m { return false; }
-    let mut pre = Obs::new();
-    pre.extend(&trace.bytes[..m]);
-    let mut segs = Vec::new();
-    for s in &new.moule.segs {
-        if s.start >= m { return false; }
-        let e = s.end.min(m);
-        if let SegKind::Law(_) = s.kind { if e - s.start < 2 { return false; } }
-        segs.push(Segment { start: s.start, end: e, kind: s.kind });
-    }
-    let con = Conclusion { split: new.split, c: new.c.clone(), moule: Moule { segs } };
-    let mut vb = vb; let mut cb = cb;
-    judge::verify(&pre, &con, m, &mut vb, &mut cb).is_ok()
-}
-fn segment_menu(obs: &Obs, a: usize) -> Vec<Segment> {
-    let n = obs.len();
-    let mut items = Vec::new();
-    for b in (a + 1)..=n { items.push(Segment { start: a, end: b, kind: SegKind::Void }); }
-    for p in 1..=a {
-        if obs.class[a] != obs.class[a - p] { continue; }
-        for b in (a + 2)..=n { items.push(Segment { start: a, end: b, kind: SegKind::Law(Law::Period { p }) }); }
-    }
-    for axis2 in a..(a + n) {
-        let w = axis2 - a;
-        if w >= n || w == a || obs.class[w] != obs.class[a] { continue; }
-        let bmax = n.min(axis2 + 1);
-        for b in (a + 2)..=bmax { items.push(Segment { start: a, end: b, kind: SegKind::Law(Law::Mirror { axis2 }) }); }
-    }
-    for src in 0..n {
-        if src == a || obs.class[src] != obs.class[a] { continue; }
-        let bmax = n.min(a + (n - src));
-        for b in (a + 2)..=bmax { items.push(Segment { start: a, end: b, kind: SegKind::Law(Law::Copy { src }) }); }
-    }
-    items
-}
-pub fn run_episode(pol: &Policy, stream: &[u8], rng: &mut Rng, cfg: &AgentCfg, infer: bool, collect: bool) -> EpisodeOut {
-    let mut mat = Matrix::new(cfg.ram_limit);
-    let mut decisions: Vec<Decision> = Vec::new();
-    let mut pos = 0usize; let mut since = 0usize;
-    let mut alive = false; let mut covered = 0usize;
-    let mut emissions = 0usize; let mut accepted = 0usize;
-    let mut witness_revisions = 0usize; let mut free_revisions = 0usize;
-    let total = stream.len();
-    while pos < total {
-        let end = (pos + cfg.chunk.max(1)).min(total);
-        let before = mat.trace.len();
-        let k = mat.accumulate(&stream[pos..end]);
-        pos += k;
-        if k == 0 { break; }
-        let n = mat.trace.len();
-        let mut failed_old: Option<Conclusion> = None;
-        if let Some(cur) = mat.current.clone() {
-            let w = widened_for(&cur, n);
-            let mut vb = cfg.verify_budget; let mut cb = cfg.cert_budget;
-            match judge_conclusion(&mat.trace, &w, mat.cap, &mut vb, &mut cb) {
-                Ok(_) => { alive = true; }
-                Err(_) => { alive = false; failed_old = Some(cur); }
-            }
-        }
-        let feats = emit_features(&mat.trace, before, mat.current.is_some(), alive, since);
-        let cache = pol.emit.forward(&feats);
-        let choice = choose(&cache.probs, rng, infer);
-        if collect {
-            let mut g = pol.emit.zeros_grad();
-            pol.emit.grad_logp(&cache, choice, 1.0, &mut g);
-            decisions.push(Decision { net: NetKind::Emit, g });
-        }
-        since += 1;
-        if choice == 1 {
-            emissions += 1; since = 0;
-            let built = build_conclusion(pol, &mat.trace, rng, infer, collect, &mut decisions);
-            let mut vb = cfg.verify_budget; let mut cb = cfg.cert_budget;
-            let res = judge_conclusion(&mat.trace, &built, mat.cap, &mut vb, &mut cb);
-            if res.is_ok() {
-                if failed_old.is_some() {
-                    if witness_test(&mat.trace, before, &built, cfg.verify_budget, cfg.cert_budget) { witness_revisions += 1; }
-                    else { free_revisions += 1; }
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut net = Net::random(&mut rng);
+    for e in 0..EPISODES {
+        let rate = 0.005 + 0.05 * (1.0 - e as f32 / EPISODES as f32);
+        let (x, source) = episode(&mut rng);
+        let mut memory = Memory::new(&x);
+        let mut previous = 0;
+        for (t, &s) in source.iter().enumerate() {
+            memory.step(t);
+            for d in 1..=t {
+                let run = memory.run(d);
+                if run == 0 || (s != 0 && d != s && run >= memory.run(s)) {
+                    continue;
                 }
-                mat.current = Some(built); alive = true; accepted += 1;
+                let target = if d == s { 1.0 } else { 0.0 };
+                net.learn(&features(&memory, t, d, previous), target, rate);
             }
-        }
-        if alive { covered += k; }
-    }
-    let n = mat.trace.len();
-    let mut terminal_penalty = 0.0; let mut void_certified = false;
-    if alive {
-        if let Some(c) = &mat.current { if c.split == 0 { void_certified = true; } }
-    } else {
-        let mut cb = cfg.cert_budget;
-        match judge::certify_global(&mat.trace, mat.cap, &mut cb) {
-            Cert::Certified => { void_certified = true; }
-            Cert::Refuted => { terminal_penalty = 1.0; }   
-            Cert::BudgetOut => {  }
+            previous = s;
         }
     }
-    let nf = n.max(1) as f64;
-    let reward = covered as f64 / nf - REGRET_W * witness_revisions as f64 - terminal_penalty;
-    EpisodeOut { reward, covered, n, alive, emissions, accepted, witness_revisions, free_revisions, terminal_penalty, void_certified, final_con: mat.current, decisions }
-}
-
-
-
-========================================
-File: ./src/judge.rs
-========================================
-use crate::moule::{rank, Conclusion, Law, Moule, SegKind, Segment};
-use crate::obs::Obs;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Reject {
-    Split, CSet, Partition, Scope, Capacity,
-    Provenance, NoCross, Bisim, DoC(usize), Coverage,
-    VoidRefuted, Uncertified, VerifyBudget,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Cert { Certified, Refuted, BudgetOut }
-#[derive(Debug, PartialEq)]
-pub struct AcceptInfo { pub terminal: Vec<usize>, pub law_covered: Vec<bool> }
-fn tick(b: &mut u64) -> bool { if *b == 0 { false } else { *b -= 1; true } }
-fn seg_at(con: &Conclusion, p: usize) -> Option<Segment> {
-    con.moule.segs.iter().copied().find(|s| s.start <= p && p < s.end)
-}
-fn chain_from(obs: &Obs, con: &Conclusion, in_c: &[bool], w: usize) -> Result<usize, Reject> {
-    let n = obs.len(); let mut cur = w;
-    for _ in 0..=n {
-        if cur < con.split { return if in_c[cur] { Ok(cur) } else { Err(Reject::Provenance) }; }
-        let seg = seg_at(con, cur).ok_or(Reject::Provenance)?;
-        match seg.kind {
-            SegKind::Law(l) => { cur = l.witness(seg.start, cur, n).ok_or(Reject::Provenance)?; }
-            SegKind::Void => return Err(Reject::Provenance),
-        }
+    if let Err(e) = net.save(Path::new(&out)) {
+        eprintln!("{out}: {e}");
+        return ExitCode::FAILURE;
     }
-    Err(Reject::Provenance)
-}
-fn resolve(obs: &Obs, con: &Conclusion, in_c: &[bool], law: Law, s: usize, t: usize) -> Result<usize, Reject> {
-    let w = law.witness(s, t, obs.len()).ok_or(Reject::Provenance)?;
-    chain_from(obs, con, in_c, w)
-}
-pub fn verify(obs: &Obs, con: &Conclusion, cap: usize, vb: &mut u64, cb: &mut u64) -> Result<AcceptInfo, Reject> {
-    let n = obs.len();
-    if con.split == 0 || con.split >= n { return Err(Reject::Split); }
-    if con.c.is_empty() { return Err(Reject::CSet); }
-    for w in con.c.windows(2) { if w[0] >= w[1] { return Err(Reject::CSet); } }
-    if *con.c.last().unwrap() >= con.split { return Err(Reject::CSet); }
-    let mut cur = con.split;
-    for s in &con.moule.segs {
-        if s.start != cur || s.end <= s.start || s.end > n { return Err(Reject::Partition); }
-        if let SegKind::Law(_) = s.kind { if s.end - s.start < 2 { return Err(Reject::Scope); } }
-        cur = s.end;
-    }
-    if cur != n || con.moule.segs.is_empty() { return Err(Reject::Partition); }
-    if rank(con) > cap { return Err(Reject::Capacity); }
-    let mut in_c = vec![false; con.split];
-    for &p in &con.c { in_c[p] = true; }
-    let mut terminal = vec![usize::MAX; n];
-    let mut law_covered = vec![false; n];
-    let mut cross = false;
-    for s in &con.moule.segs {
-        if let SegKind::Law(law) = s.kind {
-            for t in s.start..s.end {
-                if !tick(vb) { return Err(Reject::VerifyBudget); }   
-                terminal[t] = resolve(obs, con, &in_c, law, s.start, t)?;
-                law_covered[t] = true; cross = true;
-            }
-        }
-    }
-    if !cross { return Err(Reject::NoCross); }
-    for t in 0..n { if law_covered[t] && obs.class[terminal[t]] != obs.class[t] { return Err(Reject::Bisim); } }
-    let mut used = vec![false; con.split];
-    for t in 0..n { if law_covered[t] { used[terminal[t]] = true; } }
-    for &p in &con.c { if !used[p] { return Err(Reject::DoC(p)); } }
-    for p in 0..con.split { if !in_c[p] { return Err(Reject::Coverage); } }
-    for s in &con.moule.segs {
-        if let SegKind::Void = s.kind {
-            match certify_span(obs, con, &in_c, s.start, s.end, cb) {   
-                Cert::Certified => {}
-                Cert::Refuted => return Err(Reject::VoidRefuted),
-                Cert::BudgetOut => return Err(Reject::Uncertified),
-            }
-        }
-    }
-    Ok(AcceptInfo { terminal, law_covered })
-}
-pub fn do_c_report(con: &Conclusion, info: &AcceptInfo) -> Vec<bool> {
-    con.c.iter().map(|&p| {
-        let mut hit = false;
-        for t in 0..info.terminal.len() { if info.law_covered[t] && info.terminal[t] == p { hit = true; break; } }
-        hit
-    }).collect()
-}
-pub fn widened(con: &Conclusion, n: usize) -> Conclusion {
-    let mut c2 = con.clone();
-    if let Some(last) = c2.moule.segs.last_mut() {
-        if let SegKind::Law(law) = last.kind { if law.open_ended() { last.end = n; return c2; } }
-    }
-    let end = c2.moule.segs.last().map(|s| s.end).unwrap_or(con.split);
-    if end < n { c2.moule.segs.push(Segment { start: end, end: n, kind: SegKind::Void }); }
-    c2
-}
-fn laws_for(n: usize, s: usize, e: usize) -> Vec<Law> {
-    let mut v = Vec::new();
-    for p in 1..=s { v.push(Law::Period { p }); }
-    for axis2 in s..(s + n) { v.push(Law::Mirror { axis2 }); }
-    let len = e - s;
-    if len <= n { for src in 0..=(n - len) { if src != s { v.push(Law::Copy { src }); } } }
-    v
-}
-fn span_rule_ok(obs: &Obs, con: &Conclusion, in_c: &[bool], a: usize, b: usize, law: Law) -> bool {
-    for t in a..b {
-        let w = match law.witness(a, t, obs.len()) { Some(w) => w, None => return false };
-        let term = match chain_from(obs, con, in_c, w) { Ok(x) => x, Err(_) => return false };
-        if obs.class[term] != obs.class[t] { return false; }
-    }
-    true
-}
-fn certify_span(obs: &Obs, con: &Conclusion, in_c: &[bool], s: usize, e: usize, budget: &mut u64) -> Cert {
-    let n = obs.len();
-    for a in s..e {
-        for b in (a + 2)..=e {
-            for law in laws_for(n, a, b) {
-                if !tick(budget) { return Cert::BudgetOut; }
-                if span_rule_ok(obs, con, in_c, a, b, law) { return Cert::Refuted; }
-            }
-        }
-    }
-    Cert::Certified
-}
-fn search_cover(obs: &Obs, cap: usize, budget: &mut u64, s: usize, n: usize, parts: &mut Vec<Segment>) -> Cert {
-    if s == n {
-        if parts.is_empty() { return Cert::Certified; }
-        let split = parts[0].start;
-        let con = Conclusion { split, c: (0..split).collect(), moule: Moule { segs: parts.clone() } };
-        let mut vb = *budget;
-        let r = verify(obs, &con, cap, &mut vb, budget);
-        *budget = (*budget).min(vb);
-        return match r {
-            Ok(_) => Cert::Refuted,
-            Err(Reject::Uncertified) | Err(Reject::VerifyBudget) => Cert::BudgetOut,
-            Err(_) => Cert::Certified,
-        };
-    }
-    let mut worst = Cert::Certified;
-    for m in (s + 1)..=n {
-        if m >= s + 2 {
-            for law in laws_for(n, s, m) {
-                if !tick(budget) { return Cert::BudgetOut; }
-                parts.push(Segment { start: s, end: m, kind: SegKind::Law(law) });
-                let r = search_cover(obs, cap, budget, m, n, parts);
-                parts.pop();
-                match r { Cert::Refuted => return Cert::Refuted, Cert::BudgetOut => worst = Cert::BudgetOut, Cert::Certified => {} }
-            }
-        }
-        if !tick(budget) { return Cert::BudgetOut; }
-        parts.push(Segment { start: s, end: m, kind: SegKind::Void });
-        let r = search_cover(obs, cap, budget, m, n, parts);
-        parts.pop();
-        match r { Cert::Refuted => return Cert::Refuted, Cert::BudgetOut => worst = Cert::BudgetOut, Cert::Certified => {} }
-    }
-    worst
-}
-pub fn certify_global(obs: &Obs, cap: usize, budget: &mut u64) -> Cert {
-    let n = obs.len();
-    if n < 2 || !obs.has_repeat() { return Cert::Certified; }
-    let mut worst = Cert::Certified;
-    for split in 1..n {
-        let mut parts: Vec<Segment> = Vec::new();
-        match search_cover(obs, cap, budget, split, n, &mut parts) {
-            Cert::Refuted => return Cert::Refuted,
-            Cert::BudgetOut => worst = Cert::BudgetOut,
-            Cert::Certified => {}
-        }
-    }
-    worst
+    let check = abduce(b"abababab", &net).cause;
+    eprintln!("contrôle : abababab -> {}", String::from_utf8_lossy(&check));
+    ExitCode::SUCCESS
 }
 
 
@@ -395,801 +161,147 @@ pub fn certify_global(obs: &Obs, cap: usize, budget: &mut u64) -> Cert {
 ========================================
 File: ./src/lib.rs
 ========================================
-pub mod obs;
-pub mod moule;
-pub mod zone;
-pub mod judge;
-pub mod rng;
-pub mod policy;
-pub mod model;
-pub mod streams;
-pub mod agent;
-pub mod train;
+pub mod abduce;
+pub mod memory;
+pub mod net;
+pub fn option(name: &str) -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    args.find(|a| a == name)?;
+    args.next()
+}
 
 
 
 ========================================
 File: ./src/main.rs
 ========================================
-use std::{env, fs, io::Write, path::Path};
-use phisharp::agent::{infer, AgentCfg};
-use phisharp::train::{train, TrainCfg};
-use phisharp::model;
-fn flag(a: &[String], n: &str) -> Option<String> {
-    a.iter().position(|x| x == n).and_then(|i| a.get(i + 1)).cloned()
-}
-fn main() {
-    let a: Vec<String> = env::args().collect();
-    match a.get(1).map(|s| s.as_str()).unwrap_or("") {
-        "ask" => {
-            let m = flag(&a, "--model").unwrap_or_else(|| "out/sharp.phis".into());
-            let f = flag(&a, "--file").expect("--file requis");
-            let pol = model::load(Path::new(&m)).expect("chargement .phis");
-            let s = fs::read(f).expect("lecture perceived.eff");
-            let o = infer(&pol, &s, &AgentCfg::default());
-            std::io::stdout().write_all(&o.output).ok();
-            eprintln!("alive={} void={} covered={}/{} emissions={}",
-                o.alive, o.void_certified, o.covered, o.n, o.emissions);
-        }
-        "train" => {
-            let o = flag(&a, "--out").unwrap_or_else(|| "out/sharp.phis".into());
-            let mut cfg = TrainCfg::default();
-            if let Some(v) = flag(&a, "--episodes") { cfg.episodes = v.parse().expect("--episodes entier"); }
-            if let Some(v) = flag(&a, "--seed") { cfg.seed = v.parse().expect("--seed entier"); }
-            let (pol, r) = train(&cfg);
-            model::save(Path::new(&o), &pol).expect("sauvegarde .phis");
-            eprintln!("ep={} first={:.3} last={:.3} witness={} free={}",
-                r.episodes, r.mean_reward_first, r.mean_reward_last, r.witness_total, r.free_total);
-        }
-        _ => eprintln!("usage: ask --model out/sharp.phis --file perceived.eff | train [--out … --episodes … --seed …]"),
-    }
-}
+fn main() {}
 
 
 
 ========================================
-File: ./src/model.rs
+File: ./src/memory.rs
 ========================================
-use crate::policy::{Mlp, Policy, BUILD_F, EMIT_F, HIDDEN};
-use std::fs::{self, File};
-use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::path::Path;
-const MAGIC: [u8; 4] = *b"PHIS";
-const VERSION: u32 = 2;
-fn w_u32(w: &mut impl Write, v: u32) -> io::Result<()> { w.write_all(&v.to_le_bytes()) }
-fn w_f64(w: &mut impl Write, v: f64) -> io::Result<()> { w.write_all(&v.to_le_bytes()) }
-fn r_u32(r: &mut impl Read) -> io::Result<u32> {
-    let mut b = [0u8; 4];
-    r.read_exact(&mut b)?;
-    Ok(u32::from_le_bytes(b))
+pub struct Memory<'a> {
+    x: &'a [u8],
+    runs: Vec<usize>,
 }
-fn r_f64(r: &mut impl Read) -> io::Result<f64> {
-    let mut b = [0u8; 8];
-    r.read_exact(&mut b)?;
-    Ok(f64::from_le_bytes(b))
-}
-fn w_mlp(w: &mut impl Write, m: &Mlp) -> io::Result<()> {
-    w_u32(w, m.nin as u32)?;
-    w_u32(w, m.nh as u32)?;
-    w_u32(w, m.nout as u32)?;
-    for &x in &m.w1 { w_f64(w, x)?; }
-    for &x in &m.b1 { w_f64(w, x)?; }
-    for &x in &m.w2 { w_f64(w, x)?; }
-    for &x in &m.b2 { w_f64(w, x)?; }
-    Ok(())
-}
-fn r_mlp(r: &mut impl Read, nin: usize, nh: usize, nout: usize) -> io::Result<Mlp> {
-    let a = r_u32(r)? as usize;
-    let b = r_u32(r)? as usize;
-    let c = r_u32(r)? as usize;
-    if a != nin || b != nh || c != nout {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "dimensions .phis incompatibles"));
+impl<'a> Memory<'a> {
+    pub fn new(x: &'a [u8]) -> Self {
+        Self { x, runs: vec![0; x.len()] }
     }
-    let mut w1 = vec![0.0; nh * nin];
-    for x in &mut w1 { *x = r_f64(r)?; }
-    let mut b1 = vec![0.0; nh];
-    for x in &mut b1 { *x = r_f64(r)?; }
-    let mut w2 = vec![0.0; nout * nh];
-    for x in &mut w2 { *x = r_f64(r)?; }
-    let mut b2 = vec![0.0; nout];
-    for x in &mut b2 { *x = r_f64(r)?; }
-    Ok(Mlp { nin, nh, nout, w1, b1, w2, b2 })
-}
-pub fn save(path: &Path, policy: &Policy) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() { fs::create_dir_all(parent)?; }
+    pub fn len(&self) -> usize {
+        self.x.len()
     }
-    let f = File::create(path)?;
-    let mut w = BufWriter::new(f);
-    w.write_all(&MAGIC)?;
-    w_u32(&mut w, VERSION)?;
-    w_mlp(&mut w, &policy.emit)?;
-    w_mlp(&mut w, &policy.build)?;
-    w_f64(&mut w, policy.baseline_emit)?;
-    w_f64(&mut w, policy.baseline_build)?;
-    w.flush()
-}
-pub fn load(path: &Path) -> io::Result<Policy> {
-    let f = File::open(path)?;
-    let mut r = BufReader::new(f);
-    let mut magic = [0u8; 4];
-    r.read_exact(&mut magic)?;
-    if magic != MAGIC {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "magic .phis invalide"));
+    pub fn eq(&self, i: usize, j: usize) -> bool {
+        self.x[i] == self.x[j]
     }
-    let v = r_u32(&mut r)?;
-    if v != VERSION {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "version .phis non supportée"));
-    }
-    let emit = r_mlp(&mut r, EMIT_F, HIDDEN, 2)?;
-    let build = r_mlp(&mut r, BUILD_F, HIDDEN, 1)?;
-    let baseline_emit = r_f64(&mut r)?;
-    let baseline_build = r_f64(&mut r)?;
-    Ok(Policy { emit, build, baseline_emit, baseline_build })
-}
-
-
-
-========================================
-File: ./src/moule.rs
-========================================
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Law {
-    Period { p: usize },
-    Mirror { axis2: usize },
-    Copy { src: usize },
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SegKind {
-    Law(Law),
-    Void,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Segment { pub start: usize, pub end: usize, pub kind: SegKind }
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Moule { pub segs: Vec<Segment> }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Conclusion { pub split: usize, pub c: Vec<usize>, pub moule: Moule }
-impl Law {
-    pub fn witness(self, s: usize, t: usize, n: usize) -> Option<usize> {
-        match self {
-            Law::Period { p } => {
-                if p == 0 || t < p { return None; }
-                Some(t - p)
+    pub fn step(&mut self, t: usize) {
+        for d in 1..=t {
+            if self.runs[d] > 0 {
+                self.runs[d] -= 1;
             }
-            Law::Mirror { axis2 } => {
-                if axis2 < t { return None; }
-                let w = axis2 - t;
-                if w == t || w >= n { return None; }
-                Some(w)
-            }
-            Law::Copy { src } => {
-                let w = src + (t - s);
-                if w == t || w >= n { return None; } 
-                Some(w)
+            if self.runs[d] == 0 {
+                let mut k = t;
+                while k < self.x.len() && self.eq(k, k - d) {
+                    k += 1;
+                }
+                self.runs[d] = k - t;
             }
         }
     }
-    pub fn open_ended(self) -> bool { matches!(self, Law::Period { .. }) }
-}
-pub fn rank(con: &Conclusion) -> usize {
-    let mut r = con.c.len();
-    for s in &con.moule.segs {
-        if let SegKind::Law(_) = s.kind { r += s.end - s.start; }
+    pub fn run(&self, d: usize) -> usize {
+        self.runs[d]
     }
-    r
 }
 
 
 
 ========================================
-File: ./src/obs.rs
+File: ./src/net.rs
 ========================================
-use std::collections::HashMap;
-#[derive(Clone)]
-pub struct Obs {
-    pub bytes: Vec<u8>,
-    pub class: Vec<u32>,
-    pub first: Vec<usize>,
-    map: HashMap<u8, u32>,
-}
-impl Obs {
-    pub const FOREIGN: u32 = u32::MAX;
-    pub fn new() -> Self {
-        Obs { bytes: Vec::new(), class: Vec::new(), first: Vec::new(), map: HashMap::new() }
-    }
-    pub fn len(&self) -> usize { self.bytes.len() }
-    pub fn is_empty(&self) -> bool { self.bytes.is_empty() }
-    pub fn classes(&self) -> usize { self.first.len() }
-    pub fn push(&mut self, b: u8) {
-        let next = self.first.len() as u32;
-        let c = *self.map.entry(b).or_insert(next);
-        if c == next {
-            self.first.push(self.bytes.len());
-        }
-        self.class.push(c);
-        self.bytes.push(b);
-    }
-    pub fn extend(&mut self, bs: &[u8]) {
-        for &b in bs { self.push(b); }
-    }
-    pub fn eq(&self, i: usize, j: usize) -> bool { self.class[i] == self.class[j] }
-    pub fn witness(&self, c: u32) -> usize { self.first[c as usize] }
-    pub fn foreign_pos(&self, i: usize) -> Option<usize> {
-        if self.first.len() < 2 { return None; }
-        let c = self.class[i] as usize;
-        Some(self.first[if c == 0 { 1 } else { 0 }])
-    }
-    pub fn has_repeat(&self) -> bool { self.classes() < self.len() }
-}
-pub fn apply_sigma(bs: &[u8], sigma: &[u8; 256]) -> Vec<u8> {
-    bs.iter().map(|&b| sigma[b as usize]).collect()
-}
-
-
-
-========================================
-File: ./src/policy.rs
-========================================
-use crate::moule::{Law, SegKind, Segment};
-use crate::obs::Obs;
-use crate::rng::Rng;
-use std::collections::HashMap;
-pub const EMIT_F: usize = 12;
-pub const BUILD_F: usize = 12;
-pub const HIDDEN: usize = 16;
-pub const GRAD_CLIP: f64 = 5.0; 
-pub fn softmax(logits: &[f64]) -> Vec<f64> {
-    let mut m = f64::NEG_INFINITY;
-    for &x in logits { if x > m { m = x; } }
-    let mut out: Vec<f64> = logits.iter().map(|x| (x - m).exp()).collect();
-    let s: f64 = out.iter().sum();
-    for x in &mut out { *x /= s; }
-    out
-}
-pub fn argmax(probs: &[f64]) -> usize {
-    let mut best = 0;
-    for i in 1..probs.len() { if probs[i] > probs[best] { best = i; } }
-    best
-}
-pub fn sample(probs: &[f64], rng: &mut Rng) -> usize {
-    let u = rng.unit();
-    let mut acc = 0.0;
-    for i in 0..probs.len() {
-        acc += probs[i];
-        if u < acc { return i; }
-    }
-    probs.len() - 1
-}
-pub struct Cache {
-    pub x: Vec<f64>,
-    pub h: Vec<f64>,
-    pub logits: Vec<f64>,
-    pub probs: Vec<f64>,
-}
-impl Cache {
-    pub fn score(&self) -> f64 { self.logits[0] }
-}
-pub struct Mlp {
-    pub nin: usize,
-    pub nh: usize,
-    pub nout: usize,
-    pub w1: Vec<f64>, 
-    pub b1: Vec<f64>,
-    pub w2: Vec<f64>, 
-    pub b2: Vec<f64>,
-}
-impl Mlp {
-    pub fn new(nin: usize, nh: usize, nout: usize, rng: &mut Rng) -> Self {
-        let s1 = 1.0 / (nin as f64).sqrt();
-        let s2 = 1.0 / (nh as f64).sqrt();
-        let mut w1 = Vec::with_capacity(nh * nin);
-        for _ in 0..(nh * nin) { let u = rng.unit(); w1.push((2.0 * u - 1.0) * s1); }
-        let mut w2 = Vec::with_capacity(nout * nh);
-        for _ in 0..(nout * nh) { let u = rng.unit(); w2.push((2.0 * u - 1.0) * s2); }
-        Mlp { nin, nh, nout, w1, b1: vec![0.0; nh], w2, b2: vec![0.0; nout] }
-    }
-    pub fn nparams(&self) -> usize { self.nh * self.nin + self.nh + self.nout * self.nh + self.nout }
-    pub fn zeros_grad(&self) -> Vec<f64> { vec![0.0; self.nparams()] }
-    pub fn forward(&self, x: &[f64]) -> Cache {
-        debug_assert_eq!(x.len(), self.nin);
-        let mut h = vec![0.0; self.nh];
-        for j in 0..self.nh {
-            let mut a = self.b1[j];
-            for i in 0..self.nin { a += self.w1[j * self.nin + i] * x[i]; }
-            h[j] = a.tanh();
-        }
-        let mut logits = vec![0.0; self.nout];
-        for o in 0..self.nout {
-            let mut a = self.b2[o];
-            for j in 0..self.nh { a += self.w2[o * self.nh + j] * h[j]; }
-            logits[o] = a;
-        }
-        let probs = softmax(&logits);
-        Cache { x: x.to_vec(), h, logits, probs }
-    }
-    fn offsets(&self) -> (usize, usize, usize) {
-        let a = self.nh * self.nin;
-        let b = a + self.nh;
-        let c = b + self.nout * self.nh;
-        (a, b, c)
-    }
-    fn backprop(&self, c: &Cache, dl: &[f64], scale: f64, g: &mut [f64]) {
-        let (a, b, cend) = self.offsets();
-        let mut dh = vec![0.0; self.nh];
-        for o in 0..self.nout {
-            for j in 0..self.nh { dh[j] += dl[o] * self.w2[o * self.nh + j]; }
-        }
-        for j in 0..self.nh {
-            let pre = dh[j] * (1.0 - c.h[j] * c.h[j]);
-            g[a + j] += scale * pre;
-            for i in 0..self.nin { g[j * self.nin + i] += scale * pre * c.x[i]; }
-        }
-        for o in 0..self.nout {
-            g[cend + o] += scale * dl[o];
-            for j in 0..self.nh { g[b + o * self.nh + j] += scale * dl[o] * c.h[j]; }
-        }
-    }
-    pub fn grad_logp(&self, c: &Cache, chosen: usize, scale: f64, g: &mut [f64]) {
-        let mut dl = vec![0.0; self.nout];
-        for o in 0..self.nout { dl[o] = (if o == chosen { 1.0 } else { 0.0 }) - c.probs[o]; }
-        self.backprop(c, &dl, scale, g);
-    }
-    pub fn grad_menu(&self, caches: &[Cache], probs: &[f64], chosen: usize, scale: f64, g: &mut [f64]) {
-        debug_assert_eq!(caches.len(), probs.len());
-        for i in 0..caches.len() {
-            let d = (if i == chosen { 1.0 } else { 0.0 }) - probs[i];
-            let dl = [d];
-            self.backprop(&caches[i], &dl, scale, g);
-        }
-    }
-    pub fn apply(&mut self, g: &[f64], lr: f64) {
-        let mut norm = 0.0;
-        for &x in g { norm += x * x; }
-        let norm = norm.sqrt();
-        let k = if norm > GRAD_CLIP { GRAD_CLIP / norm } else { 1.0 };
-        let lr = lr * k;
-        for (w, gw) in self.w1.iter_mut().zip(&g[..self.nh * self.nin]) { *w += lr * gw; }
-        let (a, b, c) = self.offsets();
-        for j in 0..self.nh { self.b1[j] += lr * g[a + j]; }
-        for (w, gw) in self.w2.iter_mut().zip(&g[b..c]) { *w += lr * gw; }
-        for o in 0..self.nout { self.b2[o] += lr * g[c + o]; }
-    }
-    pub fn param_get(&self, k: usize) -> f64 {
-        let (a, b, c) = self.offsets();
-        if k < a { self.w1[k] } else if k < b { self.b1[k - a] } else if k < c { self.w2[k - b] } else { self.b2[k - c] }
-    }
-    pub fn param_set(&mut self, k: usize, v: f64) {
-        let (a, b, c) = self.offsets();
-        if k < a { self.w1[k] = v; } else if k < b { self.b1[k - a] = v; } else if k < c { self.w2[k - b] = v; } else { self.b2[k - c] = v; }
-    }
-}
-pub struct Policy {
-    pub emit: Mlp,  
-    pub build: Mlp, 
-    pub baseline_emit: f64,
-    pub baseline_build: f64,
-}
-impl Policy {
-    pub fn new(rng: &mut Rng) -> Self {
-        let emit = Mlp::new(EMIT_F, HIDDEN, 2, rng);
-        let build = Mlp::new(BUILD_F, HIDDEN, 1, rng);
-        Policy { emit, build, baseline_emit: 0.0, baseline_build: 0.0 }
-    }
-}
-pub fn emit_features(obs: &Obs, delta_start: usize, has_current: bool, alive: bool, since_emit: usize) -> Vec<f64> {
-    let n = obs.len().max(1);
-    let nf = n as f64;
-    let class_frac = obs.classes() as f64 / nf;
-    let mut best = 0.0f64;
-    let mut bestp = 0usize;
-    let pmax = (n / 2).min(16);
-    for p in 1..=pmax {
-        let mut hit = 0usize;
-        let mut tot = 0usize;
-        for t in p..n { tot += 1; if obs.class[t] == obs.class[t - p] { hit += 1; } }
-        let r = if tot > 0 { hit as f64 / tot as f64 } else { 0.0 };
-        if r > best { best = r; bestp = p; }
-    }
-    let mut run = 1usize;
-    let mut maxrun = 1usize;
-    for t in 1..n {
-        if obs.class[t] == obs.class[t - 1] { run += 1; if run > maxrun { maxrun = run; } } else { run = 1; }
-    }
-    let mut seen: HashMap<(u32, u32), ()> = HashMap::new();
-    let mut distinct = 0usize;
-    for t in 1..n {
-        let k = (obs.class[t - 1], obs.class[t]);
-        if seen.insert(k, ()).is_none() { distinct += 1; }
-    }
-    let bigram_rep = if n > 1 { ((n - 1) - distinct) as f64 / (n - 1) as f64 } else { 0.0 };
-    let mut nov = 0usize;
-    let mut cnt = 0usize;
-    for i in delta_start..obs.len() {
-        cnt += 1;
-        if obs.first[obs.class[i] as usize] == i { nov += 1; }
-    }
-    let novelty = if cnt > 0 { nov as f64 / cnt as f64 } else { 0.0 };
-    vec![
-        nf.ln_1p() / 64f64.ln_1p(),
-        class_frac,
-        best,
-        bestp as f64 / 16.0,
-        maxrun as f64 / nf,
-        bigram_rep,
-        novelty,
-        if has_current { 1.0 } else { 0.0 },
-        if alive { 1.0 } else { 0.0 },
-        since_emit as f64 / nf,
-        (obs.len() as f64).min(64.0) / 64.0,
-        1.0,
-    ]
-}
-pub fn split_features(obs: &Obs, s: usize) -> Vec<f64> {
-    let n = obs.len();
-    let nf = n.max(1) as f64;
-    let suf = n - s;
-    let mut seen = vec![false; obs.classes()];
-    let mut distinct = 0usize;
-    for t in s..n {
-        let c = obs.class[t] as usize;
-        if !seen[c] { seen[c] = true; distinct += 1; }
-    }
-    let suf_rep = if suf > 0 { 1.0 - distinct as f64 / suf as f64 } else { 0.0 };
-    let mut pseen = vec![false; obs.classes()];
-    let mut pdistinct = 0usize;
-    for t in 0..s {
-        let c = obs.class[t] as usize;
-        if !pseen[c] { pseen[c] = true; pdistinct += 1; }
-    }
-    let mut best = 0.0f64;
-    let pmax = (suf / 2).min(8);
-    for p in 1..=pmax {
-        let mut hit = 0usize;
-        let mut tot = 0usize;
-        for t in (s + p)..n { tot += 1; if obs.class[t] == obs.class[t - p] { hit += 1; } }
-        let r = if tot > 0 { hit as f64 / tot as f64 } else { 0.0 };
-        if r > best { best = r; }
-    }
-    let boundary = if s > 0 && obs.class[s] == obs.class[s - 1] { 1.0 } else { 0.0 };
-    let axis2 = (2 * s).saturating_sub(1);   
-    let mut mhit = 0usize;
-    let mut mtot = 0usize;
-    for t in s..n.min(2 * s) {
-        let w = axis2 - t;
-        mtot += 1;
-        if obs.class[t] == obs.class[w] { mhit += 1; }
-    }
-    let mirror = if mtot > 0 { mhit as f64 / mtot as f64 } else { 0.0 };
-    let mut chit = 0usize;
-    for t in s..n { if obs.class[t] == obs.class[t - s] { chit += 1; } }
-    let copyrate = if suf > 0 { chit as f64 / suf as f64 } else { 0.0 };
-    let novelty = if obs.first[obs.class[s] as usize] == s { 1.0 } else { 0.0 };
-    vec![
-        s as f64 / nf,
-        pdistinct as f64 / (s.max(1)) as f64,
-        suf_rep,
-        best,
-        boundary,
-        if s > pdistinct { 1.0 } else { 0.0 },
-        suf as f64 / nf,
-        1.0 - (2.0 * s as f64 - nf).abs() / nf,
-        mirror,
-        copyrate,
-        novelty,
-        1.0,
-    ]
-}
-fn resolves(obs: &Obs, split: usize, built: &[Segment], w: usize) -> bool {
-    let n = obs.len();
-    let mut cur = w;
-    for _ in 0..=n {
-        if cur < split { return true; }
-        let seg = built.iter().find(|s| s.start <= cur && cur < s.end);
-        match seg {
-            Some(sg) => match sg.kind {
-                SegKind::Law(l) => match l.witness(sg.start, cur, n) {
-                    Some(nx) => cur = nx,
-                    None => return false,
-                },
-                SegKind::Void => return false,
-            },
-            None => return false,
-        }
-    }
-    false
-}
-pub fn item_features(obs: &Obs, split: usize, seg: &Segment, built: &[Segment]) -> Vec<f64> {
-    let n = obs.len();
-    let nf = n.max(1) as f64;
-    let mut kind = [0.0f64; 4];
-    let mut match_rate = 0.0; let mut direct = 0.0; let mut resolved = 0.0; let mut param = 0.0;
-    if let SegKind::Law(law) = seg.kind {
-        match law {
-            Law::Period { p } => { kind[0] = 1.0; param = p as f64 / nf; }
-            Law::Mirror { axis2 } => { kind[1] = 1.0; param = axis2 as f64 / (2.0 * nf); }
-            Law::Copy { src } => { kind[2] = 1.0; param = src as f64 / nf; }
-        }
-        let len = seg.end - seg.start;
-        let mut chain: Vec<Segment> = built.to_vec();
-        chain.push(*seg);
-        let mut memo: Vec<u8> = vec![0; n];          
-        let mut hit = 0usize; let mut dir = 0usize; let mut res = 0usize;
-        for t in seg.start..seg.end {
-            if let Some(w) = law.witness(seg.start, t, n) {
-                if obs.class[w] == obs.class[t] { hit += 1; }
-                if w < split { dir += 1; }
-                let r = match memo.get(w).copied() {
-                    Some(1) => true,
-                    Some(2) => false,
-                    _ => { let r = resolves(obs, split, &chain, w); if w < n { memo[w] = if r { 1 } else { 2 }; } r }
-                };
-                if r { res += 1; }
-            }
-        }
-        match_rate = hit as f64 / len as f64;
-        direct = dir as f64 / len as f64;
-        resolved = res as f64 / len as f64;
-    } else { kind[3] = 1.0; }
-    vec![
-        kind[0], kind[1], kind[2], kind[3],
-        (seg.end - seg.start) as f64 / ((n - split).max(1)) as f64,
-        match_rate, direct, param,
-        seg.start as f64 / nf,
-        if seg.end == n { 1.0 } else { 0.0 },
-        resolved, 1.0,
-    ]
-}
-
-
-
-========================================
-File: ./src/rng.rs
-========================================
+use std::{fs, io, path::Path};
+pub const IN: usize = 7;
+const HID: usize = 8;
+const MAGIC: &[u8; 4] = b"PHIS";
 pub struct Rng(pub u64);
 impl Rng {
-    pub fn new(seed: u64) -> Self { Rng(seed) }
-    pub fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    pub fn unit(&mut self) -> f64 {
-        (self.next_u64() >> 11) as f64 / (1u64 << 53) as f64
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
     }
     pub fn below(&mut self, n: usize) -> usize {
-        if n == 0 { 0 } else { (self.next_u64() % n as u64) as usize }
+        (self.next() % n as u64) as usize
     }
-    pub fn shuffle<T>(&mut self, v: &mut [T]) {
-        for i in (1..v.len()).rev() {
-            let j = self.below(i + 1);
-            v.swap(i, j);
-        }
+    fn weight(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u32 << 24) as f32 - 0.5
     }
 }
-
-
-
-========================================
-File: ./src/streams.rs
-========================================
-use crate::rng::Rng;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Family {
-    Period, Palindrome, Copy, Mixed, NoiseDistinct, NoiseBinary, Rupture, Joins,
+pub struct Net {
+    w1: [[f32; IN + 1]; HID],
+    w2: [f32; HID + 1],
 }
-pub const ALL: [Family; 8] = [
-    Family::Period, Family::Palindrome, Family::Copy, Family::Mixed,
-    Family::NoiseDistinct, Family::NoiseBinary, Family::Rupture, Family::Joins,
-];
-fn alphabet(rng: &mut Rng, k: usize) -> Vec<u8> {
-    let mut v = Vec::with_capacity(k);
-    while v.len() < k {
-        let b = rng.below(256) as u8;
-        if !v.contains(&b) { v.push(b); }
+impl Net {
+    pub fn random(rng: &mut Rng) -> Self {
+        let mut w1 = [[0.0; IN + 1]; HID];
+        let mut w2 = [0.0; HID + 1];
+        for w in w1.iter_mut().flatten().chain(w2.iter_mut()) {
+            *w = rng.weight();
+        }
+        Self { w1, w2 }
     }
-    v
-}
-pub fn make(fam: Family, n: usize, rng: &mut Rng) -> Vec<u8> {
-    let n = n.max(2);
-    match fam {
-        Family::Period => {
-            let p = 1 + rng.below(4.min(n / 2));
-            let bl = rng.below(3);
-            let al = alphabet(rng, 2 + bl);
-            let pat: Vec<u8> = (0..p).map(|_| al[rng.below(al.len())]).collect();
-            (0..n).map(|i| pat[i % p]).collect()
+    fn forward(&self, x: &[f32; IN]) -> ([f32; HID], f32) {
+        let mut h = [0.0; HID];
+        for (out, w) in h.iter_mut().zip(&self.w1) {
+            let z = x.iter().zip(w).map(|(a, b)| a * b).sum::<f32>() + w[IN];
+            *out = z.tanh();
         }
-        Family::Palindrome => {
-            let al = alphabet(rng, 3);
-            let half: Vec<u8> = (0..n / 2).map(|_| al[rng.below(al.len())]).collect();
-            let mut v = half.clone();
-            if n % 2 == 1 { v.push(al[rng.below(al.len())]); }
-            for i in (0..half.len()).rev() { v.push(half[i]); }
-            v
-        }
-        Family::Copy => {
-            let k = 2 + rng.below((n / 2).saturating_sub(2).max(1));
-            let al = alphabet(rng, 3);
-            let block: Vec<u8> = (0..k).map(|_| al[rng.below(al.len())]).collect();
-            let mut v = Vec::with_capacity(n);
-            while v.len() < n {
-                for &b in &block { if v.len() < n { v.push(b); } }
+        let z = h.iter().zip(&self.w2).map(|(a, b)| a * b).sum::<f32>() + self.w2[HID];
+        (h, 1.0 / (1.0 + (-z).exp()))
+    }
+    pub fn score(&self, x: &[f32; IN]) -> f32 {
+        self.forward(x).1
+    }
+    pub fn learn(&mut self, x: &[f32; IN], target: f32, rate: f32) {
+        let (h, y) = self.forward(x);
+        let err = target - y;
+        for j in 0..HID {
+            let back = err * self.w2[j] * (1.0 - h[j] * h[j]);
+            for i in 0..IN {
+                self.w1[j][i] += rate * back * x[i];
             }
-            v
+            self.w1[j][IN] += rate * back;
+            self.w2[j] += rate * err * h[j];
         }
-        Family::Mixed => {
-            let n1 = n / 2;
-            let al = alphabet(rng, 2);
-            let mut v: Vec<u8> = (0..n1).map(|i| al[i % 2]).collect();
-            let al2 = alphabet(rng, 6);
-            while v.len() < n { v.push(al2[rng.below(al2.len())]); }
-            v
-        }
-        Family::NoiseDistinct => {
-            let mut v: Vec<u8> = (0..n.min(256)).map(|i| i as u8).collect();
-            rng.shuffle(&mut v);
-            v
-        }
-        Family::NoiseBinary => {
-            let al = alphabet(rng, 2);
-            (0..n).map(|_| al[rng.below(2)]).collect()
-        }
-        Family::Rupture => {
-            let n1 = n / 2;
-            let al = alphabet(rng, 4);
-            let p1 = 1 + rng.below(3);
-            let mut v: Vec<u8> = (0..n1).map(|i| al[i % p1]).collect();
-            let p2 = p1 % 3 + 1;
-            while v.len() < n { let i = v.len() - n1; v.push(al[(i % p2 + 1) % al.len()]); }
-            v
-        }
-        Family::Joins => {
-            let pairs = [("chat", "animal"), ("animal", "etre"), ("etre", "vivant"), ("vivant", "organisme")];
-            let mut s = String::new();
-            for (a, b) in pairs { s.push_str(a); s.push(':'); s.push_str(b); s.push('\n'); }
-            s.push_str("chat?");
-            s.into_bytes()
-        }
+        self.w2[HID] += rate * err;
     }
-}
-pub fn curriculum(ep: usize, n: usize, rng: &mut Rng) -> (Family, Vec<u8>) {
-    let fam = if ep % 4 == 0 {
-        ALL[(ep / 4) % ALL.len()]          
-    } else {
-        [Family::Period, Family::Palindrome, Family::Copy, Family::Mixed][rng.below(4)]
-    };
-    (fam, make(fam, n, rng))
-}
-
-
-
-========================================
-File: ./src/train.rs
-========================================
-use crate::agent::{run_episode, AgentCfg, NetKind};
-use crate::policy::Policy;
-use crate::rng::Rng;
-use crate::streams::curriculum;
-#[derive(Clone, Copy)]
-pub struct TrainCfg {
-    pub episodes: usize,
-    pub seed: u64,
-    pub lr: f64,
-    pub chunk: usize,
-    pub nmax: usize,
-    pub replay_prob: f64,
-    pub window: usize,
-    pub verify_budget: u64,
-    pub cert_budget: u64,
-    pub ram_limit: usize,
-    pub buffer_cap: usize,
-}
-impl Default for TrainCfg {
-    fn default() -> Self {
-        TrainCfg {
-            episodes: 240, seed: 7, lr: 0.03, chunk: 2, nmax: 32,
-            replay_prob: 0.3, window: 64,
-            verify_budget: 200_000, cert_budget: 200_000,
-            ram_limit: 1 << 20, buffer_cap: 64,
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        let mut bytes = MAGIC.to_vec();
+        for w in self.w1.iter().flatten().chain(self.w2.iter()) {
+            bytes.extend_from_slice(&w.to_le_bytes());
         }
-    }
-}
-pub struct TrainReport {
-    pub episodes: usize,
-    pub mean_reward_first: f64,
-    pub mean_reward_last: f64,
-    pub witness_total: usize,
-    pub free_total: usize,
-}
-fn mean(v: &[f64]) -> f64 {
-    if v.is_empty() { 0.0 } else { v.iter().sum::<f64>() / v.len() as f64 }
-}
-pub fn train(cfg: &TrainCfg) -> (Policy, TrainReport) {
-    let mut rng = Rng::new(cfg.seed);
-    let mut pol = Policy::new(&mut rng);
-    let mut buffer: Vec<Vec<u8>> = Vec::new();
-    let mut rewards: Vec<f64> = Vec::new();
-    let mut witness_total = 0usize;
-    let mut free_total = 0usize;
-    for ep in 0..cfg.episodes {
-        let n = 6 + (ep * (cfg.nmax.saturating_sub(6))) / cfg.episodes.max(1);
-        let stream: Vec<u8> = if !buffer.is_empty() && rng.unit() < cfg.replay_prob {
-            let i = rng.below(buffer.len());
-            buffer[i].clone() 
-        } else {
-            curriculum(ep, n, &mut rng).1
-        };
-        let acfg = AgentCfg {
-            ram_limit: cfg.ram_limit, verify_budget: cfg.verify_budget,
-            cert_budget: cfg.cert_budget, chunk: cfg.chunk,
-        };
-        let out = run_episode(&pol, &stream, &mut rng, &acfg, false, true);
-        let ae = out.reward - pol.baseline_emit;
-        let ab = out.reward - pol.baseline_build;
-        let mut ge = pol.emit.zeros_grad();
-        let mut gb = pol.build.zeros_grad();
-        let start = out.decisions.len().saturating_sub(cfg.window); 
-        for d in &out.decisions[start..] {
-            match d.net {
-                NetKind::Emit => { for i in 0..ge.len() { ge[i] += ae * d.g[i]; } }
-                NetKind::Build => { for i in 0..gb.len() { gb[i] += ab * d.g[i]; } }
-            }
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
         }
-        pol.emit.apply(&ge, cfg.lr);
-        pol.build.apply(&gb, cfg.lr);
-        pol.baseline_emit += 0.05 * ae;
-        pol.baseline_build += 0.05 * ab;
-        if out.witness_revisions > 0 {
-            buffer.push(stream);
-            if buffer.len() > cfg.buffer_cap { buffer.remove(0); }
+        fs::write(path, bytes)
+    }
+    pub fn load(path: &Path) -> io::Result<Self> {
+        let bytes = fs::read(path)?;
+        let size = 4 + 4 * (HID * (IN + 1) + HID + 1);
+        if bytes.len() != size || !bytes.starts_with(MAGIC) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "modèle .phis invalide"));
         }
-        witness_total += out.witness_revisions;
-        free_total += out.free_revisions;
-        rewards.push(out.reward);
-    }
-    let q = (rewards.len() / 4).max(1);
-    let report = TrainReport {
-        episodes: cfg.episodes,
-        mean_reward_first: mean(&rewards[..q]),
-        mean_reward_last: mean(&rewards[rewards.len() - q..]),
-        witness_total, free_total,
-    };
-    (pol, report)
-}
-
-
-
-========================================
-File: ./src/zone.rs
-========================================
-use crate::moule::Conclusion;
-use crate::obs::Obs;
-pub struct Matrix {
-    pub trace: Obs,
-    pub cap: usize,
-    pub ram_limit: usize,
-    pub candidates: Vec<Conclusion>,
-    pub current: Option<Conclusion>,
-}
-impl Matrix {
-    pub fn new(ram_limit: usize) -> Self {
-        Matrix { trace: Obs::new(), cap: 0, ram_limit, candidates: Vec::new(), current: None }
-    }
-    pub fn accumulate(&mut self, delta: &[u8]) -> usize {
-        let room = self.ram_limit.saturating_sub(self.trace.len());
-        let k = delta.len().min(room);
-        for &b in &delta[..k] { self.trace.push(b); }
-        self.cap = self.trace.len();
-        k
-    }
-    pub fn reset(&mut self) {
-        self.trace = Obs::new();
-        self.cap = 0;
-        self.candidates.clear();
-        self.current = None;
+        let mut values = bytes[4..]
+            .chunks_exact(4)
+            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+        let mut w1 = [[0.0; IN + 1]; HID];
+        let mut w2 = [0.0; HID + 1];
+        for w in w1.iter_mut().flatten().chain(w2.iter_mut()) {
+            *w = values.next().unwrap_or(0.0);
+        }
+        Ok(Self { w1, w2 })
     }
 }
 
