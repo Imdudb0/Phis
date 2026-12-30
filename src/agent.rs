@@ -217,7 +217,7 @@ pub fn run_episode(pol: &Policy, stream: &[u8], rng: &mut Rng, cfg: &AgentCfg, i
         if let Some(cur) = mat.current.clone() {
             let w = widened_for(&cur, n);
             let mut vb = cfg.verify_budget; let mut cb = cfg.cert_budget;
-            match judge_conclusion(&mat.trace, &w, mat.cap, &mut vb, &mut cb) {
+            match judge_conclusion(&mat.trace, &w, mat.cap_bind, &mut vb, &mut cb) {
                 Ok(_) => { alive = true; }
                 Err(_) => { alive = false; failed_old = Some(cur); }
             }
@@ -233,9 +233,9 @@ pub fn run_episode(pol: &Policy, stream: &[u8], rng: &mut Rng, cfg: &AgentCfg, i
         since += 1;
         if choice == 1 {
             emissions += 1; since = 0;
-            let built = build_conclusion(pol, &mat.trace, rng, infer, collect, &mut decisions);
+            let built = build_conclusion(pol, &mat.trace, rng, infer, collect, &mut decisions, mat.cap_bind);
             let mut vb = cfg.verify_budget; let mut cb = cfg.cert_budget;
-            let res = judge_conclusion(&mat.trace, &built, mat.cap, &mut vb, &mut cb);
+            let res = judge_conclusion(&mat.trace, &built, mat.cap_bind, &mut vb, &mut cb);
             if res.is_ok() {
                 if failed_old.is_some() {
                     if witness_test(&mat.trace, before, &built, cfg.verify_budget, cfg.cert_budget) { witness_revisions += 1; }
@@ -252,7 +252,7 @@ pub fn run_episode(pol: &Policy, stream: &[u8], rng: &mut Rng, cfg: &AgentCfg, i
         if let Some(c) = &mat.current { if c.split == 0 { void_certified = true; } }
     } else {
         let mut cb = cfg.cert_budget;
-        match judge::certify_global(&mat.trace, mat.cap, &mut cb) {
+        match judge::certify_global(&mat.trace, mat.cap_bind, &mut cb) {
             Cert::Certified => { void_certified = true; }
             Cert::Refuted => { terminal_penalty = 1.0; }   // §9.5 : structure existe ⇒ non-recevable terminal
             Cert::BudgetOut => { /* E3 : structure non établie ⇒ pas de pénalité, ni vide certifié */ }
