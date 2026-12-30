@@ -1,21 +1,25 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::Path;
-
 use crate::primitives::Rng;
 
 pub const MAGIC: &[u8; 8] = b"PHSHARP1";
-pub const FORMAT_VERSION: u32 = 4;
+pub const FORMAT_VERSION: u32 = 5;
 
 pub const IN_DIM: usize = 16;
 pub const D_H: usize = 24;
 pub const D_ATT: usize = 12;
+pub const D_S_HID: usize = 32;
 pub const D_S: usize = 16;
-pub const D_SC: usize = 32;
-pub const STRUCT_DIM: usize = 20;
+pub const D_SC: usize = 40;
+pub const D_ROLE: usize = 16;
+
+pub const STRUCT_DIM: usize = 28;
 pub const BND_DIM: usize = 2 * D_H + 5;
-pub const QRY_DIM: usize = 10;
-pub const FEAT_DIM: usize = 22;
+pub const ROLE_DIM: usize = 19;
+pub const FLD_DIM: usize = 8;
+pub const QRY_DIM: usize = 11;
+pub const FEAT_DIM: usize = 27;
 
 pub const N_ITER: usize = 4;
 pub const N_BM: usize = 3;
@@ -111,6 +115,7 @@ pub fn layer_norm_backward(
 
 #[derive(Clone, Debug)]
 pub struct PhisharpModel {
+    // GRU sur bisimulation position + egalite
     pub w_in: Vec<f32>,
     pub b_in: Vec<f32>,
     pub w_u: Vec<f32>,
@@ -122,33 +127,54 @@ pub struct PhisharpModel {
     pub ln_gamma: Vec<f32>,
     pub ln_beta: Vec<f32>,
 
+    // Memoire de travail matricielle dense
     pub bm_w: Vec<f32>,
     pub w_q: Vec<f32>,
     pub w_k: Vec<f32>,
     pub att_scale: Vec<f32>,
     pub lambda_b: Vec<f32>,
+
+    // Dynamique de projection generative Mold
     pub mold_p_w: Vec<f32>,
 
+    // Tete de frontieres multi-role [rec, fld, wrd]
     pub w_bnd: Vec<f32>,
     pub b_bnd: Vec<f32>,
 
-    pub w_s: Vec<f32>,
-    pub b_s: Vec<f32>,
+    // Classifieurs connexionistes de roles de classes (delimiteurs emergents)
+    pub w_role1: Vec<f32>,
+    pub b_role1: Vec<f32>,
+    pub w_role2: Vec<f32>,
+    pub b_role2: Vec<f32>,
+    pub w_fld: Vec<f32>,
+    pub b_fld: Vec<f32>,
+
+    // Encodeur structurel meta-relationnel (2 couches -> cause/effet)
+    pub w_s1: Vec<f32>,
+    pub b_s1: Vec<f32>,
+    pub w_s2: Vec<f32>,
+    pub b_s2: Vec<f32>,
     pub w_cause: Vec<f32>,
     pub b_cause: Vec<f32>,
     pub w_eff: Vec<f32>,
     pub b_eff: Vec<f32>,
 
+    // Diffusion bipartite differentielle O(|E|)
     pub diff_eta: Vec<f32>,
-    pub diff_head_w: Vec<f32>,     // boost head au saut 1 (query -> définitions)
-    pub diff_hop_head_w: Vec<f32>, // fraction apprise du boost head aux sauts >= 2
+    pub diff_idf_exp: Vec<f32>,
+    pub diff_head_w: Vec<f32>,
+    pub diff_hop_head_w: Vec<f32>,
+    pub diff_head_sym_w: Vec<f32>,
     pub diff_bg_beta: Vec<f32>,
-    pub diff_conv_beta: Vec<f32>,
-    pub diff_damp: Vec<f32>,
+    pub diff_damp_thr: Vec<f32>,
+    pub diff_ab_thr: Vec<f32>,
+    pub diff_conv_gain: Vec<f32>,
 
+    // Attention de requete
     pub w_qry: Vec<f32>,
     pub b_qry: Vec<f32>,
 
+    // Scoreur final d'abduction
     pub w_sc1: Vec<f32>,
     pub b_sc1: Vec<f32>,
     pub w_sc2: Vec<f32>,
@@ -168,28 +194,47 @@ impl PhisharpModel {
             b_h: vec![0.0; D_H],
             ln_gamma: vec![0.0; D_H],
             ln_beta: vec![0.0; D_H],
+
             bm_w: vec![0.0; 8],
             w_q: vec![0.0; D_ATT * D_H],
             w_k: vec![0.0; D_ATT * D_H],
             att_scale: vec![0.0; 2],
             lambda_b: vec![0.0; 1],
+
             mold_p_w: vec![0.0; 4],
-            w_bnd: vec![0.0; BND_DIM],
-            b_bnd: vec![0.0; 1],
-            w_s: vec![0.0; D_S * STRUCT_DIM],
-            b_s: vec![0.0; D_S],
+
+            w_bnd: vec![0.0; 3 * BND_DIM],
+            b_bnd: vec![0.0; 3],
+
+            w_role1: vec![0.0; D_ROLE * ROLE_DIM],
+            b_role1: vec![0.0; D_ROLE],
+            w_role2: vec![0.0; 3 * D_ROLE],
+            b_role2: vec![0.0; 3],
+            w_fld: vec![0.0; FLD_DIM],
+            b_fld: vec![0.0; 1],
+
+            w_s1: vec![0.0; D_S_HID * STRUCT_DIM],
+            b_s1: vec![0.0; D_S_HID],
+            w_s2: vec![0.0; D_S * D_S_HID],
+            b_s2: vec![0.0; D_S],
             w_cause: vec![0.0; D_S * D_S],
             b_cause: vec![0.0; D_S],
             w_eff: vec![0.0; D_S * D_S],
             b_eff: vec![0.0; D_S],
+
             diff_eta: vec![0.0; N_DIFF - 1],
+            diff_idf_exp: vec![0.0; 1],
             diff_head_w: vec![0.0; 1],
             diff_hop_head_w: vec![0.0; 1],
+            diff_head_sym_w: vec![0.0; 1],
             diff_bg_beta: vec![0.0; 1],
-            diff_conv_beta: vec![0.0; 1],
-            diff_damp: vec![0.0; 1],
+            diff_damp_thr: vec![0.0; 1],
+            diff_ab_thr: vec![0.0; 1],
+            diff_conv_gain: vec![0.0; 1],
+
             w_qry: vec![0.0; QRY_DIM],
             b_qry: vec![0.0; 1],
+
             w_sc1: vec![0.0; D_SC * FEAT_DIM],
             b_sc1: vec![0.0; D_SC],
             w_sc2: vec![0.0; D_SC],
@@ -206,6 +251,7 @@ impl PhisharpModel {
                 *v = rng.next_normal() * scale;
             }
         };
+
         init_xavier(&mut m.w_in, IN_DIM, D_H, &mut rng);
         init_xavier(&mut m.w_u, GRU_CAT_DIM, D_H, &mut rng);
         init_xavier(&mut m.w_r, GRU_CAT_DIM, D_H, &mut rng);
@@ -217,17 +263,26 @@ impl PhisharpModel {
             *v = 1.0;
         }
 
-        m.bm_w.copy_from_slice(&[0.8, 0.3, 0.4, 0.4, 1.8, 1.8, -0.6, -2.0]);
+        m.bm_w
+            .copy_from_slice(&[0.8, 0.3, 0.4, 0.4, 1.8, 1.8, -0.6, -2.0]);
         init_xavier(&mut m.w_q, D_H, D_ATT, &mut rng);
         init_xavier(&mut m.w_k, D_H, D_ATT, &mut rng);
         m.att_scale.copy_from_slice(&[1.0, 0.0]);
         m.lambda_b[0] = 0.8;
+
         m.mold_p_w.copy_from_slice(&[0.6, 1.8, 1.8, -2.0]);
 
-        init_xavier(&mut m.w_bnd, BND_DIM, 1, &mut rng);
-        m.b_bnd[0] = -0.5;
+        init_xavier(&mut m.w_bnd, BND_DIM, 3, &mut rng);
+        m.b_bnd.copy_from_slice(&[-0.6, -0.6, -0.4]);
 
-        init_xavier(&mut m.w_s, STRUCT_DIM, D_S, &mut rng);
+        init_xavier(&mut m.w_role1, ROLE_DIM, D_ROLE, &mut rng);
+        init_xavier(&mut m.w_role2, D_ROLE, 3, &mut rng);
+        m.b_role2.copy_from_slice(&[1.0, -0.8, -0.8]);
+        init_xavier(&mut m.w_fld, FLD_DIM, 1, &mut rng);
+        m.b_fld[0] = -1.2;
+
+        init_xavier(&mut m.w_s1, STRUCT_DIM, D_S_HID, &mut rng);
+        init_xavier(&mut m.w_s2, D_S_HID, D_S, &mut rng);
         init_xavier(&mut m.w_cause, D_S, D_S, &mut rng);
         init_xavier(&mut m.w_eff, D_S, D_S, &mut rng);
         for i in 0..D_S {
@@ -235,15 +290,20 @@ impl PhisharpModel {
             m.w_eff[i * D_S + i] += 0.6;
         }
 
-        m.diff_eta.copy_from_slice(&[2.0, 1.8, 1.4]);
-        m.diff_head_w[0] = 2.0;
-        m.diff_hop_head_w[0] = -2.0; // sigmoid(-2.0) ~= 0.12 : diffusion sémantique symétrique >= 2 sauts
-        m.diff_bg_beta[0] = 0.2;
-        m.diff_conv_beta[0] = 0.25;  // softplus(0.25) ~= 0.83
-        m.diff_damp[0] = 0.30;       // softplus(0.30) ~= 0.85
+        // Diffusion bipartite: IDF sharp, body->head actif, co-citation de tetes attenuee
+        m.diff_eta.copy_from_slice(&[1.8, 1.5, 1.2]);
+        m.diff_idf_exp[0] = 2.2;      // idf_exp = 0.5 + softplus(2.2) ~= 2.8
+        m.diff_head_w[0] = 2.4;       // hw ~= 2.5
+        m.diff_hop_head_w[0] = 1.4;   // hs_gate ~= 0.80 (chaines directionnelles corps->tete)
+        m.diff_head_sym_w[0] = -1.2;  // sp ~= 0.23
+        m.diff_bg_beta[0] = 0.0;      // beta ~= 0.69
+        m.diff_damp_thr[0] = 0.4;     // damp_thr ~= 0.60
+        m.diff_ab_thr[0] = 0.2;       // ab_thr ~= 0.55
+        m.diff_conv_gain[0] = 4.5;    // conv_gain ~= 5.5
 
         init_xavier(&mut m.w_qry, QRY_DIM, 1, &mut rng);
         m.b_qry[0] = 0.0;
+
         init_xavier(&mut m.w_sc1, FEAT_DIM, D_SC, &mut rng);
         init_xavier(&mut m.w_sc2, D_SC, 1, &mut rng);
         m
@@ -257,6 +317,61 @@ impl PhisharpModel {
         let mut n = 0usize;
         self.visit(|s| n += s.len());
         n
+    }
+
+    pub fn weight_decay_mask(&self) -> Vec<bool> {
+        let mut mask = Vec::with_capacity(self.param_count());
+        let mut push = |len: usize, decay: bool| {
+            mask.resize(mask.len() + len, decay);
+        };
+        push(self.w_in.len(), true);
+        push(self.b_in.len(), false);
+        push(self.w_u.len(), true);
+        push(self.b_u.len(), false);
+        push(self.w_r.len(), true);
+        push(self.b_r.len(), false);
+        push(self.w_h.len(), true);
+        push(self.b_h.len(), false);
+        push(self.ln_gamma.len(), false);
+        push(self.ln_beta.len(), false);
+        push(self.bm_w.len(), true);
+        push(self.w_q.len(), true);
+        push(self.w_k.len(), true);
+        push(self.att_scale.len(), false);
+        push(self.lambda_b.len(), false);
+        push(self.mold_p_w.len(), true);
+        push(self.w_bnd.len(), true);
+        push(self.b_bnd.len(), false);
+        push(self.w_role1.len(), true);
+        push(self.b_role1.len(), false);
+        push(self.w_role2.len(), true);
+        push(self.b_role2.len(), false);
+        push(self.w_fld.len(), true);
+        push(self.b_fld.len(), false);
+        push(self.w_s1.len(), true);
+        push(self.b_s1.len(), false);
+        push(self.w_s2.len(), true);
+        push(self.b_s2.len(), false);
+        push(self.w_cause.len(), true);
+        push(self.b_cause.len(), false);
+        push(self.w_eff.len(), true);
+        push(self.b_eff.len(), false);
+        push(self.diff_eta.len(), false);
+        push(self.diff_idf_exp.len(), false);
+        push(self.diff_head_w.len(), false);
+        push(self.diff_hop_head_w.len(), false);
+        push(self.diff_head_sym_w.len(), false);
+        push(self.diff_bg_beta.len(), false);
+        push(self.diff_damp_thr.len(), false);
+        push(self.diff_ab_thr.len(), false);
+        push(self.diff_conv_gain.len(), false);
+        push(self.w_qry.len(), true);
+        push(self.b_qry.len(), false);
+        push(self.w_sc1.len(), true);
+        push(self.b_sc1.len(), false);
+        push(self.w_sc2.len(), true);
+        push(self.b_sc2.len(), false);
+        mask
     }
 
     pub fn visit(&self, mut f: impl FnMut(&[f32])) {
@@ -278,18 +393,29 @@ impl PhisharpModel {
         f(&self.mold_p_w);
         f(&self.w_bnd);
         f(&self.b_bnd);
-        f(&self.w_s);
-        f(&self.b_s);
+        f(&self.w_role1);
+        f(&self.b_role1);
+        f(&self.w_role2);
+        f(&self.b_role2);
+        f(&self.w_fld);
+        f(&self.b_fld);
+        f(&self.w_s1);
+        f(&self.b_s1);
+        f(&self.w_s2);
+        f(&self.b_s2);
         f(&self.w_cause);
         f(&self.b_cause);
         f(&self.w_eff);
         f(&self.b_eff);
         f(&self.diff_eta);
+        f(&self.diff_idf_exp);
         f(&self.diff_head_w);
         f(&self.diff_hop_head_w);
+        f(&self.diff_head_sym_w);
         f(&self.diff_bg_beta);
-        f(&self.diff_conv_beta);
-        f(&self.diff_damp);
+        f(&self.diff_damp_thr);
+        f(&self.diff_ab_thr);
+        f(&self.diff_conv_gain);
         f(&self.w_qry);
         f(&self.b_qry);
         f(&self.w_sc1);
@@ -317,18 +443,29 @@ impl PhisharpModel {
         f(&mut self.mold_p_w);
         f(&mut self.w_bnd);
         f(&mut self.b_bnd);
-        f(&mut self.w_s);
-        f(&mut self.b_s);
+        f(&mut self.w_role1);
+        f(&mut self.b_role1);
+        f(&mut self.w_role2);
+        f(&mut self.b_role2);
+        f(&mut self.w_fld);
+        f(&mut self.b_fld);
+        f(&mut self.w_s1);
+        f(&mut self.b_s1);
+        f(&mut self.w_s2);
+        f(&mut self.b_s2);
         f(&mut self.w_cause);
         f(&mut self.b_cause);
         f(&mut self.w_eff);
         f(&mut self.b_eff);
         f(&mut self.diff_eta);
+        f(&mut self.diff_idf_exp);
         f(&mut self.diff_head_w);
         f(&mut self.diff_hop_head_w);
+        f(&mut self.diff_head_sym_w);
         f(&mut self.diff_bg_beta);
-        f(&mut self.diff_conv_beta);
-        f(&mut self.diff_damp);
+        f(&mut self.diff_damp_thr);
+        f(&mut self.diff_ab_thr);
+        f(&mut self.diff_conv_gain);
         f(&mut self.w_qry);
         f(&mut self.b_qry);
         f(&mut self.w_sc1);
@@ -361,15 +498,19 @@ impl PhisharpModel {
         Ok(())
     }
 
-    fn header_dims() -> [u32; 12] {
+    fn header_dims() -> [u32; 16] {
         [
             IN_DIM as u32,
             D_H as u32,
             D_ATT as u32,
+            D_S_HID as u32,
             D_S as u32,
             D_SC as u32,
+            D_ROLE as u32,
             STRUCT_DIM as u32,
             BND_DIM as u32,
+            ROLE_DIM as u32,
+            FLD_DIM as u32,
             QRY_DIM as u32,
             FEAT_DIM as u32,
             N_ITER as u32,
@@ -387,7 +528,7 @@ impl PhisharpModel {
             }
         }
         let flat = self.to_flat();
-        let mut buf = Vec::with_capacity(8 + 4 + 12 * 4 + 4 + flat.len() * 4 + 8);
+        let mut buf = Vec::with_capacity(8 + 4 + 16 * 4 + 4 + flat.len() * 4 + 8);
         buf.extend_from_slice(MAGIC);
         buf.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         for d in Self::header_dims() {
@@ -422,7 +563,7 @@ impl PhisharpModel {
         let mut buf = Vec::new();
         file.read_to_end(&mut buf)
             .map_err(|e| format!("lecture de '{}' impossible: {e}", path.display()))?;
-        let min_size = 8 + 4 + 12 * 4 + 4 + 8;
+        let min_size = 8 + 4 + 16 * 4 + 4 + 8;
         if buf.len() < min_size {
             return Err("fichier modele tronque".to_string());
         }
