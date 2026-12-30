@@ -68,6 +68,5 @@
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 6 warnings (run `cargo fix --bin "phisharp" -p phisharp` to apply 2 suggestions)
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp ask --model out/sharp.phis --file perceived.eff --inspect`
-[phisharp] T=69 span=[3..13] (10B) conf=0.7662 units=1 cands=7 max_c_ext_n=0.288 multi=0.000 conv=0.000 delims=(rec:-,fld:-,wrd:-) query_span=None
- 1 = 2
-2 *
+[phisharp] T=131 span=[3..14] (11B) conf=0.3603 units=1 cands=9 max_c_ext_n=0.354 multi=0.000 conv=0.000 delims=(rec:-,fld:-,wrd:-) query_span=None
+ 1 = 2; 2 *
