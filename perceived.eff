@@ -1,4 +1,6 @@
-ambiguite: chat chien oiseau chat poisson arbre
-repetition: bleu rouge bleu rouge bleu rouge
-unicite: un deux trois quatre cinq six
-lune soleil etoile lune nuage pluie
+avocat: fruit vert noyau arbre comestible
+banque: institution argent pret depot finance
+justice: loi tribunal jugement droit proces
+soleil: etoile lumiere chaleur ciel jour
+ambiguite: un mot admet plusieurs sens distincts selon le contexte fruit argent
+un texte evoque un avocat devant une banque
