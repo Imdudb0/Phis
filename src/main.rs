@@ -8,17 +8,17 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::process;
-
 use engine::abduce;
 use model::PhisharpModel;
-use train::{TrainConfig, train_model};
+use train::{TrainConfig, eval_model, train_model};
 
 fn print_usage() {
     let _ = writeln!(
         io::stderr(),
         "Usage:\n  \
          phisharp ask --model <out/sharp.phis> --file <perceived.eff> [--inspect]\n  \
-         phisharp train --out <out/sharp.phis> [--steps <N>] [--seed <S>] [--lr <F>]"
+         phisharp train --out <out/sharp.phis> [--steps <N>] [--seed <S>] [--lr <F>]\n  \
+         phisharp eval --model <out/sharp.phis> [--seed <S>]"
     );
 }
 
@@ -105,7 +105,7 @@ fn run_ask(args: &[String]) -> Result<(), String> {
 
 fn run_train(args: &[String]) -> Result<(), String> {
     let mut out_path: Option<String> = None;
-    let mut steps: usize = 1000;
+    let mut steps: usize = 1500;
     let mut seed: u64 = 0x50_48_49_53_48_41_52_50;
     let mut lr: f32 = 0.004;
     let mut i = 0;
@@ -157,6 +157,32 @@ fn run_train(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn run_eval(args: &[String]) -> Result<(), String> {
+    let mut model_path: Option<String> = None;
+    let mut seed: u64 = 1337;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--model" => {
+                model_path = Some(require_arg(args, i, "--model")?);
+                i += 2;
+            }
+            "--seed" => {
+                let s = require_arg(args, i, "--seed")?;
+                seed = s
+                    .parse::<u64>()
+                    .map_err(|e| format!("--seed invalide '{s}': {e}"))?;
+                i += 2;
+            }
+            other => return Err(format!("option inconnue pour eval: {other}")),
+        }
+    }
+    let model_path = model_path.ok_or_else(|| "--model est requis".to_string())?;
+    let model = PhisharpModel::load(Path::new(&model_path))?;
+    eval_model(&model, seed);
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
@@ -166,6 +192,7 @@ fn main() {
     let res = match args[0].as_str() {
         "ask" => run_ask(&args[1..]),
         "train" => run_train(&args[1..]),
+        "eval" => run_eval(&args[1..]),
         "-h" | "--help" | "help" => {
             print_usage();
             Ok(())
