@@ -1,26 +1,12 @@
 use crate::judge::{self, AcceptInfo, Cert, Reject};
-use crate::moule::{Conclusion, Law, Moule, SegKind, Segment};
 use crate::obs::Obs;
-use crate::policy::{argmax, emit_features, item_features, sample, softmax, split_features, Cache, Policy};
 use crate::rng::Rng;
 use crate::zone::Matrix;
+use crate::moule::{Conclusion, Join, Law, Moule, SegKind, Segment};
+use crate::policy::{cmode_features, cpos_features, join_candidates, join_features};
 
 /// P12 : poids d'échelle du regret (hyperparamètre, pas un terme MDL).
 pub const REGRET_W: f64 = 0.25;
-
-#[derive(Clone, Copy)]
-pub struct AgentCfg {
-    pub ram_limit: usize,
-    pub verify_budget: u64,
-    pub cert_budget: u64,
-    pub chunk: usize,
-}
-
-impl Default for AgentCfg {
-    fn default() -> Self {
-        AgentCfg { ram_limit: 1 << 20, verify_budget: 200_000, cert_budget: 200_000, chunk: 2 }
-    }
-}
 
 #[derive(Clone, Copy)]
 pub enum NetKind { Emit, Build }
@@ -41,6 +27,7 @@ pub struct EpisodeOut {
     pub void_certified: bool,
     pub final_con: Option<Conclusion>,
     pub decisions: Vec<Decision>,
+    pub trace: Vec<String>
 }
 
 fn widened_for(con: &Conclusion, n: usize) -> Conclusion {
@@ -52,42 +39,81 @@ fn choose(probs: &[f64], rng: &mut Rng, infer: bool) -> usize {
     if infer { argmax(probs) } else { sample(probs, rng) }
 }
 
-fn build_conclusion(pol: &Policy, obs: &Obs, rng: &mut Rng, infer: bool, collect: bool, decisions: &mut Vec<Decision>) -> Conclusion {
+fn build_conclusion(pol: &Policy, obs: &Obs, rng: &mut Rng, infer: bool, collect: bool,
+                    decisions: &mut Vec<Decision>, cap_bind: usize) -> Conclusion {
     let n = obs.len();
-    let mut feats: Vec<Vec<f64>> = Vec::with_capacity(n);
-    feats.push(split_features(obs, 0)); // sentinelle vide global
-    for s in 1..n { feats.push(split_features(obs, s)); }
+    // 1) split
+    let feats: Vec<Vec<f64>> = (0..n).map(|s| split_features(obs, s)).collect();
     let caches: Vec<Cache> = feats.iter().map(|x| pol.build.forward(x)).collect();
-    let scores: Vec<f64> = caches.iter().map(|c| c.score()).collect();
-    let probs = softmax(&scores);
+    let probs = softmax(&caches.iter().map(|c| c.score()).collect::<Vec<f64>>());
     let split = choose(&probs, rng, infer);
     if collect {
         let mut g = pol.build.zeros_grad();
         pol.build.grad_menu(&caches, &probs, split, 1.0, &mut g);
         decisions.push(Decision { net: NetKind::Build, g });
     }
-    if split == 0 {
-        return Conclusion { split: 0, c: Vec::new(), moule: Moule { segs: Vec::new() } };
+    if split == 0 { return Conclusion { split: 0, c: Vec::new(), moule: Moule { segs: Vec::new(), joins: Vec::new() } }; }
+    // 2) mode de C : 0 = plein (C = P_R), 1 = épars (pointage)
+    let fm: Vec<Vec<f64>> = (0..2).map(|m| cmode_features(obs, split, m)).collect();
+    let cm: Vec<Cache> = fm.iter().map(|x| pol.build.forward(x)).collect();
+    let pm = softmax(&cm.iter().map(|c| c.score()).collect::<Vec<f64>>());
+    let mode = choose(&pm, rng, infer);
+    if collect {
+        let mut g = pol.build.zeros_grad();
+        pol.build.grad_menu(&cm, &pm, mode, 1.0, &mut g);
+        decisions.push(Decision { net: NetKind::Build, g });
     }
+    let mut c: Vec<usize> = Vec::new();
+    if mode == 0 { c = (0..split).collect(); }
+    else {
+        for p in 0..split {
+            let fp = vec![cpos_features(obs, split, p, &c, 0), cpos_features(obs, split, p, &c, 1)];
+            let cp: Vec<Cache> = fp.iter().map(|x| pol.build.forward(x)).collect();
+            let pp = softmax(&cp.iter().map(|x| x.score()).collect::<Vec<f64>>());
+            let inc = choose(&pp, rng, infer);
+            if collect {
+                let mut g = pol.build.zeros_grad();
+                pol.build.grad_menu(&cp, &pp, inc, 1.0, &mut g);
+                decisions.push(Decision { net: NetKind::Build, g });
+            }
+            if inc == 1 { c.push(p); }
+        }
+    }
+    // 3) joins de transit (menu appris, arrêt appris, borné par slots + borne de recherche)
+    let mut joins: Vec<Join> = Vec::new();
+    let cands = join_candidates(obs, split);
+    while !cands.is_empty() && joins.len() < 8 && c.len() + joins.len() < cap_bind {
+        let mut items: Vec<Option<Join>> = vec![None];
+        for j in &cands { if !joins.contains(j) { items.push(Some(*j)); } }
+        if items.len() == 1 { break; }
+        let fj: Vec<Vec<f64>> = items.iter().map(|it| join_features(obs, split, it, &joins)).collect();
+        let cj: Vec<Cache> = fj.iter().map(|x| pol.build.forward(x)).collect();
+        let pj = softmax(&cj.iter().map(|x| x.score()).collect::<Vec<f64>>());
+        let idx = choose(&pj, rng, infer);
+        if collect {
+            let mut g = pol.build.zeros_grad();
+            pol.build.grad_menu(&cj, &pj, idx, 1.0, &mut g);
+            decisions.push(Decision { net: NetKind::Build, g });
+        }
+        match items[idx] { None => break, Some(j) => joins.push(j) }
+    }
+    // 4) segments de la portion-effet
     let mut segs: Vec<Segment> = Vec::new();
     let mut cur = split;
     while cur < n {
         let items = segment_menu(obs, cur);
         let f2: Vec<Vec<f64>> = items.iter().map(|s| item_features(obs, split, s, &segs)).collect();
         let c2: Vec<Cache> = f2.iter().map(|x| pol.build.forward(x)).collect();
-        let s2: Vec<f64> = c2.iter().map(|c| c.score()).collect();
-        let p2 = softmax(&s2);
+        let p2 = softmax(&c2.iter().map(|c| c.score()).collect::<Vec<f64>>());
         let idx = choose(&p2, rng, infer);
         if collect {
             let mut g = pol.build.zeros_grad();
             pol.build.grad_menu(&c2, &p2, idx, 1.0, &mut g);
             decisions.push(Decision { net: NetKind::Build, g });
         }
-        let seg = items[idx];
-        cur = seg.end;
-        segs.push(seg);
+        let seg = items[idx]; cur = seg.end; segs.push(seg);
     }
-    Conclusion { split, c: (0..split).collect(), moule: Moule { segs } }
+    Conclusion { split, c, moule: Moule { segs, joins } }
 }
 
 /// Sortie strictement réduite aux octets de C, pointés dans E (§8.5).
@@ -103,6 +129,7 @@ pub struct InferenceOut {
     pub covered: usize,
     pub n: usize,
     pub emissions: usize,
+    pub trace: Vec<String>
 }
 
 pub fn infer(pol: &Policy, stream: &[u8], cfg: &AgentCfg) -> InferenceOut {
@@ -118,21 +145,22 @@ pub fn infer(pol: &Policy, stream: &[u8], cfg: &AgentCfg) -> InferenceOut {
     }
 }
 
-pub fn judge_conclusion(obs: &Obs, con: &Conclusion, cap: usize, vb: &mut u64, cb: &mut u64) -> Result<AcceptInfo, Reject> {
+pub fn judge_conclusion(obs: &Obs, con: &Conclusion, cap_bind: usize, vb: &mut u64, cb: &mut u64) -> Result<AcceptInfo, Reject> {
     if con.split == 0 && con.c.is_empty() && con.moule.segs.is_empty() {
-        return match judge::certify_global(obs, cap, cb) {
-            Cert::Certified => Ok(AcceptInfo { terminal: vec![usize::MAX; obs.len()], law_covered: vec![false; obs.len()] }),
+        return match judge::certify_global(obs, cap_bind, cb) {
+            Cert::Certified => Ok(AcceptInfo { terminal: vec![usize::MAX; obs.len()],
+                                              law_covered: vec![false; obs.len()],
+                                              transit: vec![false; 0] }),
             Cert::Refuted => Err(Reject::VoidRefuted),
             Cert::BudgetOut => Err(Reject::Uncertified),
         };
     }
-    judge::verify(obs, con, cap, vb, cb)          // E4 : les deux budgets sont transmis
+    judge::verify(obs, con, cap_bind, vb, cb)
 }
 
 pub fn witness_test(trace: &Obs, m: usize, new: &Conclusion, vb: u64, cb: u64) -> bool {
     if m == 0 || new.split == 0 || new.split >= m { return false; }
-    let mut pre = Obs::new();
-    pre.extend(&trace.bytes[..m]);
+    let mut pre = Obs::new(); pre.extend(&trace.bytes[..m]);
     let mut segs = Vec::new();
     for s in &new.moule.segs {
         if s.start >= m { return false; }
@@ -140,9 +168,11 @@ pub fn witness_test(trace: &Obs, m: usize, new: &Conclusion, vb: u64, cb: u64) -
         if let SegKind::Law(_) = s.kind { if e - s.start < 2 { return false; } }
         segs.push(Segment { start: s.start, end: e, kind: s.kind });
     }
-    let con = Conclusion { split: new.split, c: new.c.clone(), moule: Moule { segs } };
-    let mut vb = vb; let mut cb = cb;
-    judge::verify(&pre, &con, m, &mut vb, &mut cb).is_ok()
+    for j in &new.moule.joins { if j.src + j.len > m || j.dst + j.len > m { return false; } }
+    let con = Conclusion { split: new.split, c: new.c.clone(),
+                           moule: Moule { segs, joins: new.moule.joins.clone() } };
+    let mut b1 = vb; let mut b2 = cb;
+    judge::verify(&pre, &con, m, &mut b1, &mut b2).is_ok()
 }
 
 fn segment_menu(obs: &Obs, a: usize) -> Vec<Segment> {
