@@ -1,7 +1,3 @@
-//! Épisode : émission apprise (§8.4), compétition/promotion unique (§8.1),
-//! survie couverte (§10.6), test du témoin (§10.3), rejeu scopé entraînement.
-//! À l'inférence : argmax, pas de rollback — nouvelles émissions (§8.3, §10.2).
-
 use crate::judge::{self, AcceptInfo, Cert, Reject};
 use crate::moule::{Conclusion, Law, Moule, SegKind, Segment};
 use crate::obs::Obs;
@@ -47,57 +43,9 @@ pub struct EpisodeOut {
     pub decisions: Vec<Decision>,
 }
 
-/// Le juge, pas le proposeur, certifie le vide (P15). Sentinelle split=0 ⇒ vide global.
-pub fn judge_conclusion(obs: &Obs, con: &Conclusion, cap: usize, vb: &mut u64, cb: &mut u64) -> Result<AcceptInfo, Reject> {
-    if con.split == 0 && con.c.is_empty() && con.moule.segs.is_empty() {
-        return match judge::certify_global(obs, cap, cb) {
-            Cert::Certified => Ok(AcceptInfo {
-                terminal: vec![usize::MAX; obs.len()],
-                law_covered: vec![false; obs.len()],
-            }),
-            Cert::Refuted => Err(Reject::VoidRefuted),
-            Cert::BudgetOut => Err(Reject::Uncertified),
-        };
-    }
-    judge::verify(obs, con, cap, vb)
-}
-
 fn widened_for(con: &Conclusion, n: usize) -> Conclusion {
     if con.split == 0 { return con.clone(); }
     judge::widened(con, n)
-}
-
-/// Menu de segments instancié depuis le langage inné, élagué par le primitif
-/// d'égalité sur le premier atome (P11). Le choix est appris ; le juge filtre.
-fn segment_menu(obs: &Obs, a: usize) -> Vec<Segment> {
-    let n = obs.len();
-    let mut items = Vec::new();
-    for b in (a + 1)..=n {
-        items.push(Segment { start: a, end: b, kind: SegKind::Void });
-    }
-    for p in 1..=a {
-        if obs.class[a] != obs.class[a - p] { continue; }
-        for b in (a + 2)..=n {
-            items.push(Segment { start: a, end: b, kind: SegKind::Law(Law::Period { p }) });
-        }
-    }
-    let hi = (2 * a).min(a + n);
-    for axis2 in a..hi {
-        let w = axis2 - a;
-        if w == a || obs.class[w] != obs.class[a] { continue; }
-        let bmax = n.min(axis2 + 1);
-        for b in (a + 2)..=bmax {
-            items.push(Segment { start: a, end: b, kind: SegKind::Law(Law::Mirror { axis2 }) });
-        }
-    }
-    for src in 0..n {
-        if src == a || obs.class[src] != obs.class[a] { continue; }
-        let bmax = n.min(a + (n - src));
-        for b in (a + 2)..=bmax {
-            items.push(Segment { start: a, end: b, kind: SegKind::Law(Law::Copy { src }) });
-        }
-    }
-    items
 }
 
 fn choose(probs: &[f64], rng: &mut Rng, infer: bool) -> usize {
@@ -142,119 +90,6 @@ fn build_conclusion(pol: &Policy, obs: &Obs, rng: &mut Rng, infer: bool, collect
     Conclusion { split, c: (0..split).collect(), moule: Moule { segs } }
 }
 
-/// Test du témoin (§10.3) : la nouvelle conclusion rendait-elle DÉJÀ compte de
-/// E(t−1), chaque atome y ayant un témoin ? Si oui → l'ancienne était une erreur.
-/// Sinon → révision gratuite (vraie rupture). Plancher de regret assumé (§10.4).
-pub fn witness_test(trace: &Obs, m: usize, new: &Conclusion, budget: u64) -> bool {
-    if m == 0 || new.split == 0 || new.split >= m { return false; }
-    let mut pre = Obs::new();
-    pre.extend(&trace.bytes[..m]);
-    let mut segs = Vec::new();
-    for s in &new.moule.segs {
-        if s.start >= m { return false; } // atome sans témoin dans le préfixe
-        let e = s.end.min(m);
-        if let SegKind::Law(_) = s.kind {
-            if e - s.start < 2 { return false; }
-        }
-        segs.push(Segment { start: s.start, end: e, kind: s.kind });
-    }
-    let con = Conclusion { split: new.split, c: new.c.clone(), moule: Moule { segs } };
-    let mut b = budget;
-    judge::verify(&pre, &con, m, &mut b).is_ok()
-}
-
-pub fn run_episode(pol: &Policy, stream: &[u8], rng: &mut Rng, cfg: &AgentCfg, infer: bool, collect: bool) -> EpisodeOut {
-    let mut mat = Matrix::new(cfg.ram_limit);
-    let mut decisions: Vec<Decision> = Vec::new();
-    let mut pos = 0usize;
-    let mut since = 0usize;
-    let mut alive = false;
-    let mut covered = 0usize;
-    let mut emissions = 0usize;
-    let mut accepted = 0usize;
-    let mut witness_revisions = 0usize;
-    let mut free_revisions = 0usize;
-    let total = stream.len();
-
-    while pos < total {
-        let end = (pos + cfg.chunk.max(1)).min(total);
-        let before = mat.trace.len();
-        let k = mat.accumulate(&stream[pos..end]);
-        pos += k;
-        if k == 0 { break; }
-        let n = mat.trace.len();
-
-        // Re-vérification sur l'effet élargi : règle figée, liaisons re-projetées (§6.6).
-        let mut failed_old: Option<Conclusion> = None;
-        if let Some(cur) = mat.current.clone() {
-            let w = widened_for(&cur, n);
-            let mut vb = cfg.verify_budget;
-            let mut cb = cfg.cert_budget;
-            match judge_conclusion(&mat.trace, &w, mat.cap, &mut vb, &mut cb) {
-                Ok(_) => { alive = true; }
-                Err(_) => { alive = false; failed_old = Some(cur); }
-            }
-        }
-
-        // Émission = acte appris (§8.4). Attendre la fin = survie nulle (§10.7).
-        let feats = emit_features(&mat.trace, before, mat.current.is_some(), alive, since);
-        let cache = pol.emit.forward(&feats);
-        let choice = choose(&cache.probs, rng, infer);
-        if collect {
-            let mut g = pol.emit.zeros_grad();
-            pol.emit.grad_logp(&cache, choice, 1.0, &mut g);
-            decisions.push(Decision { net: NetKind::Emit, g });
-        }
-        since += 1;
-
-        if choice == 1 {
-            emissions += 1;
-            since = 0;
-            let built = build_conclusion(pol, &mat.trace, rng, infer, collect, &mut decisions);
-            let mut vb = cfg.verify_budget;
-            let mut cb = cfg.cert_budget;
-            let res = judge_conclusion(&mat.trace, &built, mat.cap, &mut vb, &mut cb);
-            if res.is_ok() {
-                if failed_old.is_some() {
-                    if witness_test(&mat.trace, before, &built, cfg.verify_budget) {
-                        witness_revisions += 1;
-                    } else {
-                        free_revisions += 1;
-                    }
-                }
-                mat.current = Some(built); // promotion unique (§8.1)
-                alive = true;
-                accepted += 1;
-            }
-        }
-        if alive { covered += k; }
-    }
-
-    // Terminaison (§9.5) : pénalité seulement si vide NON certifié quand structure existe.
-    let n = mat.trace.len();
-    let mut terminal_penalty = 0.0;
-    let mut void_certified = false;
-    if alive {
-        if let Some(c) = &mat.current {
-            if c.split == 0 { void_certified = true; }
-        }
-    } else {
-        let mut cb = cfg.cert_budget;
-        match judge::certify_global(&mat.trace, mat.cap, &mut cb) {
-            Cert::Certified => { void_certified = true; }
-            _ => { terminal_penalty = 1.0; }
-        }
-    }
-    let nf = n.max(1) as f64;
-    let reward = covered as f64 / nf - REGRET_W * witness_revisions as f64 - terminal_penalty;
-
-    EpisodeOut {
-        reward, covered, n, alive, emissions, accepted,
-        witness_revisions, free_revisions, terminal_penalty, void_certified,
-        final_con: mat.current, decisions,
-    }
-}
-
 /// Sortie strictement réduite aux octets de C, pointés dans E (§8.5).
 pub fn pointed_output(stream: &[u8], con: &Conclusion) -> Vec<u8> {
     con.c.iter().map(|&p| stream[p]).collect()
@@ -281,6 +116,121 @@ pub fn infer(pol: &Policy, stream: &[u8], cfg: &AgentCfg) -> InferenceOut {
         conclusion: ep.final_con, output, alive: ep.alive,
         void_certified: ep.void_certified, covered: ep.covered, n: ep.n, emissions: ep.emissions,
     }
+}
+
+pub fn judge_conclusion(obs: &Obs, con: &Conclusion, cap: usize, vb: &mut u64, cb: &mut u64) -> Result<AcceptInfo, Reject> {
+    if con.split == 0 && con.c.is_empty() && con.moule.segs.is_empty() {
+        return match judge::certify_global(obs, cap, cb) {
+            Cert::Certified => Ok(AcceptInfo { terminal: vec![usize::MAX; obs.len()], law_covered: vec![false; obs.len()] }),
+            Cert::Refuted => Err(Reject::VoidRefuted),
+            Cert::BudgetOut => Err(Reject::Uncertified),
+        };
+    }
+    judge::verify(obs, con, cap, vb, cb)          // E4 : les deux budgets sont transmis
+}
+
+pub fn witness_test(trace: &Obs, m: usize, new: &Conclusion, vb: u64, cb: u64) -> bool {
+    if m == 0 || new.split == 0 || new.split >= m { return false; }
+    let mut pre = Obs::new();
+    pre.extend(&trace.bytes[..m]);
+    let mut segs = Vec::new();
+    for s in &new.moule.segs {
+        if s.start >= m { return false; }
+        let e = s.end.min(m);
+        if let SegKind::Law(_) = s.kind { if e - s.start < 2 { return false; } }
+        segs.push(Segment { start: s.start, end: e, kind: s.kind });
+    }
+    let con = Conclusion { split: new.split, c: new.c.clone(), moule: Moule { segs } };
+    let mut vb = vb; let mut cb = cb;
+    judge::verify(&pre, &con, m, &mut vb, &mut cb).is_ok()
+}
+
+fn segment_menu(obs: &Obs, a: usize) -> Vec<Segment> {
+    let n = obs.len();
+    let mut items = Vec::new();
+    for b in (a + 1)..=n { items.push(Segment { start: a, end: b, kind: SegKind::Void }); }
+    for p in 1..=a {
+        if obs.class[a] != obs.class[a - p] { continue; }
+        for b in (a + 2)..=n { items.push(Segment { start: a, end: b, kind: SegKind::Law(Law::Period { p }) }); }
+    }
+    // E5 : aligné sur judge::laws_for (axis2 ∈ [a, a+n)) ; le juge reste la porte de validité.
+    for axis2 in a..(a + n) {
+        let w = axis2 - a;
+        if w >= n || w == a || obs.class[w] != obs.class[a] { continue; }
+        let bmax = n.min(axis2 + 1);
+        for b in (a + 2)..=bmax { items.push(Segment { start: a, end: b, kind: SegKind::Law(Law::Mirror { axis2 }) }); }
+    }
+    for src in 0..n {
+        if src == a || obs.class[src] != obs.class[a] { continue; }
+        let bmax = n.min(a + (n - src));
+        for b in (a + 2)..=bmax { items.push(Segment { start: a, end: b, kind: SegKind::Law(Law::Copy { src }) }); }
+    }
+    items
+}
+
+pub fn run_episode(pol: &Policy, stream: &[u8], rng: &mut Rng, cfg: &AgentCfg, infer: bool, collect: bool) -> EpisodeOut {
+    let mut mat = Matrix::new(cfg.ram_limit);
+    let mut decisions: Vec<Decision> = Vec::new();
+    let mut pos = 0usize; let mut since = 0usize;
+    let mut alive = false; let mut covered = 0usize;
+    let mut emissions = 0usize; let mut accepted = 0usize;
+    let mut witness_revisions = 0usize; let mut free_revisions = 0usize;
+    let total = stream.len();
+    while pos < total {
+        let end = (pos + cfg.chunk.max(1)).min(total);
+        let before = mat.trace.len();
+        let k = mat.accumulate(&stream[pos..end]);
+        pos += k;
+        if k == 0 { break; }
+        let n = mat.trace.len();
+        let mut failed_old: Option<Conclusion> = None;
+        if let Some(cur) = mat.current.clone() {
+            let w = widened_for(&cur, n);
+            let mut vb = cfg.verify_budget; let mut cb = cfg.cert_budget;
+            match judge_conclusion(&mat.trace, &w, mat.cap, &mut vb, &mut cb) {
+                Ok(_) => { alive = true; }
+                Err(_) => { alive = false; failed_old = Some(cur); }
+            }
+        }
+        let feats = emit_features(&mat.trace, before, mat.current.is_some(), alive, since);
+        let cache = pol.emit.forward(&feats);
+        let choice = choose(&cache.probs, rng, infer);
+        if collect {
+            let mut g = pol.emit.zeros_grad();
+            pol.emit.grad_logp(&cache, choice, 1.0, &mut g);
+            decisions.push(Decision { net: NetKind::Emit, g });
+        }
+        since += 1;
+        if choice == 1 {
+            emissions += 1; since = 0;
+            let built = build_conclusion(pol, &mat.trace, rng, infer, collect, &mut decisions);
+            let mut vb = cfg.verify_budget; let mut cb = cfg.cert_budget;
+            let res = judge_conclusion(&mat.trace, &built, mat.cap, &mut vb, &mut cb);
+            if res.is_ok() {
+                if failed_old.is_some() {
+                    if witness_test(&mat.trace, before, &built, cfg.verify_budget, cfg.cert_budget) { witness_revisions += 1; }
+                    else { free_revisions += 1; }
+                }
+                mat.current = Some(built); alive = true; accepted += 1;
+            }
+        }
+        if alive { covered += k; }
+    }
+    let n = mat.trace.len();
+    let mut terminal_penalty = 0.0; let mut void_certified = false;
+    if alive {
+        if let Some(c) = &mat.current { if c.split == 0 { void_certified = true; } }
+    } else {
+        let mut cb = cfg.cert_budget;
+        match judge::certify_global(&mat.trace, mat.cap, &mut cb) {
+            Cert::Certified => { void_certified = true; }
+            Cert::Refuted => { terminal_penalty = 1.0; }   // §9.5 : structure existe ⇒ non-recevable terminal
+            Cert::BudgetOut => { /* E3 : structure non établie ⇒ pas de pénalité, ni vide certifié */ }
+        }
+    }
+    let nf = n.max(1) as f64;
+    let reward = covered as f64 / nf - REGRET_W * witness_revisions as f64 - terminal_penalty;
+    EpisodeOut { reward, covered, n, alive, emissions, accepted, witness_revisions, free_revisions, terminal_penalty, void_certified, final_con: mat.current, decisions }
 }
 
 #[cfg(test)]
