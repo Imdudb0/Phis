@@ -9,6 +9,20 @@
    [1m[94m= [0m[1mnote[0m: `DenseWmCache` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
    [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
 
+[1m[33mwarning[0m[1m: fields `f2` and `b2_h` are never read[0m
+   [1m[94m--> [0msrc/engine.rs:118:9
+    [1m[94m|[0m
+[1m[94m100[0m [1m[94m|[0m pub struct DiffusionCache {
+    [1m[94m|[0m            [1m[94m--------------[0m [1m[94mfields in this struct[0m
+[1m[94m...[0m
+[1m[94m118[0m [1m[94m|[0m     pub f2: Vec<f32>,
+    [1m[94m|[0m         [1m[33m^^[0m
+[1m[94m...[0m
+[1m[94m123[0m [1m[94m|[0m     pub b2_h: Vec<f32>,
+    [1m[94m|[0m         [1m[33m^^^^[0m
+    [1m[94m|[0m
+    [1m[94m= [0m[1mnote[0m: `DiffusionCache` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+
 [1m[33mwarning[0m[1m: field `in_tot` is never read[0m
   [1m[94m--> [0msrc/primitives.rs:58:9
    [1m[94m|[0m
@@ -20,17 +34,17 @@
    [1m[94m|[0m
    [1m[94m= [0m[1mnote[0m: `Perception` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
 
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 2 warnings
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.04s
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 3 warnings
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp train --out out/sharp.phis --steps 1000 --seed 42 --lr 0.004`
-[train  100/1000] lr=0.00391 | gen=1.450(21%) irr=0.504(95%) ana=1.300(65%) hop=2.215(31%)
-[train  200/1000] lr=0.00366 | gen=0.983(81%) irr=0.168(95%) ana=0.236(99%) hop=1.884(42%)
-[train  300/1000] lr=0.00327 | gen=0.875(89%) irr=0.104(97%) ana=0.090(100%) hop=1.576(54%)
-[train  400/1000] lr=0.00278 | gen=0.738(93%) irr=0.093(95%) ana=0.062(100%) hop=1.690(55%)
-[train  500/1000] lr=0.00224 | gen=0.795(90%) irr=0.079(95%) ana=0.028(100%) hop=1.448(63%)
-[train  600/1000] lr=0.00170 | gen=0.771(91%) irr=0.095(95%) ana=0.021(100%) hop=1.066(74%)
-[train  700/1000] lr=0.00121 | gen=0.744(91%) irr=0.079(98%) ana=0.016(100%) hop=1.338(66%)
-[train  800/1000] lr=0.00082 | gen=0.780(91%) irr=0.069(98%) ana=0.015(100%) hop=1.291(59%)
-[train  900/1000] lr=0.00057 | gen=0.725(89%) irr=0.046(98%) ana=0.012(100%) hop=1.258(69%)
-[train 1000/1000] lr=0.00048 | gen=0.698(92%) irr=0.036(99%) ana=0.013(100%) hop=1.006(75%)
+[train  100/1000] lr=0.00391 | gen=1.376(56%) irr=0.488(99%) ana=1.181(66%) hop=2.131(42%) [h0:88 h1:77 h2:0 h3:0]
+[train  200/1000] lr=0.00366 | gen=0.812(87%) irr=0.151(92%) ana=0.267(95%) hop=2.022(46%) [h0:100 h1:96 h2:0 h3:0]
+[train  300/1000] lr=0.00327 | gen=0.722(78%) irr=0.106(94%) ana=0.113(99%) hop=1.906(42%) [h0:96 h1:89 h2:4 h3:0]
+[train  400/1000] lr=0.00278 | gen=0.591(93%) irr=0.099(96%) ana=0.056(100%) hop=1.928(44%) [h0:90 h1:96 h2:11 h3:3]
+[train  500/1000] lr=0.00224 | gen=0.664(81%) irr=0.144(93%) ana=0.035(100%) hop=1.483(52%) [h0:100 h1:91 h2:23 h3:12]
+[train  600/1000] lr=0.00170 | gen=0.485(88%) irr=0.067(98%) ana=0.026(100%) hop=1.361(60%) [h0:96 h1:96 h2:41 h3:0]
+[train  700/1000] lr=0.00121 | gen=0.444(93%) irr=0.172(94%) ana=0.023(100%) hop=1.410(54%) [h0:100 h1:100 h2:42 h3:0]
+[train  800/1000] lr=0.00082 | gen=0.461(90%) irr=0.039(98%) ana=0.019(100%) hop=1.416(54%) [h0:94 h1:100 h2:36 h3:10]
+[train  900/1000] lr=0.00057 | gen=0.306(95%) irr=0.082(95%) ana=0.017(100%) hop=1.278(59%) [h0:100 h1:100 h2:33 h3:22]
+[train 1000/1000] lr=0.00048 | gen=0.356(92%) irr=0.035(99%) ana=0.018(100%) hop=1.268(61%) [h0:96 h1:100 h2:42 h3:15]
 [phisharp] modele procedural sauvegarde: out/sharp.phis (13208 parametres)
