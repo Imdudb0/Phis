@@ -5,7 +5,7 @@ use std::path::Path;
 use crate::primitives::Rng;
 
 pub const MAGIC: &[u8; 8] = b"PHSHARP1";
-pub const FORMAT_VERSION: u32 = 3;
+pub const FORMAT_VERSION: u32 = 4;
 
 pub const IN_DIM: usize = 16;
 pub const D_H: usize = 24;
@@ -21,7 +21,7 @@ pub const N_ITER: usize = 4;
 pub const N_BM: usize = 3;
 pub const N_MOLD: usize = 3;
 pub const N_DIFF: usize = 4;
-pub const K_LIN: usize = 6; // canaux indépendants de lignées 1-saut pour la convergence
+pub const K_LIN: usize = 6;
 pub const T_DENSE_MAX: usize = 384;
 pub const GRU_CAT_DIM: usize = 6 * D_H;
 
@@ -140,7 +140,8 @@ pub struct PhisharpModel {
     pub b_eff: Vec<f32>,
 
     pub diff_eta: Vec<f32>,
-    pub diff_head_w: Vec<f32>,
+    pub diff_head_w: Vec<f32>,     // boost head au saut 1 (query -> définitions)
+    pub diff_hop_head_w: Vec<f32>, // fraction apprise du boost head aux sauts >= 2
     pub diff_bg_beta: Vec<f32>,
     pub diff_conv_beta: Vec<f32>,
     pub diff_damp: Vec<f32>,
@@ -183,6 +184,7 @@ impl PhisharpModel {
             b_eff: vec![0.0; D_S],
             diff_eta: vec![0.0; N_DIFF - 1],
             diff_head_w: vec![0.0; 1],
+            diff_hop_head_w: vec![0.0; 1],
             diff_bg_beta: vec![0.0; 1],
             diff_conv_beta: vec![0.0; 1],
             diff_damp: vec![0.0; 1],
@@ -235,9 +237,10 @@ impl PhisharpModel {
 
         m.diff_eta.copy_from_slice(&[2.0, 1.8, 1.4]);
         m.diff_head_w[0] = 2.0;
+        m.diff_hop_head_w[0] = -2.0; // sigmoid(-2.0) ~= 0.12 : diffusion sémantique symétrique >= 2 sauts
         m.diff_bg_beta[0] = 0.2;
-        m.diff_conv_beta[0] = 0.45; // softplus(0.45) ~= 0.94
-        m.diff_damp[0] = 0.30;      // softplus(0.30) ~= 0.85
+        m.diff_conv_beta[0] = 0.25;  // softplus(0.25) ~= 0.83
+        m.diff_damp[0] = 0.30;       // softplus(0.30) ~= 0.85
 
         init_xavier(&mut m.w_qry, QRY_DIM, 1, &mut rng);
         m.b_qry[0] = 0.0;
@@ -283,6 +286,7 @@ impl PhisharpModel {
         f(&self.b_eff);
         f(&self.diff_eta);
         f(&self.diff_head_w);
+        f(&self.diff_hop_head_w);
         f(&self.diff_bg_beta);
         f(&self.diff_conv_beta);
         f(&self.diff_damp);
@@ -321,6 +325,7 @@ impl PhisharpModel {
         f(&mut self.b_eff);
         f(&mut self.diff_eta);
         f(&mut self.diff_head_w);
+        f(&mut self.diff_hop_head_w);
         f(&mut self.diff_bg_beta);
         f(&mut self.diff_conv_beta);
         f(&mut self.diff_damp);
