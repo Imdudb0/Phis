@@ -1,12 +1,10 @@
-//! Phisharp — substrat neuronal, évaluation interne, innéité protocolaire assumée.
+pub mod abduce;
+pub mod memory;
+pub mod net;
 
-pub mod obs;
-pub mod moule;
-pub mod zone;
-pub mod judge;
-pub mod rng;
-pub mod policy;
-pub mod model;
-pub mod streams;
-pub mod agent;
-pub mod train;
+/// Valeur qui suit `name` sur la ligne de commande.
+pub fn option(name: &str) -> Option<String> {
+    let mut args = std::env::args().skip(1);
+    args.find(|a| a == name)?;
+    args.next()
+}
