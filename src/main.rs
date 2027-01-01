@@ -166,8 +166,11 @@ fn main() -> ExitCode {
     p.complete = true;
     show(&p, &explain(&policy, &p));
 
-    println!("\nT1 : {}", if go { "GO" } else { "NO-GO" });
     let ok2 = t2::run(&policy, &untrained, &words);
     println!("\nT2 : {}", if ok2 { "GO" } else { "NO-GO" });
-    if go && ok2 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    let ok25 = t3::structural(&policy, &untrained);
+    println!("\nT2.5 : {}", if ok25 { "GO" } else { "NO-GO" });
+    let ok3 = t3::language();
+    println!("\nT3 : {}", if ok3 { "GO" } else { "NO-GO" });
+    if go && ok2 && ok25 && ok3 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
