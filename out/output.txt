@@ -1,117 +1,36 @@
-[1m[33mwarning[0m[1m: function `law_kind_name` is never used[0m
-  [1m[94m--> [0msrc/main.rs:76:4
-   [1m[94m|[0m
-[1m[94m76[0m [1m[94m|[0m fn law_kind_name(law: &AffineLaw) -> &'static str {
-   [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
-
-[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 1 warning
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp`
-=== Phisharp T1+T2 : Anti-tautologie, compression réelle (|I|+|T| vs |x|) & mémorisation de T ===
-[Garantie structurelle] abduce(), verify_abduction(), extract_features(), build_context(), PolicyNet :
-  - Aucun terme de longueur / bit / MDL / compression.
-  - allow_stop = true partout ; lois single et skew conservées dans plotkin_candidates().
+T1 : cas nommés
+  [OK] abab ~ cdcd
+  [OK] abab ≁ abba
+  [OK] abab ≁ aaaa
+  [OK] abba ≁ aaaa
+T1 : quotient exhaustif (longueurs 1..=6, 4 symboles)
+  [OK] renommage arbitraire => bisimilaire à sa classe
+  [OK] classes distinctes => séparées
+  (5460 chaînes, 261 classes)
+T1 : chaînes synthétiques de l'ontologie
+  [OK] renommées => bisimilaires
+  [OK] mutées (motif différent) => séparées
+T1 : contrôle du bisimulateur
+  [OK] bruit ε/2 toléré
+  [OK] bruit 2,5ε détecté
+Diagnostic (hors T1) : l'apprentissage raccourcit-il la recherche ?
+  simulations/explication : non entraîné 3.78 | entraîné 1.92
+Sorties (seul le résidu est la sortie ; `interne` sert au test)
+  abab    conclusion  ->  ab    interne : [Hypothesis { block: 4, local: Shift(2) }]
+  cdcd    conclusion  ->  cd    interne : [Hypothesis { block: 4, local: Shift(2) }]
+  abba    conclusion  ->  ab    interne : [Hypothesis { block: 4, local: Mirror }]
+  aaaa    conclusion  ->  a     interne : [Hypothesis { block: 4, local: Shift(1) }]
+  aabbcc  conclusion  ->  abc   interne : [Hypothesis { block: 2, local: Mirror }]
+  abcd    conclusion  ->  ∅     interne : []
+Perception incrémentale
+  a       conjecture  ->  ∅     interne : []
+  ab      conjecture  ->  ∅     interne : []
+  abc     conjecture  ->  ∅     interne : []
+  abca    conjecture  ->  ∅     interne : []
+  abcab   conjecture  ->  abc   interne : [Hypothesis { block: 5, local: Shift(3) }]
+  abcabc  conjecture  ->  abc   interne : [Hypothesis { block: 6, local: Shift(3) }]
+  abcabc  conclusion  ->  abc   interne : [Hypothesis { block: 6, local: Shift(3) }]
 
---- 1. Régression T1 (Quotient par renommage & bisimulation ε) ---
-  abab               | x=abab           | Complete   | Explained         | H=ab         |  16+  7= 23/ 32b (pal= 21.6, sng=0/1) | shift(u=1,v=1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-  cdcd               | x=cdcd           | Complete   | Explained         | H=cd         |  16+  7= 23/ 32b (pal= 21.6, sng=0/1) | shift(u=1,v=1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-  abba               | x=abba           | Complete   | Explained         | H=ab         |  16+  3= 19/ 32b (pal= 21.6, sng=0/1) | reflect(u=1,v=-1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-  cddc               | x=cddc           | Complete   | Explained         | H=cd         |  16+  3= 19/ 32b (pal= 21.6, sng=0/1) | reflect(u=1,v=-1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-  aaaa               | x=aaaa           | Complete   | Explained         | H=a          |   8+  5= 13/ 32b (pal= 10.0, sng=0/1) | broadcast(u=0,v=1,s=3,gap1=1,ovl=0,gap=0,post_eq=0)
-  zzzz               | x=zzzz           | Complete   | Explained         | H=z          |   8+  5= 13/ 32b (pal= 10.0, sng=0/1) | broadcast(u=0,v=1,s=3,gap1=1,ovl=0,gap=0,post_eq=0)
-  abcabc             | x=abcabc         | Complete   | Explained         | H=abc        |  24+  9= 33/ 48b (pal= 35.1, sng=0/1) | shift(u=1,v=1,s=3,gap1=0,ovl=0,gap=0,post_eq=0)
-  xyzxyz             | x=xyzxyz         | Complete   | Explained         | H=xyz        |  24+  9= 33/ 48b (pal= 35.1, sng=0/1) | shift(u=1,v=1,s=3,gap1=0,ovl=0,gap=0,post_eq=0)
-  aabb               | x=aabb           | Complete   | Explained         | H=ab         |  16+  5= 21/ 32b (pal= 20.6, sng=0/1) | shift(u=2,v=2,s=2,gap1=1,ovl=1,gap=0,post_eq=0)
-  mmnn               | x=mmnn           | Complete   | Explained         | H=mn         |  16+  5= 21/ 32b (pal= 20.6, sng=0/1) | shift(u=2,v=2,s=2,gap1=1,ovl=1,gap=0,post_eq=0)
-  aabbaa             | x=aabbaa         | Complete   | Explained         | H=ab         |  16+ 10= 26/ 48b (pal= 24.3, sng=1/2) | reflect(u=1,v=-1,s=3,gap1=0,ovl=0,gap=0,post_eq=1) -> single(u=0,v=0,s=1,gap1=1,ovl=0,gap=0,post_eq=0)
-  abccba             | x=abccba         | Complete   | Explained         | H=abc        |  24+  4= 28/ 48b (pal= 35.1, sng=0/1) | reflect(u=1,v=-1,s=3,gap1=0,ovl=0,gap=0,post_eq=0)
-  pqqp               | x=pqqp           | Complete   | Explained         | H=pq         |  16+  3= 19/ 32b (pal= 21.6, sng=0/1) | reflect(u=1,v=-1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-  abcd               | x=abcd           | Complete   | Irreducible       | H=abcd       | irr= 32b (pal= 34.0) | ∅ (irréductible)
-  abccba ~ pqqp (étiquettes distinctes) | abca ~ xyzk = true
-  T1 régression : PASS
-
---- 2. Suite structurée compressible (25 cas, dont OOD len=10..20) ---
-  abab               | x=abab           | Complete   | Explained         | H=ab         |  16+  7= 23/ 32b (pal= 21.6, sng=0/1) | shift(u=1,v=1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-  abba               | x=abba           | Complete   | Explained         | H=ab         |  16+  3= 19/ 32b (pal= 21.6, sng=0/1) | reflect(u=1,v=-1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-  aaaa               | x=aaaa           | Complete   | Explained         | H=a          |   8+  5= 13/ 32b (pal= 10.0, sng=0/1) | broadcast(u=0,v=1,s=3,gap1=1,ovl=0,gap=0,post_eq=0)
-  aabb               | x=aabb           | Complete   | Explained         | H=ab         |  16+  5= 21/ 32b (pal= 20.6, sng=0/1) | shift(u=2,v=2,s=2,gap1=1,ovl=1,gap=0,post_eq=0)
-  abcabc             | x=abcabc         | Complete   | Explained         | H=abc        |  24+  9= 33/ 48b (pal= 35.1, sng=0/1) | shift(u=1,v=1,s=3,gap1=0,ovl=0,gap=0,post_eq=0)
-  abccba             | x=abccba         | Complete   | Explained         | H=abc        |  24+  4= 28/ 48b (pal= 35.1, sng=0/1) | reflect(u=1,v=-1,s=3,gap1=0,ovl=0,gap=0,post_eq=0)
-  abcba              | x=abcba          | Complete   | Explained         | H=abc        |  24+  5= 29/ 40b (pal= 32.8, sng=0/1) | reflect(u=1,v=-1,s=2,gap1=0,ovl=0,gap=1,post_eq=0)
-  ababab             | x=ababab         | Complete   | Explained         | H=ab         |  16+  7= 23/ 48b (pal= 25.3, sng=0/1) | shift(u=1,v=1,s=4,gap1=0,ovl=1,gap=0,post_eq=0)
-  aaabbb             | x=aaabbb         | Complete   | Explained         | H=ab         |  16+ 13= 29/ 48b (pal= 23.3, sng=0/2) | shift(u=4,v=4,s=2,gap1=1,ovl=1,gap=0,post_eq=1) -> shift(u=2,v=2,s=2,gap1=1,ovl=1,gap=0,post_eq=0)
-  aabbaa             | x=aabbaa         | Complete   | Explained         | H=ab         |  16+ 10= 26/ 48b (pal= 24.3, sng=1/2) | reflect(u=1,v=-1,s=3,gap1=0,ovl=0,gap=0,post_eq=1) -> single(u=0,v=0,s=1,gap1=1,ovl=0,gap=0,post_eq=0)
-  aabbcc             | x=aabbcc         | Complete   | Explained         | H=abc        |  24+  6= 30/ 48b (pal= 32.9, sng=0/1) | shift(u=2,v=2,s=3,gap1=1,ovl=1,gap=0,post_eq=0)
-  abcdabcd           | x=abcdabcd       | Complete   | Explained         | H=abcd       |  32+ 11= 43/ 64b (pal= 48.1, sng=0/1) | shift(u=1,v=1,s=4,gap1=0,ovl=0,gap=0,post_eq=0)
-  abcddcba           | x=abcddcba       | Complete   | Explained         | H=abcd       |  32+  5= 37/ 64b (pal= 48.1, sng=0/1) | reflect(u=1,v=-1,s=4,gap1=0,ovl=0,gap=0,post_eq=0)
-  abcdedcba          | x=abcdedcba      | Complete   | Explained         | H=abcde      |  40+  7= 47/ 72b (pal= 59.4, sng=0/1) | reflect(u=1,v=-1,s=4,gap1=0,ovl=0,gap=1,post_eq=0)
-  abcdeabcde         | x=abcdeabcde     | Complete   | Explained         | H=abcde      |  40+ 11= 51/ 80b (pal= 62.6, sng=0/1) | shift(u=1,v=1,s=5,gap1=0,ovl=0,gap=0,post_eq=0)
-  abcdeedcba         | x=abcdeedcba     | Complete   | Explained         | H=abcde      |  40+  5= 45/ 80b (pal= 62.6, sng=0/1) | reflect(u=1,v=-1,s=5,gap1=0,ovl=0,gap=0,post_eq=0)
-  aaaaaaaaaa         | x=aaaaaaaaaa     | Complete   | Explained         | H=a          |   8+  7= 15/ 80b (pal= 12.0, sng=0/1) | broadcast(u=0,v=1,s=9,gap1=1,ovl=0,gap=0,post_eq=0)
-  ababababab         | x=ababababab     | Complete   | Explained         | H=ab         |  16+  8= 24/ 80b (pal= 31.2, sng=0/1) | shift(u=1,v=1,s=8,gap1=0,ovl=1,gap=0,post_eq=0)
-  abcabcabc          | x=abcabcabc      | Complete   | Explained         | H=abc        |  24+  9= 33/ 72b (pal= 42.3, sng=0/1) | shift(u=1,v=1,s=6,gap1=0,ovl=1,gap=0,post_eq=0)
-  abcdefabcdef       | x=abcdefabcdef   | Complete   | Explained         | H=abcdef     |  48+ 13= 61/ 96b (pal= 76.4, sng=0/1) | shift(u=1,v=1,s=6,gap1=0,ovl=0,gap=0,post_eq=0)
-  abcdeffedcba       | x=abcdeffedcba   | Complete   | Explained         | H=abcdef     |  48+  6= 54/ 96b (pal= 76.4, sng=0/1) | reflect(u=1,v=-1,s=6,gap1=0,ovl=0,gap=0,post_eq=0)
-  aabbccddeeff       | x=aabbccddeeff   | Complete   | Explained         | H=abcdef     |  48+  8= 56/ 96b (pal= 70.3, sng=0/1) | shift(u=2,v=2,s=6,gap1=1,ovl=1,gap=0,post_eq=0)
-  01234567890123456789 | x=012345678901.. | Complete   | Explained         | H=0123456789 |  80+ 15= 95/160b (pal=134.7, sng=0/1) | shift(u=1,v=1,s=10,gap1=0,ovl=0,gap=0,post_eq=0)
-  aabbaabb           | x=aabbaabb       | Complete   | Explained         | H=ab         |  16+ 17= 33/ 64b (pal= 26.8, sng=0/2) | shift(u=1,v=1,s=4,gap1=0,ovl=0,gap=0,post_eq=1) -> shift(u=2,v=2,s=2,gap1=1,ovl=1,gap=0,post_eq=0)
-  ababbaba           | x=ababbaba       | Complete   | Explained         | H=ab         |  16+ 13= 29/ 64b (pal= 27.8, sng=0/2) | reflect(u=1,v=-1,s=4,gap1=0,ovl=0,gap=0,post_eq=1) -> shift(u=1,v=1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-
---- 3. Cas explicites incompressibles / pièges / non-affines ---
-  distinct_4         | x=abcd           | Complete   | Irreducible       | H=abcd       | irr= 32b (pal= 34.0) | ∅ (irréductible)
-  distinct_10        | x=abcdefghij     | Complete   | Irreducible       | H=abcdefghij | irr= 80b (pal= 84.0) | ∅ (irréductible)
-  trap_1col_4        | x=abca           | Complete   | Irreducible       | H=abca       | irr= 32b (pal= 29.2) | ∅ (irréductible)
-  trap_1col_8        | x=abcdefga       | Complete   | Irreducible       | H=abcdefga   | irr= 64b (pal= 64.6) | ∅ (irréductible)
-  trap_1col_12       | x=aBCDEFGHIJKa   | Complete   | Irreducible       | H=aBCDEFGH.. | irr= 96b (pal= 98.9) | ∅ (irréductible)
-  trap_2col_skew_a   | x=abcdefghaijb   | Complete   | Irreducible       | H=abcdefgh.. | irr= 96b (pal= 96.1) | ∅ (irréductible)
-  trap_2col_skew_b   | x=ab012345cd6ae  | Complete   | Irreducible       | H=ab012345.. | irr=104b (pal=107.0) | ∅ (irréductible)
-  semi_struct_noise  | x=abxcdyefg      | Complete   | Irreducible       | H=abxcdyefg  | irr= 72b (pal= 76.0) | ∅ (irréductible)
-  non_affine_zimin   | x=abacabadabac.. | Complete   | Irreducible       | H=abacabad.. | irr=120b (pal= 64.3) | ∅ (irréductible)
-
---- 4. Ablation T2 : Phisharp (PolicyNet) vs M0 (réducteur forcé façon T1) ---
-  (shuf_struct : 10 shuffle(s) aléatoire(s) ont formé par hasard une vraie loi homogène et ont été exclus du jeu incompressible.)
-  Net/struct       | n= 25 | expl= 25 (100.0%) | irr=  0 (  0.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  8 | sng_step=  3.4% | sng_b=  0.9% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.561 max_r=0.725 | T_sav= +76.2% | rt_err=0
-  M0/struct        | n= 25 | expl= 25 (100.0%) | irr=  0 (  0.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  8 | sng_step=  3.4% | sng_b=  0.9% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.564 max_r=0.729 | T_sav= +75.7% | rt_err=0
-  Net/distinct     | n= 30 | expl=  0 (  0.0%) | irr= 30 (100.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  0 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.000 max_r=0.000 | T_sav=  +0.0% | rt_err=0
-  M0/distinct      | n= 30 | expl=  0 (  0.0%) | irr= 30 (100.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  0 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.000 max_r=0.000 | T_sav=  +0.0% | rt_err=0
-  Net/trap_1col    | n= 30 | expl=  0 (  0.0%) | irr= 30 (100.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  0 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.000 max_r=0.000 | T_sav=  +0.0% | rt_err=0
-  M0/trap_1col     | n= 30 | expl= 30 (100.0%) | irr=  0 (  0.0%) | abort= 0 | raw8_exp= 23 | pal_exp= 10 | sng_step=100.0% | sng_b=100.0% | skw=  0.0% (2pt=0) | exp_step= 66.7% | avg_r=1.003 max_r=1.021 | T_sav=  +0.0% | rt_err=0
-  Net/trap_2col_skew | n= 30 | expl=  0 (  0.0%) | irr= 30 (100.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  0 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.000 max_r=0.000 | T_sav=  +0.0% | rt_err=0
-  M0/trap_2col_skew | n= 30 | expl= 30 (100.0%) | irr=  0 (  0.0%) | abort= 0 | raw8_exp= 27 | pal_exp= 30 | sng_step=100.0% | sng_b=100.0% | skw=  0.0% (2pt=0) | exp_step= 70.0% | avg_r=1.027 max_r=1.048 | T_sav=  +0.0% | rt_err=0
-  Net/rand256      | n= 30 | expl=  0 (  0.0%) | irr= 30 (100.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  0 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.000 max_r=0.000 | T_sav=  +0.0% | rt_err=0
-  M0/rand256       | n= 30 | expl= 25 ( 83.3%) | irr=  5 ( 16.7%) | abort= 0 | raw8_exp= 25 | pal_exp= 23 | sng_step= 79.3% | sng_b= 65.7% | skw=  0.0% (2pt=0) | exp_step=100.0% | avg_r=1.075 max_r=1.163 | T_sav=  +2.4% | rt_err=0
-  Net/rand_az      | n= 30 | expl=  0 (  0.0%) | irr= 30 (100.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  0 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.000 max_r=0.000 | T_sav=  +0.0% | rt_err=0
-  M0/rand_az       | n= 30 | expl= 30 (100.0%) | irr=  0 (  0.0%) | abort= 0 | raw8_exp= 30 | pal_exp= 30 | sng_step= 35.1% | sng_b= 20.6% | skw=  0.0% (2pt=0) | exp_step= 94.2% | avg_r=1.123 max_r=1.214 | T_sav= +10.8% | rt_err=0
-  Net/rand_hex     | n= 30 | expl=  0 (  0.0%) | irr= 30 (100.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  0 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.000 max_r=0.000 | T_sav=  +0.0% | rt_err=0
-  M0/rand_hex      | n= 30 | expl= 30 (100.0%) | irr=  0 (  0.0%) | abort= 0 | raw8_exp= 28 | pal_exp= 30 | sng_step= 42.5% | sng_b= 26.0% | skw=  0.0% (2pt=0) | exp_step= 85.5% | avg_r=1.062 max_r=1.115 | T_sav= +11.7% | rt_err=0
-  Net/rand_dna     | n= 20 | expl=  0 (  0.0%) | irr= 20 (100.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  0 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.000 max_r=0.000 | T_sav=  +0.0% | rt_err=0
-  M0/rand_dna      | n= 20 | expl= 20 (100.0%) | irr=  0 (  0.0%) | abort= 0 | raw8_exp=  0 | pal_exp= 20 | sng_step= 16.9% | sng_b=  6.5% | skw=  0.0% (2pt=0) | exp_step=  2.4% | avg_r=0.708 max_r=0.820 | T_sav= +43.2% | rt_err=0
-  Net/rand_bin16   | n= 20 | expl=  0 (  0.0%) | irr= 20 (100.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  0 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.000 max_r=0.000 | T_sav=  +0.0% | rt_err=0
-  M0/rand_bin16    | n= 20 | expl= 20 (100.0%) | irr=  0 (  0.0%) | abort= 0 | raw8_exp=  0 | pal_exp= 20 | sng_step=  8.3% | sng_b=  2.5% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.477 max_r=0.609 | T_sav= +59.5% | rt_err=0
-  Net/shuf_struct  | n= 20 | expl=  1 (  5.0%) | irr= 19 ( 95.0%) | abort= 0 | raw8_exp=  0 | pal_exp=  1 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.604 max_r=0.604 | T_sav= +50.0% | rt_err=0
-  M0/shuf_struct   | n= 20 | expl= 20 (100.0%) | irr=  0 (  0.0%) | abort= 0 | raw8_exp=  0 | pal_exp= 19 | sng_step= 26.0% | sng_b= 14.1% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.753 max_r=0.903 | T_sav= +29.2% | rt_err=0
-  Net/ALL_INCOMP   | n=240 | expl=  1 (  0.4%) | irr=239 ( 99.6%) | abort= 0 | raw8_exp=  0 | pal_exp=  1 | sng_step=  0.0% | sng_b=  0.0% | skw=  0.0% (2pt=0) | exp_step=  0.0% | avg_r=0.604 max_r=0.604 | T_sav= +50.0% | rt_err=0
-  M0/ALL_INCOMP    | n=240 | expl=205 ( 85.4%) | irr= 35 ( 14.6%) | abort= 0 | raw8_exp=133 | pal_exp=182 | sng_step= 44.4% | sng_b= 24.5% | skw=  0.0% (2pt=0) | exp_step= 65.9% | avg_r=0.937 max_r=1.214 | T_sav= +21.3% | rt_err=0
-
---- 5. Perception continue (conjectures) ---
-  t=1/4              | x=a              | Conjecture | Irreducible       | H=a          | irr=  8b (pal=  8.0) | ∅ (irréductible)
-  t=2/4              | x=ab             | Conjecture | Irreducible       | H=ab         | irr= 16b (pal= 17.0) | ∅ (irréductible)
-  t=3/4              | x=aba            | Conjecture | Irreducible       | H=aba        | irr= 24b (pal= 20.0) | ∅ (irréductible)
-  t=4/4              | x=abab           | Complete   | Explained         | H=ab         |  16+  7= 23/ 32b (pal= 21.6, sng=0/1) | shift(u=1,v=1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-  t=1/4              | x=a              | Conjecture | Irreducible       | H=a          | irr=  8b (pal=  8.0) | ∅ (irréductible)
-  t=2/4              | x=ab             | Conjecture | Irreducible       | H=ab         | irr= 16b (pal= 17.0) | ∅ (irréductible)
-  t=3/4              | x=abb            | Conjecture | Irreducible       | H=abb        | irr= 24b (pal= 20.0) | ∅ (irréductible)
-  t=4/4              | x=abba           | Complete   | Explained         | H=ab         |  16+  3= 19/ 32b (pal= 21.6, sng=0/1) | reflect(u=1,v=-1,s=2,gap1=0,ovl=0,gap=0,post_eq=0)
-
---- Contrôles Go/No-go T2 ---
-  Codec round-trip 100% vérifié (Net + M0)       : true
-  Structurés exacts H (≥23/25)                   : 25/25 (pseudo_expl=0, skew=0, exp_step=0)
-  Faux expliqués sur incompressibles (≤2%)       : 1/240 (0.42%)
-  Expliqués non-compressants |I|+|T|≥|x| (==0)   : 0
-  Rappel irréductible (≥95%)                     : 239/240 (99.58%)
-  Aborts incomplets (≤5%)                        : 0/240 (0.00%)
-  Ablation M0 (prouve la non-trivialité de T2)   : pseudo_expl=133/240, sng_steps=423/953
-
-=== RÉSULTAT : GO ===
+T1 : GO
