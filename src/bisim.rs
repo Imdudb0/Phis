@@ -11,6 +11,8 @@ pub enum Label {
     Abduce,
     Attempt(Hypothesis),
     Remount,
+    Effect { first: bool },
+    Cause { first: bool },
 }
 
 /// LTS acyclique par construction (le temps avance ou l'invariant rétrécit).
@@ -19,6 +21,23 @@ pub enum Label {
 pub struct Lts {
     pub obs: Vec<Vec<f32>>,
     succ: Vec<Vec<(Label, usize)>>,
+}
+
+impl Lts {
+    /// Processus abstrait d'une abduction : restent les effets et leurs causes,
+    /// chacun observé par sa seule égalité au premier.
+    pub fn of_causes<E: PartialEq, C: PartialEq>(effects: &[(E, Vec<C>)]) -> Lts {
+        let mut lts = Lts::default();
+        let root = lts.state(Vec::new());
+        let first = effects.iter().flat_map(|(_, causes)| causes).next();
+        for (effect, causes) in effects {
+            let node = lts.step(root, Label::Effect { first: *effect == effects[0].0 });
+            for cause in causes {
+                lts.step(node, Label::Cause { first: Some(cause) == first });
+            }
+        }
+        lts
+    }
 }
 
 impl Lts {
