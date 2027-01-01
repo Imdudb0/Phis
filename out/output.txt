@@ -1,4 +1,4 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/t2`
 PASS  codec gamma :: v=1..4096 : longueurs exactes, round-trip, épuisement
 PASS  codec brut (indices + octets) :: 6 cas (indices ET octets ASCII sous A=256), longueurs == raw_cost
@@ -24,36 +24,36 @@ PASS  témoin certifié quadratique :: meilleur_coût=539 >= brut=525 (écart=14
 PASS  LIMITE L2 : plage 0^128·1^128 :: LIMITE L2 : 0^128·1^128 irréductible (meilleur=291 >= brut=273) — pas d'opérateur de plage, causalité relative au langage
 PASS  longues puissances (compression réelle) :: n=8:gain=2, n=16:gain=10, n=32:gain=26, n=64:gain=58, n=128:gain=122, n=256:gain=250, n=512:gain=506 ; gain_max=506 bits (compression RÉELLE, pas marginale)
 PASS  corruptions longues (canal patché) :: n=256, flips épars au cœur : f=1:d=2,e=1,gain=235,mém=0.0039 ; f=2:d=2,e=2,gain=221,mém=0.0078 ; f=4:d=2,e=4,gain=191,mém=0.0156 ; f=8:d=2,e=8,gain=125,mém=0.0312
-PASS  profil de mémorisation f=0..40 :: f=0..40 sur n=256 : acceptés=41, e_max=17, mém_max=0.0664 (< 0.25 théorique), bits_littéraux_max=0.8462 du brut, dernier f avec e=f : Some(17)
+PASS  profil de mémorisation f=0..40 :: f=0..40 sur n=256 : acceptés=41, e_max=17, mém_max=0.0664 (< 0.25 théorique), bits_littéraux_max=0.8462 du brut, dernier f avec e=f : Some(17), copie_max=0.8750
 PASS  couverture des 3 branches :: 3 branches exercées : pur=3, patché=2, irréductible=3, gain_max=250 bits
 PASS  aléatoire A=256 n=64 (sonnerie seule) :: mots=128, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
 PASS  aléatoire A=2 n=64 (sonnerie seule) :: mots=128, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
 PASS  aléatoire A=2 n=256 (sonnerie seule) :: mots=48, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
 PASS  aléatoire A=256 n=128 (sonnerie seule) :: mots=32, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
-PASS  sweep A=2 n=0 :: mots=1, expliqués=0, irréductibles=1, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=2 n=1 :: mots=2, expliqués=0, irréductibles=2, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=2 n=2 :: mots=4, expliqués=0, irréductibles=4, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=2 n=3 :: mots=8, expliqués=0, irréductibles=8, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=2 n=4 :: mots=16, expliqués=0, irréductibles=16, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=2 n=5 :: mots=32, expliqués=0, irréductibles=32, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=2 n=6 :: mots=64, expliqués=2, irréductibles=62, part_irr=0.969, gain_moy=1.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=2, liens_T1=2
-PASS  sweep A=2 n=7 :: mots=128, expliqués=4, irréductibles=124, part_irr=0.969, gain_moy=1.50, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=4, liens_T1=4
-PASS  sweep A=2 n=8 :: mots=256, expliqués=4, irréductibles=252, part_irr=0.984, gain_moy=2.50, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=2, liens_T1=4
-PASS  sweep A=2 n=9 :: mots=512, expliqués=4, irréductibles=508, part_irr=0.992, gain_moy=3.50, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=4
-PASS  sweep A=2 n=10 :: mots=1024, expliqués=10, irréductibles=1014, part_irr=0.990, gain_moy=2.40, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=6, liens_T1=10
-PASS  sweep A=2 n=11 :: mots=2048, expliqués=22, irréductibles=2026, part_irr=0.989, gain_moy=2.09, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=18, liens_T1=22
-PASS  sweep A=2 n=12 :: mots=4096, expliqués=52, irréductibles=4044, part_irr=0.987, gain_moy=1.88, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=42, liens_T1=52
-PASS  sweep A=2 n=13 :: mots=8192, expliqués=110, irréductibles=8082, part_irr=0.987, gain_moy=1.89, patchs=4, mém_max=0.0769, littéral_max=0.3500, marginaux=88, liens_T1=106
-PASS  sweep A=2 n=14 :: mots=16384, expliqués=112, irréductibles=16272, part_irr=0.993, gain_moy=2.86, patchs=6, mém_max=0.0714, littéral_max=0.3333, marginaux=60, liens_T1=106
-PASS  sweep A=3 n=0 :: mots=1, expliqués=0, irréductibles=1, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=3 n=1 :: mots=3, expliqués=0, irréductibles=3, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=3 n=2 :: mots=9, expliqués=0, irréductibles=9, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=3 n=3 :: mots=27, expliqués=0, irréductibles=27, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0
-PASS  sweep A=3 n=4 :: mots=81, expliqués=3, irréductibles=78, part_irr=0.963, gain_moy=2.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=3, liens_T1=3
-PASS  sweep A=3 n=5 :: mots=243, expliqués=9, irréductibles=234, part_irr=0.963, gain_moy=2.67, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=6, liens_T1=9
-PASS  sweep A=3 n=6 :: mots=729, expliqués=9, irréductibles=720, part_irr=0.988, gain_moy=4.67, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=9
-PASS  sweep A=3 n=7 :: mots=2187, expliqués=33, irréductibles=2154, part_irr=0.985, gain_moy=3.27, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=24, liens_T1=33
-PASS  sweep A=3 n=8 :: mots=6561, expliqués=117, irréductibles=6444, part_irr=0.982, gain_moy=2.92, patchs=12, mém_max=0.1250, littéral_max=0.3478, marginaux=84, liens_T1=105
+PASS  sweep A=2 n=0 :: mots=1, expliqués=0, irréductibles=1, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=2 n=1 :: mots=2, expliqués=0, irréductibles=2, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=2 n=2 :: mots=4, expliqués=0, irréductibles=4, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=2 n=3 :: mots=8, expliqués=0, irréductibles=8, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=2 n=4 :: mots=16, expliqués=0, irréductibles=16, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=2 n=5 :: mots=32, expliqués=0, irréductibles=32, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=2 n=6 :: mots=64, expliqués=2, irréductibles=62, part_irr=0.969, gain_moy=1.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=2, liens_T1=2, inv_max=0.1667, copie_max=0.1667
+PASS  sweep A=2 n=7 :: mots=128, expliqués=4, irréductibles=124, part_irr=0.969, gain_moy=1.50, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=4, liens_T1=4, inv_max=0.2857, copie_max=0.2857
+PASS  sweep A=2 n=8 :: mots=256, expliqués=4, irréductibles=252, part_irr=0.984, gain_moy=2.50, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=2, liens_T1=4, inv_max=0.2500, copie_max=0.2500
+PASS  sweep A=2 n=9 :: mots=512, expliqués=4, irréductibles=508, part_irr=0.992, gain_moy=3.50, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=4, inv_max=0.2222, copie_max=0.2222
+PASS  sweep A=2 n=10 :: mots=1024, expliqués=10, irréductibles=1014, part_irr=0.990, gain_moy=2.40, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=6, liens_T1=10, inv_max=0.3000, copie_max=0.3000
+PASS  sweep A=2 n=11 :: mots=2048, expliqués=22, irréductibles=2026, part_irr=0.989, gain_moy=2.09, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=18, liens_T1=22, inv_max=0.3636, copie_max=0.3636
+PASS  sweep A=2 n=12 :: mots=4096, expliqués=52, irréductibles=4044, part_irr=0.987, gain_moy=1.88, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=42, liens_T1=52, inv_max=0.4167, copie_max=0.4167
+PASS  sweep A=2 n=13 :: mots=8192, expliqués=110, irréductibles=8082, part_irr=0.987, gain_moy=1.89, patchs=4, mém_max=0.0769, littéral_max=0.3500, marginaux=88, liens_T1=106, inv_max=0.4615, copie_max=0.4615
+PASS  sweep A=2 n=14 :: mots=16384, expliqués=112, irréductibles=16272, part_irr=0.993, gain_moy=2.86, patchs=6, mém_max=0.0714, littéral_max=0.3333, marginaux=60, liens_T1=106, inv_max=0.4286, copie_max=0.4286
+PASS  sweep A=3 n=0 :: mots=1, expliqués=0, irréductibles=1, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=3 n=1 :: mots=3, expliqués=0, irréductibles=3, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=3 n=2 :: mots=9, expliqués=0, irréductibles=9, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=3 n=3 :: mots=27, expliqués=0, irréductibles=27, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
+PASS  sweep A=3 n=4 :: mots=81, expliqués=3, irréductibles=78, part_irr=0.963, gain_moy=2.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=3, liens_T1=3, inv_max=0.2500, copie_max=0.2500
+PASS  sweep A=3 n=5 :: mots=243, expliqués=9, irréductibles=234, part_irr=0.963, gain_moy=2.67, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=6, liens_T1=9, inv_max=0.4000, copie_max=0.4000
+PASS  sweep A=3 n=6 :: mots=729, expliqués=9, irréductibles=720, part_irr=0.988, gain_moy=4.67, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=9, inv_max=0.3333, copie_max=0.3333
+PASS  sweep A=3 n=7 :: mots=2187, expliqués=33, irréductibles=2154, part_irr=0.985, gain_moy=3.27, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=24, liens_T1=33, inv_max=0.4286, copie_max=0.4286
+PASS  sweep A=3 n=8 :: mots=6561, expliqués=117, irréductibles=6444, part_irr=0.982, gain_moy=2.92, patchs=12, mém_max=0.1250, littéral_max=0.3478, marginaux=84, liens_T1=105, inv_max=0.5000, copie_max=0.5000
 ---
 checks=54, échecs=0
 VERDICT T2: GO
