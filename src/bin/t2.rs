@@ -357,6 +357,7 @@ fn check_memory_profile() -> Result<String, String> {
     let mut max_mem = 0f64;
     let mut max_lit = 0f64;
     let mut last_pure_f: Option<usize> = None;
+    let mut max_copy = 0f64;
     for f in 0..=40usize {
         let mut x = base.clone();
         for j in 0..f {
@@ -379,12 +380,13 @@ fn check_memory_profile() -> Result<String, String> {
             if a.plan.mem_ratio() > max_mem { max_mem = a.plan.mem_ratio(); }
             if a.plan.literal_ratio() > max_lit { max_lit = a.plan.literal_ratio(); }
             if a.plan.e() == f { last_pure_f = Some(f); }
+            if a.plan.copy_ratio() > max_copy { max_copy = a.plan.copy_ratio(); }
         }
     }
     need(accepted >= 2, "aucune mémorisation partielle acceptée")?;
     need(max_e >= 1, "canal patché jamais accepté")?;
     Ok(format!(
-        "f=0..40 sur n=256 : acceptés={accepted}, e_max={max_e}, mém_max={:.4} (< 0.25 théorique), bits_littéraux_max={:.4} du brut, dernier f avec e=f : {:?}",
+        "f=0..40 sur n=256 : acceptés={accepted}, e_max={max_e}, mém_max={:.4} (< 0.25 théorique), bits_littéraux_max={:.4} du brut, dernier f avec e=f : {:?}, copie_max={max_copy:.4}",
         max_mem, max_lit, last_pure_f
     ))
 }
@@ -466,6 +468,8 @@ fn sweep_len(size: usize, n: usize) -> Result<String, String> {
     let mut literals = 0usize;
     let mut marginal = 0usize;
     let mut links = 0usize;
+    let mut max_inv = 0f64;
+    let mut max_copy = 0f64;
     for x in &words {
         let a = audit(x, alpha)?;
         need(a.sound(), &format!("audit non sain sur {:?} : {}", x, a.why()))?;
@@ -482,6 +486,8 @@ fn sweep_len(size: usize, n: usize) -> Result<String, String> {
             if a.plan.mem_ratio() > max_mem { max_mem = a.plan.mem_ratio(); }
             if a.plan.literal_ratio() > max_lit { max_lit = a.plan.literal_ratio(); }
             if a.plan.gain() <= 2 { marginal += 1; }
+            if a.plan.inv_ratio() > max_inv { max_inv = a.plan.inv_ratio(); }
+            if a.plan.copy_ratio() > max_copy { max_copy = a.plan.copy_ratio(); }
         } else {
             irreducible += 1;
         }
@@ -489,7 +495,7 @@ fn sweep_len(size: usize, n: usize) -> Result<String, String> {
     let total = words.len();
     let mean = if explained > 0 { sum_gain as f64 / explained as f64 } else { 0.0 };
     Ok(format!(
-        "mots={total}, expliqués={explained}, irréductibles={irreducible}, part_irr={:.3}, gain_moy={mean:.2}, patchs={literals}, mém_max={max_mem:.4}, littéral_max={max_lit:.4}, marginaux={marginal}, liens_T1={links}",
+        "mots={total}, expliqués={explained}, irréductibles={irreducible}, part_irr={:.3}, gain_moy={mean:.2}, patchs={literals}, mém_max={max_mem:.4}, littéral_max={max_lit:.4}, marginaux={marginal}, liens_T1={links}, inv_max={max_inv:.4}, copie_max={max_copy:.4}",
         irreducible as f64 / total as f64
     ))
 }
