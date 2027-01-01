@@ -2637,7 +2637,7 @@ fn main() -> ExitCode {
     let eq_aabb_mmnn = weak_eps_bisimilar(&r_aabb.lts, &r_mmnn.lts, eps);
     let aabbaa_ok = r_aabbaa.verified && r_aabbaa.residue == b"ab";
     let abcd_refused = r_abcd.verdict == AbductionVerdict::Irreducible && r_abcd.residue == b"abcd";
-    let rename_trap_ok = check_renaming_invariance(&net, b"abca", b"xyzk", eps);
+    let rename_trap_ok = check_renaming_invariance(&net, b"abca", b"xyzx", eps);
 
     let t1_go = eq_abab_cdcd
         && eq_abba_cddc
