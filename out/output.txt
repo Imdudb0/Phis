@@ -1,59 +1,60 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
-[1m[92m     Running[0m `target/release/t2`
-PASS  codec gamma :: v=1..4096 : longueurs exactes, round-trip, épuisement
-PASS  codec brut (indices + octets) :: 6 cas (indices ET octets ASCII sous A=256), longueurs == raw_cost
-PASS  codec description + rejets :: pur+patché round-trip ; 6 rejets structurels et de domaine
-PASS  RÉGRESSION domaine de symboles :: RÉGRESSION bug de troncature : domaine validé partout, plus aucune perte silencieuse
-PASS  tautologie abba (A=2) -> irréductible :: meilleur_coût=14 >= brut=9 (écart=5), d=3, e=0
-PASS  tautologie n=1 -> irréductible :: meilleur_coût=8 >= brut=4 (écart=4), d=1, e=0
-PASS  tautologie vide -> irréductible :: meilleur_coût=3 >= brut=1 (écart=2), d=0, e=0
-PASS  tautologie abc (A=3) -> irréductible :: meilleur_coût=17 >= brut=11 (écart=6), d=3, e=0
-PASS  horizon abab n=4 -> irréductible :: meilleur_coût=11 >= brut=9 (écart=2), d=2, e=0
-PASS  horizon aaaa n=4 -> irréductible (corrigé) :: meilleur_coût=10 >= brut=9 (écart=1), d=1, e=0
-PASS  aaaa n=6 -> expliqué I=[0] e=0 :: gain=1 bits, |I|=1, e=0, mém=0.0000, coût=10 < brut=11
-PASS  (ab)^4 -> expliqué I=[0,1] e=0 :: gain=2 bits, |I|=2, e=0, mém=0.0000, coût=13 < brut=15
-PASS  crossover binaire (ab)^k :: k=2..12: expliqué ssi k>=4 (horizon de codage universel)
-PASS  crossover ternaire (ab)^k :: k=2..10: expliqué ssi k>=3 (horizon de codage universel)
-PASS  relativité du codage abba A=2 vs A=256 :: A=2 irréductible (coût 14 >= brut 9) ; A=256 expliqué d=3 gain=2 (période de bord) — irréductibilité RELATIVE au codage
-PASS  corruption binaire flip@32 :: n=64, flip@32: gain=43, e=1, mém=0.0156, littéral=0.1948 des bits
-PASS  corruption binaire flip@63 :: n=64, flip@63: gain=41, e=1, mém=0.0156, littéral=0.2208 des bits
-PASS  corruption A=256 flip@32 :: n=64, flip@32: gain=470, e=1, mém=0.0156, littéral=0.0419 des bits
-PASS  piège mémorisation I=1 rejeté par coût :: I=1 + T-mémorisation = 1133 bits > brut 525 ; verdict irréductible (meilleur=539)
-PASS  pièges structurels irréductibles :: tête+queue quadratique et queue constante : irréductibles (scan exhaustif certifie)
-PASS  témoin certifié quadratique :: meilleur_coût=539 >= brut=525 (écart=14), d=64, e=0
-PASS  LIMITE L2 : plage 0^128·1^128 :: LIMITE L2 : 0^128·1^128 irréductible (meilleur=291 >= brut=273) — pas d'opérateur de plage, causalité relative au langage
-PASS  longues puissances (compression réelle) :: n=8:gain=2, n=16:gain=10, n=32:gain=26, n=64:gain=58, n=128:gain=122, n=256:gain=250, n=512:gain=506 ; gain_max=506 bits (compression RÉELLE, pas marginale)
-PASS  corruptions longues (canal patché) :: n=256, flips épars au cœur : f=1:d=2,e=1,gain=235,mém=0.0039 ; f=2:d=2,e=2,gain=221,mém=0.0078 ; f=4:d=2,e=4,gain=191,mém=0.0156 ; f=8:d=2,e=8,gain=125,mém=0.0312
-PASS  profil de mémorisation f=0..40 :: f=0..40 sur n=256 : acceptés=41, e_max=17, mém_max=0.0664 (< 0.25 théorique), bits_littéraux_max=0.8462 du brut, dernier f avec e=f : Some(17), copie_max=0.8750
-PASS  couverture des 3 branches :: 3 branches exercées : pur=3, patché=2, irréductible=3, gain_max=250 bits
-PASS  aléatoire A=256 n=64 (sonnerie seule) :: mots=128, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
-PASS  aléatoire A=2 n=64 (sonnerie seule) :: mots=128, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
-PASS  aléatoire A=2 n=256 (sonnerie seule) :: mots=48, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
-PASS  aléatoire A=256 n=128 (sonnerie seule) :: mots=32, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
-PASS  sweep A=2 n=0 :: mots=1, expliqués=0, irréductibles=1, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=2 n=1 :: mots=2, expliqués=0, irréductibles=2, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=2 n=2 :: mots=4, expliqués=0, irréductibles=4, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=2 n=3 :: mots=8, expliqués=0, irréductibles=8, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=2 n=4 :: mots=16, expliqués=0, irréductibles=16, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=2 n=5 :: mots=32, expliqués=0, irréductibles=32, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=2 n=6 :: mots=64, expliqués=2, irréductibles=62, part_irr=0.969, gain_moy=1.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=2, liens_T1=2, inv_max=0.1667, copie_max=0.1667
-PASS  sweep A=2 n=7 :: mots=128, expliqués=4, irréductibles=124, part_irr=0.969, gain_moy=1.50, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=4, liens_T1=4, inv_max=0.2857, copie_max=0.2857
-PASS  sweep A=2 n=8 :: mots=256, expliqués=4, irréductibles=252, part_irr=0.984, gain_moy=2.50, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=2, liens_T1=4, inv_max=0.2500, copie_max=0.2500
-PASS  sweep A=2 n=9 :: mots=512, expliqués=4, irréductibles=508, part_irr=0.992, gain_moy=3.50, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=4, inv_max=0.2222, copie_max=0.2222
-PASS  sweep A=2 n=10 :: mots=1024, expliqués=10, irréductibles=1014, part_irr=0.990, gain_moy=2.40, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=6, liens_T1=10, inv_max=0.3000, copie_max=0.3000
-PASS  sweep A=2 n=11 :: mots=2048, expliqués=22, irréductibles=2026, part_irr=0.989, gain_moy=2.09, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=18, liens_T1=22, inv_max=0.3636, copie_max=0.3636
-PASS  sweep A=2 n=12 :: mots=4096, expliqués=52, irréductibles=4044, part_irr=0.987, gain_moy=1.88, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=42, liens_T1=52, inv_max=0.4167, copie_max=0.4167
-PASS  sweep A=2 n=13 :: mots=8192, expliqués=110, irréductibles=8082, part_irr=0.987, gain_moy=1.89, patchs=4, mém_max=0.0769, littéral_max=0.3500, marginaux=88, liens_T1=106, inv_max=0.4615, copie_max=0.4615
-PASS  sweep A=2 n=14 :: mots=16384, expliqués=112, irréductibles=16272, part_irr=0.993, gain_moy=2.86, patchs=6, mém_max=0.0714, littéral_max=0.3333, marginaux=60, liens_T1=106, inv_max=0.4286, copie_max=0.4286
-PASS  sweep A=3 n=0 :: mots=1, expliqués=0, irréductibles=1, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=3 n=1 :: mots=3, expliqués=0, irréductibles=3, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=3 n=2 :: mots=9, expliqués=0, irréductibles=9, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=3 n=3 :: mots=27, expliqués=0, irréductibles=27, part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=0, inv_max=0.0000, copie_max=0.0000
-PASS  sweep A=3 n=4 :: mots=81, expliqués=3, irréductibles=78, part_irr=0.963, gain_moy=2.00, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=3, liens_T1=3, inv_max=0.2500, copie_max=0.2500
-PASS  sweep A=3 n=5 :: mots=243, expliqués=9, irréductibles=234, part_irr=0.963, gain_moy=2.67, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=6, liens_T1=9, inv_max=0.4000, copie_max=0.4000
-PASS  sweep A=3 n=6 :: mots=729, expliqués=9, irréductibles=720, part_irr=0.988, gain_moy=4.67, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=0, liens_T1=9, inv_max=0.3333, copie_max=0.3333
-PASS  sweep A=3 n=7 :: mots=2187, expliqués=33, irréductibles=2154, part_irr=0.985, gain_moy=3.27, patchs=0, mém_max=0.0000, littéral_max=0.0000, marginaux=24, liens_T1=33, inv_max=0.4286, copie_max=0.4286
-PASS  sweep A=3 n=8 :: mots=6561, expliqués=117, irréductibles=6444, part_irr=0.982, gain_moy=2.92, patchs=12, mém_max=0.1250, littéral_max=0.3478, marginaux=84, liens_T1=105, inv_max=0.5000, copie_max=0.5000
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
+[1m[92m     Running[0m `target/release/t3`
+PASS  verdicts d'ambiguïté (corpus contrasté) :: S1=ABABBA expl=1 mult=2 51/53 d=[3, 5] e=[1, 0] amb=1
+      S2=CDCCDCD expl=1 mult=2 53/63 d=[3, 5] e=[1, 0] amb=1
+      S3=FFGFGFG expl=1 mult=2 61/63 d=[1, 4] e=[3, 1] amb=1
+      D1=ababba expl=1 mult=2 51/53 d=[3, 5] e=[1, 0] amb=1
+      D2=cdccdcd expl=1 mult=2 53/63 d=[3, 5] e=[1, 0] amb=1
+      D3=ffgfgfg expl=1 mult=2 61/63 d=[1, 4] e=[3, 1] amb=1
+      REP=HIHIHIHI expl=1 mult=1 27/71 d=[2] e=[0] amb=0
+      DREP=hihihihi expl=1 mult=1 27/71 d=[2] e=[0] amb=0
+      COR=JKJKJKJKJJJKJKJK expl=1 mult=1 47/137 d=[2] e=[1] amb=0
+      DCOR=jkjkjkjkjjjkjkjk expl=1 mult=1 47/137 d=[2] e=[1] amb=0
+      U1=LMMMLL expl=1 mult=1 51/53 d=[5] e=[0] amb=0
+      NU=NONONONO expl=1 mult=1 27/71 d=[2] e=[0] amb=0
+      TIRR=PQQQQ expl=0 mult=2 51/45 d=[3, 5] e=[1, 0] amb=0
+      SAME=ABABAB expl=1 mult=1 25/53 d=[2] e=[0] amb=0
+      DISJ_U=nooonn expl=1 mult=1 51/53 d=[5] e=[0] amb=0
+PASS  ancrage MDL réel (3 chemins + decode/replay + audit T2) :: 119 candidats : formule=flux réel=layout manuel + decode/replay ; 22 causes optimales regénératrices ; audit T2 sain et accordé partout ; tautologie exclue si expliqué
+PASS  matrice des liens de concept (non lexicaux) :: matrice 15×15 hors diagonale : 30 liens concept non lexicaux (15 paires, toutes ambiguës), 180 non-liens ; symétrie ; lien ⟹ deux ambiguës
+PASS  matrice des liens de paraphrase (non lexicaux) :: 22 liens paraphrase non lexicaux (11 paires : S1/D1, S2/D2, S3/D3, U1/DISJ_U, COR/DCOR + clique 2-cycle REP/DREP/NU/SAME), 188 non-liens ; paraphrase ⟹ mêmes clés de causes
+PASS  spécificité / adversariaux :: S1 non lié à U1(mult=1,expl=1), NU(mult=1,expl=1), TIRR(mult=2,expl=0), SAME(mult=1,expl=1), DISJ_U(mult=1,expl=1), REP(mult=1,expl=1), COR(mult=1,expl=1) ; S1/SAME recouvrement=2 sans lien (non lexical) ; S1/D2 recouvrement=0 avec lien ; TIRR ex æquo irréductible non ambigu ; garde mult≥2 active
+PASS  ancrage bisimulation des invariants :: 253 paires d'invariants (22 distincts) : orbite ⟺ bisim faible certifiée, 205 séparées, 205 témoins HML vérifiés vrai à gauche / faux à droite
+PASS  ancrage bisimulation des causes complètes :: 462 paires de causes : clé ⟺ (positions des patchs égales ∧ mots combinés bisimilaires) ; 28 clés égales ; 12 paires bisimilaires mais de clés distinctes (les patchs comptent)
+PASS  causes optimales deux-à-deux séparées + témoins HML :: S1 d=3 vs d=5 : ¬(⟨⟨eq(0,3)=false⟩⟩⊤)
+      S2 d=3 vs d=5 : ¬(⟨⟨eq(0,3)=true⟩⟩⊤)
+      S3 d=1 vs d=4 : ⟨⟨residu(0)⟩⟩⊤
+      D1 d=3 vs d=5 : ¬(⟨⟨eq(0,3)=false⟩⟩⊤)
+      D2 d=3 vs d=5 : ¬(⟨⟨eq(0,3)=true⟩⟩⊤)
+      D3 d=1 vs d=4 : ⟨⟨residu(0)⟩⟩⊤
+PASS  paraphrase : invariants correspondants bisimilaires :: S1/D1 d=3 : ABA ~ aba (blocs=9)
+      S1/D1 d=5 : ABABB ~ ababb (blocs=97)
+      S2/D2 d=3 : CDC ~ cdc (blocs=9)
+      S2/D2 d=5 : CDCCD ~ cdccd (blocs=60)
+      S3/D3 d=1 : F ~ f (blocs=2)
+      S3/D3 d=4 : FFGF ~ ffgf (blocs=29)
+      S1/D2 d=5 séparés : ABABB ≠ cdccd témoin=⟨⟨eq(0,3)=false⟩⟩⊤
+PASS  near-miss : écart 1 bit ≠ ex æquo :: S1: écart=0 bits, mult=2, amb=1 ; S2: écart=0 bits, mult=2, amb=1 ; S3: écart=0 bits, mult=2, amb=1 ; U1: écart=1 bits, mult=1, amb=0 ; DISJ_U: écart=1 bits, mult=1, amb=0 ; TIRR: écart=0 bits, mult=2, amb=0 — U1/DISJ_U à 1 bit de l'ex æquo restent NON ambiguës (le verdict est l'argmin exact, pas la proximité)
+PASS  conjecture sur préfixes (perception incomplète) :: n=0:expl=0:mult=1:amb=0 n=1:expl=0:mult=1:amb=0 n=2:expl=0:mult=1:amb=0 n=3:expl=1:mult=1:amb=0 n=4:expl=1:mult=1:amb=0 n=5:expl=1:mult=1:amb=0 n=6:expl=1:mult=2:amb=1 — la conclusion est une conjecture révisée par la continuité de la perception (mult 1 → 2)
+PASS  relativité de l'ambiguïté au codage :: même orbite, A=2 : coût 16 >= brut 11 (non ambigu) ; A=256 : coût 51 < brut 53 mult=2 (ambigu) — l'ambiguïté est RELATIVE au codage, pas au « sens »
+PASS  généralisation à d'autres concepts :: autres concepts ancrés par le même mécanisme : REP/DREP:mult=1:e=1, COR/DCOR:mult=1:e=1, U1/DISJ_U:mult=1:e=1 ; répétition(e=0) ≠ corruption(e=1) ; mots constants n=1..12 mult=1 ; effondrement non injectif de S1 → non ambigu
+PASS  invariance par renommage injectif disjoint :: 15 percepts : renommage injectif disjoint préserve expliqué/multiplicité/coût/brut/d/clés — la signature ne dépend que de position+égalité, pas de l'identité des octets
+PASS  sweep exhaustif A=256 motifs binaires n=0..9 :: n=0: mots=1, expliqués=0, irr=1, ex æquo expliqués=0, ex æquo irréductibles=0, ambiguës=0
+      n=1: mots=2, expliqués=0, irr=2, ex æquo expliqués=0, ex æquo irréductibles=0, ambiguës=0
+      n=2: mots=4, expliqués=2, irr=2, ex æquo expliqués=0, ex æquo irréductibles=0, ambiguës=0
+      n=3: mots=8, expliqués=4, irr=4, ex æquo expliqués=0, ex æquo irréductibles=0, ambiguës=0
+      n=4: mots=16, expliqués=12, irr=4, ex æquo expliqués=0, ex æquo irréductibles=0, ambiguës=0
+      n=5: mots=32, expliqués=26, irr=6, ex æquo expliqués=0, ex æquo irréductibles=2, ambiguës=0
+      n=6: mots=64, expliqués=60, irr=4, ex æquo expliqués=4, ex æquo irréductibles=0, ambiguës=4
+      n=7: mots=128, expliqués=114, irr=14, ex æquo expliqués=4, ex æquo irréductibles=0, ambiguës=4
+      n=8: mots=256, expliqués=226, irr=30, ex æquo expliqués=12, ex æquo irréductibles=6, ambiguës=12
+      n=9: mots=512, expliqués=478, irr=34, ex æquo expliqués=26, ex æquo irréductibles=0, ambiguës=26
+      TOTAL mots=1023, candidats vérifiés=8195, ex æquo expliqués=46, ex æquo irréductibles=8, mult_max=2, collisions=0
+PASS  aléatoire A=256 n=64 :: mots=64, expliqués=0, ex æquo=0, ambiguës=0 (sonnerie + invariance, aucun oracle de contenu)
+FAIL  aléatoire A=2 n=64 :: symbole 200 hors alphabet A=2 (position 0)
+FAIL  aléatoire A=2 n=128 :: symbole 200 hors alphabet A=2 (position 0)
 ---
-checks=54, échecs=0
-VERDICT T2: GO
+checks=18, échecs=2
+VERDICT T3: NO-GO
+  - aléatoire A=2 n=64 :: symbole 200 hors alphabet A=2 (position 0)
+  - aléatoire A=2 n=128 :: symbole 200 hors alphabet A=2 (position 0)
