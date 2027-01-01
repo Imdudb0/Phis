@@ -68,3 +68,59 @@ pub fn generates(inv: &[u8], effect: &[u8]) -> bool {
     }
     true
 }
+
+/// `d` est une période de `w` si w[i] = w[i+d] partout où i+d < n.
+pub fn is_period(w: &[u8], d: usize) -> bool {
+    if d == 0 {
+        return w.is_empty();
+    }
+    let n = w.len();
+    let mut i = 0;
+    while i + d < n {
+        if w[i] != w[i + d] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Plus petite période ≥ 1 ; vaut n si apériodique (0 pour le vide).
+pub fn minimal_period(w: &[u8]) -> usize {
+    let n = w.len();
+    if n == 0 {
+        return 0;
+    }
+    for d in 1..n {
+        if is_period(w, d) {
+            return d;
+        }
+    }
+    n
+}
+
+pub fn is_aperiodic(w: &[u8]) -> bool {
+    minimal_period(w) == w.len()
+}
+
+/// Longueurs des préfixes engendrants = périodes de w (conséquence de `generates`).
+pub fn generating_prefix_lengths(w: &[u8]) -> Vec<usize> {
+    let n = w.len();
+    let mut out: Vec<usize> = Vec::new();
+    for m in 1..=n {
+        if is_period(w, m) {
+            out.push(m);
+        }
+    }
+    out
+}
+
+/// Existe-t-il un préfixe engendrant apériodique ? (sinon : obstruction du lemme)
+pub fn has_aperiodic_generator(w: &[u8]) -> bool {
+    for m in generating_prefix_lengths(w) {
+        if is_aperiodic(&w[0..m]) {
+            return true;
+        }
+    }
+    false
+}
