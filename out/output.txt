@@ -34,3 +34,48 @@ Perception incrémentale
   abcabc  conclusion  ->  abc   interne : [Hypothesis { block: 6, local: Shift(3) }]
 
 T1 : GO
+
+T2 : anti-tautologie
+  [OK] code réel : décodage de (T, I) == x
+  [OK] code préfixe à n fixé
+  [OK] verdict == oracle exhaustif (deux codages)
+  [OK] verdict indépendant du réseau
+  [OK] renommage : même verdict, même T
+  [OK] bruit 256 (octets) : borne 2^(1−s)
+  [OK] bruit 2 (alphabet) : borne 2^(1−s)
+  [OK] bruit 4 (alphabet) : borne 2^(1−s)
+  [OK] abab fragile | (ab)×8 expliqué | abcd irréductible
+  [OK] piège : T1 « explique », T2 déclare irréductible
+  [OK] pas non rentable compensé : expliqué
+Mesures (mémorisation déguisée de T)
+  ontologie : 1000 percepts, T1 « explique » 768
+    déguisée 0.0 % (octets) 82.9 % (alphabet) | |T|/(|x|−|I|) 0.18
+    T2 expliqué 21.4 % fragile 55.4 % | (|T|+|I|)/|x| 0.468
+  bruit-2 : 2000 percepts, T1 « explique » 1085
+    déguisée 40.4 % (octets) 99.9 % (alphabet) | |T|/(|x|−|I|) 0.76
+    T2 expliqué 0.3 % fragile 34.7 % | (|T|+|I|)/|x| 0.971
+  bruit-4 : 2000 percepts, T1 « explique » 245
+    déguisée 70.6 % (octets) 99.2 % (alphabet) | |T|/(|x|−|I|) 1.03
+    T2 expliqué 0.1 % fragile 3.5 % | (|T|+|I|)/|x| 0.999
+  bruit-256 : 20000 percepts, T1 « explique » 2
+    déguisée 0.0 % (octets) 100.0 % (alphabet) | |T|/(|x|−|I|) 0.50
+    T2 expliqué 0.0 % fragile 0.0 % | (|T|+|I|)/|x| 1.000
+Sorties T2 (|T|+|I| / |x|, code octet)
+  abab                            conclusion fragile      -> ab                25/33  bits
+  abba                            conclusion fragile      -> ab                22/33  bits
+  aaaa                            conclusion fragile      -> a                 15/33  bits
+  aabbcc                          conclusion expliqué     -> abc               28/49  bits
+  abcd                            conclusion irréductible -> ∅                 33/33  bits
+  abababababababab                conclusion expliqué     -> ab                29/129 bits
+  abcdefghijklmnopab              conclusion irréductible -> ∅                145/145 bits
+  abcdefghijklmnonmlkjihgfedcbaab conclusion expliqué     -> abcdefghijklmno  152/249 bits
+Perception incrémentale
+  a                               conjecture irréductible -> ∅                  9/9   bits
+  ab                              conjecture irréductible -> ∅                 17/17  bits
+  abc                             conjecture irréductible -> ∅                 25/25  bits
+  abca                            conjecture irréductible -> ∅                 33/33  bits
+  abcab                           conjecture fragile      -> abc               35/41  bits
+  abcabc                          conjecture fragile      -> abc               35/49  bits
+  abcabc                          conclusion fragile      -> abc               35/49  bits
+
+T2 : GO
