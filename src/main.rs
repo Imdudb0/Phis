@@ -1080,9 +1080,6 @@ fn trace_codec_payload_bits(perc_len: usize, residue: &[u8], steps: &[VerifiedSt
     if steps.is_empty() {
         return 8 * perc_len;
     }
-    let bits = encode_explanation(residue, residue, steps);
-    // Note: on évite l'assert(cur_len==res) en codant le vrai flux depuis perc_len.
-    let _ = bits;
     let mut bw = BitWriter::new();
     bw.write_gamma(steps.len());
     let mut cur_len = perc_len;
