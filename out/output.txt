@@ -1,13 +1,13 @@
 [1m[33mwarning[0m[1m: variable `okM` should have a snake case name[0m
-   [1m[94m--> [0msrc/main.rs:174:9
+   [1m[94m--> [0msrc/main.rs:175:9
     [1m[94m|[0m
-[1m[94m174[0m [1m[94m|[0m     let okM = memory::run();
+[1m[94m175[0m [1m[94m|[0m     let okM = memory::run();
     [1m[94m|[0m         [1m[33m^^^[0m [1m[33mhelp: convert the identifier to snake case: `ok_m`[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 1 warning
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.05s
 [1m[92m     Running[0m `target/release/phisharp`
 T1 : cas nommés
   [OK] abab ~ cdcd
@@ -98,14 +98,24 @@ Limites
 
 T2.8 : GO
 
-T3 : phrases contrastées et définitions
-  ambiguë    Irreducible, 0 hypothèse(s) : La petite brise la glace.
-  ambiguë    Irreducible, 0 hypothèse(s) : Marie a vu un avocat.
-  ambiguë    Irreducible, 0 hypothèse(s) : Jean suit un homme avec des jumelles.
-  contrôle   Irreducible, 0 hypothèse(s) : La petite casse la glace.
-  contrôle   Irreducible, 0 hypothèse(s) : Marie a mangé un avocat.
-  contrôle   Irreducible, 0 hypothèse(s) : Jean suit un homme à l'aide d'une carte.
-  définition Irreducible, 0 hypothèse(s) : Propos autorisant deux compréhensions distinctes.
-  définition Irreducible, 0 hypothèse(s) : Formulation dont le sens reste double.
+T3 : notions ancrées par bisimulation
+  [OK] ["La petite brise la glace."] -> ["Propos autorisant deux compréhensions distinctes.", "Formulation dont le sens reste double."]
+  [OK] ["Marie a vu un avocat."] -> ["Propos autorisant deux compréhensions distinctes.", "Formulation dont le sens reste double."]
+  [OK] ["Jean suit un homme avec des jumelles."] -> ["Propos autorisant deux compréhensions distinctes.", "Formulation dont le sens reste double."]
+  [OK] ["La petite casse la glace."] -> ["Énoncé n'admettant qu'une lecture."]
+  [OK] ["Marie a mangé un avocat."] -> ["Énoncé n'admettant qu'une lecture."]
+  [OK] ["Jean suit un homme à l'aide d'une carte."] -> ["Énoncé n'admettant qu'une lecture."]
+  [OK] ["La glace brise petite la."] -> ["Suite que rien ne permet de saisir."]
+  [OK] ["La petite brise la vitre.", "La petite casse la vitre."] -> ["Tournures différentes pour une seule idée."]
+  [OK] ["La petite casse la vitre.", "La petite casse la glace."] -> []
+  [OK] octets renommés => même réponse, renommée
+  [OK] phrases ambiguës et définitions : aucun mot commun
+  [OK] 986 effets (118 ambigus) == oracle
+  [OK] sans le sens « vent » : plus d'ambiguïté
+  [OK] sans l'ostension : aucun lien
+  [OK] ostensions échangées : le lien suit l'opération, pas le mot
+Auto-explication : ["La petite brise la glace."]
+  PH SN DET La PERSONNE fillette V_CASSER met en pièces OBJET DET la MATIERE eau gelée
+  PH FROID DET La ADJ de faible taille VENT vent léger CLIT la V_GLACER refroidit vivement
 
-T3 : NO-GO
+T3 : GO
