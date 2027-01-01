@@ -272,7 +272,7 @@ fn sweep_len(alphabet: usize, n: usize) -> Result<String, String> {
     let total = words.len();
     let mean_gain = if explained > 0 { sum_gain as f64 / explained as f64 } else { 0.0 };
     Ok(format!(
-        "mots={total}, expliqués={explained}, irréductibles={irréductibles}{} , part_irr={:.3}, gain_moy={mean_gain:.2}, patchs={literals}, mém_max={max_mem:.4}, marginaux={marginal}, liens_T1={residue_checks}",
+        "mots={total}, expliqués={explained}, irréductibles={irreducible}{} , part_irr={:.3}, gain_moy={mean_gain:.2}, patchs={literals}, mém_max={max_mem:.4}, marginaux={marginal}, liens_T1={residue_checks}",
         "", (irreducible as f64 / total as f64)
     ))
 }
