@@ -1,4 +1,4 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
 [1m[92m     Running[0m `target/release/phisharp`
 T1 : cas nommés
   [OK] abab ~ cdcd
@@ -33,8 +33,6 @@ Perception incrémentale
   abcabc  conjecture  ->  abc   interne : [Hypothesis { lag: 3, way: Next, width: 6 }]
   abcabc  conclusion  ->  abc   interne : [Hypothesis { lag: 3, way: Next, width: 6 }]
 
-T1 : GO
-
 T2 : généralisation, homogénéité, NO-MDL
   [OK] aa -> a
   [OK] abab -> ab
@@ -57,3 +55,36 @@ Mesure externe (ne décide de rien)
   [OK] renommage : même T
 
 T2 : GO
+
+T2.5 : multiplicité des causes
+  [OK] aabbaa : multiple ["aab", "ab"]
+  [OK] aabbbbaa : unique ab
+  [OK] qrqqrqqrq : multiple ["qr", "qrqqr"]
+  [OK] qrqqrq : unique qr
+  [OK] mmmnnnmmm : multiple ["mmmnn", "mmn", "mn"]
+  [OK] mmmnnnooo : unique mno
+  [OK] xxyyxxxxyyxx : multiple ["xxy", "xy"]
+  [OK] xxyyzzxxyyzz : unique xyz
+  [OK] abcd : irréductible
+  [OK] aab : irréductible
+  [OK] flux aabbaa : ∅ 1 ∅ 1 1 ≥2 (conjectures)
+  [OK] puis conclusion ≥2
+  [OK] causes() == oracle (exhaustif)
+  [OK] renommage : mêmes positions résiduelles
+  [OK] explain() rend toujours une des causes
+  [OK] le réseau ne change la sortie que sur les ambigus
+  mesure : 36691 mots, 144 ambigus, entraîné ≠ non entraîné sur 112
+
+T2.5 : GO
+
+T3 : phrases contrastées et définitions
+  ambiguë    Irreducible, 0 hypothèse(s) : La petite brise la glace.
+  ambiguë    Irreducible, 0 hypothèse(s) : Marie a vu un avocat.
+  ambiguë    Irreducible, 0 hypothèse(s) : Jean suit un homme avec des jumelles.
+  contrôle   Irreducible, 0 hypothèse(s) : La petite casse la glace.
+  contrôle   Irreducible, 0 hypothèse(s) : Marie a mangé un avocat.
+  contrôle   Irreducible, 0 hypothèse(s) : Jean suit un homme à l'aide d'une carte.
+  définition Irreducible, 0 hypothèse(s) : Propos autorisant deux compréhensions distinctes.
+  définition Irreducible, 0 hypothèse(s) : Formulation dont le sens reste double.
+
+T3 : NO-GO
