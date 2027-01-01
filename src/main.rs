@@ -1323,10 +1323,12 @@ fn synth_perception(rng: &mut Rng) -> (Vec<u8>, usize) {
         // Composition de deux transformations homogènes
         3 => {
             let sub = rng.range_usize(0, 3);
+            let ru_ = rng.range_usize(1, 6);
             match sub {
                 0 => {
                     // Miroir puis duplication locale
-                    let base = distinct_bytes(rng, rng.range_usize(2, 3));
+                    let ru = rng.range_usize(2, 3);
+                    let base = distinct_bytes(rng, ru);
                     let mut pal = base.clone();
                     for i in (0..(base.len() - 1)).rev() {
                         pal.push(base[i]);
@@ -1364,7 +1366,7 @@ fn synth_perception(rng: &mut Rng) -> (Vec<u8>, usize) {
             }
         }
         // Distracteur irréductible (tautologie H == x à rejeter)
-        4 => distinct_bytes(rng, rng.range_usize(1, 6)),
+        4 => distinct_bytes(rng, ru_),
         // Égalité isolée unique (cas dégénéré)
         _ => {
             let len = rng.range_usize(3, 6);
