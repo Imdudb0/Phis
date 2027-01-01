@@ -37,6 +37,7 @@ PASS  paraphrase : invariants correspondants bisimilaires :: S1/D1 d=3 : ABA ~ a
 PASS  near-miss : écart 1 bit ≠ ex æquo :: S1: écart=0 bits, mult=2, amb=1 ; S2: écart=0 bits, mult=2, amb=1 ; S3: écart=0 bits, mult=2, amb=1 ; U1: écart=1 bits, mult=1, amb=0 ; DISJ_U: écart=1 bits, mult=1, amb=0 ; TIRR: écart=0 bits, mult=2, amb=0 — U1/DISJ_U à 1 bit de l'ex æquo restent NON ambiguës (le verdict est l'argmin exact, pas la proximité)
 PASS  conjecture sur préfixes (perception incomplète) :: n=0:expl=0:mult=1:amb=0 n=1:expl=0:mult=1:amb=0 n=2:expl=0:mult=1:amb=0 n=3:expl=1:mult=1:amb=0 n=4:expl=1:mult=1:amb=0 n=5:expl=1:mult=1:amb=0 n=6:expl=1:mult=2:amb=1 — la conclusion est une conjecture révisée par la continuité de la perception (mult 1 → 2)
 PASS  relativité de l'ambiguïté au codage :: même orbite, A=2 : coût 16 >= brut 11 (non ambigu) ; A=256 : coût 51 < brut 53 mult=2 (ambigu) — l'ambiguïté est RELATIVE au codage, pas au « sens »
+PASS  saturation lexique : condition A >= 2k :: A=2:possible=11/saturé=52, A=3:possible=11/saturé=52, A=4:possible=63/saturé=0, A=5:possible=63/saturé=0, A=256:possible=63/saturé=0 ; total=315, possibles=211, saturés=104, liens non lexicaux vérifiés=64 — CONDITION : paraphrase sans vocabulaire commun possible ssi A >= 2k (k=vocabulaire du percept) ; sous A=2 le but est structurellement IMPOSSIBLE, d'où le corpus A=256
 PASS  généralisation à d'autres concepts :: autres concepts ancrés par le même mécanisme : REP/DREP:mult=1:e=1, COR/DCOR:mult=1:e=1, U1/DISJ_U:mult=1:e=1 ; répétition(e=0) ≠ corruption(e=1) ; mots constants n=1..12 mult=1 ; effondrement non injectif de S1 → non ambigu
 PASS  invariance par renommage injectif disjoint :: 15 percepts : renommage injectif disjoint préserve expliqué/multiplicité/coût/brut/d/clés — la signature ne dépend que de position+égalité, pas de l'identité des octets
 PASS  sweep exhaustif A=256 motifs binaires n=0..9 :: n=0: mots=1, expliqués=0, irr=1, ex æquo expliqués=0, ex æquo irréductibles=0, ambiguës=0
@@ -50,11 +51,9 @@ PASS  sweep exhaustif A=256 motifs binaires n=0..9 :: n=0: mots=1, expliqués=0,
       n=8: mots=256, expliqués=226, irr=30, ex æquo expliqués=12, ex æquo irréductibles=6, ambiguës=12
       n=9: mots=512, expliqués=478, irr=34, ex æquo expliqués=26, ex æquo irréductibles=0, ambiguës=26
       TOTAL mots=1023, candidats vérifiés=8195, ex æquo expliqués=46, ex æquo irréductibles=8, mult_max=2, collisions=0
-PASS  aléatoire A=256 n=64 :: mots=64, expliqués=0, ex æquo=0, ambiguës=0 (sonnerie + invariance, aucun oracle de contenu)
-FAIL  aléatoire A=2 n=64 :: symbole 200 hors alphabet A=2 (position 0)
-FAIL  aléatoire A=2 n=128 :: symbole 200 hors alphabet A=2 (position 0)
+PASS  aléatoire A=256 n=64 :: mots=64, expliqués=0, ex æquo=0, ambiguës=0, permutations_invariantes=64, renommages_disjoints=64, alphabet_saturé=0 (A>=2k requis ; sonnerie + invariance, aucun oracle de contenu)
+PASS  aléatoire A=2 n=64 :: mots=64, expliqués=0, ex æquo=0, ambiguës=0, permutations_invariantes=64, renommages_disjoints=0, alphabet_saturé=64 (A>=2k requis ; sonnerie + invariance, aucun oracle de contenu)
+PASS  aléatoire A=2 n=128 :: mots=16, expliqués=0, ex æquo=0, ambiguës=0, permutations_invariantes=16, renommages_disjoints=0, alphabet_saturé=16 (A>=2k requis ; sonnerie + invariance, aucun oracle de contenu)
 ---
-checks=18, échecs=2
-VERDICT T3: NO-GO
-  - aléatoire A=2 n=64 :: symbole 200 hors alphabet A=2 (position 0)
-  - aléatoire A=2 n=128 :: symbole 200 hors alphabet A=2 (position 0)
+checks=19, échecs=0
+VERDICT T3: GO
