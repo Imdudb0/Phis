@@ -1272,6 +1272,7 @@ fn distinct_bytes(rng: &mut Rng, len: usize) -> Vec<u8> {
 // Retourne (prefixe_percu, longueur_totale).
 fn synth_perception(rng: &mut Rng) -> (Vec<u8>, usize) {
     let family = rng.range_usize(0, 6);
+    let ruu = rng.range_usize(1, 6);
     let full = match family {
         // Répétition périodique (incluant constante quand base_len == 1)
         0 => {
@@ -1323,7 +1324,6 @@ fn synth_perception(rng: &mut Rng) -> (Vec<u8>, usize) {
         // Composition de deux transformations homogènes
         3 => {
             let sub = rng.range_usize(0, 3);
-            let ruu= rng.range_usize(1, 6);
             match sub {
                 0 => {
                     // Miroir puis duplication locale
