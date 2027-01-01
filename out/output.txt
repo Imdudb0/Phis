@@ -7,7 +7,7 @@
     [1m[94m= [0m[1mnote[0m: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 1 warning
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.02s
 [1m[92m     Running[0m `target/release/phisharp`
 T1 : cas nommés
   [OK] abab ~ cdcd
@@ -95,6 +95,8 @@ M tirée de 26 percepts, phrases de test absentes
 Limites
   une exception ajoutée   : Unique : Marie a vu un avocat.
   sans « en voiture »     : Irreducible : Jean suit un homme avec des jumelles.
+
+T2.8 : GO
 
 T3 : phrases contrastées et définitions
   ambiguë    Irreducible, 0 hypothèse(s) : La petite brise la glace.
