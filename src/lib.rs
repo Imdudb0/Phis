@@ -4,3 +4,4 @@ pub mod bisim;
 pub mod core;
 pub mod residue;
 pub mod t2;
+pub mod t3;
