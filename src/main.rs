@@ -174,5 +174,5 @@ fn main() -> ExitCode {
     let okM = memory::run();
     let ok3 = t3::language();
     println!("\nT3 : {}", if ok3 { "GO" } else { "NO-GO" });
-    if go && ok2 && ok25 && ok28 && ok3 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if go && ok2 && ok25 && okM && ok3 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
