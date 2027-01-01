@@ -83,10 +83,37 @@ fn binary_words(n: usize) -> Vec<Vec<u8>> {
     out
 }
 
-/// Renommage injectif dans une région d'octets disjointe (paraphrase sans recouvrement lexical).
-fn renamed(w: &[u8], lo: usize) -> Vec<u8> {
+/// Renommage injectif dans une région [lo, lo+k) — domaine vérifié explicitement.
+fn renamed(w: &[u8], lo: usize, size: usize) -> Result<Vec<u8>, String> {
     let ok = orbit_key(w);
-    ok.iter().map(|&c| (lo + c) as u8).collect()
+    let k = ok.iter().copied().max().map(|m| m + 1).unwrap_or(0);
+    need(lo + k <= size, &format!("région de renommage [{lo},{}) hors alphabet A={size}", lo + k))?;
+    Ok(ok.iter().map(|&c| (lo + c) as u8).collect())
+}
+
+/// Vocabulaire du percept = nombre de symboles distincts (= nombre de classes d'orbite).
+fn distinct_symbols(w: &[u8]) -> usize {
+    let s: BTreeSet<u8> = w.iter().copied().collect();
+    s.len()
+}
+
+/// Paraphrase NON lexicale : renommage injectif vers des symboles NON utilisés.
+/// Existe ssi A >= 2k (k symboles utilisés, A-k libres, il en faut k).
+fn disjoint_rename(w: &[u8], size: usize) -> Option<Vec<u8>> {
+    let ok = orbit_key(w);
+    let k = distinct_symbols(w);
+    let used: BTreeSet<u8> = w.iter().copied().collect();
+    let free: Vec<u8> = (0..size).map(|v| v as u8).filter(|v| !used.contains(v)).collect();
+    if free.len() < k {
+        return None;
+    }
+    Some(ok.iter().map(|&c| free[c]).collect())
+}
+
+/// Permutation de l'alphabet (v -> size-1-v) : bijection, donc invariance testable
+/// même quand l'alphabet est saturé — mais recouvrement lexical NON nul.
+fn permuted(w: &[u8], size: usize) -> Vec<u8> {
+    w.iter().map(|&v| (size - 1 - v as usize) as u8).collect()
 }
 
 /// Layout manuel du flux de description : troisième chemin, indépendant de encode_desc.
@@ -750,7 +777,7 @@ fn check_rename_invariance(items: &[Item]) -> Result<String, String> {
     let alpha = Alphabet::new(256)?;
     let mut n_ok = 0usize;
     for it in items {
-        let y = renamed(&it.bytes, 200);
+        let y = renamed(&it.bytes, 200, 256)?;
         need(lexical_overlap(&it.bytes, &y) == 0, &format!("{}: renommage non disjoint", it.name))?;
         let sx = signature(&it.bytes, alpha)?;
         let sy = signature(&y, alpha)?;
@@ -821,7 +848,7 @@ fn sweep_binary(max_n: usize) -> Result<String, String> {
             if s.multiplicity > max_mult {
                 max_mult = s.multiplicity;
             }
-            let y = renamed(x, 200);
+            let y = renamed(x, 200, 256)?;
             need(lexical_overlap(x, &y) == 0, "renommage non disjoint")?;
             let sy = signature(&y, alpha)?;
             need(sy.explained == s.explained && sy.multiplicity == s.multiplicity && sy.cost == s.cost
@@ -861,11 +888,13 @@ fn s_ref(s: &Signature) -> &Signature {
 fn random_family(size: usize, n: usize, count: usize, seed: u64) -> Result<String, String> {
     let alpha = Alphabet::new(size)?;
     let cap = if size == 2 { 2usize } else { 128usize };
-    let lo = if size == 2 { 200usize } else { 128usize };
     let mut rng = Rng(seed);
     let mut expl = 0usize;
     let mut amb = 0usize;
     let mut ties = 0usize;
+    let mut perms = 0usize;
+    let mut disjoint = 0usize;
+    let mut saturated = 0usize;
     for _ in 0..count {
         let x: Vec<u8> = (0..n).map(|_| (rng.next_u64() % cap as u64) as u8).collect();
         let s = signature(&x, alpha)?;
@@ -884,19 +913,106 @@ fn random_family(size: usize, n: usize, count: usize, seed: u64) -> Result<Strin
                 need(c.desc.inv.len() < n, "aléatoire : tautologie optimale")?;
             }
         }
-        if s.multiplicity >= 2 {
-            ties += 1;
+        if s.multiplicity >= 2 { ties += 1; }
+        if ambiguous(&s) { amb += 1; }
+
+        // (a) invariance par permutation : toujours possible, recouvrement lexical NON nul.
+        let p = permuted(&x, size);
+        let sp = signature(&p, alpha)?;
+        need(sp.explained == s.explained && sp.multiplicity == s.multiplicity && sp.cost == s.cost
+            && sp.raw == s.raw && sp.causes == s.causes,
+            "aléatoire : signature non invariante par permutation")?;
+        perms += 1;
+
+        // (b) paraphrase NON lexicale : existe ssi A >= 2k. Sinon on ASSERT l'impossibilité.
+        let k = distinct_symbols(&x);
+        match disjoint_rename(&x, size) {
+            Some(y) => {
+                need(size >= 2 * k, "renommage disjoint admis hors condition A>=2k")?;
+                need(lexical_overlap(&x, &y) == 0, "aléatoire : renommage non disjoint")?;
+                let sy = signature(&y, alpha)?;
+                need(sy.explained == s.explained && sy.multiplicity == s.multiplicity
+                    && sy.cost == s.cost && sy.raw == s.raw && sy.causes == s.causes,
+                    "aléatoire : signature non invariante par renommage disjoint")?;
+                if s.explained {
+                    need(nonlexical_paraphrase_link(&x, &y, alpha)?, "aléatoire : lien paraphrase absent")?;
+                }
+                disjoint += 1;
+            }
+            None => {
+                need(size < 2 * k, "renommage disjoint refusé alors que A>=2k")?;
+                saturated += 1;
+            }
         }
-        if ambiguous(&s) {
-            amb += 1;
-        }
-        let y = renamed(&x, lo);
-        need(lexical_overlap(&x, &y) == 0, "aléatoire : renommage non disjoint")?;
-        let sy = signature(&y, alpha)?;
-        need(sy.explained == s.explained && sy.multiplicity == s.multiplicity && sy.cost == s.cost
-            && sy.raw == s.raw && sy.causes == s.causes, "aléatoire : signature non invariante")?;
     }
-    Ok(format!("mots={count}, expliqués={expl}, ex æquo={ties}, ambiguës={amb} (sonnerie + invariance, aucun oracle de contenu)"))
+    Ok(format!(
+        "mots={count}, expliqués={expl}, ex æquo={ties}, ambiguës={amb}, permutations_invariantes={perms}, renommages_disjoints={disjoint}, alphabet_saturé={saturated} (A>=2k requis ; sonnerie + invariance, aucun oracle de contenu)"
+    ))
+}
+
+fn check_lexical_saturation() -> Result<String, String> {
+    let mut tested = 0usize;
+    let mut possible = 0usize;
+    let mut impossible = 0usize;
+    let mut links = 0usize;
+    let mut lines: Vec<String> = Vec::new();
+    for size in [2usize, 3, 4, 5, 256] {
+        let alpha = Alphabet::new(size)?;
+        let mut ok = 0usize;
+        let mut ko = 0usize;
+        for n in 0..=5usize {
+            for x in binary_words(n) {
+                let k = distinct_symbols(&x);
+                let got = disjoint_rename(&x, size);
+                let want = size >= 2 * k;
+                need(got.is_some() == want,
+                    &format!("A={size} n={n} k={k} : disjoint={} attendu {want}", got.is_some()))?;
+                tested += 1;
+                match got {
+                    Some(y) => {
+                        ok += 1;
+                        need(lexical_overlap(&x, &y) == 0, "recouvrement non nul sur renommage disjoint")?;
+                        let sx = signature(&x, alpha)?;
+                        let sy = signature(&y, alpha)?;
+                        need(sx.explained == sy.explained && sx.multiplicity == sy.multiplicity
+                            && sx.cost == sy.cost && sx.causes == sy.causes,
+                            "signature non invariante par renommage disjoint")?;
+                        if sx.explained {
+                            need(nonlexical_paraphrase_link(&x, &y, alpha)?, "lien paraphrase absent")?;
+                            links += 1;
+                        }
+                    }
+                    None => {
+                        ko += 1;
+                        need(size - k < k, "alphabet déclaré saturé alors qu'il reste de la place")?;
+                    }
+                }
+            }
+        }
+        possible += ok;
+        impossible += ko;
+        lines.push(format!("A={size}:possible={ok}/saturé={ko}"));
+    }
+    let a2 = Alphabet::new(2)?;
+    for n in 1..=6usize {
+        for x in binary_words(n) {
+            if distinct_symbols(&x) == 2 {
+                need(disjoint_rename(&x, 2).is_none(),
+                    "A=2 : paraphrase non lexicale devrait être impossible")?;
+                let p = permuted(&x, 2);
+                need(lexical_overlap(&x, &p) == 2,
+                    "A=2 : la permutation devrait recouvrir tout le vocabulaire")?;
+                let sx = signature(&x, a2)?;
+                let sp = signature(&p, a2)?;
+                need(sx.causes == sp.causes && sx.multiplicity == sp.multiplicity,
+                    "A=2 : invariance par permutation violée")?;
+            }
+        }
+    }
+    Ok(format!(
+        "{} ; total={tested}, possibles={possible}, saturés={impossible}, liens non lexicaux vérifiés={links} — CONDITION : paraphrase sans vocabulaire commun possible ssi A >= 2k (k=vocabulaire du percept) ; sous A=2 le but est structurellement IMPOSSIBLE, d'où le corpus A=256",
+        lines.join(", ")
+    ))
 }
 
 fn main() -> ExitCode {
@@ -914,6 +1030,7 @@ fn main() -> ExitCode {
     t.record("near-miss : écart 1 bit ≠ ex æquo", check_near_miss(&items));
     t.record("conjecture sur préfixes (perception incomplète)", check_prefixes(&items));
     t.record("relativité de l'ambiguïté au codage", check_relativity());
+    t.record("saturation lexique : condition A >= 2k", check_lexical_saturation());
     t.record("généralisation à d'autres concepts", check_other_concepts(&items));
     t.record("invariance par renommage injectif disjoint", check_rename_invariance(&items));
     t.record("sweep exhaustif A=256 motifs binaires n=0..9", sweep_binary(9));
