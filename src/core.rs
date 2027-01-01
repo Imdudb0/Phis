@@ -3,11 +3,15 @@
 //! Engagements tenus ici :
 //!  * aucune valeur d'octet dans une étiquette observable : uniquement des
 //!    positions (primitif 4) et des verdicts d'égalité (primitif 5) ;
-//!  * aucun terme de longueur explicite : les bornes sont des positions, le
-//!    biais de recherche est l'ordre implicite des décalages, laissé ouvert
+//!  * aucun terme de longueur explicite : les bornes sont des positions
+//!    (`full` = position de fin exclusive de la perception, comme `hi`),
+//!    le biais de recherche est l'ordre implicite des décalages, laissé ouvert
 //!    (branchement non déterministe = sur-approximation de toute politique) ;
 //!  * sondage intégral d'un décalage candidat : aucune égalité licenciée n'est
 //!    escamotée, même après un verdict faux ;
+//!  * vérification causale (T1c) : un décalage n'est adopté que si ses égalités
+//!    sont vérifiées sur TOUTE la perception (borne `full`), pas seulement sur
+//!    la fenêtre courante — l'invariant retenu doit régénérer l'effet perçu ;
 //!  * aucun identifiant `gen`, aucune imbrication d'emprunts mutables : les
 //!    fonctions libres reçoivent des objets disjoints, les phases sont clonées
 //!    avant usage, les valeurs sont extraites avant tout appel.
@@ -36,10 +40,11 @@ pub enum Step {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
     /// Choix interne d'un décalage candidat non encore falsifié.
-    Choose { lo: usize, hi: usize, tried: Vec<bool> },
+    Choose { lo: usize, hi: usize, full: usize, tried: Vec<bool> },
     /// Sondage des égalités licenciées par le décalage, curseur de position.
+    /// Le sondage court jusqu'à la borne `full` (perception entière).
     /// `ok` = conjonction des verdicts déjà obtenus (sondage intégral).
-    Probe { lo: usize, hi: usize, tried: Vec<bool>, shift: usize, cursor: usize, ok: bool },
+    Probe { lo: usize, hi: usize, full: usize, tried: Vec<bool>, shift: usize, cursor: usize, ok: bool },
     /// Émission du résidu vérifié : plus aucun décalage adoptable.
     Emit { lo: usize, hi: usize, cursor: usize },
     /// Terminaison.
@@ -138,7 +143,7 @@ fn expand(
     match phase {
         Phase::Done | Phase::Silent => {}
 
-        Phase::Choose { lo, hi, tried } => {
+        Phase::Choose { lo, hi, full, tried } => {
             let width = hi - lo;
             let mut offered = false;
             for shift in 1..width {
@@ -149,6 +154,7 @@ fn expand(
                 let next = Phase::Probe {
                     lo,
                     hi,
+                    full,
                     tried: tried.clone(),
                     shift,
                     cursor: lo,
@@ -164,18 +170,19 @@ fn expand(
             }
         }
 
-        Phase::Probe { lo, hi, tried, shift, cursor, ok } => {
-            if cursor + shift >= hi {
+        Phase::Probe { lo, hi, full, tried, shift, cursor, ok } => {
+            if cursor + shift >= full {
                 if ok {
-                    // Adoption : toutes les égalités du décalage sont vérifiées.
-                    // L'invariant est la fenêtre [lo, lo+shift) ; on y redescend.
-                    let next = Phase::Choose { lo, hi: lo + shift, tried: vec![false; shift] };
+                    // Adoption : le décalage est une période GLOBALE vérifiée.
+                    // L'invariant est la fenêtre [lo, lo+shift) ; on y redescend,
+                    // mais toute adoption future sera re-vérifiée sur `full`.
+                    let next = Phase::Choose { lo, hi: lo + shift, full, tried: vec![false; shift] };
                     reach(lts, seen, work, expanded, s, Step::Eps, next);
                 } else {
                     // Falsification : le décalage est écarté, choix interne suivant.
                     let mut marked = tried;
                     marked[shift] = true;
-                    let next = Phase::Choose { lo, hi, tried: marked };
+                    let next = Phase::Choose { lo, hi, full, tried: marked };
                     reach(lts, seen, work, expanded, s, Step::Eps, next);
                 }
             } else {
@@ -183,9 +190,11 @@ fn expand(
                 let right = cursor + shift;
                 let holds = bytes[left] == bytes[right];
                 // Sondage intégral : on avance même si le verdict est faux.
+                // Le curseur peut dépasser `hi` : c'est voulu (cause globale).
                 let next = Phase::Probe {
                     lo,
                     hi,
+                    full,
                     tried,
                     shift,
                     cursor: cursor + 1,
@@ -212,7 +221,8 @@ fn expand(
 ///
 /// Ontologie : la perception est l'état final d'une transformation homogène
 /// (translation de positions) appliquée à un invariant (fenêtre résiduelle).
-/// Expliquer = remonter jusqu'à ce qu'aucun décalage ne soit adoptable.
+/// Expliquer = remonter jusqu'à ce qu'aucun décalage ne soit adoptable,
+/// chaque adoption étant vérifiée contre l'effet entier.
 pub fn ascent(bytes: &[u8]) -> Lts {
     let mut lts = Lts::new();
     let mut seen: BTreeMap<Phase, usize> = BTreeMap::new();
@@ -220,7 +230,7 @@ pub fn ascent(bytes: &[u8]) -> Lts {
     let mut expanded: BTreeSet<usize> = BTreeSet::new();
 
     let n = bytes.len();
-    let root = Phase::Choose { lo: 0, hi: n, tried: vec![false; n] };
+    let root = Phase::Choose { lo: 0, hi: n, full: n, tried: vec![false; n] };
     let origin = intern(&mut seen, &mut lts, root);
     lts.origin = origin;
     work.insert(origin);
@@ -317,7 +327,7 @@ pub fn is_acyclic(lts: &Lts) -> bool {
                     stack.push((v, false));
                 }
             }
-            for &(_, v) in lts.act[u].iter() {
+            for &(_, v) in lts.act[s_of(u)].iter() {
                 if color[v] != 2 {
                     stack.push((v, false));
                 }
