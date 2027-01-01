@@ -1,92 +1,108 @@
-//! Ontologie (x = invariant ∘ π), remonter, généraliser une égalité.
 use crate::nn::{FEATS, Policy, Rng};
 use crate::percept::Perception;
 use std::collections::BTreeSet;
 
-/// Règle locale, identique dans tous les blocs : c'est l'homogénéité.
+/// Les deux gestes du primitif Position : quand la première extrémité d'une
+/// égalité avance, la seconde avance (Next) ou recule (Prev).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Local {
-    Shift(usize), // recopie de période d
-    Mirror,       // réflexion
+pub enum Way {
+    Next,
+    Prev,
 }
 
+/// Une égalité observée (0, lag), généralisée.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Hypothesis {
-    pub block: usize,
-    pub local: Local,
+    pub lag: usize,
+    pub way: Way,
+    pub width: usize, // portée avant de recommencer la même loi
 }
 
 impl Hypothesis {
-    /// π : position perçue -> position de l'invariant qui la cause.
-    pub fn source(self, k: usize) -> usize {
-        let s = k % self.block;
-        let rep = match self.local {
-            Local::Shift(d) => s % d,
-            Local::Mirror => s.min(self.block - 1 - s),
-        };
-        k - s + rep
+    /// La graine transportée pas à pas à l'intérieur d'une portée.
+    fn carried(self) -> impl Iterator<Item = (usize, usize)> {
+        (0..)
+            .map(move |t: usize| match self.way {
+                Way::Next => (t, self.lag + t),
+                Way::Prev => (t, self.lag.saturating_sub(t)),
+            })
+            .take_while(move |&(a, b)| a < b && b < self.width)
     }
 
-    /// H != x : une recopie tronquée appuyée par la seule égalité qui l'a
-    /// suggérée ne fait que redire l'observation. Il en faut au moins deux.
-    fn admissible(self, n: usize) -> bool {
-        match self.local {
-            Local::Shift(d) => self.block % d == 0 || (n / self.block) * (self.block - d) >= 2,
-            Local::Mirror => true,
+    /// Homogénéité : la même loi, portée après portée, depuis l'origine.
+    pub fn pairs(self, n: usize) -> impl Iterator<Item = (usize, usize)> {
+        (0..n).step_by(self.width).flat_map(move |o| {
+            self.carried()
+                .map(move |(a, b)| (o + a, o + b))
+                .filter(move |&(_, b)| b < n)
+        })
+    }
+
+    /// D'où vient chaque position (fermeture transitive).
+    pub fn sources(self, n: usize) -> Vec<usize> {
+        let mut src: Vec<usize> = (0..n).collect();
+        for (a, b) in self.pairs(n) {
+            src[b] = src[a];
         }
+        src
+    }
+
+    /// Tout l'invariant subit la même transformation. Aucun compte d'économie.
+    fn homogeneous(self, n: usize, complete: bool) -> bool {
+        let uniform = self.way == Way::Prev || self.width % self.lag == 0;
+        if complete {
+            return uniform && n % self.width == 0;
+        }
+        // Conjecture : la dernière portée peut être en cours, jamais sans épreuve.
+        let tested = (0..n)
+            .step_by(self.width)
+            .all(|o| self.carried().any(|(_, b)| o + b < n));
+        tested && (uniform || self.width == n)
     }
 }
 
-/// Sélectionner = généraliser une égalité : aucune hypothèse sans égalité observée.
+/// Sélectionner = généraliser une égalité. Pas d'égalité, pas d'hypothèse.
 pub fn hypotheses(p: &Perception, view: &[usize]) -> Vec<Hypothesis> {
     let n = view.len();
-    let mut found = BTreeSet::new();
-    for block in (2..=n).filter(|b| n % b == 0) {
-        for start in (0..n).step_by(block) {
-            for i in 0..block {
-                for j in i + 1..block {
-                    if !p.same(view[start + i], view[start + j]) {
-                        continue;
-                    }
-                    found.insert(Hypothesis { block, local: Local::Shift(j - i) });
-                    if i + j == block - 1 {
-                        found.insert(Hypothesis { block, local: Local::Mirror });
-                    }
-                }
-            }
+    let same = |a: usize, b: usize| p.same(view[a], view[b]);
+    let mut found = Vec::new();
+    for lag in (1..n).filter(|&j| same(0, j)) {
+        // La portée vient de l'égalité : aussi loin qu'elle reste vraie.
+        let run = (0..n - lag).take_while(|&t| same(t, lag + t)).count();
+        for width in lag + 1..=lag + run {
+            found.push(Hypothesis { lag, way: Way::Next, width });
         }
+        found.push(Hypothesis { lag, way: Way::Prev, width: lag + 1 });
     }
-    found.into_iter().filter(|h| h.admissible(n)).collect()
+    let mut seen = BTreeSet::new();
+    found.retain(|h| h.homogeneous(n, p.complete) && seen.insert(h.sources(n)));
+    found
 }
 
-/// Simulation : reconstruit chaque position depuis l'invariant, confronte au perçu.
 pub fn simulate(p: &Perception, view: &[usize], h: Hypothesis) -> bool {
-    (0..view.len()).all(|k| p.same(view[k], view[h.source(k)]))
+    h.pairs(view.len()).all(|(a, b)| p.same(view[a], view[b]))
 }
 
+/// Remonter aux transformés : les positions qui ne viennent d'aucune autre.
 pub fn invariant(view: &[usize], h: Hypothesis) -> Vec<usize> {
-    (0..view.len()).filter(|&k| h.source(k) == k).map(|k| view[k]).collect()
+    let src = h.sources(view.len());
+    (0..view.len()).filter(|&k| src[k] == k).map(|k| view[k]).collect()
 }
 
-/// Entrée de la politique : forme de H + 3 conséquences déduites
-/// (+1 égal, -1 différent, 0 inexistante). Jamais d'octet.
 pub fn features(p: &Perception, view: &[usize], h: Hypothesis) -> [f32; FEATS] {
-    let n = view.len();
-    let predicted: Vec<usize> = (0..n).filter(|&k| h.source(k) != k).collect();
-    let glimpse = |k: Option<&usize>| match k {
-        Some(&k) if p.same(view[k], view[h.source(k)]) => 1.0,
+    let n = view.len() as f32;
+    let predicted: Vec<(usize, usize)> =
+        h.pairs(view.len()).filter(|&q| q != (0, h.lag)).collect();
+    let glimpse = |q: Option<&(usize, usize)>| match q {
+        Some(&(a, b)) if p.same(view[a], view[b]) => 1.0,
         Some(_) => -1.0,
         None => 0.0,
     };
-    let (shift, mirror, offset) = match h.local {
-        Local::Shift(d) => (1.0, 0.0, d as f32 / h.block as f32),
-        Local::Mirror => (0.0, 1.0, 0.0),
-    };
     [
-        shift,
-        mirror,
-        h.block as f32 / n as f32,
-        offset,
+        if h.way == Way::Next { 1.0 } else { -1.0 },
+        h.lag as f32 / n,
+        h.width as f32 / n,
+        h.lag as f32 / h.width as f32,
         glimpse(predicted.first()),
         glimpse(predicted.get(1)),
         glimpse(predicted.last()),
