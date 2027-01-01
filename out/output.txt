@@ -1,24 +1,24 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/phisharp`
-PASS  Q quotient abab~cdcd :: blocs faibles=19, témoin=aucun
-PASS  S abab/abba :: blocs faibles=47, témoin=⟨⟨eq(0,2)=true⟩⟩⊤
-PASS  S abab/aaaa (renommage non injectif rejeté) :: blocs faibles=28, témoin=⟨⟨eq(0,1)=false⟩⟩⊤
-PASS  S abba/aaaa :: blocs faibles=38, témoin=⟨⟨eq(0,1)=false⟩⟩⊤
-PASS  S longueur ababab/abab (sans terme de longueur) :: blocs faibles=93, témoin=⟨⟨eq(0,4)=true⟩⟩⊤
-PASS  ε bégaiement k=1 :: k=1: faible même bloc (blocs=19), forte séparée (blocs=82), témoin fort=⟨⟨ε⟩⟩(⟨⟨eq(0,1)=false⟩⟩⊤ ∧ ⟨⟨eq(0,1)=false⟩⟩⊤ ∧ ⟨⟨eq(0,1)=false⟩⟩⊤)
-PASS  ε bégaiement k=2 :: k=2: faible même bloc (blocs=19), forte séparée (blocs=110), témoin fort=⟨⟨ε⟩⟩(⟨⟨eq(0,1)=false⟩⟩⊤ ∧ ⟨⟨eq(0,1)=false⟩⟩⊤ ∧ ⟨⟨eq(0,1)=false⟩⟩⊤)
-PASS  moteur traces égales ≠ bisim :: traces maximales=2 identiques, blocs faibles séparés (blocs=6), témoin=⟨⟨residu(0)⟩⟩¬(⟨⟨residu(2)⟩⟩⊤)
-PASS  moteur ε-boucle (divergence ignorée) :: faible même bloc (divergence ignorée), forte séparée, témoin fort=⟨⟨ε⟩⟩⊤
-PASS  sweep A=2 n=0 :: mots=1, classes=1, attendu=1, égalités=1, orbites=1, blocs LTS=1
-PASS  sweep A=2 n=1 :: mots=2, classes=1, attendu=1, égalités=1, orbites=1, blocs LTS=2
-PASS  sweep A=2 n=2 :: mots=4, classes=2, attendu=2, égalités=2, orbites=2, blocs LTS=6
-PASS  sweep A=2 n=3 :: mots=8, classes=4, attendu=4, égalités=4, orbites=4, blocs LTS=30
-PASS  sweep A=2 n=4 :: mots=16, classes=8, attendu=8, égalités=8, orbites=8, blocs LTS=186
-PASS  sweep A=2 n=5 :: mots=32, classes=16, attendu=16, égalités=16, orbites=16, blocs LTS=1116
-PASS  sweep A=3 n=0 :: mots=1, classes=1, attendu=1, égalités=1, orbites=1, blocs LTS=1
-PASS  sweep A=3 n=1 :: mots=3, classes=1, attendu=1, égalités=1, orbites=1, blocs LTS=2
-PASS  sweep A=3 n=2 :: mots=9, classes=2, attendu=2, égalités=2, orbites=2, blocs LTS=6
-PASS  sweep A=3 n=3 :: mots=27, classes=5, attendu=5, égalités=5, orbites=5, blocs LTS=34
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.19s
+[1m[92m     Running[0m `target/release/t1b`
+PASS  résidu nommė abab :: abab → ab
+PASS  résidu nommė cdcd :: cdcd → cd
+PASS  résidu nommė aaaa :: aaaa → a
+PASS  résidu nommė abba :: abba → abb
+PASS  résidu nommė ababab :: ababab → ab
+FAIL  famille A=2 n<= 6 :: mots=127, non-générateurs=0, non-idempotents=6, non-uniques=0
+      idempotence: abaa → aba → ab
+      idempotence: babb → bab → ba
+      idempotence: abaaa → abaa → aba
+      idempotence: abaab → aba → ab
+      idempotence: abbaa → abba → abb
+      idempotence: baabb → baab → baa
+FAIL  famille A=3 n<= 4 :: mots=121, non-générateurs=0, non-idempotents=6, non-uniques=0
+      idempotence: abaa → aba → ab
+      idempotence: acaa → aca → ac
+      idempotence: babb → bab → ba
+      idempotence: bcbb → bcb → bc
+      idempotence: cacc → cac → ca
+      idempotence: cbcc → cbc → cb
 ---
-checks=19, échecs=0
-VERDICT: GO
+checks=7, échecs=2
+VERDICT T1b: NO-GO
