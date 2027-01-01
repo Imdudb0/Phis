@@ -1648,6 +1648,580 @@ fn main() -> ExitCode {
 
 
 ========================================
+File: ./src/bin/t4.rs
+========================================
+use phisharp::core::ascent;
+use phisharp::residue::{minimal_period, residue_of};
+use phisharp::t2::{best_fast, Alphabet};
+use phisharp::t3::{lexical_overlap, nonlexical_concept_link, nonlexical_paraphrase_link};
+use phisharp::t4::{
+    bounded_traces, check_trace, classify, crosscheck_lts, join, lts_walk, op_signature,
+    simulate_walk, trace_facts, trace_sig, verdict_name, verify, Verdict, ASCENT_CAP, TRACE_CAP,
+};
+use std::collections::BTreeSet;
+use std::process::ExitCode;
+struct Tally {
+    done: usize,
+    failed: Vec<String>,
+}
+impl Tally {
+    fn new() -> Tally {
+        Tally { done: 0, failed: Vec::new() }
+    }
+    fn record(&mut self, name: &str, outcome: Result<String, String>) {
+        self.done += 1;
+        match outcome {
+            Ok(detail) => println!("PASS  {name} :: {detail}"),
+            Err(reason) => {
+                println!("FAIL  {name} :: {reason}");
+                self.failed.push(format!("{name} :: {reason}"));
+            }
+        }
+    }
+}
+fn need(cond: bool, msg: &str) -> Result<(), String> {
+    if cond { Ok(()) } else { Err(msg.to_string()) }
+}
+struct Rng(u64);
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
+}
+fn show(w: &[u8]) -> String {
+    let mut s = String::new();
+    for &b in w {
+        if b.is_ascii_alphanumeric() || b == b' ' || b == b'-' || b == b'!' {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("<{b}>"));
+        }
+    }
+    s
+}
+fn all_words(alphabet: usize, n: usize) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = vec![Vec::new()];
+    for _ in 0..n {
+        let mut next: Vec<Vec<u8>> = Vec::with_capacity(out.len() * alphabet);
+        for prefix in &out {
+            for value in 0..alphabet {
+                let mut w = prefix.clone();
+                w.push(value as u8);
+                next.push(w);
+            }
+        }
+        out = next;
+    }
+    out
+}
+fn power(base: &[u8], k: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(base.len() * k);
+    for _ in 0..k {
+        out.extend_from_slice(base);
+    }
+    out
+}
+fn split_words(x: &[u8], sep: u8) -> Vec<Vec<u8>> {
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut cur: Vec<u8> = Vec::new();
+    for &v in x {
+        if v == sep {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(v);
+        }
+    }
+    parts.push(cur);
+    parts
+}
+fn renamed(w: &[u8], lo: usize, size: usize) -> Result<Vec<u8>, String> {
+    let ok = phisharp::t3::orbit_key(w);
+    let k = ok.iter().copied().max().map(|m| m + 1).unwrap_or(0);
+    need(lo + k <= size, "région de renommage hors alphabet")?;
+    Ok(ok.iter().map(|&c| (lo + c) as u8).collect())
+}
+fn permuted(w: &[u8], size: usize) -> Vec<u8> {
+    w.iter().map(|&v| (size - 1 - v as usize) as u8).collect()
+}
+struct Item {
+    name: &'static str,
+    bytes: Vec<u8>,
+    size: usize,
+    want: Verdict,
+    sep: Option<u8>,
+    kind: u8,
+}
+fn item(name: &'static str, bytes: &[u8], size: usize, want: Verdict, sep: Option<u8>, kind: u8) -> Item {
+    Item { name, bytes: bytes.to_vec(), size, want, sep, kind }
+}
+fn corpus() -> Vec<Item> {
+    vec![
+        item("TEXT1", b"abab cdcd", 256, Verdict::JeLis, Some(32), 0),
+        item("TEXT2", b"ababba cdccdcd", 256, Verdict::JeLis, Some(32), 1),
+        item("TEXT3", b"kkkk-llll", 256, Verdict::JeLis, Some(45), 0),
+        item("MIX", b"ababba xyxyxy", 256, Verdict::Autre, None, 2),
+        item("SAMEW", b"abab abab", 256, Verdict::Autre, None, 2),
+        item("SHAREV", b"abab baba", 256, Verdict::Autre, None, 2),
+        item("REP", b"ABABABAB", 256, Verdict::Autre, None, 2),
+        item("COR", b"JKJKJKJKJJJKJKJK", 256, Verdict::Autre, None, 2),
+        item("CONST", b"AAAAAAAA", 256, Verdict::Autre, None, 2),
+        item("UNK", b"abab cdcd efgh", 256, Verdict::Bruit, None, 2),
+        item("HALF", b"abab efgh", 256, Verdict::Bruit, None, 2),
+        item("EMPTY", b"", 256, Verdict::Bruit, None, 2),
+        item("ONE", b"A", 256, Verdict::Bruit, None, 2),
+        item("TRAIL", b"abab cdcd ", 256, Verdict::Bruit, None, 2),
+        item("DOUBLE", b"abab  cdcd", 256, Verdict::Bruit, None, 2),
+        item("ABAA2", &[0, 1, 0, 0], 2, Verdict::Bruit, None, 2),
+        item("MIN3", &[0, 0, 0, 0, 2, 1, 1, 1, 1], 3, Verdict::JeLis, Some(2), 0),
+    ]
+}
+fn check_corpus(items: &[Item]) -> Result<String, String> {
+    let mut lines: Vec<String> = Vec::new();
+    for it in items {
+        let alpha = Alphabet::new(it.size)?;
+        let d = classify(&it.bytes, alpha)?;
+        need(d.verdict == it.want,
+            &format!("{}: verdict {} attendu {}", it.name, verdict_name(d.verdict), verdict_name(it.want)))?;
+        let note = verify(&it.bytes, alpha, &d)?;
+        check_trace(&it.bytes, &d.walk)?;
+        match it.want {
+            Verdict::JeLis => {
+                let c = d.cert.as_ref().ok_or("JeLis sans certificat")?;
+                need(c.parts.len() >= 2, "certificat à moins de 2 segments")?;
+                need(c.parts.iter().all(|p| !p.is_empty()), "segment vide")?;
+                need(split_words(&it.bytes, c.sep) == c.parts, "split indépendant divergent")?;
+                need(join(&c.parts, c.sep) == it.bytes, "reconstruction != percept")?;
+                if let Some(s) = it.sep {
+                    need(c.sep == s, &format!("sep abduit {} attendu {s}", c.sep))?;
+                }
+                need(!c.links.is_empty(), "certificat sans lien")?;
+                for (k, p) in c.parts.iter().enumerate() {
+                    need(best_fast(p, alpha)?.explained(), &format!("segment {k} non expliqué (best_fast indépendant)"))?;
+                    trace_facts(&c.traces[k], p)?;
+                    let w = simulate_walk(p)?;
+                    need(w.trace == c.traces[k] && w.window == c.windows[k], "trace de segment divergente")?;
+                }
+                for l in &c.links {
+                    need(lexical_overlap(&c.parts[l.i], &c.parts[l.j]) == 0, "lien avec recouvrement lexical")?;
+                    need(nonlexical_paraphrase_link(&c.parts[l.i], &c.parts[l.j], alpha)? == l.paraphrase, "t3 paraphrase en désaccord")?;
+                    need(nonlexical_concept_link(&c.parts[l.i], &c.parts[l.j], alpha)? == l.concept, "t3 concept en désaccord")?;
+                    if it.kind == 0 {
+                        need(l.paraphrase && !l.concept, "lien attendu paraphrase seule")?;
+                    }
+                    if it.kind == 1 {
+                        need(l.concept && !l.paraphrase, "lien attendu concept seul")?;
+                    }
+                }
+                lines.push(format!("{}=JeLis sep={} parts={} liens={} ({note})",
+                    it.name, c.sep, c.parts.len(), c.links.len()));
+            }
+            Verdict::Autre => {
+                need(d.cert.is_none(), "Autre avec certificat")?;
+                need(d.whole_explained || d.articulated, "Autre sans aucune structure")?;
+                lines.push(format!("{}=Autre expl={} art={} ({note})", it.name, d.whole_explained as u8, d.articulated as u8));
+            }
+            Verdict::Bruit => {
+                need(d.cert.is_none(), "Bruit avec certificat")?;
+                need(!d.whole_explained && !d.articulated, "Bruit avec structure")?;
+                lines.push(format!("{}=Bruit ({note})", it.name));
+            }
+        }
+    }
+    Ok(lines.join("\n      "))
+}
+fn check_fidelity() -> Result<String, String> {
+    let mut total = 0usize;
+    let mut enumed = 0usize;
+    let mut skipped = 0usize;
+    for (a, nmax) in [(2usize, 7usize), (3usize, 4usize)] {
+        for n in 0..=nmax {
+            for w in all_words(a, n) {
+                total += 1;
+                let sim = simulate_walk(&w)?;
+                let real = lts_walk(&w)?;
+                need(sim.trace == real.trace && sim.window == real.window,
+                    &format!("simulate != LTS sur {:?}", w))?;
+                check_trace(&w, &sim)?;
+                let r = residue_of(&w)?;
+                need(sim.window.0 == 0 && r == w[..sim.window.1].to_vec(),
+                    &format!("fenêtre != résidu T1 sur {:?}", w))?;
+                match bounded_traces(&w, TRACE_CAP)? {
+                    Some(set) => {
+                        enumed += 1;
+                        need(set.contains(&sim.trace), "marche absente des traces énumérées")?;
+                        for tr in set.iter() {
+                            trace_facts(tr, &w)?;
+                            let s = trace_sig(tr, w.len())?;
+                            need(s.emission == sim.window, "unicité d'émission violée")?;
+                        }
+                    }
+                    None => {
+                        skipped += 1;
+                    }
+                }
+            }
+        }
+    }
+    need(total == 376, &format!("total={total} attendu 376"))?;
+    need(enumed == 300, &format!("énumérés={enumed} attendu 300"))?;
+    need(skipped == 76, &format!("sautés={skipped} attendu 76"))?;
+    Ok(format!(
+        "{total} mots : simulate==LTS réel partout, fenêtre==résidu T1 (residue_of), {enumed} énumérés (membre + faits + unicité d'émission sur TOUTES les traces), {skipped} au-delà du cap {TRACE_CAP} (marche réelle vérifiée seule)"
+    ))
+}
+fn check_trace_counts() -> Result<String, String> {
+    let mut parts: Vec<String> = Vec::new();
+    for (n, want) in [(4usize, 4usize), (6, 16), (8, 64), (10, 256)] {
+        let w = power(&[0], n);
+        let set = bounded_traces(&w, 100_000)?.ok_or("comptage a^n au-delà du cap large")?;
+        need(set.len() == want, &format!("a^{n}: {} traces attendu {want}", set.len()))?;
+        parts.push(format!("a^{n}={}", set.len()));
+    }
+    let irr: Vec<u8> = (0..8u8).collect();
+    let set = bounded_traces(&irr, 100_000)?.ok_or("comptage irr8 au-delà du cap large")?;
+    need(set.len() == 5040, &format!("irr8: {} traces attendu 5040", set.len()))?;
+    need(bounded_traces(&irr, TRACE_CAP)?.is_none(), "irr8 devrait dépasser le cap opérationnel")?;
+    crosscheck_lts(&irr)?;
+    let a10 = power(&[0], 10);
+    let s10 = simulate_walk(&a10)?;
+    let r10 = lts_walk(&a10)?;
+    need(s10.trace == r10.trace && s10.window == r10.window, "a^10 simulate != LTS")?;
+    let si = simulate_walk(&irr)?;
+    let ri = lts_walk(&irr)?;
+    need(si.trace == ri.trace && si.window == ri.window, "irr8 simulate != LTS")?;
+    let n10 = ascent(&a10).size();
+    let n8 = ascent(&irr).size();
+    Ok(format!(
+        "{} (2^(n-2)) ; irr8=5040 (7!) > cap {TRACE_CAP} → None, mais crosscheck LTS réel OK ; frontière mesurée : ascent a^10={n10} états, irr8={n8} états (cap LTS={ASCENT_CAP})",
+        parts.join(", ")
+    ))
+}
+fn check_impossible() -> Result<String, String> {
+    let alpha = Alphabet::new(2)?;
+    let mut total = 0usize;
+    let mut jelis = 0usize;
+    let mut autre = 0usize;
+    let mut bruit = 0usize;
+    for n in 0..=8usize {
+        for w in all_words(2, n) {
+            total += 1;
+            let d = classify(&w, alpha)?;
+            verify(&w, alpha, &d)?;
+            match d.verdict {
+                Verdict::JeLis => jelis += 1,
+                Verdict::Autre => autre += 1,
+                Verdict::Bruit => bruit += 1,
+            }
+        }
+    }
+    need(total == 511, &format!("total={total} attendu 511"))?;
+    need(jelis == 0, &format!("JeLis sous A=2 : {jelis} (impossibilité structurelle violée)"))?;
+    Ok(format!(
+        "{total} mots exhaustifs n<=8 : JeLis={jelis}, Autre={autre}, Bruit={bruit} — LEMME : sep∈{{0,1}} ⇒ tous les segments portent l'unique symbole non-sep ⇒ recouvrement lexical ≥1 ⇒ aucun lien non lexical possible ; vérifié indépendant sur chaque mot"
+    ))
+}
+fn check_minimal() -> Result<String, String> {
+    let a3 = Alphabet::new(3)?;
+    let w: Vec<u8> = vec![0, 0, 0, 0, 2, 1, 1, 1, 1];
+    let d = classify(&w, a3)?;
+    need(d.verdict == Verdict::JeLis, "témoin minimal A=3 non lu")?;
+    verify(&w, a3, &d)?;
+    let a2 = Alphabet::new(2)?;
+    let collapsed: Vec<u8> = vec![0, 0, 0, 0, 1, 1, 1, 1, 1];
+    let dc = classify(&collapsed, a2)?;
+    need(dc.verdict != Verdict::JeLis, "effondrement non injectif encore lu")?;
+    verify(&collapsed, a2, &dc)?;
+    Ok(format!(
+        "A=3 suffit (MIN3, sep=2 abduit) ; effondrement non injectif 2→1 vers A=2 : {} — la lecture dépend de la richesse du codage, pas d'un oracle",
+        verdict_name(dc.verdict)
+    ))
+}
+fn check_prefixes() -> Result<String, String> {
+    let alpha = Alphabet::new(256)?;
+    let full = b"abab cdcd";
+    let mut seq: Vec<Verdict> = Vec::new();
+    for n in 0..=full.len() {
+        let x = &full[..n];
+        let d = classify(x, alpha)?;
+        verify(x, alpha, &d)?;
+        seq.push(d.verdict);
+    }
+    need(seq[0] == Verdict::Bruit, "préfixe vide non Bruit")?;
+    need(seq[8] == Verdict::JeLis, "préfixe n=8 'abab cdc' devrait être JeLis (conjecture légitime)")?;
+    need(seq[9] == Verdict::JeLis, "percept complet non JeLis")?;
+    let mut changes = 0usize;
+    for k in 1..seq.len() {
+        if seq[k] != seq[k - 1] {
+            changes += 1;
+        }
+    }
+    need(changes >= 2, "aucune révision le long de la continuité")?;
+    let names: Vec<&str> = seq.iter().map(|&v| verdict_name(v)).collect();
+    Ok(format!(
+        "{} — {changes} révisions ; JeLis apparaît dès n=8 ('abab cdc' est lui-même lisible) : conjecture sur perception partielle, pas une erreur ; chaque préfixe vérifié indépendant",
+        names.join(" → ")
+    ))
+}
+fn check_flip() -> Result<String, String> {
+    let alpha = Alphabet::new(256)?;
+    let cases: Vec<(&[u8], Verdict)> = vec![
+        (b"abab cdcd", Verdict::JeLis),
+        (b"abab cdcd!", Verdict::Autre),
+        (b"abab cdcd! efef", Verdict::JeLis),
+    ];
+    let mut names: Vec<String> = Vec::new();
+    for (x, want) in &cases {
+        let d = classify(x, alpha)?;
+        need(d.verdict == *want, &format!("flip {}: {} attendu {}", show(x), verdict_name(d.verdict), verdict_name(*want)))?;
+        verify(x, alpha, &d)?;
+        names.push(format!("{}={}", show(x), verdict_name(d.verdict)));
+    }
+    Ok(format!("{} — la lecture APPARAÎT, DISPARAÎT, RÉAPPARAÎT avec la continuité (révision CGI, aucune monotonie supposée)", names.join(" ; ")))
+}
+fn check_anti_story(rng: &mut Rng) -> Result<String, String> {
+    let alpha = Alphabet::new(256)?;
+    let mut jelis = 0usize;
+    let mut autre = 0usize;
+    let mut bruit = 0usize;
+    for _ in 0..32usize {
+        let mut x: Vec<u8> = (0..64).map(|_| (1 + rng.next_u64() % 255) as u8).collect();
+        let mut pos: BTreeSet<usize> = BTreeSet::new();
+        while pos.len() < 6 {
+            let p = 4 + (rng.next_u64() % 56) as usize;
+            pos.insert(p);
+        }
+        for &p in pos.iter() {
+            x[p] = 0;
+        }
+        let d = classify(&x, alpha)?;
+        verify(&x, alpha, &d)?;
+        match d.verdict {
+            Verdict::JeLis => jelis += 1,
+            Verdict::Autre => autre += 1,
+            Verdict::Bruit => bruit += 1,
+        }
+    }
+    need(jelis == 0, &format!("anti-récit : {jelis} lectures sur du bruit à séparateurs réels"))?;
+    Ok(format!(
+        "32 bruits n=64 avec 6 séparateurs zéro injectés : JeLis={jelis}, Autre={autre}, Bruit={bruit} — l'APPARENCE de texte ne suffit pas ; verify indépendant sur chacun"
+    ))
+}
+fn check_noise(rng: &mut Rng) -> Result<String, String> {
+    let mut lines: Vec<String> = Vec::new();
+    for (size, n, count, seed) in [(256usize, 64usize, 64usize, 0x5EED_1234u64), (2, 64, 64, 0xABCD_9876)] {
+        let alpha = Alphabet::new(size)?;
+        let mut local = Rng(seed);
+        let _ = rng;
+        let mut jelis = 0usize;
+        let mut autre = 0usize;
+        let mut bruit = 0usize;
+        let mut expl = 0usize;
+        for _ in 0..count {
+            let x: Vec<u8> = (0..n).map(|_| (local.next_u64() % size as u64) as u8).collect();
+            let d = classify(&x, alpha)?;
+            verify(&x, alpha, &d)?;
+            if d.whole_explained {
+                expl += 1;
+            }
+            match d.verdict {
+                Verdict::JeLis => jelis += 1,
+                Verdict::Autre => autre += 1,
+                Verdict::Bruit => bruit += 1,
+            }
+        }
+        need(jelis == 0, &format!("A={size}: {jelis} lectures sur bruit pur"))?;
+        need(expl == 0, &format!("A={size}: {expl} wholes expliqués (T2 avait 0 sur le même flux)"))?;
+        lines.push(format!("A={size}: JeLis={jelis}, Autre={autre}, Bruit={bruit}, expl_whole={expl}"));
+    }
+    Ok(format!("{} — sonnerie seule : aucun récit, verify indépendant sur les 128 mots", lines.join(" ; ")))
+}
+fn make_text(rng: &mut Rng) -> (Vec<u8>, u8) {
+    let p = 1 + (rng.next_u64() % 3) as usize;
+    let k = 2 + (rng.next_u64() % 3) as usize;
+    let mut pool: Vec<u8> = (1..=255u8).collect();
+    for i in (1..pool.len()).rev() {
+        let j = (rng.next_u64() % (i as u64 + 1)) as usize;
+        pool.swap(i, j);
+    }
+    let sep = pool.pop().expect("pool non vide");
+    let mut words: Vec<Vec<u8>> = Vec::new();
+    for w in 0..k {
+        let pp = if w < 2 { p } else { 1 + (rng.next_u64() % 3) as usize };
+        let r = 2 + (rng.next_u64() % 3) as usize;
+        let mut syms: Vec<u8> = Vec::with_capacity(pp);
+        for _ in 0..pp {
+            syms.push(pool.pop().expect("pool assez grand"));
+        }
+        let word: Vec<u8> = (0..pp * r).map(|i| syms[i % pp]).collect();
+        words.push(word);
+    }
+    (join(&words, sep), sep)
+}
+fn check_generated(rng: &mut Rng) -> Result<String, String> {
+    let alpha = Alphabet::new(256)?;
+    let mut ok = 0usize;
+    let mut sep_ok = 0usize;
+    let mut para_ok = 0usize;
+    for _ in 0..48usize {
+        let (x, sep) = make_text(rng);
+        let d = classify(&x, alpha)?;
+        need(d.verdict == Verdict::JeLis, &format!("texte engendré non lu : {}", show(&x)))?;
+        verify(&x, alpha, &d)?;
+        let c = d.cert.as_ref().ok_or("texte engendré sans certificat")?;
+        if c.sep == sep {
+            sep_ok += 1;
+        }
+        if c.links.iter().any(|l| l.paraphrase) {
+            para_ok += 1;
+        }
+        ok += 1;
+    }
+    need(ok == 48, "famille engendrée incomplète")?;
+    need(sep_ok == 48, &format!("sep abduit==injecté {sep_ok}/48 (un sep contenu donnerait fragment court non expliqué ou part vide)"))?;
+    need(para_ok == 48, &format!("lien paraphrase {para_ok}/48 (mots 0,1 : puissances pures de même p, symboles frais disjoints)"))?;
+    Ok(format!(
+        "48/48 JeLis, sep abduit==injecté 48/48, lien paraphrase réel 48/48 — famille positive prouvable par construction, verify indépendant sur chacun"
+    ))
+}
+fn check_long(rng: &mut Rng) -> Result<String, String> {
+    let a2 = Alphabet::new(2)?;
+    let mut lines: Vec<String> = Vec::new();
+    let ab = power(&[0, 1], 128);
+    let d = classify(&ab, a2)?;
+    need(d.verdict == Verdict::Autre && d.whole_explained, "(ab)^128 attendu Autre expliqué")?;
+    let mut want2: BTreeSet<usize> = BTreeSet::new();
+    want2.insert(2);
+    need(d.sig.periods == want2 && d.sig.emission == (0, 2), "(ab)^128 : périodes/émission attendues {2}/(0,2)")?;
+    verify(&ab, a2, &d)?;
+    lines.push(format!("(ab)^128 n=256 : Autre, périodes={:?}, émission={:?}, probes={}", d.sig.periods, d.sig.emission, d.sig.probes));
+    let aa = power(&[0], 200);
+    let d = classify(&aa, a2)?;
+    let mut want1: BTreeSet<usize> = BTreeSet::new();
+    want1.insert(1);
+    need(d.verdict == Verdict::Autre && d.sig.periods == want1 && d.sig.emission == (0, 1), "a^200 attendu Autre période 1")?;
+    verify(&aa, a2, &d)?;
+    lines.push(format!("a^200 : Autre, périodes={:?}, émission={:?}", d.sig.periods, d.sig.emission));
+    let mut local = Rng(0x1234_5678);
+    let _ = rng;
+    let xn: Vec<u8> = (0..256).map(|_| (local.next_u64() % 2) as u8).collect();
+    let d = classify(&xn, a2)?;
+    need(d.verdict == Verdict::Bruit && !d.whole_explained, "bruit n=256 attendu Bruit non expliqué")?;
+    verify(&xn, a2, &d)?;
+    lines.push(format!("bruit n=256 : Bruit, mp={}, émission={:?}", minimal_period(&xn), d.sig.emission));
+    let mut xc = ab.clone();
+    xc[100] ^= 1;
+    let d = classify(&xc, a2)?;
+    let mp = minimal_period(&xc);
+    need(d.verdict == Verdict::Autre && d.whole_explained, "corrompu attendu Autre expliqué (MDL patché)")?;
+    need(!d.sig.periods.contains(&2), "corrompu : la période pure 2 ne doit PAS être certifiée par la trace")?;
+    need(d.sig.emission == (0, mp), "corrompu : émission != période minimale T1")?;
+    verify(&xc, a2, &d)?;
+    lines.push(format!(
+        "corrompu flip@100 : Autre expliqué SANS période 2 certifiée (mp={mp}, émission={:?}) — périodes de trace (T1 pur) ≠ explication MDL (T2 patchée), les deux vérifiées séparément",
+        d.sig.emission
+    ));
+    Ok(lines.join("\n      "))
+}
+fn check_invariance(items: &[Item]) -> Result<String, String> {
+    let alpha = Alphabet::new(256)?;
+    let mut n_ok = 0usize;
+    let mut certs = 0usize;
+    for it in items {
+        if it.size != 256 || it.bytes.is_empty() {
+            continue;
+        }
+        let d0 = classify(&it.bytes, alpha)?;
+        let y = renamed(&it.bytes, 128, 256)?;
+        let z = permuted(&it.bytes, 256);
+        let dy = classify(&y, alpha)?;
+        let dz = classify(&z, alpha)?;
+        verify(&y, alpha, &dy)?;
+        verify(&z, alpha, &dz)?;
+        need(dy.verdict == d0.verdict && dz.verdict == d0.verdict,
+            &format!("{}: verdict non invariant", it.name))?;
+        if let Some(c0) = &d0.cert {
+            let cy = dy.cert.as_ref().ok_or("certificat perdu par renommage")?;
+            let cz = dz.cert.as_ref().ok_or("certificat perdu par permutation")?;
+            need(lexical_overlap(&it.bytes, &y) == 0, "renommage non disjoint")?;
+            let s0 = op_signature(&it.bytes, c0, alpha)?;
+            let sy = op_signature(&y, cy, alpha)?;
+            let sz = op_signature(&z, cz, alpha)?;
+            need(s0 == sy && s0 == sz, &format!("{}: op_sig non invariant", it.name))?;
+            certs += 1;
+        }
+        n_ok += 1;
+    }
+    let t1 = b"abab cdcd".to_vec();
+    let t2 = b"ababba cdccdcd".to_vec();
+    let d1 = classify(&t1, alpha)?;
+    let d2 = classify(&t2, alpha)?;
+    let c1 = d1.cert.as_ref().ok_or("TEXT1 sans certificat")?;
+    let c2 = d2.cert.as_ref().ok_or("TEXT2 sans certificat")?;
+    let s1 = op_signature(&t1, c1, alpha)?;
+    let s2 = op_signature(&t2, c2, alpha)?;
+    need(s1 != s2, "TEXT1/TEXT2 : opérations devraient être distinctes")?;
+    let yr = renamed(&t1, 128, 256)?;
+    let dyr = classify(&yr, alpha)?;
+    let cyr = dyr.cert.as_ref().ok_or("TEXT1 renommé sans certificat")?;
+    let syr = op_signature(&yr, cyr, alpha)?;
+    need(s1 == syr && lexical_overlap(&t1, &yr) == 0,
+        "même opération sur matériau neuf non reconnue")?;
+    Ok(format!(
+        "{n_ok} percepts (dont {certs} certificats) : verdicts + op_sig invariants par renommage injectif disjoint et permutation ; TEXT1≠TEXT2 en op_sig ; TEXT1==TEXT1-renommé avec recouvrement lexical 0 — l'OPÉRATION de lecture est reconnue sur matériau neuf, sans mots communs"
+    ))
+}
+fn check_domain() -> Result<String, String> {
+    let a2 = Alphabet::new(2)?;
+    let a256 = Alphabet::new(256)?;
+    need(classify(b"abab", a2).is_err(), "classify doit rejeter ASCII sous A=2")?;
+    let d = classify(b"abab", a256)?;
+    need(verify(b"abab", a2, &d).is_err(), "verify doit rejeter le mauvais alphabet")?;
+    let de = classify(b"", a2)?;
+    need(de.verdict == Verdict::Bruit, "vide sous A=2 attendu Bruit")?;
+    verify(b"", a2, &de)?;
+    need(Alphabet::new(0).is_err(), "alphabet vide rejeté")?;
+    Ok("domaine validé à l'entrée de classify ET verify ; vide traité sans panique ; aucun octet hors alphabet ne franchit la frontière".to_string())
+}
+fn main() -> ExitCode {
+    let items = corpus();
+    let mut rng = Rng(0x00C0_FFEE);
+    let mut rng_gen = Rng(0x5EED_9876);
+    let mut rng_long = Rng(0);
+    let mut t = Tally::new();
+    t.record("fidélité exhaustive A=2 n<=7 / A=3 n<=4 (simulate==LTS réel)", check_fidelity());
+    t.record("comptages de traces + frontière ascent mesurée", check_trace_counts());
+    t.record("corpus contrasté 17 verdicts + verify indépendant", check_corpus(&items));
+    t.record("impossibilité structurelle JeLis sous A=2 (exhaustif n<=8)", check_impossible());
+    t.record("témoin minimal A=3 + effondrement non injectif", check_minimal());
+    t.record("conjecture : trajectoire de préfixes TEXT1", check_prefixes());
+    t.record("révision par continuité (flip JeLis→Autre→JeLis)", check_flip());
+    t.record("anti-récit : bruit + séparateurs réels injectés", check_anti_story(&mut rng));
+    t.record("familles aléatoires (sonnerie seule, verify sur 128)", check_noise(&mut rng));
+    t.record("texte engendré 48/48 (famille positive prouvable)", check_generated(&mut rng_gen));
+    t.record("longs percepts n=256/200 + corrompu (trace≠MDL)", check_long(&mut rng_long));
+    t.record("invariance renommage/permutation + op_sig (opération sur matériau neuf)", check_invariance(&items));
+    t.record("domaine de symboles (régression)", check_domain());
+    println!("---");
+    println!("checks={}, échecs={}", t.done, t.failed.len());
+    if t.failed.is_empty() {
+        println!("VERDICT T4: GO");
+        ExitCode::SUCCESS
+    } else {
+        println!("VERDICT T4: NO-GO");
+        for f in &t.failed {
+            println!("  - {f}");
+        }
+        ExitCode::FAILURE
+    }
+}
+
+
+
+========================================
 File: ./src/bisim.rs
 ========================================
 use crate::core::{is_acyclic, Label, Lts, Step};
@@ -2182,6 +2756,7 @@ pub mod core;
 pub mod residue;
 pub mod t2;
 pub mod t3;
+pub mod t4;
 
 
 
@@ -3268,6 +3843,666 @@ pub fn invariant_witness(a: &[u8], b: &[u8]) -> Result<Option<String>, String> {
     certificate(&steps, refn.part())?;
     let f = distinguish(&steps, &refn.rounds, origins[0], origins[1]);
     Ok(f.map(|f| show_formula(&f)))
+}
+
+
+
+========================================
+File: ./src/t4.rs
+========================================
+use crate::core::{ascent, Label, Lts, Phase};
+use crate::residue::{generates, minimal_period};
+use crate::t2::{audit, best_fast, replay, Alphabet};
+use crate::t3::{
+    cause_key, concept_link, invariant_bisimilar, lexical_overlap, optimal_causes, orbit_key,
+    paraphrase_link, signature, CauseKey, Signature,
+};
+use std::collections::{BTreeMap, BTreeSet};
+pub const ASCENT_CAP: usize = 10;
+pub const TRACE_CAP: usize = 4096;
+#[derive(Clone, Debug)]
+pub struct OpWalk {
+    pub trace: Vec<Label>,
+    pub window: (usize, usize),
+}
+#[derive(Clone, Debug)]
+pub struct TraceSig {
+    pub periods: BTreeSet<usize>,
+    pub emission: (usize, usize),
+    pub probes: usize,
+    pub holds: usize,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    JeLis,
+    Autre,
+    Bruit,
+}
+pub fn verdict_name(v: Verdict) -> &'static str {
+    match v {
+        Verdict::JeLis => "JeLis",
+        Verdict::Autre => "Autre",
+        Verdict::Bruit => "Bruit",
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub i: usize,
+    pub j: usize,
+    pub paraphrase: bool,
+    pub concept: bool,
+}
+#[derive(Clone, Debug)]
+pub struct ReadingCert {
+    pub sep: u8,
+    pub parts: Vec<Vec<u8>>,
+    pub links: Vec<Link>,
+    pub traces: Vec<Vec<Label>>,
+    pub windows: Vec<(usize, usize)>,
+}
+#[derive(Clone, Debug)]
+pub struct Decision {
+    pub verdict: Verdict,
+    pub cert: Option<ReadingCert>,
+    pub whole_explained: bool,
+    pub articulated: bool,
+    pub walk: OpWalk,
+    pub sig: TraceSig,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpSig {
+    pub whole: Vec<usize>,
+    pub parts: Vec<Vec<CauseKey>>,
+    pub links: Vec<(u8, Vec<CauseKey>, Vec<CauseKey>)>,
+}
+enum WalkState {
+    Choose,
+    Probe,
+    Emit,
+}
+pub fn simulate_walk(bytes: &[u8]) -> Result<OpWalk, String> {
+    let n = bytes.len();
+    let mut trace: Vec<Label> = Vec::new();
+    let mut lo = 0usize;
+    let mut hi = n;
+    let mut tried: Vec<bool> = vec![false; n.max(1)];
+    let mut shift = 0usize;
+    let mut cursor = 0usize;
+    let mut ok = true;
+    let mut state = WalkState::Choose;
+    let mut steps = 0usize;
+    let budget = 4 * n * n + 64;
+    loop {
+        steps += 1;
+        if steps > budget {
+            return Err("budget de marche dépassé".to_string());
+        }
+        match state {
+            WalkState::Choose => {
+                let width = hi - lo;
+                let mut pick: Option<usize> = None;
+                for s in 1..width {
+                    if !tried[s] {
+                        pick = Some(s);
+                        break;
+                    }
+                }
+                match pick {
+                    Some(s) => {
+                        shift = s;
+                        cursor = lo;
+                        ok = true;
+                        state = WalkState::Probe;
+                    }
+                    None => {
+                        cursor = lo;
+                        state = WalkState::Emit;
+                    }
+                }
+            }
+            WalkState::Probe => {
+                if cursor + shift >= n {
+                    if ok {
+                        hi = lo + shift;
+                        tried = vec![false; shift];
+                    } else {
+                        tried[shift] = true;
+                    }
+                    state = WalkState::Choose;
+                } else {
+                    let left = cursor;
+                    let right = cursor + shift;
+                    let holds = bytes[left] == bytes[right];
+                    trace.push(Label::Probe { left, right, holds });
+                    ok = ok && holds;
+                    cursor += 1;
+                }
+            }
+            WalkState::Emit => {
+                if cursor >= hi {
+                    return Ok(OpWalk { trace, window: (lo, hi) });
+                }
+                trace.push(Label::Residue { at: cursor });
+                cursor += 1;
+            }
+        }
+    }
+}
+fn unique_step(lts: &Lts, s: usize) -> Result<(Option<Label>, usize), String> {
+    let mut out: Vec<(Option<Label>, usize)> = Vec::new();
+    for &t in lts.eps[s].iter() {
+        out.push((None, t));
+    }
+    for &(lab, t) in lts.act[s].iter() {
+        out.push((Some(lab), t));
+    }
+    if out.len() != 1 {
+        return Err(format!("état {} non déterministe ({} sorties)", s, out.len()));
+    }
+    Ok(out.remove(0))
+}
+pub fn lts_walk(bytes: &[u8]) -> Result<OpWalk, String> {
+    if bytes.len() > ASCENT_CAP {
+        return Err(format!("LTS réel borné à n<={} (ascent exponentiel)", ASCENT_CAP));
+    }
+    let lts = ascent(bytes);
+    let mut s = lts.origin;
+    let mut trace: Vec<Label> = Vec::new();
+    let mut window: Option<(usize, usize)> = None;
+    let mut steps = 0usize;
+    let budget = 4 * bytes.len() * bytes.len() + 64;
+    loop {
+        steps += 1;
+        if steps > budget {
+            return Err("budget de marche LTS dépassé".to_string());
+        }
+        let phase = lts.tag[s].clone();
+        match phase {
+            Phase::Done => {
+                let w = window.ok_or("marche LTS sans fenêtre")?;
+                return Ok(OpWalk { trace, window: w });
+            }
+            Phase::Choose { lo, hi, tried, .. } => {
+                let width = hi - lo;
+                let mut pick: Option<usize> = None;
+                for sh in 1..width {
+                    if !tried[sh] {
+                        pick = Some(sh);
+                        break;
+                    }
+                }
+                let mut next: Option<usize> = None;
+                match pick {
+                    Some(sh) => {
+                        for &t in lts.eps[s].iter() {
+                            if let Phase::Probe { shift, cursor, ok, .. } = &lts.tag[t] {
+                                if *shift == sh && *cursor == lo && *ok {
+                                    next = Some(t);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        for &t in lts.eps[s].iter() {
+                            if let Phase::Emit { lo: l2, hi: h2, cursor } = &lts.tag[t] {
+                                if *l2 == lo && *h2 == hi && *cursor == lo {
+                                    next = Some(t);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                s = next.ok_or("arête Choose manquante")?;
+            }
+            Phase::Probe { .. } => {
+                let (lab, t) = unique_step(&lts, s)?;
+                if let Some(l) = lab {
+                    trace.push(l);
+                }
+                s = t;
+            }
+            Phase::Emit { lo, hi, .. } => {
+                window = Some((lo, hi));
+                let (lab, t) = unique_step(&lts, s)?;
+                if let Some(l) = lab {
+                    trace.push(l);
+                }
+                s = t;
+            }
+            Phase::Silent => return Err("phase silencieuse inattendue".to_string()),
+        }
+    }
+}
+pub fn bounded_traces(bytes: &[u8], cap: usize) -> Result<Option<BTreeSet<Vec<Label>>>, String> {
+    if bytes.len() > ASCENT_CAP {
+        return Err(format!("énumération bornée à n<={}", ASCENT_CAP));
+    }
+    let lts = ascent(bytes);
+    let mut out: BTreeSet<Vec<Label>> = BTreeSet::new();
+    let mut stack: Vec<(usize, Vec<Label>)> = vec![(lts.origin, Vec::new())];
+    let mut leaves = 0usize;
+    let mut work = 0usize;
+    while let Some((s, tr)) = stack.pop() {
+        work += 1;
+        if work > 4_000_000 {
+            return Err("énumération : budget de travail dépassé".to_string());
+        }
+        let mut leaf = true;
+        for &t in lts.eps[s].iter() {
+            leaf = false;
+            stack.push((t, tr.clone()));
+        }
+        for &(lab, t) in lts.act[s].iter() {
+            leaf = false;
+            let mut nx = tr.clone();
+            nx.push(lab);
+            stack.push((t, nx));
+        }
+        if leaf {
+            leaves += 1;
+            if leaves > cap {
+                return Ok(None);
+            }
+            out.insert(tr);
+        }
+    }
+    Ok(Some(out))
+}
+pub fn trace_facts(trace: &[Label], bytes: &[u8]) -> Result<(), String> {
+    let n = bytes.len();
+    for lab in trace {
+        match lab {
+            Label::Probe { left, right, holds } => {
+                if *right >= n || *left >= *right {
+                    return Err(format!("probe hors percept : ({left},{right}) n={n}"));
+                }
+                let real = bytes[*left] == bytes[*right];
+                if real != *holds {
+                    return Err(format!("fait faux : eq({left},{right})={holds} réel={real}"));
+                }
+            }
+            Label::Residue { at } => {
+                if *at >= n {
+                    return Err(format!("résidu hors percept : {at} >= {n}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub fn trace_sig(trace: &[Label], n: usize) -> Result<TraceSig, String> {
+    let mut by: BTreeMap<usize, (BTreeSet<usize>, bool)> = BTreeMap::new();
+    let mut probes = 0usize;
+    let mut holds = 0usize;
+    let mut res: Vec<usize> = Vec::new();
+    for lab in trace {
+        match lab {
+            Label::Probe { left, right, holds: h } => {
+                if *right <= *left || *right >= n {
+                    return Err("probe malformée dans la trace".to_string());
+                }
+                let d = right - left;
+                let e = by.entry(d).or_insert_with(|| (BTreeSet::new(), true));
+                e.0.insert(*left);
+                e.1 = e.1 && *h;
+                probes += 1;
+                if *h {
+                    holds += 1;
+                }
+            }
+            Label::Residue { at } => {
+                if *at >= n {
+                    return Err("résidu malformé dans la trace".to_string());
+                }
+                res.push(*at);
+            }
+        }
+    }
+    let mut periods: BTreeSet<usize> = BTreeSet::new();
+    for (d, (lefts, all)) in by.iter() {
+        let need = n - d;
+        if *all && lefts.len() == need && lefts.iter().next().copied() == Some(0)
+            && lefts.iter().next_back().copied() == Some(need - 1)
+        {
+            periods.insert(*d);
+        }
+    }
+    let emission = if res.is_empty() {
+        (0, 0)
+    } else {
+        let lo = res[0];
+        let hi = res[res.len() - 1] + 1;
+        for k in 0..res.len() {
+            if res[k] != lo + k {
+                return Err("émissions non contiguës/croissantes".to_string());
+            }
+        }
+        (lo, hi)
+    };
+    Ok(TraceSig { periods, emission, probes, holds })
+}
+pub fn check_trace(bytes: &[u8], walk: &OpWalk) -> Result<TraceSig, String> {
+    trace_facts(&walk.trace, bytes)?;
+    let sig = trace_sig(&walk.trace, bytes.len())?;
+    let mp = minimal_period(bytes);
+    if walk.window != (0, mp) {
+        return Err(format!("fenêtre {:?} != période minimale {mp}", walk.window));
+    }
+    if sig.emission != walk.window {
+        return Err(format!("émission {:?} != fenêtre {:?}", sig.emission, walk.window));
+    }
+    let mut want: BTreeSet<usize> = BTreeSet::new();
+    if mp < bytes.len() {
+        want.insert(mp);
+    }
+    if sig.periods != want {
+        return Err(format!("périodes certifiées {:?} != T1 {:?}", sig.periods, want));
+    }
+    if !generates(&bytes[..mp], bytes) {
+        return Err("résidu non générateur".to_string());
+    }
+    Ok(sig)
+}
+pub fn crosscheck_lts(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() > ASCENT_CAP {
+        return Err(format!("crosscheck borné à n<={}", ASCENT_CAP));
+    }
+    let sim = simulate_walk(bytes)?;
+    let real = lts_walk(bytes)?;
+    if sim.trace != real.trace || sim.window != real.window {
+        return Err("simulate_walk != lts_walk (fidélité rompue)".to_string());
+    }
+    check_trace(bytes, &real)?;
+    let enumed = bounded_traces(bytes, TRACE_CAP)?;
+    match enumed {
+        Some(set) => {
+            if !set.contains(&real.trace) {
+                return Err("marche absente des traces énumérées".to_string());
+            }
+            for tr in set.iter() {
+                trace_facts(tr, bytes)?;
+                let s = trace_sig(tr, bytes.len())?;
+                if s.emission != real.window {
+                    return Err(format!("unicité d'émission violée : {:?}", s.emission));
+                }
+            }
+            Ok(format!(
+                "simulate==LTS ({} labels), {} traces énumérées : membre + faits + unicité d'émission",
+                real.trace.len(),
+                set.len()
+            ))
+        }
+        None => Ok(format!(
+            "simulate==LTS ({} labels), énumération > cap {TRACE_CAP} : marche réelle vérifiée seule",
+            real.trace.len()
+        )),
+    }
+}
+fn split_on(x: &[u8], sep: u8) -> Vec<Vec<u8>> {
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut cur: Vec<u8> = Vec::new();
+    for &v in x {
+        if v == sep {
+            parts.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(v);
+        }
+    }
+    parts.push(cur);
+    parts
+}
+pub fn join(parts: &[Vec<u8>], sep: u8) -> Vec<u8> {
+    let mut out: Vec<u8> = Vec::new();
+    for (k, p) in parts.iter().enumerate() {
+        if k > 0 {
+            out.push(sep);
+        }
+        out.extend_from_slice(p);
+    }
+    out
+}
+fn part_explained(p: &[u8], alpha: Alphabet, full: bool) -> Result<bool, String> {
+    if full {
+        let a = audit(p, alpha)?;
+        if !a.sound() {
+            return Err(format!("audit non sain : {}", a.why()));
+        }
+        Ok(a.plan.explained())
+    } else {
+        Ok(best_fast(p, alpha)?.explained())
+    }
+}
+fn search(
+    x: &[u8],
+    alpha: Alphabet,
+    full: bool,
+) -> Result<(Option<ReadingCert>, bool, bool), String> {
+    let whole_explained = part_explained(x, alpha, full)?;
+    let seps: BTreeSet<u8> = x.iter().copied().collect();
+    let mut cache: BTreeMap<Vec<u8>, Signature> = BTreeMap::new();
+    let mut cert: Option<ReadingCert> = None;
+    let mut articulated = false;
+    for sep in seps {
+        let parts = split_on(x, sep);
+        if parts.len() < 2 || parts.iter().any(|p| p.is_empty()) {
+            continue;
+        }
+        let mut all = true;
+        for p in &parts {
+            if !part_explained(p, alpha, full)? {
+                all = false;
+                break;
+            }
+        }
+        if !all {
+            continue;
+        }
+        articulated = true;
+        let mut sigs: Vec<Signature> = Vec::with_capacity(parts.len());
+        for p in &parts {
+            let s = match cache.get(p) {
+                Some(s) => s.clone(),
+                None => {
+                    let s = signature(p, alpha)?;
+                    cache.insert(p.clone(), s.clone());
+                    s
+                }
+            };
+            sigs.push(s);
+        }
+        let mut links: Vec<Link> = Vec::new();
+        for i in 0..parts.len() {
+            for j in (i + 1)..parts.len() {
+                if lexical_overlap(&parts[i], &parts[j]) != 0 {
+                    continue;
+                }
+                let para = paraphrase_link(&sigs[i], &sigs[j]);
+                let conc = concept_link(&sigs[i], &sigs[j]);
+                if para || conc {
+                    links.push(Link { i, j, paraphrase: para, concept: conc });
+                }
+            }
+        }
+        if !links.is_empty() && cert.is_none() {
+            let mut traces: Vec<Vec<Label>> = Vec::with_capacity(parts.len());
+            let mut windows: Vec<(usize, usize)> = Vec::with_capacity(parts.len());
+            for p in &parts {
+                let w = simulate_walk(p)?;
+                check_trace(p, &w)?;
+                traces.push(w.trace);
+                windows.push(w.window);
+            }
+            cert = Some(ReadingCert { sep, parts, links, traces, windows });
+            break;
+        }
+    }
+    Ok((cert, whole_explained, articulated))
+}
+pub fn classify(x: &[u8], alpha: Alphabet) -> Result<Decision, String> {
+    alpha.check_word(x)?;
+    let (cert, whole_explained, articulated) = search(x, alpha, false)?;
+    let walk = simulate_walk(x)?;
+    let sig = check_trace(x, &walk)?;
+    let verdict = if cert.is_some() {
+        Verdict::JeLis
+    } else if whole_explained || articulated {
+        Verdict::Autre
+    } else {
+        Verdict::Bruit
+    };
+    Ok(Decision { verdict, cert, whole_explained, articulated, walk, sig })
+}
+fn cause_at(x: &[u8], alpha: Alphabet, d: usize) -> Result<crate::t2::Desc, String> {
+    for c in optimal_causes(x, alpha)? {
+        if c.desc.inv.len() == d {
+            return Ok(c.desc);
+        }
+    }
+    Err(format!("pas de cause optimale d={d}"))
+}
+pub fn verify(x: &[u8], alpha: Alphabet, d: &Decision) -> Result<String, String> {
+    alpha.check_word(x)?;
+    let (cert2, we2, art2) = search(x, alpha, true)?;
+    let v2 = if cert2.is_some() {
+        Verdict::JeLis
+    } else if we2 || art2 {
+        Verdict::Autre
+    } else {
+        Verdict::Bruit
+    };
+    if v2 != d.verdict {
+        return Err(format!("verdict indépendant {} != déclaré {}", verdict_name(v2), verdict_name(d.verdict)));
+    }
+    if we2 != d.whole_explained || art2 != d.articulated {
+        return Err("drapeaux whole/articulé divergents".to_string());
+    }
+    let walk = simulate_walk(x)?;
+    if walk.trace != d.walk.trace || walk.window != d.walk.window {
+        return Err("marche whole divergente".to_string());
+    }
+    let sig = check_trace(x, &walk)?;
+    if sig.periods != d.sig.periods || sig.emission != d.sig.emission {
+        return Err("signature de trace divergente".to_string());
+    }
+    let a = audit(x, alpha)?;
+    if !a.sound() {
+        return Err(format!("audit whole non sain : {}", a.why()));
+    }
+    if a.plan.explained() != d.whole_explained {
+        return Err("expliqué whole divergent".to_string());
+    }
+    let mut lts_note = String::from("marche simulée seule (n > cap LTS)");
+    if x.len() <= ASCENT_CAP {
+        lts_note = crosscheck_lts(x)?;
+    }
+    let mut segs = 0usize;
+    let mut links = 0usize;
+    let mut bisims = 0usize;
+    match (&d.cert, &cert2) {
+        (Some(c), Some(c2)) => {
+            if c.sep != c2.sep || c.parts != c2.parts || c.links != c2.links {
+                return Err("certificat divergent du re-scan indépendant".to_string());
+            }
+            if c.links.is_empty() {
+                return Err("certificat sans lien".to_string());
+            }
+            if join(&c.parts, c.sep) != x {
+                return Err("reconstruction != percept".to_string());
+            }
+            let mut sigs: Vec<Signature> = Vec::with_capacity(c.parts.len());
+            for (k, p) in c.parts.iter().enumerate() {
+                let ap = audit(p, alpha)?;
+                if !ap.sound() {
+                    return Err(format!("audit segment {k} non sain : {}", ap.why()));
+                }
+                if !ap.plan.explained() {
+                    return Err(format!("segment {k} non expliqué"));
+                }
+                for cc in optimal_causes(p, alpha)? {
+                    let r = replay(p.len(), &cc.desc, alpha)?;
+                    if r != *p {
+                        return Err(format!("cause non génératrice segment {k}"));
+                    }
+                }
+                let w = simulate_walk(p)?;
+                if w.trace != c.traces[k] || w.window != c.windows[k] {
+                    return Err(format!("trace segment {k} divergente"));
+                }
+                check_trace(p, &w)?;
+                if p.len() <= ASCENT_CAP {
+                    crosscheck_lts(p)?;
+                }
+                sigs.push(signature(p, alpha)?);
+                segs += 1;
+            }
+            for l in &c.links {
+                if lexical_overlap(&c.parts[l.i], &c.parts[l.j]) != 0 {
+                    return Err("lien avec recouvrement lexical".to_string());
+                }
+                let para = paraphrase_link(&sigs[l.i], &sigs[l.j]);
+                let conc = concept_link(&sigs[l.i], &sigs[l.j]);
+                if para != l.paraphrase || conc != l.concept {
+                    return Err("nature du lien divergente".to_string());
+                }
+                if l.paraphrase {
+                    if sigs[l.i].optimal_d != sigs[l.j].optimal_d {
+                        return Err("paraphrase sans mêmes d optimaux".to_string());
+                    }
+                    for &dd in &sigs[l.i].optimal_d {
+                        let ca = cause_at(&c.parts[l.i], alpha, dd)?;
+                        let cb = cause_at(&c.parts[l.j], alpha, dd)?;
+                        if cause_key(&ca) != cause_key(&cb) {
+                            return Err("paraphrase sans clés égales".to_string());
+                        }
+                        if ca.inv.len() <= ASCENT_CAP && cb.inv.len() <= ASCENT_CAP {
+                            if !invariant_bisimilar(&ca.inv, &cb.inv)? {
+                                return Err("invariants de paraphrase non bisimilaires".to_string());
+                            }
+                            bisims += 1;
+                        }
+                    }
+                }
+                links += 1;
+            }
+        }
+        (None, None) => {
+            if d.verdict == Verdict::Bruit && (d.whole_explained || d.articulated) {
+                return Err("Bruit avec structure expliquée".to_string());
+            }
+            if d.verdict == Verdict::Autre && !d.whole_explained && !d.articulated {
+                return Err("Autre sans aucune structure".to_string());
+            }
+        }
+        _ => return Err("présence de certificat divergente".to_string()),
+    }
+    Ok(format!(
+        "verdict {} re-dérivé (audit complet) ; whole: {} probes, émission {:?}, périodes {:?} ; {} ; segments={segs}, liens={links}, bisims={bisims}",
+        verdict_name(d.verdict), sig.probes, sig.emission, sig.periods, lts_note
+    ))
+}
+pub fn op_signature(x: &[u8], cert: &ReadingCert, alpha: Alphabet) -> Result<OpSig, String> {
+    let whole = orbit_key(x);
+    let mut keys_by_part: Vec<Vec<CauseKey>> = Vec::with_capacity(cert.parts.len());
+    for p in &cert.parts {
+        keys_by_part.push(signature(p, alpha)?.causes);
+    }
+    let mut parts = keys_by_part.clone();
+    parts.sort();
+    let mut links: Vec<(u8, Vec<CauseKey>, Vec<CauseKey>)> = Vec::new();
+    for l in &cert.links {
+        let ki = keys_by_part[l.i].clone();
+        let kj = keys_by_part[l.j].clone();
+        if l.paraphrase {
+            links.push((0u8, ki.clone(), kj.clone()));
+        }
+        if l.concept {
+            links.push((1u8, ki, kj));
+        }
+    }
+    links.sort();
+    Ok(OpSig { whole, parts, links })
 }
 
 
