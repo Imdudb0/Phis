@@ -8,7 +8,7 @@ fn equality_unit(a: u8, b: u8) -> bool {
 }
 
 /// `bytes` est PRIVÉ : la recherche ne voit que position + égalité.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Perception {
     bytes: Vec<u8>,
     rows: Vec<Vec<bool>>, // rows[j][i] = égalité(i, j), i < j
