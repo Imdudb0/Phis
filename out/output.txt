@@ -1,24 +1,2 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/t1b`
-PASS  résidu nommė ÂÃÂÃ :: ÂÃÂÃ → ÂÃ
-PASS  résidu nommė ÄÅÄÅ :: ÄÅÄÅ → ÄÅ
-PASS  résidu nommė ÂÂÂÂ :: ÂÂÂÂ → Â
-PASS  résidu nommė ÂÃÃÂ :: ÂÃÃÂ → ÂÃÃ
-PASS  résidu nommė ÂÃÂÃÂÃ :: ÂÃÂÃÂÃ → ÂÃ
-FAIL  famille A=2 n<= 6 :: mots=127, non-générateurs=26, non-idempotents=0, non-uniques=0
-      contre-exemple: abaa → ab (régénère abab)
-      contre-exemple: babb → ba (régénère baba)
-      contre-exemple: abaaa → ab (régénère ababa)
-      contre-exemple: abaab → ab (régénère ababa)
-      contre-exemple: abbaa → abb (régénère abbab)
-      contre-exemple: baabb → baa (régénère baaba)
-FAIL  famille A=3 n<= 4 :: mots=121, non-générateurs=6, non-idempotents=0, non-uniques=0
-      contre-exemple: abaa → ab (régénère abab)
-      contre-exemple: acaa → ac (régénère acac)
-      contre-exemple: babb → ba (régénère baba)
-      contre-exemple: bcbb → bc (régénère bcbc)
-      contre-exemple: cacc → ca (régénère caca)
-      contre-exemple: cbcc → cb (régénère cbcb)
----
-checks=7, échecs=2
-VERDICT T1b: NO-GO
+[1m[91merror[0m: `cargo run` could not determine which binary to run. Use the `--bin` option to specify a binary, or the `default-run` manifest key.
+available binaries: phisharp, t1b
