@@ -1,4 +1,4 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp`
 T1 : cas nommés
   [OK] abab ~ cdcd
@@ -76,6 +76,17 @@ T2.5 : multiplicité des causes
   mesure : 36691 mots, 144 ambigus, entraîné ≠ non entraîné sur 112
 
 T2.5 : GO
+
+T2.8 : mémoire, égalité généralisée, multiplicité
+  [OK] La petite brise la glace. -> Multiple (hors mémoire, renommage inclus)
+  [OK] La petite casse la glace. -> Unique (hors mémoire, renommage inclus)
+  [OK] Marie a vu un avocat. -> Multiple (hors mémoire, renommage inclus)
+  [OK] Marie a mangé un avocat. -> Unique (hors mémoire, renommage inclus)
+  [OK] sans « La brise tombe. » : La petite brise la glace. -> Unique
+  [OK] sans « Paul a consulté un avocat. » : Marie a vu un avocat. -> Unique
+  [OK] sans mémoire : irréductible
+
+T2.8 : GO
 
 T3 : phrases contrastées et définitions
   ambiguë    Irreducible, 0 hypothèse(s) : La petite brise la glace.
