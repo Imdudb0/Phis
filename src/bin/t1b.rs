@@ -1,5 +1,5 @@
 //! T1b : le résidu est-il une cause vérifiée ? Attendu NO-GO avant correctif.
-use phisharp_t1::residue::{generates, residue_of};
+use phisharp::residue::{generates, residue_of};
 use std::process::ExitCode;
 
 fn words(alphabet: usize, n: usize) -> Vec<Vec<u8>> {
