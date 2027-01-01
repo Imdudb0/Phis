@@ -1,48 +1,50 @@
-[1m[33mwarning[0m[1m: variable does not need to be mutable[0m
-  [1m[94m--> [0msrc/t4.rs:85:9
-   [1m[94m|[0m
-[1m[94m85[0m [1m[94m|[0m     let mut lo = 0usize;
-   [1m[94m|[0m         [1m[94m----[0m[1m[33m^^[0m
-   [1m[94m|[0m         [1m[94m|[0m
-   [1m[94m|[0m         [1m[94mhelp: remove this `mut`[0m
-   [1m[94m|[0m
-   [1m[94m= [0m[1mnote[0m: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[92m     Running[0m `target/release/phisharp`
+=== Phisharp : Go/No-go T1 (Quotient par renommage & bisimulation ε) ===
+  abab       | x=abab     | Complete | verified=true  | H=ab     | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
+  cdcd       | x=cdcd     | Complete | verified=true  | H=cd     | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
+  abba       | x=abba     | Complete | verified=true  | H=ab     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
+  cddc       | x=cddc     | Complete | verified=true  | H=cd     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
+  aaaa       | x=aaaa     | Complete | verified=true  | H=a      | trace=shift(u=1,v=1,gap1=1,ovl=1,gap=0,post_eq=0)
+  zzzz       | x=zzzz     | Complete | verified=true  | H=z      | trace=shift(u=1,v=1,gap1=1,ovl=1,gap=0,post_eq=0)
 
-[1m[33mwarning[0m: `phisharp` (lib) generated 1 warning (run `cargo fix --lib -p phisharp` to apply 1 suggestion)
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
-[1m[92m     Running[0m `target/release/t4`
-PASS  fidélité exhaustive A=2 n<=7 / A=3 n<=4 (simulate==LTS réel) :: 376 mots : simulate==LTS réel partout, fenêtre==résidu T1 (residue_of), 300 énumérés (membre + faits + unicité d'émission sur TOUTES les traces), 76 au-delà du cap 4096 (marche réelle vérifiée seule)
-PASS  comptages de traces + frontière ascent mesurée :: a^4=4, a^6=16, a^8=64, a^10=256 (2^(n-2)) ; irr8=5040 (7!) > cap 4096 → None, mais crosscheck LTS réel OK ; frontière mesurée : ascent a^10=343 états, irr8=2378 états (cap LTS=10)
-PASS  corpus contrasté 17 verdicts + verify indépendant :: TEXT1=JeLis sep=32 parts=2 liens=1 (verdict JeLis re-dérivé (audit complet) ; whole: 36 probes, émission (0, 9), périodes {} ; simulate==LTS (45 labels), énumération > cap 4096 : marche réelle vérifiée seule ; segments=2, liens=1, bisims=1)
-      TEXT2=JeLis sep=32 parts=2 liens=1 (verdict JeLis re-dérivé (audit complet) ; whole: 91 probes, émission (0, 14), périodes {} ; marche simulée seule (n > cap LTS) ; segments=2, liens=1, bisims=0)
-      TEXT3=JeLis sep=45 parts=2 liens=1 (verdict JeLis re-dérivé (audit complet) ; whole: 36 probes, émission (0, 9), périodes {} ; simulate==LTS (45 labels), énumération > cap 4096 : marche réelle vérifiée seule ; segments=2, liens=1, bisims=1)
-      MIX=Autre expl=0 art=1 (verdict Autre re-dérivé (audit complet) ; whole: 78 probes, émission (0, 13), périodes {} ; marche simulée seule (n > cap LTS) ; segments=0, liens=0, bisims=0)
-      SAMEW=Autre expl=1 art=1 (verdict Autre re-dérivé (audit complet) ; whole: 56 probes, émission (0, 5), périodes {5} ; simulate==LTS (61 labels), énumération > cap 4096 : marche réelle vérifiée seule ; segments=0, liens=0, bisims=0)
-      SHAREV=Autre expl=1 art=1 (verdict Autre re-dérivé (audit complet) ; whole: 63 probes, émission (0, 6), périodes {6} ; simulate==LTS (69 labels), énumération > cap 4096 : marche réelle vérifiée seule ; segments=0, liens=0, bisims=0)
-      REP=Autre expl=1 art=0 (verdict Autre re-dérivé (audit complet) ; whole: 20 probes, émission (0, 2), périodes {2} ; simulate==LTS (22 labels), énumération > cap 4096 : marche réelle vérifiée seule ; segments=0, liens=0, bisims=0)
-      COR=Autre expl=1 art=0 (verdict Autre re-dérivé (audit complet) ; whole: 204 probes, émission (0, 10), périodes {10} ; marche simulée seule (n > cap LTS) ; segments=0, liens=0, bisims=0)
-      CONST=Autre expl=1 art=0 (verdict Autre re-dérivé (audit complet) ; whole: 7 probes, émission (0, 1), périodes {1} ; simulate==LTS (8 labels), 64 traces énumérées : membre + faits + unicité d'émission ; segments=0, liens=0, bisims=0)
-      UNK=Bruit (verdict Bruit re-dérivé (audit complet) ; whole: 91 probes, émission (0, 14), périodes {} ; marche simulée seule (n > cap LTS) ; segments=0, liens=0, bisims=0)
-      HALF=Bruit (verdict Bruit re-dérivé (audit complet) ; whole: 36 probes, émission (0, 9), périodes {} ; simulate==LTS (45 labels), énumération > cap 4096 : marche réelle vérifiée seule ; segments=0, liens=0, bisims=0)
-      EMPTY=Bruit (verdict Bruit re-dérivé (audit complet) ; whole: 0 probes, émission (0, 0), périodes {} ; simulate==LTS (0 labels), 1 traces énumérées : membre + faits + unicité d'émission ; segments=0, liens=0, bisims=0)
-      ONE=Bruit (verdict Bruit re-dérivé (audit complet) ; whole: 0 probes, émission (0, 1), périodes {} ; simulate==LTS (1 labels), 1 traces énumérées : membre + faits + unicité d'émission ; segments=0, liens=0, bisims=0)
-      TRAIL=Bruit (verdict Bruit re-dérivé (audit complet) ; whole: 45 probes, émission (0, 10), périodes {} ; simulate==LTS (55 labels), énumération > cap 4096 : marche réelle vérifiée seule ; segments=0, liens=0, bisims=0)
-      DOUBLE=Bruit (verdict Bruit re-dérivé (audit complet) ; whole: 45 probes, émission (0, 10), périodes {} ; simulate==LTS (55 labels), énumération > cap 4096 : marche réelle vérifiée seule ; segments=0, liens=0, bisims=0)
-      ABAA2=Bruit (verdict Bruit re-dérivé (audit complet) ; whole: 11 probes, émission (0, 3), périodes {3} ; simulate==LTS (14 labels), 10 traces énumérées : membre + faits + unicité d'émission ; segments=0, liens=0, bisims=0)
-      MIN3=JeLis sep=2 parts=2 liens=1 (verdict JeLis re-dérivé (audit complet) ; whole: 36 probes, émission (0, 9), périodes {} ; simulate==LTS (45 labels), énumération > cap 4096 : marche réelle vérifiée seule ; segments=2, liens=1, bisims=1)
-PASS  impossibilité structurelle JeLis sous A=2 (exhaustif n<=8) :: 511 mots exhaustifs n<=8 : JeLis=0, Autre=10, Bruit=501 — LEMME : sep∈{0,1} ⇒ tous les segments portent l'unique symbole non-sep ⇒ recouvrement lexical ≥1 ⇒ aucun lien non lexical possible ; vérifié indépendant sur chaque mot
-PASS  témoin minimal A=3 + effondrement non injectif :: A=3 suffit (MIN3, sep=2 abduit) ; effondrement non injectif 2→1 vers A=2 : Bruit — la lecture dépend de la richesse du codage, pas d'un oracle
-PASS  conjecture : trajectoire de préfixes TEXT1 :: Bruit → Bruit → Bruit → Autre → Autre → Autre → Bruit → Bruit → JeLis → JeLis — 3 révisions ; JeLis apparaît dès n=8 ('abab cdc' est lui-même lisible) : conjecture sur perception partielle, pas une erreur ; chaque préfixe vérifié indépendant
-PASS  révision par continuité (flip JeLis→Autre→JeLis) :: abab cdcd=JeLis ; abab cdcd!=Autre ; abab cdcd! efef=JeLis — la lecture APPARAÎT, DISPARAÎT, RÉAPPARAÎT avec la continuité (révision CGI, aucune monotonie supposée)
-PASS  anti-récit : bruit + séparateurs réels injectés :: 32 bruits n=64 avec 6 séparateurs zéro injectés : JeLis=0, Autre=0, Bruit=32 — l'APPARENCE de texte ne suffit pas ; verify indépendant sur chacun
-PASS  familles aléatoires (sonnerie seule, verify sur 128) :: A=256: JeLis=0, Autre=0, Bruit=64, expl_whole=0 ; A=2: JeLis=0, Autre=0, Bruit=64, expl_whole=0 — sonnerie seule : aucun récit, verify indépendant sur les 128 mots
-PASS  texte engendré 48/48 (famille positive prouvable) :: 48/48 JeLis, sep abduit==injecté 48/48, lien paraphrase réel 48/48 — famille positive prouvable par construction, verify indépendant sur chacun
-PASS  longs percepts n=256/200 + corrompu (trace≠MDL) :: (ab)^128 n=256 : Autre, périodes={2}, émission=(0, 2), probes=764
-      a^200 : Autre, périodes={1}, émission=(0, 1)
-      bruit n=256 : Bruit, mp=254, émission=(0, 254)
-      corrompu flip@100 : Autre expliqué SANS période 2 certifiée (mp=156, émission=(0, 156)) — périodes de trace (T1 pur) ≠ explication MDL (T2 patchée), les deux vérifiées séparément
-PASS  invariance renommage/permutation + op_sig (opération sur matériau neuf) :: 14 percepts (dont 3 certificats) : verdicts + op_sig invariants par renommage injectif disjoint et permutation ; TEXT1≠TEXT2 en op_sig ; TEXT1==TEXT1-renommé avec recouvrement lexical 0 — l'OPÉRATION de lecture est reconnue sur matériau neuf, sans mots communs
-PASS  domaine de symboles (régression) :: domaine validé à l'entrée de classify ET verify ; vide traité sans panique ; aucun octet hors alphabet ne franchit la frontière
----
-checks=13, échecs=0
-VERDICT T4: GO
+--- Contrôles T1 (ε = 0.0001) ---
+  abab ~ cdcd  : true  (résidus ab/cd valides: true)
+  abba ~ cddc  : true
+  aaaa ~ zzzz  : true
+  abab ≁ abba  : true
+  abab ≁ aaaa  : true
+  abba ≁ aaaa  : true
+
+--- Contrôles bisimulation faible ε ---
+  abab ~ τ²·cdcd·τ          : true
+  abab ≁ τ·abba·τ²          : true
+  tolérance ε=1e-3 (δ=5e-4) : true
+  rejet     ε=1e-3 (δ=5e-2) : true
+
+--- Généralisation & Non-tautologie ---
+  abcabc     | x=abcabc   | Complete | verified=true  | H=abc    | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
+  xyzxyz     | x=xyzxyz   | Complete | verified=true  | H=xyz    | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
+  aabb       | x=aabb     | Complete | verified=true  | H=ab     | trace=shift(u=2,v=2,gap1=1,ovl=1,gap=0,post_eq=0)
+  mmnn       | x=mmnn     | Complete | verified=true  | H=mn     | trace=shift(u=2,v=2,gap1=1,ovl=1,gap=0,post_eq=0)
+  aabbaa     | x=aabbaa   | Complete | verified=true  | H=ab     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=1) -> single(u=0,v=0,gap1=1,ovl=0,gap=0,post_eq=0)
+  abccba     | x=abccba   | Complete | verified=true  | H=abc    | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
+  pqqp       | x=pqqp     | Complete | verified=true  | H=pq     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
+  abcd       | x=abcd     | Complete | verified=false | H=abcd   | trace=∅ (irréductible)
+  abcabc ~ xyzxyz : true
+  aabb ~ mmnn     : true
+  aabbaa -> ab    : true
+  abcd refusé     : true (H == x rejeté comme tautologie)
+  abccba ~ pqqp   : ε minimal = 0.185952
+
+--- Perception continue (conjectures) ---
+  t=1/4      | x=a        | Conjecture | verified=false | H=a      | trace=∅ (irréductible)
+  t=2/4      | x=ab       | Conjecture | verified=false | H=ab     | trace=∅ (irréductible)
+  t=3/4      | x=aba      | Conjecture | verified=true  | H=ab     | trace=single(u=0,v=0,gap1=0,ovl=0,gap=1,post_eq=0)
+  t=4/4      | x=abab     | Complete | verified=true  | H=ab     | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
+  t=1/4      | x=a        | Conjecture | verified=false | H=a      | trace=∅ (irréductible)
+  t=2/4      | x=ab       | Conjecture | verified=false | H=ab     | trace=∅ (irréductible)
+  t=3/4      | x=abb      | Conjecture | verified=true  | H=ab     | trace=single(u=0,v=0,gap1=1,ovl=0,gap=0,post_eq=0)
+  t=4/4      | x=abba     | Complete | verified=true  | H=ab     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
+
+=== RÉSULTAT : GO ===
