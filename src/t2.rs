@@ -535,4 +535,4 @@ impl Audit {
         if !self.no_tautology { v.push("tautologie"); }
         if v.is_empty() { "sain".to_string() } else { v.join(",") }
     }
-},
+}
