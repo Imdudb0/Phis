@@ -5,74 +5,86 @@ use crate::nn::{FEATS, Policy, Rng};
 use crate::percept::Perception;
 use std::collections::BTreeSet;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Local {
-    Shift(usize), 
-    Mirror,       
+pub enum Way {
+    Next,
+    Prev,
 }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Hypothesis {
-    pub block: usize,
-    pub local: Local,
+    pub lag: usize,
+    pub way: Way,
+    pub width: usize, 
 }
 impl Hypothesis {
-    pub fn source(self, k: usize) -> usize {
-        let s = k % self.block;
-        let rep = match self.local {
-            Local::Shift(d) => s % d,
-            Local::Mirror => s.min(self.block - 1 - s),
-        };
-        k - s + rep
+    fn carried(self) -> impl Iterator<Item = (usize, usize)> {
+        (0..)
+            .map(move |t: usize| match self.way {
+                Way::Next => (t, self.lag + t),
+                Way::Prev => (t, self.lag.saturating_sub(t)),
+            })
+            .take_while(move |&(a, b)| a < b && b < self.width)
     }
-    fn admissible(self, n: usize) -> bool {
-        match self.local {
-            Local::Shift(d) => self.block % d == 0 || (n / self.block) * (self.block - d) >= 2,
-            Local::Mirror => true,
+    pub fn pairs(self, n: usize) -> impl Iterator<Item = (usize, usize)> {
+        (0..n).step_by(self.width).flat_map(move |o| {
+            self.carried()
+                .map(move |(a, b)| (o + a, o + b))
+                .filter(move |&(_, b)| b < n)
+        })
+    }
+    pub fn sources(self, n: usize) -> Vec<usize> {
+        let mut src: Vec<usize> = (0..n).collect();
+        for (a, b) in self.pairs(n) {
+            src[b] = src[a];
         }
+        src
+    }
+    fn homogeneous(self, n: usize, complete: bool) -> bool {
+        let uniform = self.way == Way::Prev || self.width % self.lag == 0;
+        if complete {
+            return uniform && n % self.width == 0;
+        }
+        let tested = (0..n)
+            .step_by(self.width)
+            .all(|o| self.carried().any(|(_, b)| o + b < n));
+        tested && (uniform || self.width == n)
     }
 }
 pub fn hypotheses(p: &Perception, view: &[usize]) -> Vec<Hypothesis> {
     let n = view.len();
-    let mut found = BTreeSet::new();
-    for block in (2..=n).filter(|b| n % b == 0) {
-        for start in (0..n).step_by(block) {
-            for i in 0..block {
-                for j in i + 1..block {
-                    if !p.same(view[start + i], view[start + j]) {
-                        continue;
-                    }
-                    found.insert(Hypothesis { block, local: Local::Shift(j - i) });
-                    if i + j == block - 1 {
-                        found.insert(Hypothesis { block, local: Local::Mirror });
-                    }
-                }
-            }
+    let same = |a: usize, b: usize| p.same(view[a], view[b]);
+    let mut found = Vec::new();
+    for lag in (1..n).filter(|&j| same(0, j)) {
+        let run = (0..n - lag).take_while(|&t| same(t, lag + t)).count();
+        for width in lag + 1..=lag + run {
+            found.push(Hypothesis { lag, way: Way::Next, width });
         }
+        found.push(Hypothesis { lag, way: Way::Prev, width: lag + 1 });
     }
-    found.into_iter().filter(|h| h.admissible(n)).collect()
+    let mut seen = BTreeSet::new();
+    found.retain(|h| h.homogeneous(n, p.complete) && seen.insert(h.sources(n)));
+    found
 }
 pub fn simulate(p: &Perception, view: &[usize], h: Hypothesis) -> bool {
-    (0..view.len()).all(|k| p.same(view[k], view[h.source(k)]))
+    h.pairs(view.len()).all(|(a, b)| p.same(view[a], view[b]))
 }
 pub fn invariant(view: &[usize], h: Hypothesis) -> Vec<usize> {
-    (0..view.len()).filter(|&k| h.source(k) == k).map(|k| view[k]).collect()
+    let src = h.sources(view.len());
+    (0..view.len()).filter(|&k| src[k] == k).map(|k| view[k]).collect()
 }
 pub fn features(p: &Perception, view: &[usize], h: Hypothesis) -> [f32; FEATS] {
-    let n = view.len();
-    let predicted: Vec<usize> = (0..n).filter(|&k| h.source(k) != k).collect();
-    let glimpse = |k: Option<&usize>| match k {
-        Some(&k) if p.same(view[k], view[h.source(k)]) => 1.0,
+    let n = view.len() as f32;
+    let predicted: Vec<(usize, usize)> =
+        h.pairs(view.len()).filter(|&q| q != (0, h.lag)).collect();
+    let glimpse = |q: Option<&(usize, usize)>| match q {
+        Some(&(a, b)) if p.same(view[a], view[b]) => 1.0,
         Some(_) => -1.0,
         None => 0.0,
     };
-    let (shift, mirror, offset) = match h.local {
-        Local::Shift(d) => (1.0, 0.0, d as f32 / h.block as f32),
-        Local::Mirror => (0.0, 1.0, 0.0),
-    };
     [
-        shift,
-        mirror,
-        h.block as f32 / n as f32,
-        offset,
+        if h.way == Way::Next { 1.0 } else { -1.0 },
+        h.lag as f32 / n,
+        h.width as f32 / n,
+        h.lag as f32 / h.width as f32,
         glimpse(predicted.first()),
         glimpse(predicted.get(1)),
         glimpse(predicted.last()),
@@ -268,7 +280,7 @@ fn related(
 ========================================
 File: ./src/code.rs
 ========================================
-use crate::abduce::{Hypothesis, Local};
+use crate::abduce::{Hypothesis, Way};
 use crate::percept::Perception;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Symbols {
@@ -283,14 +295,6 @@ pub fn width(symbols: Symbols, k: usize) -> usize {
         Symbols::Octet => 8,
         Symbols::Own => k.saturating_sub(1).max(1).ilog2() as usize + 1,
     }
-}
-pub fn step_len(h: Hypothesis) -> usize {
-    let gamma = |v: usize| 2 * v.ilog2() as usize + 1;
-    let shift = match h.local {
-        Local::Shift(d) => gamma(d),
-        Local::Mirror => 0,
-    };
-    2 + gamma(h.block - 1) + shift
 }
 fn put(bits: &mut Vec<bool>, v: usize, width: usize) {
     bits.extend((0..width).rev().map(|i| (v >> i) & 1 == 1));
@@ -322,10 +326,10 @@ pub fn encode(symbols: Symbols, dict: &[u8], chain: &[Hypothesis], residue: &[u8
     }
     bits.push(!chain.is_empty());
     for (i, h) in chain.iter().enumerate() {
-        bits.push(h.local == Local::Mirror);
-        put_gamma(&mut bits, h.block - 1);
-        if let Local::Shift(d) = h.local {
-            put_gamma(&mut bits, d);
+        bits.push(h.way == Way::Prev);
+        put_gamma(&mut bits, h.lag);
+        if h.way == Way::Next {
+            put_gamma(&mut bits, h.width - h.lag);
         }
         bits.push(i + 1 < chain.len());
     }
@@ -346,23 +350,23 @@ pub fn decode(symbols: Symbols, bits: &[bool], n: usize) -> Option<Vec<u8>> {
             dict.push(get(&mut r, 8)? as u8);
         }
     }
-    let mut chain = Vec::new();
+    let mut levels = Vec::new();
     let mut size = n;
     let mut more = r.next()?;
     while more {
-        let mirror = r.next()?;
-        let block = get_gamma(&mut r)? + 1;
-        let local = if mirror { Local::Mirror } else { Local::Shift(get_gamma(&mut r)?) };
-        let keep = match local {
-            Local::Shift(d) if d < block => d,
-            Local::Mirror => block.div_ceil(2),
-            _ => return None,
+        let prev = r.next()?;
+        let lag = get_gamma(&mut r)?;
+        let (way, span) = if prev {
+            (Way::Prev, lag.checked_add(1)?)
+        } else {
+            (Way::Next, lag.checked_add(get_gamma(&mut r)?)?)
         };
-        if block > size || size % block != 0 {
+        if span > size {
             return None;
         }
-        chain.push((Hypothesis { block, local }, keep));
-        size = size / block * keep;
+        let src = Hypothesis { lag, way, width: span }.sources(size);
+        size = src.iter().enumerate().filter(|&(k, &s)| k == s).count();
+        levels.push(src);
         more = r.next()?;
     }
     let w = width(symbols, dict.len());
@@ -374,8 +378,14 @@ pub fn decode(symbols: Symbols, bits: &[bool], n: usize) -> Option<Vec<u8>> {
             Symbols::Own => *dict.get(v)?,
         });
     }
-    for &(h, keep) in chain.iter().rev() {
-        x = x.chunks(keep).flat_map(|c| (0..h.block).map(move |s| c[h.source(s)])).collect();
+    for src in levels.iter().rev() {
+        let mut child = x.into_iter();
+        let mut parent: Vec<u8> = Vec::with_capacity(src.len());
+        for (k, &s) in src.iter().enumerate() {
+            let byte = if s == k { child.next()? } else { parent[s] };
+            parent.push(byte);
+        }
+        x = parent;
     }
     r.next().is_none().then_some(x)
 }
@@ -719,174 +729,18 @@ impl Perception {
 ========================================
 File: ./src/t2.rs
 ========================================
-use crate::abduce::{self, Hypothesis};
+use crate::abduce::{self, Cause};
 use crate::code::{self, Symbols};
 use crate::nn::{Policy, Rng};
 use crate::percept::Perception;
-use std::collections::HashMap;
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    Irreducible,
-    Fragile,
-    Explained,
-}
-pub struct Verdict {
-    pub status: Status,
-    pub chain: Vec<Hypothesis>, 
-    pub residue: Vec<usize>,    
-}
-type Found = Option<(Vec<Hypothesis>, i64)>;
-struct Search<'a> {
-    policy: &'a Policy,
-    p: &'a Perception,
-    width: usize,
-    memo: HashMap<(Vec<usize>, i64), Found>,
-}
-impl Search<'_> {
-    fn solve(&mut self, view: &[usize], need: i64) -> Found {
-        if (self.width * view.len().saturating_sub(1)) as i64 <= need {
-            return None;
-        }
-        let p = self.p;
-        let pattern: Vec<usize> = (0..view.len())
-            .map(|k| (0..k).find(|&j| p.same(view[j], view[k])).unwrap_or(k))
-            .collect();
-        let key = (pattern, need);
-        if let Some(found) = self.memo.get(&key) {
-            return found.clone();
-        }
-        let mut found: Found = None;
-        for h in abduce::ranked(self.policy, p, view) {
-            if !abduce::simulate(p, view, h) {
-                continue;
-            }
-            let child = abduce::invariant(view, h);
-            let removed = self.width * (view.len() - child.len());
-            let gain = removed as i64 - code::step_len(h) as i64;
-            if let Some((tail, more)) = self.solve(&child, (need - gain).max(0)) {
-                found = Some(([vec![h], tail].concat(), gain + more));
-                break;
-            }
-            if gain > need {
-                found = Some((vec![h], gain));
-                break;
-            }
-        }
-        self.memo.insert(key, found.clone());
-        found
-    }
-}
-pub fn judge(policy: &Policy, p: &Perception) -> Verdict {
-    let all: Vec<usize> = (0..p.len()).collect();
-    let k = code::alphabet(p).len();
-    let solve = |symbols| {
-        let width = code::width(symbols, k);
-        Search { policy, p, width, memo: HashMap::new() }.solve(&all, 0)
-    };
-    let (status, chain) = if let Some((chain, _)) = solve(Symbols::Own) {
-        (Status::Explained, chain)
-    } else if let Some((chain, _)) = solve(Symbols::Octet) {
-        (Status::Fragile, chain)
-    } else {
-        (Status::Irreducible, Vec::new())
-    };
-    let residue = chain.iter().fold(all.clone(), |v, &h| abduce::invariant(&v, h));
-    Verdict { status, chain, residue }
-}
-fn emit(p: &Perception, s: Symbols, chain: &[Hypothesis], residue: &[usize]) -> Vec<bool> {
+fn emit(p: &Perception, s: Symbols, c: &Cause) -> Vec<bool> {
     let dict = p.express(&code::alphabet(p));
-    code::encode(s, &dict, chain, &p.express(residue))
+    code::encode(s, &dict, &c.chain, &p.express(&c.residue))
 }
-fn copy(p: &Perception, s: Symbols) -> Vec<bool> {
-    emit(p, s, &[], &(0..p.len()).collect::<Vec<_>>())
-}
-fn saved(p: &Perception, s: Symbols, chain: &[Hypothesis], residue: &[usize]) -> i64 {
-    copy(p, s).len() as i64 - emit(p, s, chain, residue).len() as i64
-}
-fn oracle(p: &Perception, s: Symbols, view: &[usize], chain: &mut Vec<Hypothesis>) -> bool {
-    abduce::hypotheses(p, view).into_iter().any(|h| {
-        if !abduce::simulate(p, view, h) {
-            return false;
-        }
-        let child = abduce::invariant(view, h);
-        chain.push(h);
-        let shorter = saved(p, s, chain, &child) > 0 || oracle(p, s, &child, chain);
-        chain.pop();
-        shorter
-    })
-}
-fn noise(rng: &mut Rng, count: usize, alphabet: usize, min: usize) -> Vec<Vec<u8>> {
-    (0..count)
-        .map(|_| {
-            let len = min + rng.below(65 - min);
-            (0..len).map(|_| rng.below(alphabet) as u8).collect()
-        })
+fn noise(rng: &mut Rng, alphabet: usize) -> Vec<Vec<u8>> {
+    (0..2000)
+        .map(|_| (0..8 + rng.below(57)).map(|_| rng.below(alphabet) as u8).collect())
         .collect()
-}
-fn bounded(policy: &Policy, corpus: &[Vec<u8>], symbols: Symbols, max: i32) -> bool {
-    let gains: Vec<i64> = corpus
-        .iter()
-        .map(|x| {
-            let p = Perception::whole(x);
-            let v = judge(policy, &p);
-            saved(&p, symbols, &v.chain, &v.residue)
-        })
-        .collect();
-    (1..=max).all(|s| {
-        let hits = gains.iter().filter(|&&g| g >= i64::from(s)).count();
-        hits as f64 <= gains.len() as f64 * 2f64.powi(1 - s)
-    })
-}
-#[derive(Default)]
-struct Tally {
-    n: usize,
-    claimed: usize,         
-    disguised_octet: usize, 
-    disguised_own: usize,   
-    t_bits: usize,          
-    removed: usize,         
-    explained: usize,
-    fragile: usize,
-    code: usize,            
-    copy: usize,            
-}
-fn measure(policy: &Policy, corpus: &[Vec<u8>]) -> Tally {
-    let mut t = Tally::default();
-    for x in corpus {
-        let p = Perception::whole(x);
-        let t1 = abduce::explain(policy, &p);
-        let v = judge(policy, &p);
-        t.n += 1;
-        if !t1.chain.is_empty() {
-            let disguised = |s| usize::from(saved(&p, s, &t1.chain, &t1.residue) <= 0);
-            t.claimed += 1;
-            t.disguised_octet += disguised(Symbols::Octet);
-            t.disguised_own += disguised(Symbols::Own);
-            t.t_bits += t1.chain.iter().map(|&h| code::step_len(h)).sum::<usize>();
-            t.removed += 8 * (p.len() - t1.residue.len());
-        }
-        t.explained += usize::from(v.status == Status::Explained);
-        t.fragile += usize::from(v.status == Status::Fragile);
-        t.code += emit(&p, Symbols::Octet, &v.chain, &v.residue).len();
-        t.copy += copy(&p, Symbols::Octet).len();
-    }
-    t
-}
-fn show(policy: &Policy, p: &Perception) {
-    let v = judge(policy, p);
-    let text = |at: &[usize]| String::from_utf8_lossy(&p.express(at)).into_owned();
-    let seen = text(&(0..p.len()).collect::<Vec<_>>());
-    let (label, out) = match v.status {
-        Status::Irreducible => ("irréductible", String::from("∅")),
-        Status::Fragile => ("fragile", text(&v.residue)),
-        Status::Explained => ("expliqué", text(&v.residue)),
-    };
-    println!(
-        "  {seen:<31} {} {label:<12} -> {out:<16} {:>3}/{:<3} bits",
-        if p.complete { "conclusion" } else { "conjecture" },
-        emit(p, Symbols::Octet, &v.chain, &v.residue).len(),
-        copy(p, Symbols::Octet).len(),
-    );
 }
 pub fn run(policy: &Policy, untrained: &Policy, words: &[Vec<u8>]) -> bool {
     let mut go = true;
@@ -894,112 +748,78 @@ pub fn run(policy: &Policy, untrained: &Policy, words: &[Vec<u8>]) -> bool {
         println!("  [{}] {name}", if ok { "OK" } else { "KO" });
         go &= ok;
     };
-    let mut rng = Rng::new(72);
-    let synthetic: Vec<Vec<u8>> = (0..1000).map(|_| abduce::imagine(&mut rng)).collect();
-    let binary = noise(&mut rng, 2000, 2, 8);
-    let quaternary = noise(&mut rng, 2000, 4, 8);
-    let octets = noise(&mut rng, 20_000, 256, 1);
-    let trap: &[u8] = b"abcdefghijklmnopab";
-    let chained: &[u8] = b"abcdefghijklmnonmlkjihgfedcbaab";
-    let repeated: &[u8] = b"abababababababab";
-    println!("\nT2 : anti-tautologie");
-    let exact = words.iter().chain(&synthetic).chain(&binary).chain(&quaternary).all(|x| {
-        let p = Perception::whole(x);
-        let (v, t1) = (judge(policy, &p), abduce::explain(policy, &p));
-        [Symbols::Octet, Symbols::Own].into_iter().all(|s| {
-            [(&v.chain, &v.residue), (&t1.chain, &t1.residue)]
-                .into_iter()
-                .all(|(c, i)| code::decode(s, &emit(&p, s, c, i), p.len()).as_ref() == Some(x))
-        })
-    });
-    check("code réel : décodage de (T, I) == x", exact);
-    let prefix_free = (1..=6).all(|n| {
-        let mut codes: Vec<Vec<bool>> = words
-            .iter()
-            .filter(|w| w.len() == n)
-            .map(|w| {
-                let p = Perception::whole(w);
-                let v = judge(policy, &p);
-                emit(&p, Symbols::Octet, &v.chain, &v.residue)
-            })
-            .collect();
-        codes.sort();
-        codes.windows(2).all(|c| !c[1].starts_with(&c[0]))
-    });
-    check("code préfixe à n fixé", prefix_free);
-    let small = synthetic.iter().filter(|x| x.len() <= 12).map(Vec::as_slice);
-    let cases = words.iter().map(Vec::as_slice).chain(small).chain([trap, chained, repeated]);
-    let agrees = cases.into_iter().all(|x| {
-        let p = Perception::whole(x);
-        let all: Vec<usize> = (0..p.len()).collect();
-        let status = judge(policy, &p).status;
-        (status != Status::Irreducible) == oracle(&p, Symbols::Octet, &all, &mut Vec::new())
-            && (status == Status::Explained) == oracle(&p, Symbols::Own, &all, &mut Vec::new())
-    });
-    check("verdict == oracle exhaustif (deux codages)", agrees);
-    let blind = synthetic.iter().chain(&binary).chain(&quaternary).all(|x| {
-        let p = Perception::whole(x);
-        judge(policy, &p).status == judge(untrained, &p).status
-    });
-    check("verdict indépendant du réseau", blind);
-    let renamed = synthetic.iter().all(|x| {
-        let a = judge(policy, &Perception::whole(x));
-        let b = judge(policy, &Perception::whole(&crate::rename(x, &mut rng)));
-        a.status == b.status && a.chain == b.chain
-    });
-    check("renommage : même verdict, même T", renamed);
-    check("bruit 256 (octets) : borne 2^(1−s)", bounded(policy, &octets, Symbols::Octet, 12));
-    check("bruit 2 (alphabet) : borne 2^(1−s)", bounded(policy, &binary, Symbols::Own, 10));
-    check("bruit 4 (alphabet) : borne 2^(1−s)", bounded(policy, &quaternary, Symbols::Own, 10));
-    let status = |x: &[u8]| judge(policy, &Perception::whole(x)).status;
-    check(
-        "abab fragile | (ab)×8 expliqué | abcd irréductible",
-        status(b"abab") == Status::Fragile
-            && status(repeated) == Status::Explained
-            && status(b"abcd") == Status::Irreducible,
-    );
-    check(
-        "piège : T1 « explique », T2 déclare irréductible",
-        !abduce::explain(policy, &Perception::whole(trap)).chain.is_empty()
-            && status(trap) == Status::Irreducible,
-    );
-    check("pas non rentable compensé : expliqué", status(chained) == Status::Explained);
-    println!("Mesures (mémorisation déguisée de T)");
-    let corpora = [
-        ("ontologie", &synthetic),
-        ("bruit-2", &binary),
-        ("bruit-4", &quaternary),
-        ("bruit-256", &octets),
-    ];
-    for (name, corpus) in corpora {
-        let t = measure(policy, corpus);
-        let pct = |a: usize, b: usize| 100.0 * a as f64 / b.max(1) as f64;
-        println!("  {name} : {} percepts, T1 « explique » {}", t.n, t.claimed);
-        println!(
-            "    déguisée {:.1} % (octets) {:.1} % (alphabet) | |T|/(|x|−|I|) {:.2}",
-            pct(t.disguised_octet, t.claimed),
-            pct(t.disguised_own, t.claimed),
-            t.t_bits as f64 / t.removed.max(1) as f64,
-        );
-        println!(
-            "    T2 expliqué {:.1} % fragile {:.1} % | (|T|+|I|)/|x| {:.3}",
-            pct(t.explained, t.n),
-            pct(t.fragile, t.n),
-            t.code as f64 / t.copy.max(1) as f64,
-        );
+    println!("\nT2 : généralisation, homogénéité, NO-MDL");
+    for (input, want) in [
+        ("aa", Some("a")),
+        ("abab", Some("ab")),
+        ("abba", Some("ab")),
+        ("aaaa", Some("a")),
+        ("aabbcc", Some("abc")),
+        ("ababcdcd", Some("abcd")),
+        ("abcd", None),
+        ("abcab", None),
+        ("abcdefghijklmnopab", None),
+    ] {
+        let p = Perception::whole(input.as_bytes());
+        let got = abduce::explain(policy, &p).output(&p);
+        let name = format!("{input} -> {}", want.unwrap_or("∅"));
+        check(&name, got.as_deref() == want.map(str::as_bytes));
     }
-    println!("Sorties T2 (|T|+|I| / |x|, code octet)");
-    for x in [b"abab".as_slice(), b"abba", b"aaaa", b"aabbcc", b"abcd", repeated, trap, chained] {
-        show(policy, &Perception::whole(x));
-    }
-    println!("Perception incrémentale");
     let mut p = Perception::default();
-    for &b in b"abcabc" {
-        p.perceive(b);
-        show(policy, &p);
+    let stream: Vec<Option<Vec<u8>>> = b"abcabc"
+        .iter()
+        .map(|&b| {
+            p.perceive(b);
+            abduce::explain(policy, &p).output(&p)
+        })
+        .collect();
+    let abc = Some(b"abc".to_vec());
+    check(
+        "flux abcabc : ∅ ∅ ∅ puis conjecture abc",
+        stream == [None, None, None, abc.clone(), abc.clone(), abc],
+    );
+    let mut rng = Rng::new(72);
+    let corpora: [(&str, Vec<Vec<u8>>); 5] = [
+        ("exhaustif", words.to_vec()),
+        ("ontologie", (0..1000).map(|_| abduce::imagine(&mut rng)).collect()),
+        ("bruit-2", noise(&mut rng, 2)),
+        ("bruit-4", noise(&mut rng, 4)),
+        ("bruit-256", noise(&mut rng, 256)),
+    ];
+    let (mut exact, mut blind, mut renamed) = (true, true, true);
+    println!("Mesure externe (ne décide de rien)");
+    for (name, corpus) in &corpora {
+        let (mut explained, mut coded, mut raw) = (0usize, 0usize, 0usize);
+        let mut no_gain = [0usize; 2];
+        for x in corpus {
+            let p = Perception::whole(x);
+            let c = abduce::explain(policy, &p);
+            let copy = Cause { chain: Vec::new(), residue: (0..p.len()).collect(), simulations: 0 };
+            explained += usize::from(!c.chain.is_empty());
+            for (i, s) in [Symbols::Octet, Symbols::Own].into_iter().enumerate() {
+                let (t, r) = (emit(&p, s, &c), emit(&p, s, &copy).len());
+                exact &= code::decode(s, &t, p.len()).as_ref() == Some(x);
+                no_gain[i] += usize::from(!c.chain.is_empty() && t.len() >= r);
+                if i == 0 {
+                    coded += t.len();
+                    raw += r;
+                }
+            }
+            blind &= abduce::explain(untrained, &p).chain.is_empty() == c.chain.is_empty();
+            let y = crate::rename(x, &mut rng);
+            renamed &= abduce::explain(policy, &Perception::whole(&y)).chain == c.chain;
+        }
+        println!(
+            "  {name} : {} percepts, expliqués {explained}, sans gain {} (octets) {} (alphabet), (|T|+|I|)/|x| {:.3}",
+            corpus.len(),
+            no_gain[0],
+            no_gain[1],
+            coded as f64 / raw as f64,
+        );
     }
-    p.complete = true;
-    show(policy, &p);
+    check("décodage de (T, I) == x", exact);
+    check("irréductibilité indépendante du réseau", blind);
+    check("renommage : même T", renamed);
     go
 }
 
