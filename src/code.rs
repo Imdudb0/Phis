@@ -1,5 +1,5 @@
 //! Code autodélimitant de (T, I), conditionnel à n = |x|.
-use crate::abduce::{Hypothesis, Local};
+use crate::abduce::{Hypothesis, Way};
 use crate::percept::Perception;
 
 /// Codage d'un symbole, identique dans x et dans I.
@@ -21,16 +21,6 @@ pub fn width(symbols: Symbols, k: usize) -> usize {
         Symbols::Octet => 8,
         Symbols::Own => k.saturating_sub(1).max(1).ilog2() as usize + 1,
     }
-}
-
-/// Coût d'un pas : nature (1) + γ(bloc−1) + γ(d) si Shift + continuation (1).
-pub fn step_len(h: Hypothesis) -> usize {
-    let gamma = |v: usize| 2 * v.ilog2() as usize + 1;
-    let shift = match h.local {
-        Local::Shift(d) => gamma(d),
-        Local::Mirror => 0,
-    };
-    2 + gamma(h.block - 1) + shift
 }
 
 fn put(bits: &mut Vec<bool>, v: usize, width: usize) {
@@ -58,7 +48,6 @@ fn get_gamma(r: &mut impl Iterator<Item = bool>) -> Option<usize> {
     (0..zeros).try_fold(1usize, |v, _| Some((v << 1) | usize::from(r.next()?)))
 }
 
-/// Chaîne vide : `residue` est x lui-même (la copie, la tautologie).
 pub fn encode(symbols: Symbols, dict: &[u8], chain: &[Hypothesis], residue: &[u8]) -> Vec<bool> {
     let mut bits = Vec::new();
     let w = width(symbols, dict.len());
@@ -68,10 +57,10 @@ pub fn encode(symbols: Symbols, dict: &[u8], chain: &[Hypothesis], residue: &[u8
     }
     bits.push(!chain.is_empty());
     for (i, h) in chain.iter().enumerate() {
-        bits.push(h.local == Local::Mirror);
-        put_gamma(&mut bits, h.block - 1);
-        if let Local::Shift(d) = h.local {
-            put_gamma(&mut bits, d);
+        bits.push(h.way == Way::Prev);
+        put_gamma(&mut bits, h.lag);
+        if h.way == Way::Next {
+            put_gamma(&mut bits, h.width - h.lag);
         }
         bits.push(i + 1 < chain.len());
     }
@@ -85,7 +74,6 @@ pub fn encode(symbols: Symbols, dict: &[u8], chain: &[Hypothesis], residue: &[u8
     bits
 }
 
-/// Ne reçoit que les bits et n : rien de x ne peut être caché hors du code.
 pub fn decode(symbols: Symbols, bits: &[bool], n: usize) -> Option<Vec<u8>> {
     let mut r = bits.iter().copied();
     let mut dict = Vec::new();
@@ -94,23 +82,23 @@ pub fn decode(symbols: Symbols, bits: &[bool], n: usize) -> Option<Vec<u8>> {
             dict.push(get(&mut r, 8)? as u8);
         }
     }
-    let mut chain = Vec::new();
+    let mut levels = Vec::new();
     let mut size = n;
     let mut more = r.next()?;
     while more {
-        let mirror = r.next()?;
-        let block = get_gamma(&mut r)? + 1;
-        let local = if mirror { Local::Mirror } else { Local::Shift(get_gamma(&mut r)?) };
-        let keep = match local {
-            Local::Shift(d) if d < block => d,
-            Local::Mirror => block.div_ceil(2),
-            _ => return None,
+        let prev = r.next()?;
+        let lag = get_gamma(&mut r)?;
+        let (way, span) = if prev {
+            (Way::Prev, lag.checked_add(1)?)
+        } else {
+            (Way::Next, lag.checked_add(get_gamma(&mut r)?)?)
         };
-        if block > size || size % block != 0 {
+        if span > size {
             return None;
         }
-        chain.push((Hypothesis { block, local }, keep));
-        size = size / block * keep;
+        let src = Hypothesis { lag, way, width: span }.sources(size);
+        size = src.iter().enumerate().filter(|&(k, &s)| k == s).count();
+        levels.push(src);
         more = r.next()?;
     }
     let w = width(symbols, dict.len());
@@ -122,8 +110,14 @@ pub fn decode(symbols: Symbols, bits: &[bool], n: usize) -> Option<Vec<u8>> {
             Symbols::Own => *dict.get(v)?,
         });
     }
-    for &(h, keep) in chain.iter().rev() {
-        x = x.chunks(keep).flat_map(|c| (0..h.block).map(move |s| c[h.source(s)])).collect();
+    for src in levels.iter().rev() {
+        let mut child = x.into_iter();
+        let mut parent: Vec<u8> = Vec::with_capacity(src.len());
+        for (k, &s) in src.iter().enumerate() {
+            let byte = if s == k { child.next()? } else { parent[s] };
+            parent.push(byte);
+        }
+        x = parent;
     }
     r.next().is_none().then_some(x)
 }
