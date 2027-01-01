@@ -8,6 +8,7 @@ mod t2;
 mod multi;
 mod t3;
 mod memory;
+mod ask;
 
 use abduce::{Cause, explain, imagine, train};
 use bisim::{Lts, bisimilar};
