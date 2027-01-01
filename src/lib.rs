@@ -2,3 +2,4 @@
 //! Zéro dépendance. Édition 2024 (rustc >= 1.85).
 pub mod bisim;
 pub mod core;
+pub mod residue;
