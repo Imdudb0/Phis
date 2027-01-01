@@ -106,19 +106,20 @@ impl Cause {
     }
 }
 
-/// Expliquer = remonter. La politique ordonne, seule la simulation décide :
-/// aucun terme de longueur ici.
+pub fn ranked(policy: &Policy, p: &Perception, view: &[usize]) -> Vec<Hypothesis> {
+    let mut scored: Vec<(f32, Hypothesis)> = hypotheses(p, view)
+        .into_iter()
+        .map(|h| (policy.eval(&features(p, view, h)).p, h))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, h)| h).collect()
+}
 pub fn explain(policy: &Policy, p: &Perception) -> Cause {
     let mut view: Vec<usize> = (0..p.len()).collect();
     let mut chain = Vec::new();
     let mut simulations = 0;
     'remount: loop {
-        let mut ranked: Vec<(f32, Hypothesis)> = hypotheses(p, &view)
-            .into_iter()
-            .map(|h| (policy.eval(&features(p, &view, h)).p, h))
-            .collect();
-        ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        for (_, h) in ranked {
+        for h in ranked(policy, p, &view) {
             simulations += 1;
             if simulate(p, &view, h) {
                 view = invariant(&view, h);
