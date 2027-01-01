@@ -19,7 +19,9 @@ fn words(alphabet: usize, n: usize) -> Vec<Vec<u8>> {
 }
 
 fn show(w: &[u8]) -> String {
-    w.iter().map(|b| (b'a' + *b) as char).collect()
+    w.iter()
+        .map(|&b| if b.is_ascii_lowercase() { b as char } else { (b'a' + b) as char })
+        .collect()
 }
 
 fn named(w: &[u8], expected: &[u8]) -> Result<String, String> {
