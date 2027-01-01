@@ -17,10 +17,12 @@ pub fn signature(causes: &[Cause]) -> Signature {
     }
 }
 
-/// Toutes les causes irréductibles distinctes (exhaustif, sans réseau).
 pub fn causes(p: &Perception) -> Vec<Cause> {
+    causes_in(p, (0..p.len()).collect())
+}
+pub fn causes_in(p: &Perception, view: Vec<usize>) -> Vec<Cause> {
     let mut walk = Walk::default();
-    walk.descend(p, (0..p.len()).collect());
+    walk.descend(p, view);
     walk.found
 }
 
