@@ -399,6 +399,14 @@ impl Plan {
     pub fn literal_ratio(&self) -> f64 {
         self.literal_bits() as f64 / self.raw.max(1) as f64
     }
+    /// Fraction du percept copiée littéralement dans l'invariant.
+    pub fn inv_ratio(&self) -> f64 {
+        self.d() as f64 / self.n.max(1) as f64
+    }
+    /// Fraction de symboles du percept copiés littéralement (I + valeurs de patchs).
+    pub fn copy_ratio(&self) -> f64 {
+        (self.d() + self.e()) as f64 / self.n.max(1) as f64
+    }
 }
 
 /// Chemin rapide : formule fermée, scan exhaustif d=1..=n (d=0 si n=0).
