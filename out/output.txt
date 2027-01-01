@@ -1,25 +1,53 @@
 [1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
-[1m[92m     Running[0m `target/release/t1b`
-PASS  résidu nommé abab :: abab → ab
-PASS  résidu nommé cdcd :: cdcd → cd
-PASS  résidu nommé aaaa :: aaaa → a
-PASS  résidu nommé abba :: abba → abb
-PASS  résidu nommé ababab :: ababab → ab
-PASS  résidu nommé abaa :: abaa → aba
-PASS  famille A=2 n<=6 :: mots=127, non-générateurs=0, non-minimaux=0, non-uniques=0, puissances_exactes=66, résidus_bordants=26, lemme_confirmé=26
-      bord abaa → aba (période 2)
-      bord babb → bab (période 2)
-      bord abaaa → abaa (période 3)
-      bord abaab → aba (période 2)
-      bord abbaa → abba (période 3)
-      bord baabb → baab (période 3)
-PASS  famille A=3 n<=4 :: mots=121, non-générateurs=0, non-minimaux=0, non-uniques=0, puissances_exactes=90, résidus_bordants=6, lemme_confirmé=6
-      bord abaa → aba (période 2)
-      bord acaa → aca (période 2)
-      bord babb → bab (période 2)
-      bord bcbb → bcb (période 2)
-      bord cacc → cac (période 2)
-      bord cbcc → cbc (période 2)
+[1m[92m     Running[0m `target/release/t2`
+PASS  codec gamma :: v=1..4096 : longueurs exactes, round-trip, épuisement
+PASS  codec brut :: 5 cas, longueurs == raw_cost, décodage exact
+FAIL  codec description + rejets :: desc pur round-trip
+FAIL  tautologie abba -> irréductible :: audit non sain sur irréductible
+FAIL  tautologie a (n=1) -> irréductible :: audit non sain sur irréductible
+PASS  tautologie vide -> irréductible :: meilleur_coût=3 >= brut=1 (écart=2), d=0, e=0
+PASS  tautologie abc (A=3) -> irréductible :: meilleur_coût=17 >= brut=11 (écart=6), d=3, e=0
+FAIL  horizon abab nu (n=4) -> irréductible :: audit non sain sur irréductible
+FAIL  aaaa -> expliqué I=a e=0 :: audit non sain sur expliqué
+FAIL  (ab)^4 -> expliqué I=ab e=0 :: audit non sain sur expliqué
+FAIL  crossover binaire (ab)^k :: audit non sain (crossover)
+PASS  crossover ternaire (ab)^k :: k=2..10: expliqué ssi k>=3 (horizon de codage universel)
+PASS  corruption binaire flip@32 :: n=64, flip@32: gain=43, e=1, mém=0.0156, round-trip exact
+PASS  corruption binaire flip@63 :: n=64, flip@63: gain=41, e=1, mém=0.0156, round-trip exact
+PASS  corruption A=256 flip@32 :: n=64, flip@32: gain=470, e=1, mém=0.0156, round-trip exact
+PASS  piège mémorisation I=1 rejeté par coût :: témoin quadratique n=64 A=256 : tentative I=1+mémorisation=1133 bits > brut=525 ; verdict irréductible (meilleur=539)
+PASS  pièges structurels irréductibles :: tête+queue quadratique et queue constante : irréductibles (scan exhaustif certifie)
+PASS  témoin certifié quadratique :: meilleur_coût=539 >= brut=525 (écart=14), d=64, e=0
+PASS  aléatoire A=256 n=64 (sonnerie seule) :: mots=128, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
+PASS  aléatoire A=2 n=64 (sonnerie seule) :: mots=128, expliqués=0, gain_max=0, patchs=0, mém_max=0.0000, marginaux=0
+PASS  sweep A=2 n=0 :: mots=1, expliqués=0, irréductibles=1 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=2 n=1 :: mots=2, expliqués=0, irréductibles=2 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=2 n=2 :: mots=4, expliqués=0, irréductibles=4 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=2 n=3 :: mots=8, expliqués=0, irréductibles=8 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=2 n=4 :: mots=16, expliqués=0, irréductibles=16 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=2 n=5 :: mots=32, expliqués=0, irréductibles=32 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=2 n=6 :: mots=64, expliqués=2, irréductibles=62 , part_irr=0.969, gain_moy=1.00, patchs=0, mém_max=0.0000, marginaux=2, liens_T1=2
+PASS  sweep A=2 n=7 :: mots=128, expliqués=4, irréductibles=124 , part_irr=0.969, gain_moy=1.50, patchs=0, mém_max=0.0000, marginaux=4, liens_T1=4
+PASS  sweep A=2 n=8 :: mots=256, expliqués=4, irréductibles=252 , part_irr=0.984, gain_moy=2.50, patchs=0, mém_max=0.0000, marginaux=2, liens_T1=4
+PASS  sweep A=2 n=9 :: mots=512, expliqués=4, irréductibles=508 , part_irr=0.992, gain_moy=3.50, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=4
+PASS  sweep A=2 n=10 :: mots=1024, expliqués=10, irréductibles=1014 , part_irr=0.990, gain_moy=2.40, patchs=0, mém_max=0.0000, marginaux=6, liens_T1=10
+PASS  sweep A=2 n=11 :: mots=2048, expliqués=22, irréductibles=2026 , part_irr=0.989, gain_moy=2.09, patchs=0, mém_max=0.0000, marginaux=18, liens_T1=22
+PASS  sweep A=2 n=12 :: mots=4096, expliqués=52, irréductibles=4044 , part_irr=0.987, gain_moy=1.88, patchs=0, mém_max=0.0000, marginaux=42, liens_T1=52
+PASS  sweep A=3 n=0 :: mots=1, expliqués=0, irréductibles=1 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=3 n=1 :: mots=3, expliqués=0, irréductibles=3 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=3 n=2 :: mots=9, expliqués=0, irréductibles=9 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=3 n=3 :: mots=27, expliqués=0, irréductibles=27 , part_irr=1.000, gain_moy=0.00, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=0
+PASS  sweep A=3 n=4 :: mots=81, expliqués=3, irréductibles=78 , part_irr=0.963, gain_moy=2.00, patchs=0, mém_max=0.0000, marginaux=3, liens_T1=3
+PASS  sweep A=3 n=5 :: mots=243, expliqués=9, irréductibles=234 , part_irr=0.963, gain_moy=2.67, patchs=0, mém_max=0.0000, marginaux=6, liens_T1=9
+PASS  sweep A=3 n=6 :: mots=729, expliqués=9, irréductibles=720 , part_irr=0.988, gain_moy=4.67, patchs=0, mém_max=0.0000, marginaux=0, liens_T1=9
+PASS  sweep A=3 n=7 :: mots=2187, expliqués=33, irréductibles=2154 , part_irr=0.985, gain_moy=3.27, patchs=0, mém_max=0.0000, marginaux=24, liens_T1=33
 ---
-checks=8, échecs=0
-VERDICT T1d: GO
+checks=41, échecs=7
+VERDICT T2: NO-GO
+  - codec description + rejets :: desc pur round-trip
+  - tautologie abba -> irréductible :: audit non sain sur irréductible
+  - tautologie a (n=1) -> irréductible :: audit non sain sur irréductible
+  - horizon abab nu (n=4) -> irréductible :: audit non sain sur irréductible
+  - aaaa -> expliqué I=a e=0 :: audit non sain sur expliqué
+  - (ab)^4 -> expliqué I=ab e=0 :: audit non sain sur expliqué
+  - crossover binaire (ab)^k :: audit non sain (crossover)
