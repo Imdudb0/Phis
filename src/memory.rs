@@ -1,165 +1,151 @@
+//! D'où vient M : généraliser une égalité, cette fois entre deux percepts.
 use crate::multi::Signature;
-use crate::percept::Perception;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 
-type Unit = usize;
-type Class = BTreeSet<Unit>;
-type Reading = Vec<Option<usize>>;
+type Word = Vec<u8>;
+type Frame = (Word, Word); // (ce qui précède le trou, ce qui le suit)
+type Frames = BTreeSet<Frame>;
+
+/// Jusqu'où une égalité se généralise depuis un bord.
+fn reach<'a>(a: impl Iterator<Item = &'a u8>, b: impl Iterator<Item = &'a u8>) -> usize {
+    a.zip(b).take_while(|(x, y)| x == y).count() // `==` équivaut à equality_unit
+}
+
+/// p = g·u·d et q = g·v·d : le cadre (g, d) reste, u et v commutent.
+fn frame(p: &[u8], q: &[u8]) -> Option<Frame> {
+    let g = reach(p.iter(), q.iter());
+    let d = reach(p[g..].iter().rev(), q[g..].iter().rev());
+    let hole = p.len().min(q.len()) - g - d;
+    (g + d > 0 && hole >= 2).then(|| (p[..g].to_vec(), p[p.len() - d..].to_vec()))
+}
+
+/// Ce qui remplit le cadre dans x, si x y entre.
+fn filler<'a>(x: &'a [u8], (g, d): &Frame) -> Option<&'a [u8]> {
+    (x.len() >= g.len() + d.len() + 2 && x.starts_with(g) && x.ends_with(d))
+        .then(|| &x[g.len()..x.len() - d.len()])
+}
 
 #[derive(Default)]
 pub struct Memory {
-    stream: Perception,
-    lines: Vec<Range<usize>>,
+    words: BTreeMap<Frame, BTreeSet<Word>>,
+    frames: BTreeMap<Word, Frames>,
 }
 
 impl Memory {
-    pub fn hear(&mut self, line: &[u8]) {
-        if line.is_empty() {
-            return;
+    pub fn of(experience: &[&str]) -> Memory {
+        let mut found = Frames::new();
+        for (i, p) in experience.iter().enumerate() {
+            let rest = experience[i + 1..].iter();
+            found.extend(rest.filter_map(|q| frame(p.as_bytes(), q.as_bytes())));
         }
-        let start = self.stream.len();
-        line.iter().for_each(|&b| self.stream.perceive(b));
-        self.lines.push(start..self.stream.len());
-    }
-
-    pub fn read(&self, line: &[u8]) -> Signature {
-        let Some(stop) = self.lines.first().map(|l| l.end - 1) else {
-            return Signature::Irreducible;
-        };
-        let mut p = self.stream.clone();
-        let start = p.len();
-        line.iter().for_each(|&b| p.perceive(b));
-        let mut spans = self.lines.clone();
-        spans.push(start..p.len());
-        // T2.6 : terminateur = octet final invariant de la mémoire.
-        if self.lines.iter().all(|l| p.same(l.end - 1, stop)) {
-            for l in &mut spans {
-                if l.start < l.end && p.same(l.end - 1, stop) {
-                    l.end -= 1;
+        let mut m = Memory::default();
+        for f in found {
+            for x in experience {
+                if let Some(u) = filler(x.as_bytes(), &f) {
+                    m.words.entry(f.clone()).or_default().insert(u.to_vec());
+                    m.frames.entry(u.to_vec()).or_default().insert(f.clone());
                 }
             }
         }
-        let Some(sep) = joiner(&p, &spans[..self.lines.len()]) else {
-            return Signature::Irreducible;
+        m
+    }
+
+    /// Nombre de causes de u lu dans le cadre f.
+    fn readings(&self, f: &Frame, u: &[u8]) -> usize {
+        let mut mine = self.frames.get(u).cloned().unwrap_or_default();
+        mine.insert(f.clone());
+        // Un témoin partage avec u le cadre courant et au moins un autre.
+        let shared: BTreeSet<Frames> = self.words[f]
+            .iter()
+            .filter(|v| v.as_slice() != u)
+            .map(|v| &mine & &self.frames[v])
+            .filter(|s| s.len() >= 2)
+            .collect();
+        let tops = shared
+            .iter()
+            .filter(|&s| !shared.iter().any(|t| t != s && s.is_subset(t)));
+        // Deux familles n'en font qu'une si un tiers habite leurs cadres propres.
+        let bridged = |a: &Frames, b: &Frames| {
+            let (only_a, only_b) = (a - b, b - a);
+            self.frames.iter().any(|(w, c)| {
+                w.as_slice() != u && !c.is_disjoint(&only_a) && !c.is_disjoint(&only_b)
+            })
         };
-        let words = units(&p, &spans, sep);
-        let (past, now) = words.split_at(self.lines.len());
-        match readings(past, &now[0]) {
-            0 => Signature::Irreducible,
-            1 => Signature::Unique,
+        let mut groups: Vec<Vec<&Frames>> = Vec::new();
+        for s in tops {
+            let (linked, mut rest): (Vec<_>, Vec<_>) = groups
+                .into_iter()
+                .partition(|g| g.iter().any(|&t| bridged(s, t)));
+            let mut merged: Vec<&Frames> = linked.into_iter().flatten().collect();
+            merged.push(s);
+            rest.push(merged);
+            groups = rest;
+        }
+        groups.len()
+    }
+
+    /// M est figée : x n'y entre pas pendant sa lecture.
+    pub fn read(&self, x: &str) -> Signature {
+        let most = self
+            .words
+            .keys()
+            .filter_map(|f| filler(x.as_bytes(), f).map(|u| self.readings(f, u)))
+            .max();
+        match most {
+            None | Some(0) => Signature::Irreducible,
+            Some(1) => Signature::Unique,
             _ => Signature::Multiple,
         }
     }
 }
 
-/// T2.6 : le joncteur est l'unique octet présent dans toute ligne,
-/// jamais au bord, jamais doublé. Plusieurs survivants => indécidé.
-fn joiner(p: &Perception, lines: &[Range<usize>]) -> Option<usize> {
-    let mut found: Vec<usize> = Vec::new();
-    for s in lines.first()?.clone() {
-        let holds = lines.iter().all(|l| {
-            let at = |i: usize| p.same(i, s);
-            l.clone().any(|i| at(i))
-                && !at(l.start)
-                && !at(l.end - 1)
-                && (l.start + 1..l.end).all(|i| !(at(i - 1) && at(i)))
-        });
-        if holds && !found.iter().any(|&f| p.same(f, s)) {
-            found.push(s);
-        }
-    }
-    match found[..] {
-        [s] => Some(s),
-        _ => None,
-    }
-}
+const EXPERIENCE: &[&str] = &[
+    "Il casse la glace.", "Il casse la vitre.", "Il casse la tasse.",
+    "Le froid la glace.", "Le froid la réveille.",
+    "La petite brise la vitre.", "La petite brise la réveille.",
+    "La petite casse la vitre.", "La petite casse la tasse.",
+    "Marie a vu un juge.", "Marie a vu un melon.",
+    "Marie a mangé un melon.", "Marie a mangé un kiwi.",
+    "Un juge plaide.", "Un avocat plaide.",
+    "Paul a mangé un avocat.", "Paul a mangé un melon.",
+    "Jean suit un homme à pied.", "Jean suit un homme à lunettes.",
+    "Jean suit un homme en voiture.",
+    "Paul court à pied.", "Paul court avec des jumelles.",
+    "Paul court à l'aide d'une carte.",
+    "Un homme à lunettes entre.", "Un homme avec des jumelles entre.",
+    "Un homme à moustache entre.",
+];
 
-/// Identité d'une unité : position et égalité seulement.
-fn intern(p: &Perception, vocab: &mut Vec<Range<usize>>, w: Range<usize>) -> Unit {
-    let found = vocab.iter().position(|v| {
-        v.len() == w.len() && v.clone().zip(w.clone()).all(|(i, j)| p.same(i, j))
-    });
-    found.unwrap_or_else(|| {
-        vocab.push(w.clone());
-        vocab.len() - 1
-    })
-}
-
-fn units(p: &Perception, lines: &[Range<usize>], sep: usize) -> Vec<Vec<Unit>> {
-    let mut vocab = Vec::new();
-    lines
+pub fn run() -> bool {
+    use Signature::{Multiple as M, Unique as U};
+    let cases = [
+        ("La petite brise la glace.", M),
+        ("La petite casse la glace.", U),
+        ("Marie a vu un avocat.", M),
+        ("Marie a mangé un avocat.", U),
+        ("Jean suit un homme avec des jumelles.", M),
+        ("Jean suit un homme à l'aide d'une carte.", U),
+    ];
+    let memory = Memory::of(EXPERIENCE);
+    let mut go = true;
+    println!("M tirée de {} percepts, phrases de test absentes", EXPERIENCE.len());
+    for (x, want) in cases {
+        assert!(!EXPERIENCE.contains(&x));
+        let got = memory.read(x);
+        go &= got == want;
+        println!("  [{}] {got:?} : {x}", if got == want { "OK" } else { "KO" });
+    }
+    println!("Limites");
+    let mut more = EXPERIENCE.to_vec();
+    more.push("Paul a mangé un juge.");
+    let x = "Marie a vu un avocat.";
+    println!("  une exception ajoutée   : {:?} : {x}", Memory::of(&more).read(x));
+    let fewer: Vec<&str> = EXPERIENCE
         .iter()
-        .map(|l| {
-            let mut words = Vec::new();
-            let mut start = l.start;
-            for i in l.start..=l.end {
-                if i == l.end || p.same(i, sep) {
-                    if start < i {
-                        words.push(intern(p, &mut vocab, start..i));
-                    }
-                    start = i + 1;
-                }
-            }
-            words
-        })
-        .collect()
-}
-
-/// T2.7 : cadre (gauche, droite) -> unités attestées dans le trou.
-fn frames(past: &[Vec<Unit>]) -> BTreeMap<(&[Unit], &[Unit]), Class> {
-    let mut table: BTreeMap<(&[Unit], &[Unit]), Class> = BTreeMap::new();
-    for m in past {
-        for i in 0..m.len() {
-            table.entry((&m[..i], &m[i + 1..])).or_default().insert(m[i]);
-        }
-    }
-    table
-}
-
-/// Sens de w : composantes connexes de ses substituts, w retiré.
-fn senses<'a>(classes: impl Iterator<Item = &'a Class>, w: Unit) -> Vec<Class> {
-    let mut groups: Vec<Class> = Vec::new();
-    for class in classes.filter(|c| c.len() >= 2 && c.contains(&w)) {
-        let mut g: Class = class.iter().copied().filter(|&y| y != w).collect();
-        groups.retain(|h| {
-            let apart = h.is_disjoint(&g);
-            if !apart {
-                g.extend(h.iter().copied());
-            }
-            apart
-        });
-        groups.push(g);
-    }
-    groups
-}
-
-/// T2.8 : nombre d'explications maximales de x par la mémoire.
-fn readings(past: &[Vec<Unit>], x: &[Unit]) -> usize {
-    let table = frames(past);
-    let uses: Vec<Vec<Class>> = x.iter().map(|&w| senses(table.values(), w)).collect();
-    let mut all: BTreeSet<Reading> = BTreeSet::new();
-    for m in past.iter().filter(|m| m.len() == x.len()) {
-        let mut partial: Vec<Reading> = vec![Vec::new()];
-        for i in 0..x.len() {
-            let slot = &table[&(&m[..i], &m[i + 1..])];
-            let mut options: Vec<Option<usize>> = (0..uses[i].len())
-                .filter(|&k| !uses[i][k].is_disjoint(slot))
-                .map(Some)
-                .collect();
-            if options.is_empty() && m[i] == x[i] {
-                options.push(None);
-            }
-            partial = partial
-                .iter()
-                .flat_map(|r| options.iter().map(move |&o| [r.as_slice(), &[o]].concat()))
-                .collect();
-        }
-        all.extend(partial);
-    }
-    // Une lecture qui ne dit rien de plus qu'une autre n'est pas une autre cause.
-    let covered = |a: &Reading, b: &Reading| a.iter().zip(b).all(|(u, v)| u.is_none() || u == v);
-    all.iter()
-        .filter(|&a| !all.iter().any(|b| a != b && covered(a, b)))
-        .count()
+        .copied()
+        .filter(|&s| s != "Jean suit un homme en voiture.")
+        .collect();
+    let x = "Jean suit un homme avec des jumelles.";
+    println!("  sans « en voiture »     : {:?} : {x}", Memory::of(&fewer).read(x));
+    go
 }
