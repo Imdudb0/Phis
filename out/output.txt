@@ -1,50 +1,17 @@
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.00s
+[1m[33mwarning[0m[1m: function `law_kind_name` is never used[0m
+  [1m[94m--> [0msrc/main.rs:76:4
+   [1m[94m|[0m
+[1m[94m76[0m [1m[94m|[0m fn law_kind_name(law: &AffineLaw) -> &'static str {
+   [1m[94m|[0m    [1m[33m^^^^^^^^^^^^^[0m
+   [1m[94m|[0m
+   [1m[94m= [0m[1mnote[0m: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+[1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 1 warning
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.03s
 [1m[92m     Running[0m `target/release/phisharp`
-=== Phisharp : Go/No-go T1 (Quotient par renommage & bisimulation ε) ===
-  abab       | x=abab     | Complete | verified=true  | H=ab     | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
-  cdcd       | x=cdcd     | Complete | verified=true  | H=cd     | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
-  abba       | x=abba     | Complete | verified=true  | H=ab     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
-  cddc       | x=cddc     | Complete | verified=true  | H=cd     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
-  aaaa       | x=aaaa     | Complete | verified=true  | H=a      | trace=shift(u=1,v=1,gap1=1,ovl=1,gap=0,post_eq=0)
-  zzzz       | x=zzzz     | Complete | verified=true  | H=z      | trace=shift(u=1,v=1,gap1=1,ovl=1,gap=0,post_eq=0)
 
---- Contrôles T1 (ε = 0.0001) ---
-  abab ~ cdcd  : true  (résidus ab/cd valides: true)
-  abba ~ cddc  : true
-  aaaa ~ zzzz  : true
-  abab ≁ abba  : true
-  abab ≁ aaaa  : true
-  abba ≁ aaaa  : true
-
---- Contrôles bisimulation faible ε ---
-  abab ~ τ²·cdcd·τ          : true
-  abab ≁ τ·abba·τ²          : true
-  tolérance ε=1e-3 (δ=5e-4) : true
-  rejet     ε=1e-3 (δ=5e-2) : true
-
---- Généralisation & Non-tautologie ---
-  abcabc     | x=abcabc   | Complete | verified=true  | H=abc    | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
-  xyzxyz     | x=xyzxyz   | Complete | verified=true  | H=xyz    | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
-  aabb       | x=aabb     | Complete | verified=true  | H=ab     | trace=shift(u=2,v=2,gap1=1,ovl=1,gap=0,post_eq=0)
-  mmnn       | x=mmnn     | Complete | verified=true  | H=mn     | trace=shift(u=2,v=2,gap1=1,ovl=1,gap=0,post_eq=0)
-  aabbaa     | x=aabbaa   | Complete | verified=true  | H=ab     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=1) -> single(u=0,v=0,gap1=1,ovl=0,gap=0,post_eq=0)
-  abccba     | x=abccba   | Complete | verified=true  | H=abc    | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
-  pqqp       | x=pqqp     | Complete | verified=true  | H=pq     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
-  abcd       | x=abcd     | Complete | verified=false | H=abcd   | trace=∅ (irréductible)
-  abcabc ~ xyzxyz : true
-  aabb ~ mmnn     : true
-  aabbaa -> ab    : true
-  abcd refusé     : true (H == x rejeté comme tautologie)
-  abccba ~ pqqp   : ε minimal = 0.185952
-
---- Perception continue (conjectures) ---
-  t=1/4      | x=a        | Conjecture | verified=false | H=a      | trace=∅ (irréductible)
-  t=2/4      | x=ab       | Conjecture | verified=false | H=ab     | trace=∅ (irréductible)
-  t=3/4      | x=aba      | Conjecture | verified=true  | H=ab     | trace=single(u=0,v=0,gap1=0,ovl=0,gap=1,post_eq=0)
-  t=4/4      | x=abab     | Complete | verified=true  | H=ab     | trace=shift(u=1,v=1,gap1=0,ovl=0,gap=0,post_eq=0)
-  t=1/4      | x=a        | Conjecture | verified=false | H=a      | trace=∅ (irréductible)
-  t=2/4      | x=ab       | Conjecture | verified=false | H=ab     | trace=∅ (irréductible)
-  t=3/4      | x=abb      | Conjecture | verified=true  | H=ab     | trace=single(u=0,v=0,gap1=1,ovl=0,gap=0,post_eq=0)
-  t=4/4      | x=abba     | Complete | verified=true  | H=ab     | trace=reflect(u=1,v=-1,gap1=0,ovl=0,gap=0,post_eq=0)
-
-=== RÉSULTAT : GO ===
+thread 'main' (2247) panicked at src/main.rs:1027:9:
+assertion `left == right` failed
+  left: 3
+ right: 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
