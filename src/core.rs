@@ -327,7 +327,7 @@ pub fn is_acyclic(lts: &Lts) -> bool {
                     stack.push((v, false));
                 }
             }
-            for &(_, v) in lts.act[s_of(u)].iter() {
+            for &(_, v) in lts.act[u].iter() {
                 if color[v] != 2 {
                     stack.push((v, false));
                 }
