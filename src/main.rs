@@ -3,6 +3,8 @@ mod abduce;
 mod bisim;
 mod nn;
 mod percept;
+mod code;
+mod t2;
 
 use abduce::{Cause, explain, imagine, train};
 use bisim::{Lts, bisimilar};
@@ -163,5 +165,7 @@ fn main() -> ExitCode {
     show(&p, &explain(&policy, &p));
 
     println!("\nT1 : {}", if go { "GO" } else { "NO-GO" });
-    if go { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    let ok2 = t2::run(&policy, &untrained, &words);
+    println!("\nT2 : {}", if ok2 { "GO" } else { "NO-GO" });
+    if go && ok2 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
