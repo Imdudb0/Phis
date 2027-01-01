@@ -172,6 +172,7 @@ fn main() -> ExitCode {
     let ok25 = t3::structural(&policy, &untrained);
     println!("\nT2.5 : {}", if ok25 { "GO" } else { "NO-GO" });
     let okM = memory::run();
+    println!("\nT2.8 : {}", if okM { "GO" } else { "NO-GO" });
     let ok3 = t3::language();
     println!("\nT3 : {}", if ok3 { "GO" } else { "NO-GO" });
     if go && ok2 && ok25 && okM && ok3 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
