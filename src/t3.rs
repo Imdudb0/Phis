@@ -18,21 +18,50 @@ fn expected(words: &[&str]) -> BTreeSet<Vec<u8>> {
     words.iter().map(|s| s.as_bytes().to_vec()).collect()
 }
 
-/// L'ontologie appliquée directement aux octets : ni Hypothesis, ni réseau.
+fn nested(len: usize) -> Vec<Vec<usize>> {
+    let mut all: Vec<(Vec<usize>, usize)> = vec![((0..len).collect(), 1)];
+    for b in (2..=len).filter(|b| len % b == 0) {
+        let longer: Vec<(Vec<usize>, usize)> = all
+            .iter()
+            .filter(|(_, last)| b % last == 0)
+            .map(|(p, _)| (p.chunks(b).flat_map(|c| c.iter().rev().copied()).collect(), b))
+            .collect();
+        all.extend(longer);
+    }
+    all.into_iter().map(|(p, _)| p).collect()
+}
+
 fn oracle(s: &[u8], out: &mut BTreeSet<Vec<u8>>) {
     let n = s.len();
     let mut reducible = false;
     for d in (2..=n).filter(|d| n % d == 0) {
-        if s.chunks(d).all(|c| c.iter().eq(c.iter().rev())) {
-            reducible = true;
-            let r: Vec<u8> = s.chunks(d).flat_map(|c| &c[..d.div_ceil(2)]).copied().collect();
-            oracle(&r, out);
-        }
         for l in (1..d).filter(|l| d % l == 0) {
-            if s.chunks(d).all(|c| c[l..] == c[..d - l]) {
-                reducible = true;
-                let r: Vec<u8> = s.chunks(d).flat_map(|c| &c[..l]).copied().collect();
-                oracle(&r, out);
+            let units = d / l;
+            for phi in nested(l) {
+                // translation : chaque unité est l'image de la précédente
+                if s.chunks(d).all(|c| {
+                    let u: Vec<&[u8]> = c.chunks(l).collect();
+                    u.windows(2).all(|w| (0..l).all(|r| w[1][r] == w[0][phi[r]]))
+                }) {
+                    reducible = true;
+                    let res: Vec<u8> = s.chunks(d).flat_map(|c| &c[..l]).copied().collect();
+                    oracle(&res, out);
+                }
+                // pli : unités lues en sens inverse
+                if s.chunks(d).all(|c| {
+                    let u: Vec<&[u8]> = c.chunks(l).collect();
+                    (0..units).all(|j| (0..l).all(|r| u[j][r] == u[units - 1 - j][phi[r]]))
+                }) {
+                    reducible = true;
+                    let keep: Vec<usize> = (0..d)
+                        .filter(|&i| (units - 1 - i / l) * l + phi[i % l] >= i)
+                        .collect();
+                    let res: Vec<u8> = s
+                        .chunks(d)
+                        .flat_map(|c| keep.iter().map(move |&i| c[i]))
+                        .collect();
+                    oracle(&res, out);
+                }
             }
         }
     }
