@@ -5,30 +5,51 @@ use crate::nn::{FEATS, Policy, Rng};
 use crate::percept::Perception;
 use std::collections::BTreeSet;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Way {
-    Next,
-    Prev,
-}
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Hypothesis {
-    pub lag: usize,
-    pub way: Way,
-    pub width: usize, 
+    pub width: usize,
+    pub unit: usize,
+    pub fold: bool,
+    pub twist: u128,
+}
+pub fn sizes(unit: usize) -> impl Iterator<Item = usize> {
+    (2..=unit).filter(move |b| unit % b == 0).take(128)
+}
+pub fn twists(unit: usize) -> Vec<u128> {
+    let mut chains = vec![(0u128, 1usize)];
+    for (k, b) in sizes(unit).enumerate() {
+        let longer: Vec<(u128, usize)> = chains
+            .iter()
+            .filter(|&&(_, last)| b % last == 0)
+            .map(|&(mask, _)| (mask | 1 << k, b))
+            .collect();
+        chains.extend(longer);
+    }
+    chains.into_iter().map(|(mask, _)| mask).collect()
 }
 impl Hypothesis {
-    fn carried(self) -> impl Iterator<Item = (usize, usize)> {
-        (0..)
-            .map(move |t: usize| match self.way {
-                Way::Next => (t, self.lag + t),
-                Way::Prev => (t, self.lag.saturating_sub(t)),
-            })
-            .take_while(move |&(a, b)| a < b && b < self.width)
+    fn turns(self) -> Vec<usize> {
+        let reversed: Vec<usize> = sizes(self.unit)
+            .enumerate()
+            .filter(|&(k, _)| self.twist >> k & 1 == 1)
+            .map(|(_, b)| b)
+            .collect();
+        (0..self.unit)
+            .map(|r| reversed.iter().fold(r, |r, &b| r - r % b + (b - 1 - r % b)))
+            .collect()
     }
     pub fn pairs(self, n: usize) -> impl Iterator<Item = (usize, usize)> {
-        (0..n).step_by(self.width).flat_map(move |o| {
-            self.carried()
-                .map(move |(a, b)| (o + a, o + b))
-                .filter(move |&(_, b)| b < n)
+        let turn = self.turns();
+        (0..n).filter_map(move |k| {
+            let origin = k - k % self.width;
+            let i = k - origin;
+            let (j, r) = (i / self.unit, i % self.unit);
+            let source = if self.fold {
+                let mirror = (self.width / self.unit - 1 - j) * self.unit + turn[r];
+                (mirror < i).then_some(mirror)
+            } else {
+                (j > 0).then(|| if j % 2 == 1 { turn[r] } else { r })
+            };
+            source.map(|s| (origin + s, k))
         })
     }
     pub fn sources(self, n: usize) -> Vec<usize> {
@@ -39,29 +60,40 @@ impl Hypothesis {
         src
     }
     fn homogeneous(self, n: usize, complete: bool) -> bool {
-        let uniform = self.way == Way::Prev || self.width % self.lag == 0;
+        let uniform = self.width % self.unit == 0;
         if complete {
             return uniform && n % self.width == 0;
         }
-        let tested = (0..n)
-            .step_by(self.width)
-            .all(|o| self.carried().any(|(_, b)| o + b < n));
-        tested && (uniform || self.width == n)
+        let mut tested = vec![false; n.div_ceil(self.width)];
+        self.pairs(n).for_each(|(_, b)| tested[b / self.width] = true);
+        let open = !self.fold && self.width == n && (self.twist == 0 || 2 * self.unit < n);
+        (uniform || open) && tested.iter().all(|&t| t)
     }
 }
 pub fn hypotheses(p: &Perception, view: &[usize]) -> Vec<Hypothesis> {
     let n = view.len();
-    let same = |a: usize, b: usize| p.same(view[a], view[b]);
     let mut found = Vec::new();
-    for lag in (1..n).filter(|&j| same(0, j)) {
-        let run = (0..n - lag).take_while(|&t| same(t, lag + t)).count();
-        for width in lag + 1..=lag + run {
-            found.push(Hypothesis { lag, way: Way::Next, width });
-        }
-        found.push(Hypothesis { lag, way: Way::Prev, width: lag + 1 });
-    }
     let mut seen = BTreeSet::new();
-    found.retain(|h| h.homogeneous(n, p.complete) && seen.insert(h.sources(n)));
+    for width in (2..=n).filter(|w| !p.complete || n % w == 0) {
+        for unit in 1..width {
+            let all = twists(unit);
+            for fold in [false, true] {
+                if fold && width % unit != 0 {
+                    continue;
+                }
+                for &twist in &all {
+                    let h = Hypothesis { width, unit, fold, twist };
+                    let seed = h.pairs(n).next();
+                    if seed.is_some_and(|(a, b)| p.same(view[a], view[b]))
+                        && h.homogeneous(n, p.complete)
+                        && seen.insert(h.sources(n))
+                    {
+                        found.push(h);
+                    }
+                }
+            }
+        }
+    }
     found
 }
 pub fn simulate(p: &Perception, view: &[usize], h: Hypothesis) -> bool {
@@ -73,27 +105,27 @@ pub fn invariant(view: &[usize], h: Hypothesis) -> Vec<usize> {
 }
 pub fn features(p: &Perception, view: &[usize], h: Hypothesis) -> [f32; FEATS] {
     let n = view.len() as f32;
-    let predicted: Vec<(usize, usize)> =
-        h.pairs(view.len()).filter(|&q| q != (0, h.lag)).collect();
+    let predicted: Vec<(usize, usize)> = h.pairs(view.len()).skip(1).collect();
     let glimpse = |q: Option<&(usize, usize)>| match q {
         Some(&(a, b)) if p.same(view[a], view[b]) => 1.0,
         Some(_) => -1.0,
         None => 0.0,
     };
     [
-        if h.way == Way::Next { 1.0 } else { -1.0 },
-        h.lag as f32 / n,
+        if h.fold { -1.0 } else { 1.0 },
+        h.turns()[0] as f32 / h.unit as f32,
+        h.unit as f32 / n,
         h.width as f32 / n,
-        h.lag as f32 / h.width as f32,
+        h.unit as f32 / h.width as f32,
         glimpse(predicted.first()),
         glimpse(predicted.get(1)),
         glimpse(predicted.last()),
     ]
 }
 pub struct Cause {
-    pub chain: Vec<Hypothesis>, 
-    pub residue: Vec<usize>,    
-    pub simulations: usize,     
+    pub chain: Vec<Hypothesis>,
+    pub residue: Vec<usize>,
+    pub simulations: usize,
 }
 impl Cause {
     pub fn output(&self, p: &Perception) -> Option<Vec<u8>> {
@@ -132,17 +164,29 @@ pub fn imagine(rng: &mut Rng) -> Vec<u8> {
     for _ in 0..rng.below(3) {
         let divisors: Vec<usize> = (1..=x.len()).filter(|b| x.len() % b == 0).collect();
         let size = divisors[rng.below(divisors.len())];
-        let kind = rng.below(4);
+        let fold = rng.below(2) == 1;
+        let units: Vec<usize> = (1..=size).filter(|u| size % u == 0).collect();
+        let unit = if fold { units[rng.below(units.len())] } else { size };
+        let all = twists(unit);
+        let twist = all[rng.below(all.len())];
+        let phi = Hypothesis { width: 2 * unit, unit, fold, twist }.turns();
+        let odd = twist == 0 && rng.below(2) == 1;
+        let times = 2 + rng.below(2);
         x = x
             .chunks(size)
             .flat_map(|c| {
-                let tail: Vec<u8> = match kind {
-                    0 => c.to_vec(),
-                    1 => [c, c].concat(),
-                    2 => c.iter().rev().copied().collect(),
-                    _ => c.iter().rev().skip(1).copied().collect(),
-                };
-                [c, &tail].concat()
+                let turned = |u: &[u8]| -> Vec<u8> { phi.iter().map(|&r| u[r]).collect() };
+                let mut out = c.to_vec();
+                if fold {
+                    for u in c.chunks(unit).rev().skip(usize::from(odd)) {
+                        out.extend(turned(u));
+                    }
+                } else {
+                    for j in 1..times {
+                        out.extend(if j % 2 == 1 { turned(c) } else { c.to_vec() });
+                    }
+                }
+                out
             })
             .collect();
     }
@@ -504,7 +548,7 @@ fn related(
 ========================================
 File: ./src/code.rs
 ========================================
-use crate::abduce::{Hypothesis, Way};
+use crate::abduce::{self, Hypothesis};
 use crate::percept::Perception;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Symbols {
@@ -550,11 +594,12 @@ pub fn encode(symbols: Symbols, dict: &[u8], chain: &[Hypothesis], residue: &[u8
     }
     bits.push(!chain.is_empty());
     for (i, h) in chain.iter().enumerate() {
-        bits.push(h.way == Way::Prev);
-        put_gamma(&mut bits, h.lag);
-        if h.way == Way::Next {
-            put_gamma(&mut bits, h.width - h.lag);
-        }
+        bits.push(h.fold);
+        put_gamma(&mut bits, h.unit);
+        put_gamma(&mut bits, h.width - h.unit);
+        abduce::sizes(h.unit)
+            .enumerate()
+            .for_each(|(k, _)| bits.push(h.twist >> k & 1 == 1));
         bits.push(i + 1 < chain.len());
     }
     for &b in residue {
@@ -578,17 +623,20 @@ pub fn decode(symbols: Symbols, bits: &[bool], n: usize) -> Option<Vec<u8>> {
     let mut size = n;
     let mut more = r.next()?;
     while more {
-        let prev = r.next()?;
-        let lag = get_gamma(&mut r)?;
-        let (way, span) = if prev {
-            (Way::Prev, lag.checked_add(1)?)
-        } else {
-            (Way::Next, lag.checked_add(get_gamma(&mut r)?)?)
-        };
-        if span > size {
+        let fold = r.next()?;
+        let unit = get_gamma(&mut r)?;
+        let span = unit.checked_add(get_gamma(&mut r)?)?;
+        if span > size || (fold && span % unit != 0) {
             return None;
         }
-        let src = Hypothesis { lag, way, width: span }.sources(size);
+        let mut twist = 0u128;
+        for (k, _) in abduce::sizes(unit).enumerate() {
+            twist |= u128::from(r.next()?) << k;
+        }
+        if !abduce::twists(unit).contains(&twist) {
+            return None;
+        }
+        let src = Hypothesis { width: span, unit, fold, twist }.sources(size);
         size = src.iter().enumerate().filter(|&(k, &s)| k == s).count();
         levels.push(src);
         more = r.next()?;
@@ -629,6 +677,7 @@ mod multi;
 mod t3;
 mod memory;
 mod ask;
+mod t4;
 use abduce::{Cause, explain, imagine, train};
 use bisim::{Lts, bisimilar};
 use nn::{Policy, Rng};
@@ -780,7 +829,9 @@ fn main() -> ExitCode {
     println!("\nT2.8 : {}", if okM { "GO" } else { "NO-GO" });
     let ok3 = t3::language();
     println!("\nT3 : {}", if ok3 { "GO" } else { "NO-GO" });
-    if go && ok2 && ok25 && okM && ok3 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    let ok4 = t4::run(&policy);
+    println!("\nT4 : {}", if ok4 { "GO" } else { "NO-GO" });
+    if go && ok2 && ok25 && okM && ok3 && ok4 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 
@@ -994,8 +1045,8 @@ fn same_word(p: &Perception, a: &[usize], b: &[usize]) -> bool {
 ========================================
 File: ./src/nn.rs
 ========================================
-pub const FEATS: usize = 7;
 const HIDDEN: usize = 16;
+pub const FEATS: usize = 8;
 pub struct Rng(u64);
 impl Rng {
     pub fn new(seed: u64) -> Self {
@@ -1283,20 +1334,47 @@ fn read(x: &[u8]) -> Signature {
 fn expected(words: &[&str]) -> BTreeSet<Vec<u8>> {
     words.iter().map(|s| s.as_bytes().to_vec()).collect()
 }
+fn nested(len: usize) -> Vec<Vec<usize>> {
+    let mut all: Vec<(Vec<usize>, usize)> = vec![((0..len).collect(), 1)];
+    for b in (2..=len).filter(|b| len % b == 0) {
+        let longer: Vec<(Vec<usize>, usize)> = all
+            .iter()
+            .filter(|(_, last)| b % last == 0)
+            .map(|(p, _)| (p.chunks(b).flat_map(|c| c.iter().rev().copied()).collect(), b))
+            .collect();
+        all.extend(longer);
+    }
+    all.into_iter().map(|(p, _)| p).collect()
+}
 fn oracle(s: &[u8], out: &mut BTreeSet<Vec<u8>>) {
     let n = s.len();
     let mut reducible = false;
     for d in (2..=n).filter(|d| n % d == 0) {
-        if s.chunks(d).all(|c| c.iter().eq(c.iter().rev())) {
-            reducible = true;
-            let r: Vec<u8> = s.chunks(d).flat_map(|c| &c[..d.div_ceil(2)]).copied().collect();
-            oracle(&r, out);
-        }
         for l in (1..d).filter(|l| d % l == 0) {
-            if s.chunks(d).all(|c| c[l..] == c[..d - l]) {
-                reducible = true;
-                let r: Vec<u8> = s.chunks(d).flat_map(|c| &c[..l]).copied().collect();
-                oracle(&r, out);
+            let units = d / l;
+            for phi in nested(l) {
+                if s.chunks(d).all(|c| {
+                    let u: Vec<&[u8]> = c.chunks(l).collect();
+                    u.windows(2).all(|w| (0..l).all(|r| w[1][r] == w[0][phi[r]]))
+                }) {
+                    reducible = true;
+                    let res: Vec<u8> = s.chunks(d).flat_map(|c| &c[..l]).copied().collect();
+                    oracle(&res, out);
+                }
+                if s.chunks(d).all(|c| {
+                    let u: Vec<&[u8]> = c.chunks(l).collect();
+                    (0..units).all(|j| (0..l).all(|r| u[j][r] == u[units - 1 - j][phi[r]]))
+                }) {
+                    reducible = true;
+                    let keep: Vec<usize> = (0..d)
+                        .filter(|&i| (units - 1 - i / l) * l + phi[i % l] >= i)
+                        .collect();
+                    let res: Vec<u8> = s
+                        .chunks(d)
+                        .flat_map(|c| keep.iter().map(move |&i| c[i]))
+                        .collect();
+                    oracle(&res, out);
+                }
             }
         }
     }
@@ -1588,6 +1666,208 @@ pub fn language() -> bool {
     println!("Auto-explication : {one:?}");
     for cause in ask_on(LEXICON, one).causes.concat() {
         println!("  {}", String::from_utf8_lossy(&cause));
+    }
+    go
+}
+
+
+
+========================================
+File: ./src/t4.rs
+========================================
+use crate::abduce::{self, Hypothesis};
+use crate::bisim::{Lts, bisimilar};
+use crate::code::{self, Symbols};
+use crate::multi::causes;
+use crate::nn::{Policy, Rng};
+use crate::percept::Perception;
+fn chains(len: usize) -> Vec<Vec<usize>> {
+    let mut all: Vec<Vec<usize>> = vec![Vec::new()];
+    for b in (2..=len).filter(|b| len % b == 0) {
+        let longer: Vec<Vec<usize>> = all
+            .iter()
+            .filter(|c| c.last().map_or(true, |l| b % l == 0))
+            .map(|c| [c.as_slice(), &[b]].concat())
+            .collect();
+        all.extend(longer);
+    }
+    all
+}
+fn turn(unit: &[u8], chain: &[usize]) -> Vec<u8> {
+    chain.iter().fold(unit.to_vec(), |w, &b| {
+        w.chunks(b).flat_map(|c| c.iter().rev().copied()).collect()
+    })
+}
+fn unfold(x: &[u8], size: usize, unit: usize, fold: bool, times: usize, chain: &[usize]) -> Vec<u8> {
+    x.chunks(size)
+        .flat_map(|c| {
+            let mut out = c.to_vec();
+            if fold {
+                for u in c.chunks(unit).rev().skip(times % 2) {
+                    out.extend(turn(u, chain));
+                }
+            } else {
+                for j in 1..times {
+                    out.extend(if j % 2 == 1 { turn(c, chain) } else { c.to_vec() });
+                }
+            }
+            out
+        })
+        .collect()
+}
+fn recovered(policy: &Policy, x: &[u8], inv: &[u8]) -> bool {
+    let p = Perception::whole(x);
+    let c = abduce::explain(policy, &p);
+    let dict = p.express(&code::alphabet(&p));
+    let t = code::encode(Symbols::Own, &dict, &c.chain, &p.express(&c.residue));
+    !c.chain.is_empty()
+        && causes(&p).iter().any(|c| p.express(&c.residue) == inv)
+        && code::decode(Symbols::Own, &t, x.len()).as_deref() == Some(x)
+}
+fn explained(p: &Perception) -> bool {
+    let view: Vec<usize> = (0..p.len()).collect();
+    abduce::hypotheses(p, &view)
+        .into_iter()
+        .any(|h| abduce::simulate(p, &view, h))
+}
+fn old(p: &Perception) -> bool {
+    let n = p.len();
+    let view: Vec<usize> = (0..n).collect();
+    let holds = |h: Hypothesis| abduce::simulate(p, &view, h);
+    (2..=n).filter(|w| n % w == 0).any(|width| {
+        holds(Hypothesis { width, unit: 1, fold: true, twist: 0 })
+            || (1..width)
+                .filter(|u| width % u == 0)
+                .any(|unit| holds(Hypothesis { width, unit, fold: false, twist: 0 }))
+    })
+}
+fn shuffle(v: &mut [u8], rng: &mut Rng) {
+    for i in 0..v.len() {
+        let j = i + rng.below(v.len() - i);
+        v.swap(i, j);
+    }
+}
+fn divisor(n: usize, rng: &mut Rng) -> usize {
+    let all: Vec<usize> = (1..=n).filter(|d| n % d == 0).collect();
+    all[rng.below(all.len())]
+}
+pub fn run(policy: &Policy) -> bool {
+    let mut go = true;
+    let mut check = |name: &str, ok: bool| {
+        println!("  [{}] {name}", if ok { "OK" } else { "KO" });
+        go &= ok;
+    };
+    println!("\nT4 : couverture de l'ontologie");
+    let (mut all_found, mut tried) = (true, 0);
+    for m in 1..=8 {
+        let inv: Vec<u8> = (b'a'..).take(m).collect();
+        for size in (1..=m).filter(|s| m % s == 0) {
+            for fold in [false, true] {
+                for unit in (1..=size).filter(|&u| size % u == 0 && (fold || u == size)) {
+                    for chain in chains(unit) {
+                        for times in 2..=4 {
+                            let odd = fold && times == 3;
+                            if (fold && times == 4) || (odd && (!chain.is_empty() || unit == size)) {
+                                continue;
+                            }
+                            let x = unfold(&inv, size, unit, fold, times, &chain);
+                            all_found &= recovered(policy, &x, &inv);
+                            tried += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    check(&format!("{tried} transformations à un pas : I retrouvé et redécodé"), all_found);
+    let mut rng = Rng::new(4);
+    let mut table: Vec<u8> = (0..=255).collect();
+    let (mut composed, mut n) = (true, 0);
+    for _ in 0..500 {
+        shuffle(&mut table, &mut rng);
+        let inv = table[..2 + rng.below(3)].to_vec();
+        let mut x = inv.clone();
+        for _ in 0..1 + rng.below(3) {
+            let size = divisor(x.len(), &mut rng);
+            let fold = rng.below(2) == 1;
+            let unit = if fold { divisor(size, &mut rng) } else { size };
+            let all = chains(unit);
+            let chain = &all[rng.below(all.len())];
+            let times = if fold && (!chain.is_empty() || unit == size) {
+                2
+            } else {
+                2 + rng.below(2)
+            };
+            let next = unfold(&x, size, unit, fold, times, chain);
+            if next.len() <= 36 {
+                x = next;
+            }
+        }
+        if x.len() > inv.len() {
+            composed &= recovered(policy, &x, &inv);
+            n += 1;
+        }
+    }
+    check(&format!("{n} compositions : I retrouvé et redécodé"), composed);
+    for (x, want) in [
+        ("abbaab", "ab"),
+        ("abccbaabc", "abc"),
+        ("abcdab", "abcd"),
+        ("abcdcdab", "abcd"),
+        ("abcdbadc", "abcd"),
+    ] {
+        let p = Perception::whole(x.as_bytes());
+        let got: Vec<Vec<u8>> = causes(&p).iter().map(|c| p.express(&c.residue)).collect();
+        check(&format!("{x} -> {want} (avant : ∅)"), !old(&p) && got == [want.as_bytes()]);
+    }
+    for alphabet in [2, 4, 256] {
+        let (mut before, mut after) = (0usize, 0usize);
+        for _ in 0..2000 {
+            let x: Vec<u8> = (0..8 + rng.below(57)).map(|_| rng.below(alphabet) as u8).collect();
+            let p = Perception::whole(&x);
+            before += usize::from(old(&p));
+            after += usize::from(explained(&p));
+        }
+        println!("  bruit-{alphabet} : expliqués {before} -> {after} / 2000");
+        check(&format!("bruit-{alphabet} : surplus <= 2 %"), after - before <= 40);
+    }
+    let files: [&[u8]; 4] = [
+        include_bytes!("abduce.rs"),
+        include_bytes!("ask.rs"),
+        include_bytes!("memory.rs"),
+        include_bytes!("nn.rs"),
+    ];
+    let real = files.concat();
+    let mut mixed = real.clone();
+    shuffle(&mut mixed, &mut rng);
+    let (mut hits, mut chance) = (0, 0);
+    for len in [2, 4, 8, 16] {
+        let count = |data: &[u8]| {
+            data.windows(len)
+                .filter(|w| explained(&Perception::whole(w)))
+                .count()
+        };
+        let (r, c) = (count(&real), count(&mixed));
+        let total = (real.len() - len + 1) as f32;
+        println!(
+            "  fenêtres de {len:>2} : réel {:.2} % | mélangé {:.2} %",
+            100.0 * r as f32 / total,
+            100.0 * c as f32 / total
+        );
+        hits += r;
+        chance += c;
+    }
+    check("réel réductible plus souvent que son mélange", hits > chance);
+    let lts = |s: &[u8]| Lts::of(policy, s);
+    check(
+        "limite : abcdef indiscernable de qzkwpm",
+        bisimilar(&lts(b"abcdef"), &lts(b"qzkwpm"), 1e-5),
+    );
+    for x in ["a1b1c1", "abababxy"] {
+        check(
+            &format!("limite : {x} irréductible"),
+            causes(&Perception::whole(x.as_bytes())).is_empty(),
+        );
     }
     go
 }
