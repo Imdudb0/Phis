@@ -1,5 +1,4 @@
-//! Code autodélimitant de (T, I), conditionnel à n = |x|.
-use crate::abduce::{Hypothesis, Way};
+use crate::abduce::{self, Hypothesis};
 use crate::percept::Perception;
 
 /// Codage d'un symbole, identique dans x et dans I.
@@ -57,11 +56,12 @@ pub fn encode(symbols: Symbols, dict: &[u8], chain: &[Hypothesis], residue: &[u8
     }
     bits.push(!chain.is_empty());
     for (i, h) in chain.iter().enumerate() {
-        bits.push(h.way == Way::Prev);
-        put_gamma(&mut bits, h.lag);
-        if h.way == Way::Next {
-            put_gamma(&mut bits, h.width - h.lag);
-        }
+        bits.push(h.fold);
+        put_gamma(&mut bits, h.unit);
+        put_gamma(&mut bits, h.width - h.unit);
+        abduce::sizes(h.unit)
+            .enumerate()
+            .for_each(|(k, _)| bits.push(h.twist >> k & 1 == 1));
         bits.push(i + 1 < chain.len());
     }
     for &b in residue {
@@ -86,17 +86,20 @@ pub fn decode(symbols: Symbols, bits: &[bool], n: usize) -> Option<Vec<u8>> {
     let mut size = n;
     let mut more = r.next()?;
     while more {
-        let prev = r.next()?;
-        let lag = get_gamma(&mut r)?;
-        let (way, span) = if prev {
-            (Way::Prev, lag.checked_add(1)?)
-        } else {
-            (Way::Next, lag.checked_add(get_gamma(&mut r)?)?)
-        };
-        if span > size {
+        let fold = r.next()?;
+        let unit = get_gamma(&mut r)?;
+        let span = unit.checked_add(get_gamma(&mut r)?)?;
+        if span > size || (fold && span % unit != 0) {
             return None;
         }
-        let src = Hypothesis { lag, way, width: span }.sources(size);
+        let mut twist = 0u128;
+        for (k, _) in abduce::sizes(unit).enumerate() {
+            twist |= u128::from(r.next()?) << k;
+        }
+        if !abduce::twists(unit).contains(&twist) {
+            return None;
+        }
+        let src = Hypothesis { width: span, unit, fold, twist }.sources(size);
         size = src.iter().enumerate().filter(|&(k, &s)| k == s).count();
         levels.push(src);
         more = r.next()?;
