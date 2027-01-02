@@ -1,13 +1,13 @@
 [1m[33mwarning[0m[1m: variable `okM` should have a snake case name[0m
-   [1m[94m--> [0msrc/main.rs:175:9
+   [1m[94m--> [0msrc/main.rs:176:9
     [1m[94m|[0m
-[1m[94m175[0m [1m[94m|[0m     let okM = memory::run();
+[1m[94m176[0m [1m[94m|[0m     let okM = memory::run();
     [1m[94m|[0m         [1m[33m^^^[0m [1m[33mhelp: convert the identifier to snake case: `ok_m`[0m
     [1m[94m|[0m
     [1m[94m= [0m[1mnote[0m: `#[warn(non_snake_case)]` (part of `#[warn(nonstandard_style)]`) on by default
 
 [1m[33mwarning[0m: `phisharp` (bin "phisharp") generated 1 warning
-[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.05s
+[1m[92m    Finished[0m `release` profile [optimized] target(s) in 0.01s
 [1m[92m     Running[0m `target/release/phisharp`
 T1 : cas nommés
   [OK] abab ~ cdcd
@@ -25,22 +25,22 @@ T1 : contrôle du bisimulateur
   [OK] bruit ε/2 toléré
   [OK] bruit 2,5ε détecté
 Diagnostic (hors T1) : l'apprentissage raccourcit-il la recherche ?
-  simulations/explication : non entraîné 1.69 | entraîné 1.30
+  simulations/explication : non entraîné 5.36 | entraîné 1.54
 Sorties (seul le résidu est la sortie ; `interne` sert au test)
-  abab    conclusion  ->  ab    interne : [Hypothesis { lag: 2, way: Next, width: 4 }]
-  cdcd    conclusion  ->  cd    interne : [Hypothesis { lag: 2, way: Next, width: 4 }]
-  abba    conclusion  ->  ab    interne : [Hypothesis { lag: 3, way: Prev, width: 4 }]
-  aaaa    conclusion  ->  a     interne : [Hypothesis { lag: 1, way: Next, width: 4 }]
-  aabbcc  conclusion  ->  abc   interne : [Hypothesis { lag: 1, way: Next, width: 2 }]
+  abab    conclusion  ->  ab    interne : [Hypothesis { width: 4, unit: 2, fold: false, twist: 0 }]
+  cdcd    conclusion  ->  cd    interne : [Hypothesis { width: 4, unit: 2, fold: false, twist: 0 }]
+  abba    conclusion  ->  ab    interne : [Hypothesis { width: 4, unit: 1, fold: true, twist: 0 }]
+  aaaa    conclusion  ->  a     interne : [Hypothesis { width: 4, unit: 1, fold: false, twist: 0 }]
+  aabbcc  conclusion  ->  abc   interne : [Hypothesis { width: 2, unit: 1, fold: false, twist: 0 }]
   abcd    conclusion  ->  ∅     interne : []
 Perception incrémentale
   a       conjecture  ->  ∅     interne : []
   ab      conjecture  ->  ∅     interne : []
   abc     conjecture  ->  ∅     interne : []
-  abca    conjecture  ->  abc   interne : [Hypothesis { lag: 3, way: Next, width: 4 }]
-  abcab   conjecture  ->  abc   interne : [Hypothesis { lag: 3, way: Next, width: 5 }]
-  abcabc  conjecture  ->  abc   interne : [Hypothesis { lag: 3, way: Next, width: 6 }]
-  abcabc  conclusion  ->  abc   interne : [Hypothesis { lag: 3, way: Next, width: 6 }]
+  abca    conjecture  ->  abc   interne : [Hypothesis { width: 4, unit: 3, fold: false, twist: 0 }]
+  abcab   conjecture  ->  abc   interne : [Hypothesis { width: 5, unit: 3, fold: false, twist: 0 }]
+  abcabc  conjecture  ->  abc   interne : [Hypothesis { width: 6, unit: 3, fold: false, twist: 0 }]
+  abcabc  conclusion  ->  abc   interne : [Hypothesis { width: 6, unit: 3, fold: false, twist: 0 }]
 
 T2 : généralisation, homogénéité, NO-MDL
   [OK] aa -> a
@@ -54,10 +54,10 @@ T2 : généralisation, homogénéité, NO-MDL
   [OK] abcdefghijklmnopab -> ∅
   [OK] flux abcabc : ∅ ∅ ∅ puis conjecture abc
 Mesure externe (ne décide de rien)
-  exhaustif : 5460 percepts, expliqués 524, sans gain 0 (octets) 500 (alphabet), (|T|+|I|)/|x| 0.972
-  ontologie : 1000 percepts, expliqués 768, sans gain 0 (octets) 636 (alphabet), (|T|+|I|)/|x| 0.438
-  bruit-2 : 2000 percepts, expliqués 25, sans gain 0 (octets) 21 (alphabet), (|T|+|I|)/|x| 0.998
-  bruit-4 : 2000 percepts, expliqués 5, sans gain 0 (octets) 2 (alphabet), (|T|+|I|)/|x| 1.000
+  exhaustif : 5460 percepts, expliqués 752, sans gain 0 (octets) 728 (alphabet), (|T|+|I|)/|x| 0.968
+  ontologie : 1000 percepts, expliqués 719, sans gain 0 (octets) 606 (alphabet), (|T|+|I|)/|x| 0.444
+  bruit-2 : 2000 percepts, expliqués 46, sans gain 0 (octets) 42 (alphabet), (|T|+|I|)/|x| 0.997
+  bruit-4 : 2000 percepts, expliqués 7, sans gain 0 (octets) 5 (alphabet), (|T|+|I|)/|x| 1.000
   bruit-256 : 2000 percepts, expliqués 0, sans gain 0 (octets) 0 (alphabet), (|T|+|I|)/|x| 1.000
   [OK] décodage de (T, I) == x
   [OK] irréductibilité indépendante du réseau
@@ -82,7 +82,7 @@ T2.5 : multiplicité des causes
   [OK] renommage : mêmes positions résiduelles
   [OK] explain() rend toujours une des causes
   [OK] le réseau ne change la sortie que sur les ambigus
-  mesure : 36691 mots, 144 ambigus, entraîné ≠ non entraîné sur 112
+  mesure : 36691 mots, 192 ambigus, entraîné ≠ non entraîné sur 136
 
 T2.5 : GO
 M tirée de 26 percepts, phrases de test absentes
@@ -119,3 +119,28 @@ Auto-explication : ["La petite brise la glace."]
   PH FROID DET La ADJ de faible taille VENT vent léger CLIT la V_GLACER refroidit vivement
 
 T3 : GO
+
+T4 : couverture de l'ontologie
+  [OK] 228 transformations à un pas : I retrouvé et redécodé
+  [OK] 500 compositions : I retrouvé et redécodé
+  [OK] abbaab -> ab (avant : ∅)
+  [OK] abccbaabc -> abc (avant : ∅)
+  [OK] abcdab -> abcd (avant : ∅)
+  [OK] abcdcdab -> abcd (avant : ∅)
+  [OK] abcdbadc -> abcd (avant : ∅)
+  bruit-2 : expliqués 23 -> 45 / 2000
+  [OK] bruit-2 : surplus <= 2 %
+  bruit-4 : expliqués 3 -> 4 / 2000
+  [OK] bruit-4 : surplus <= 2 %
+  bruit-256 : expliqués 0 -> 0 / 2000
+  [OK] bruit-256 : surplus <= 2 %
+  fenêtres de  2 : réel 19.81 % | mélangé 10.14 %
+  fenêtres de  4 : réel 13.82 % | mélangé 1.71 %
+  fenêtres de  8 : réel 6.72 % | mélangé 0.04 %
+  fenêtres de 16 : réel 1.08 % | mélangé 0.00 %
+  [OK] réel réductible plus souvent que son mélange
+  [OK] limite : abcdef indiscernable de qzkwpm
+  [OK] limite : a1b1c1 irréductible
+  [OK] limite : abababxy irréductible
+
+T4 : GO
