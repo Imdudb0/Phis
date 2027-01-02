@@ -9,6 +9,7 @@ mod multi;
 mod t3;
 mod memory;
 mod ask;
+mod t4;
 
 use abduce::{Cause, explain, imagine, train};
 use bisim::{Lts, bisimilar};
@@ -176,5 +177,7 @@ fn main() -> ExitCode {
     println!("\nT2.8 : {}", if okM { "GO" } else { "NO-GO" });
     let ok3 = t3::language();
     println!("\nT3 : {}", if ok3 { "GO" } else { "NO-GO" });
-    if go && ok2 && ok25 && okM && ok3 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    let ok4 = t4::run(&policy);
+    println!("\nT4 : {}", if ok4 { "GO" } else { "NO-GO" });
+    if go && ok2 && ok25 && okM && ok3 && ok4 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
