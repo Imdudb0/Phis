@@ -1,6 +1,5 @@
-//! MLP 7-16-16-1 + Adam, zéro dépendance.
-pub const FEATS: usize = 7;
 const HIDDEN: usize = 16;
+pub const FEATS: usize = 8;
 
 /// SplitMix64.
 pub struct Rng(u64);
